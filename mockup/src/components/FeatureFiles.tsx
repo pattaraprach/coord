@@ -28,7 +28,12 @@ const types = {
   Approved: (item: Item) => item.approved,
   Images: (item: Item) => item.kind === "image",
   HTML: (item: Item) => item.kind === "html",
-  Plans: (item: Item) => item.kind === "html" && /(^|[^\p{L}])plans?([^\p{L}]|$)/iu.test(item.path + " " + item.group),
+  Mockups: (item: Item) => /mock[ -]?ups?|prototypes?|previews?/i.test(item.path + " " + item.group),
+  Plans: (item: Item) =>
+    item.kind === "html" &&
+    /(?:^|\/|\b(?:work|project|implementation|release|rollout|delivery|migration|test)[-_ ])plans?(?:[-_ ./]|$)/i.test(
+      item.path + " " + item.group,
+    ),
   Missing: (item: Item) => item.missing,
 };
 const label = (item: Item) => item.caption || item.path.split("/").at(-1) || item.title;

@@ -26,8 +26,26 @@ function metric(id: keyof Reading, label: string, value: (r: Reading) => string)
   const align = id === "end" ? "text-left" : "text-right";
   return {
     id,
-    header: () => <div className={align + " w-full whitespace-pre leading-tight"}>{label}</div>,
-    meta: { headerClassName: "h-13", cellClassName: align },
+    header: () => (
+      <div className={align + " w-full whitespace-pre leading-tight"}>
+        {id === "queue" ? (
+          <>
+            <span className="sm:hidden">
+              Backend wait
+              <br />
+              p90
+            </span>
+            <span className="hidden sm:inline">{label}</span>
+          </>
+        ) : (
+          label
+        )}
+      </div>
+    ),
+    meta:
+      id === "end"
+        ? { headerClassName: "h-13 sticky left-0 z-10 bg-muted", cellClassName: "sticky left-0 z-10 bg-background whitespace-nowrap" }
+        : { headerClassName: "h-13", cellClassName: align },
     cell: ({ row, table }) => (
       <span className={row.index === table.options.data.length - 1 ? "font-bold" : ""}>{value(row.original)}</span>
     ),
@@ -57,7 +75,7 @@ function Readings({ rows, columns }: { rows: Reading[]; columns: typeof daily })
       table={table}
       recordCount={rows.length}
       tableLayout={{ dense: true, headerBackground: true, width: "auto" }}
-      tableClassNames={{ base: "text-[13px] tabular min-w-[680px]" }}
+      tableClassNames={{ base: "text-[13px] tabular max-sm:text-xs" }}
     >
       <DataGridContainer>
         <DataGridScrollArea orientation="horizontal">
