@@ -1,0 +1,1 @@
+{"name":"coord-interpret","private":true,"type":"module","dependencies":{"zod":"4.6.7"},"engines":{"node":">=24"}}

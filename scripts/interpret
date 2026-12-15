@@ -1,0 +1,35 @@
+#!/usr/bin/env node
+import { execFileSync } from 'node:child_process'
+import { parseArgs } from 'node:util'
+import { fileURLToPath } from 'node:url'
+import { realpathSync, statSync } from 'node:fs'
+import { dirname } from 'node:path'
+import { infer } from '../adapters/interpret/provider.mjs'
+import { interpret } from '../adapters/interpret/run.mjs'
+
+process.umask(0o077)
+const { positionals, values } = parseArgs({ allowPositionals: true, options: {
+  model: { type: 'string' }, send: { type: 'string' }, retry: { type: 'boolean' }
+} })
+const [path, source] = positionals
+if (positionals.length !== 2 || !source || !['opencode-go', 'ollama-cloud'].includes(values.send)) {
+  throw new Error('interpret <db> <source> --send opencode-go|ollama-cloud [--model id] [--retry]')
+}
+const db = realpathSync(path)
+const dir = statSync(dirname(db))
+if (dir.uid !== process.getuid() || (dir.mode & 0o077)) throw new Error('use an owner-only directory')
+const bin = process.env.COORD_BIN ?? fileURLToPath(new URL('../target/debug/coord', import.meta.url))
+function cli(command, id, input) {
+  const args = id ? [db, command, String(id)] : [db, command]
+  return JSON.parse(execFileSync(bin, args, { input: JSON.stringify(input), encoding: 'utf8',
+    env: { ...process.env, COORD_CRASH: '' }, timeout: 30000, maxBuffer: 8 * 1024 * 1024, stdio: 'pipe' }))
+}
+try {
+  const result = await interpret({ path: db + '.interpret.sqlite', source, provider: values.send, cli, infer, selected: values.model, retry: values.retry })
+  console.log(JSON.stringify(result))
+  if (!['processed', 'idle'].includes(result.status)) process.exitCode = 1
+} catch (error) {
+  const message = /^inference HTTP [0-9]{3}$/.test(error.message) ? error.message : 'Check credentials, model output and receipt versions.'
+  console.error('Interpretation stopped. ' + message + ' Pending messages remain visible.')
+  process.exitCode = 1
+}

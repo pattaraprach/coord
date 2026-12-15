@@ -12,6 +12,7 @@ const { values: options, positionals } = parseArgs({
   allowPositionals: true,
   options: {
     agent: { type: 'string', multiple: true, default: [] },
+    workboard: { type: 'string' },
     board: { type: 'boolean' },
     once: { type: 'boolean' },
     interval: { type: 'string', default: '60' },
@@ -20,9 +21,9 @@ const { values: options, positionals } = parseArgs({
 })
 const interval = Number(options.interval)
 const port = Number(options.port)
-if (positionals.length !== 1 || !Number.isInteger(interval) || interval < 10 || interval > 120 ||
+if ((options.workboard && !options.board) || positionals.length !== 1 || !Number.isInteger(interval) || interval < 10 || interval > 120 ||
     !Number.isInteger(port) || port < 1 || port > 65535) {
-  throw new Error('watch <db> [--agent serverId/agentId] [--once] [--board] [--interval 10..120] [--port 6767]')
+  throw new Error('watch <db> [--agent serverId/agentId] [--once] [--board [--workboard <path>]] [--interval 10..120] [--port 6767]')
 }
 const targets = [...new Set(options.agent)].map(key => {
   if (!/^srv_[\w-]+\/[\w-]+$/.test(key)) throw new Error('expected serverId/agentId')
@@ -81,7 +82,11 @@ function cycle() {
   }
   if (options.board) {
     try {
-      saveBoard(db, run(cli, [db, 'board']))
+      const published = saveBoard(db, run(cli, [db, 'board']), options.workboard)
+      if (published?.unavailable) {
+        process.stderr.write('Workboard unavailable. Check the read-only source.\n')
+        return false
+      }
     } catch {
       process.stderr.write('Board update failed. Check the UI build, private directory, file size and available disk space.\n')
       return false

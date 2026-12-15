@@ -20,6 +20,8 @@ The [Paseo client](../../../adapters/paseo/package.json) pins `@getpaseo/client`
 
 The [Rust MCP SDK](https://github.com/modelcontextprotocol/rust-sdk) `rmcp` 3.14.0 owns stdio framing, negotiation and tool discovery. Coord selects tools per process and reuses the same intake operations as the CLI. [Protocol tests](../../../verification/monitor.test.mjs) exercise two actual clients against one database.
 
+The [optional interpreter](../../../adapters/interpret/package.json) pins Zod for strict response validation. Provider JSON mode cannot detect invented or missing receipt IDs. A local coverage check validates the full batch before the Rust writer checks the original text. Node 24 supplies fetch, SQLite and the clock. The existing watch loop and unique time slots cover scheduled snapshots without a second scheduler.
+
 ## Candidates by need
 
 | Need | First candidate | Adoption test |

@@ -67,6 +67,10 @@ Time-limited authority for one attempt to act on a work item.
 
 The share of a worker host’s capacity held for an attempt. A reservation can outlast a lease when the worker may still be running.
 
+**Briefing**
+
+A dated view of possible workboard matches, their next steps and release evidence. The scheduled time identifies the reporting period. The read time shows when Coord actually saw the tracker. A briefing cannot change scope or confirm a delivery.
+
 ### Proof and communication
 
 **Evidence**

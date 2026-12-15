@@ -1,3 +1,4 @@
+import { Briefing, type Briefings } from "@/components/Briefing";
 import { Suggestions, type Suggestion } from '@/components/Suggestions';
 import { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
@@ -20,6 +21,7 @@ type Wait = {
 };
 type Message = { id: number; source: string; text: string };
 type Snapshot = {
+  briefing: Briefings | null;
   suggestions: Suggestion[]; relays: number[];
   checked_at: number | null; feeds: Feed[]; messages: Message[]; requests: Request[]; work: Wait[];
 };
@@ -140,7 +142,7 @@ function Board({ data }: { data: Snapshot }) {
     const timer = window.setInterval(() => setNow(current()), 5000);
     const refresh = window.setInterval(() => {
       if (document.hidden || window.scrollY > 0 || document.activeElement !== document.body) return;
-      if (document.querySelector("details[open]") || Array.from(document.querySelectorAll("input")).some(input => input.value)) return;
+      if (document.querySelector("details[open]") || document.querySelector("select")?.selectedIndex || Array.from(document.querySelectorAll("input")).some(input => input.value)) return;
       if (window.getSelection()?.isCollapsed === false) return;
       window.location.reload();
     }, 60_000);
@@ -162,7 +164,8 @@ function Board({ data }: { data: Snapshot }) {
       </header>
       {!!data.feeds.length && <ul aria-label="Sessions">{data.feeds.map(feed => <Session key={feed.source} feed={feed} now={now} />)}</ul>}
       {(!!data.requests.length || !data.suggestions.length) && <Requests requests={data.requests} work={data.work} />}
-      <Suggestions items={data.suggestions} messages={data.messages} />
+      {data.briefing && <Briefing data={data.briefing} now={now * 1000} />}
+      <Suggestions tasks={data.briefing?.tasks ?? []} items={data.suggestions} messages={data.messages} />
       <Messages messages={data.messages} relays={data.relays} suggestions={data.suggestions} />
     </main>
   );

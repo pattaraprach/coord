@@ -26,7 +26,7 @@ Keep tests synthetic. Local actors are test inputs. Anyone with access to the da
 
 ## Run the monitor
 
-Build the CLI above. Use Node.js 24 and a private SQLite path outside the checkout. Without an agent, the monitor only checks local waits.
+Build the CLI above. Use Node.js 24 and a private SQLite path outside the checkout. Without an agent, the monitor checks local waits and can refresh a saved board.
 
 ```sh
 db="$(mktemp -d)/watch.sqlite"
@@ -64,6 +64,18 @@ The board is read-only. Search unresolved messages by text, source or `#` follow
 
 **Keep the HTML private.** It contains the original message text and session identifiers. The local `board` command reads this data in one SQLite snapshot. MCP has no board tool. The browser uses local assets and opens no network connections. The monitor limits each CLI response to 8 MiB. If the owner export exceeds that limit, capture continues and the saved board ages until the export fits again.
 
+## Refresh the work briefing
+
+Add `--workboard` to the [private board](#open-the-private-board) command. Supply a readable local copy of the tracker database. A VPS needs its own current copy. This option installs no login job and makes no network calls.
+
+```sh
+scripts/watch "$db" --once --board --workboard "$HOME/.rsh-coord/work.db"
+```
+
+Omit `--once` for continuous checks. Each pass refreshes the latest view and compares it with the previous scheduled briefing. At 09:00, 12:00, 15:00 and 18:00 Bangkok time, the first successful read saves a snapshot. On restart only the most recent due slot is filled. The actual read time appears separately. The board offers eight saved briefings and the private `.briefings.sqlite` file retains two weeks. Check timestamps after interruptions. An unreadable tracker leaves a warning and the previous history.
+
+Only suggested W-number links are checked. The board shows next steps, work quiet for over 12 hours, dropped entries and their latest notes. A merge into main needs separate deployment evidence. A tracker deployment marker records what the tracker observed. No release date is inferred. The board flags file writes older than 30 minutes as potentially stale. A recent write alone cannot prove a successful upstream sync.
+
 ## Extract suggestions from a session
 
 `scripts/review-pack "$db" "$source"` prints private JSON for an authorized reviewer. Use the full source from `status`, such as `paseo/srv_example/agent-id`. The default pack shows pending messages with no suggestion and no recognized relay header. Use `--all` to audit the entire pending set, including partially covered messages, likely reports and the complete existing suggestions. Short replies and quoted worker text need special care. This step never contacts a model.
@@ -83,6 +95,16 @@ scripts/watch "$sample" --once --board
 Follow the [batch example](fixtures/suggestions.json). Each `key` identifies a topic within its source. Start at revision 1. For a correction, submit the whole topic at the next revision. Retrying the latest identical revision adds nothing. The batch commits together. Supported kinds are `request`, `question`, `operating_rule` and `decision`. Evidence roles are `ask`, `amendment`, `follow_up`, `context` and `answer`.
 
 The board shows suggestions separately from confirmed work. A direct owner disposition, including a partial one, removes affected suggestions from view. Receipts with prior dispositions need individual review. Matching text or work IDs alone cannot establish approval or completion.
+
+## Optional model review
+
+`scripts/watch` always runs without a model. For a separate, explicitly authorized external review, install `npm ci --prefix adapters/interpret --ignore-scripts`. Run `scripts/interpret "$db" "$source" --send opencode-go` with the exact source from `status`. This can incur costs and sends up to 15 messages to the chosen provider. Read the provider's privacy terms first. Redaction masks common paths, links, email addresses and UUIDs. Project details can remain.
+
+OpenCode Go uses `OPENCODE_GO_API_KEY` or the existing OpenCode login. The default is `deepseek-v4.1-flash`. Use `--model` to select `muse-ember-1.1-free`, `gpt-6-luna` or `claude-haiku-5-5`. The alternative `--send ollama-cloud` uses `OLLAMA_API_KEY` and `deepseek-v4.1-flash:1214`. This route requires its own authorization.
+
+Linked messages, likely relays, reviewed receipts, likely credentials and messages longer than 4,000 characters are skipped. Only unreviewed suggestions go through the same Rust writer as manual review. No model can confirm work or add workboard IDs. Refresh the board to see saved results. Check unlinked messages for deferrals and skipped content.
+
+Keep `.interpret.sqlite` private alongside the database. A cached valid answer can replay without another call. A failed or interrupted call requires `--retry` and may incur a second charge. An in-flight claim expires after four minutes. If the owner reviews an input during inference, the stale batch is discarded. Run deterministic checks with `scripts/verify`. They use a simulated response and never call a provider.
 
 ## Connect a local agent
 

@@ -10,8 +10,11 @@ scripts/test-models
 if [ ! -d adapters/paseo/node_modules/@getpaseo/client ]; then
     npm ci --prefix adapters/paseo --ignore-scripts --no-audit --no-fund
 fi
+if [ ! -d adapters/interpret/node_modules/zod ]; then
+    npm ci --prefix adapters/interpret --ignore-scripts --no-audit --no-fund
+fi
 if [ ! -x mockup/node_modules/.bin/vite ]; then
     npm ci --prefix mockup --ignore-scripts --no-audit --no-fund
 fi
 npm run build --prefix mockup
-COORD_BIN="${CARGO_TARGET_DIR:-target}/debug/coord" node --test adapters/paseo/page.test.mjs verification/monitor.test.mjs
+COORD_BIN="${CARGO_TARGET_DIR:-target}/debug/coord" node --test adapters/paseo/page.test.mjs verification/*.test.mjs

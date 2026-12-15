@@ -31,6 +31,10 @@ The [owner view](../../../mockup/src/board.tsx) reads a private snapshot. Puttin
 
 Treating an extraction as an owner resolution would let a misread answer silently change scope. [Requests](../../../crates/intake/src/requests/suggestions.rs) stores suggestions in a separate revision history. The CLI exposes them through the private board. They have no effect on timing, permissions, release, acceptance or completion. A [Paseo envelope check](../../../adapters/paseo/relay.mjs) groups likely reports for display and [extraction](../../../scripts/review-pack). It cannot establish who wrote a message.
 
+The [model adapter](../../../adapters/interpret/run.mjs) can propose a batch through the same CLI. A lost reply would risk a second inference if the caller only remembered success. A private job record stores the validated proposal before submission. Replaying it uses the same keys. Requests still owns receipt validity and the commit. The watch loop never imports a provider.
+
+The [workboard reader](../../../adapters/workboard.mjs) maps tentative IDs to read-only tracker evidence. Copying PR states into confirmed work would let a false match close an unrelated request. The [briefing](../../../scripts/briefings.mjs) owns only the display history in a separate file. It reads no Coord tables and has no path to resolve, launch or release work.
+
 ## Deployment target
 
 ```mermaid

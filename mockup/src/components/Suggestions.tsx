@@ -1,3 +1,4 @@
+import { Evidence, type Task } from "@/components/Briefing";
 import { useState } from "react";
 import { ChevronRight, Search } from "lucide-react";
 import { Badge } from "@/components/reui/badge";
@@ -24,7 +25,7 @@ function Source({ link, text }: { link: Link; text?: string }) {
   </details>;
 }
 
-export function Suggestions({ items, messages }: { items: Suggestion[]; messages: { id: number; text: string }[] }) {
+export function Suggestions({ items, messages, tasks }: { tasks: Task[]; items: Suggestion[]; messages: { id: number; text: string }[] }) {
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<string>(items.some(row => row.kind === "request") ? "request" : items[0]?.kind ?? "request");
   if (!items.length) return null;
@@ -67,6 +68,7 @@ export function Suggestions({ items, messages }: { items: Suggestion[]; messages
                 <ul className="list-disc space-y-1 pl-4">{item.outcomes.map((outcome, i) => <li key={i}>{outcome}</li>)}</ul>
                 {item.depends && <p className="text-attention-ink">{item.depends}</p>}
                 <p className="text-xs text-muted-foreground">{item.related.length ? "Possible workboard matches · " + item.related.join(", ") : "No workboard match attached"}</p>
+                <Evidence tasks={tasks.filter(task => item.related.includes(task.id))} />
                 {item.evidence.map((e, i) => <blockquote key={i} className="border-l-2 pl-3">
                   <Source link={e} text={originals.get(e.receipt)} />
                 </blockquote>)}

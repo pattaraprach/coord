@@ -1,0 +1,71 @@
+import { DatabaseSync } from 'node:sqlite'
+import { reconcile } from '../adapters/workboard.mjs'
+
+const hour = 3600000
+export function schedule(now) {
+  const bangkok = new Date(now + 7 * hour)
+  const day = Date.UTC(bangkok.getUTCFullYear(), bangkok.getUTCMonth(), bangkok.getUTCDate()) - 7 * hour
+  const times = [-6, 9, 12, 15, 18, 33].map(n => day + n * hour)
+  const next = times.findIndex(time => time > now)
+  return { slot: times[next - 1], next: times[next] }
+}
+
+function summarize(current, prior, requests) {
+  const { tasks, missing, readAt, modified } = current
+  const old = new Map(prior?.tasks.map(task => [task.id, task]))
+  const changed = prior ? tasks.filter(task => JSON.stringify(task) !== JSON.stringify(old.get(task.id)))
+    .map(task => ({ id: task.id, before: old.get(task.id)?.state ?? 'new link', state: task.state })) : []
+  const linked = new Set(tasks.map(task => task.id))
+  for (const task of prior?.tasks ?? []) {
+    if (!linked.has(task.id)) changed.push({ id: task.id, before: task.state,
+      state: missing.includes(task.id) ? 'missing from workboard' : 'link removed' })
+  }
+  const prs = tasks.flatMap(task => task.prs)
+  const byState = state => prs.filter(pr => pr.state === state).map(pr => pr.n)
+  const needsAttention = tasks.filter(task => task.quiet || task.state === 'waiting-owner'
+    || task.prs.some(p => ['failed checks','conflict'].includes(p.state))).map(task => task.id)
+  const nextSteps = tasks.filter(t => !['merged', 'live', 'dropped', 'done'].includes(t.state))
+    .sort((a, b) => Number(needsAttention.includes(b.id)) - Number(needsAttention.includes(a.id))
+      || Number(Boolean(b.waits)) - Number(Boolean(a.waits)) || a.id.localeCompare(b.id))
+    .map(({ id, title, next, who, waits, state, quiet }) => ({ id, title, next, who, waits, state, quiet }))
+  return {
+    readAt, modified, missing, dropped: tasks.filter(t => t.state === 'dropped').map(({id, title, note}) => ({id, title, note})), comparedAt: prior?.readAt ?? null, changed, needsAttention, nextSteps,
+    total: tasks.length, counts: Object.fromEntries([...new Set(nextSteps.map(t => t.state))].sort()
+      .map(state => [state, nextSteps.filter(t => t.state === state).length])),
+    unmatched: requests.filter(s => s.kind === 'request' && !s.related.some(id => linked.has(id))).length,
+    merged: byState('merged on main'), dependent: byState('merged on branch'),
+    deployed: byState('deployed'), blockers: [...byState('failed checks'), ...byState('conflict')],
+    drafts: byState('draft'), unknownBase: byState('unknown base'), openChecksPassed: byState('checks passed')
+  }
+}
+
+export function briefings(dbPath, workboard, suggestions, now = Date.now()) {
+  const db = new DatabaseSync(dbPath)
+  try {
+    db.exec('CREATE TABLE IF NOT EXISTS briefings (slot INTEGER PRIMARY KEY, snapshot TEXT NOT NULL, summary TEXT NOT NULL)')
+    const { slot, next } = schedule(now)
+    let current
+    try {
+      current = reconcile(workboard, suggestions, now)
+    } catch {
+      current = null
+    }
+    let latest = null
+    if (current) {
+      db.exec('BEGIN IMMEDIATE')
+      const prior = db.prepare('SELECT slot,snapshot FROM briefings ORDER BY slot DESC LIMIT 1').get()
+      const baseline = db.prepare('SELECT snapshot FROM briefings WHERE slot < ? ORDER BY slot DESC LIMIT 1').get(slot)
+      latest = summarize(current, baseline && JSON.parse(baseline.snapshot), suggestions)
+      if (!prior || prior.slot < slot) {
+        db.prepare('INSERT INTO briefings VALUES(?,?,?)').run(slot, JSON.stringify(current), JSON.stringify(latest))
+        db.prepare('DELETE FROM briefings WHERE slot < ?').run(slot - 14 * 24 * hour)
+      }
+      db.exec('COMMIT')
+    }
+    const history = db.prepare('SELECT slot,summary FROM briefings ORDER BY slot DESC LIMIT 8').all()
+      .map(row => ({ slot: row.slot, ...JSON.parse(row.summary) }))
+    return { next, latest, unavailable: !current, history, tasks: current?.tasks ?? [], modified: current?.modified ?? null }
+  } finally {
+    db.close()
+  }
+}
