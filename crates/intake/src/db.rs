@@ -22,7 +22,7 @@ pub(crate) async fn open_writer(path: &str) -> Result<SqliteConnection, AppError
     .map_err(std::io::Error::other)??;
     let options = SqliteConnectOptions::new()
         .filename(path)
-        .create_if_missing(true)
+        .create_if_missing(!crate::project::reserved(path))
         .journal_mode(SqliteJournalMode::Wal)
         .synchronous(SqliteSynchronous::Full)
         .foreign_keys(true)

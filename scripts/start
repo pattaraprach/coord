@@ -22,10 +22,11 @@ const { values, positionals } = parseArgs({
   }
 })
 const port = Number(values.listen)
+const internal = process.env.COORD_INTERNAL === "1" && !!process.send && port === 0 && !values.open
 if (
   positionals.length !== 1 ||
   !Number.isInteger(port) ||
-  port < 1024 ||
+  (!internal && port < 1024) ||
   port > 65535 ||
   !Number.isInteger(+values.interval) ||
   +values.interval < 10 ||
@@ -95,11 +96,13 @@ function stop(code) {
   if (closing) return
   closing = true
   process.exitCode = code
+  if (internal && process.connected) process.disconnect()
   monitor?.kill('SIGTERM')
   server.close()
   server.closeAllConnections()
   for (const launch of launches) rmSync(launch, { force: true })
 }
+if (internal) process.once('disconnect', () => stop(0))
 process.once('SIGINT', () => stop(0))
 process.once('SIGTERM', () => stop(0))
 server.on('error', async (error) => {
@@ -119,7 +122,8 @@ server.on('error', async (error) => {
   stop(1)
 })
 server.listen(port, '127.0.0.1', () => {
-  console.log('Coord listening at ' + url)
+  if (internal) process.send({ type: 'ready', port: server.address().port })
+  else console.log('Coord listening at ' + url)
   monitor = spawn(process.execPath, args, { stdio: ['ignore', 'ignore', 'inherit'] })
   monitor.on('exit', () => stop(1))
   monitor.on('error', () => stop(1))

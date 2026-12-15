@@ -16,6 +16,7 @@ mod execution;
 pub use execution::{Coordinator, administer, dispatch, rotation};
 mod fault;
 mod messaging;
+mod project;
 mod requests;
 mod work;
 

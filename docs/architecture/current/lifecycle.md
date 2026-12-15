@@ -50,3 +50,7 @@ These defaults keep authority narrow while allowing independent work to continue
 ## Counterexample — no pickup after the last PR
 
 At the check time the final confirmed PR has merged and the approved benchmark can start. Removing it from the due list would hide an entire day without pickup. Keep it due. A claim starts a pickup deadline. Acknowledgement starts a milestone deadline. A healthy machine with a silent worker still enters recovery. A late worker cannot publish over its replacement. A submitted result creates a review deadline and fulfillment still requires owner verification. See the [executable case](../../../verification/operations.test.mjs).
+
+## Identical work IDs
+
+Coord and ERP can each approve W1. Coord claims the final slot. If pickup times out, ERP still waits. Only a verified release or confirmed absence allows a new claim. A replacement coordinator for ERP cannot acknowledge Coord’s checkpoint, even when both names and generations match.

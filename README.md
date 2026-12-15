@@ -2,6 +2,8 @@
 
 Coord keeps a private record of development requests, work and the results that still need proof. Give an instruction once, follow each promised result, and see what needs a decision even when the original conversation is gone.
 
+[Run multiple projects](docs/projects.md) when several boards share the same worker machines. Each project has its own coordinator, requests and evidence.
+
 **Private owner app** · Rust and SQLite own the work record. The [monitor](#run-the-monitor) checks waits and reads selected Paseo sessions. The [app](#open-the-owner-app) supports owner review, the [HTML copy](#open-the-private-board) works offline, and [MCP](#connect-a-local-agent) supports status, worker reports and [coordinator handoffs](docs/handoff.md). The [demo](mockup/README.md) uses sample data. The [worker guide](docs/operations.md) covers owner authorization, capacity, restricted worker connections, lost replies, proof and restore. Existing launchers still own paid sessions.
 
 ## Open the owner app
@@ -24,7 +26,7 @@ scripts/start "$db" --open
 - **Messages** preserves pending text. Capture with the plus button. Open a message to inspect similar earlier topics. Linking as a follow-up changes a suggestion and leaves the original pending. Use Review message to create a request, amend all of its required results or record why no work is needed. Use an exact passage to keep the rest pending.
 - **Requests** separates confirmed results and source history from suggestions. Verify evidence independently before recording its SHA-256 and environment. A waiver needs a reason. Cancelling a request affects all of its results.
 
-After a coordinator switch, check **Possible match** for the shared work ID and earlier message. A match needs one exact workboard ID or ERP issue key in both sessions on the same Paseo host. Review the new message independently. Linking a suggestion still requires both messages to come from one session.
+After a coordinator switch, check **Possible match** for the shared work ID and earlier message. A match needs one exact workboard ID or configured issue key in both sessions on the same Paseo host. Review the new message independently. Linking a suggestion still requires both messages to come from one session.
 
 The [local ranking](scripts/related.mjs) uses SQLite FTS5 over earlier same-source quotations. It offers at most three alternatives. [Specific shared references](scripts/follow-ups.mjs) can also appear in the briefing. Neither mechanism sends text to a model or changes scope. To evaluate on private data locally, pipe `target/debug/coord "$db" board` into `node verification/replay-follow-ups.mjs "$source" "$last_receipt"`. Only counts are printed. Each batch sees quotations from earlier batches. The previous suggestions are a working reference and can contain mistakes.
 

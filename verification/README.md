@@ -27,6 +27,12 @@ Progress assumes continuously enabled operations eventually run. A visible revie
 
 [Lease](models/Lease.tla) checks one slot and up to two generations through release, pickup, timeout, reconciliation and proof. [ExpiredCapacity](models/ExpiredCapacity.cfg) frees an uncertain slot. [LateProof](models/LateProof.cfg) admits a previous generation. [LostPickup](models/LostPickup.cfg) hides an overdue job. Each control must break its matching invariant. The [Tear grant test](../tests/model/grant.rs) checks one fresh grant across overlapping CLI processes, including duplicate actions whose replies arrive in either order. [Operational tests](operations.test.mjs) check the scripts, a real benchmark, SSH command restrictions, MCP pickup and backup recovery.
 
+## Multiple projects
+
+[Fleet](models/Fleet.tla) checks two projects sharing one slot through holds, reconciliation and missing ledgers. [Separate budgets](models/SeparateBudgets.cfg) and [skipped ledgers](models/MissingLedger.cfg) must each break `OneSlot`. The model assumes serialized grants. [CLI races](project-fleet.test.mjs) exercise the shared lock, CPU, memory, worker identity, checkpoint isolation and paused backup migration. [Workspace checks](workspace.test.mjs) cover private routes and membership. [Adapter checks](project-ids.test.mjs) cover separate issue vocabularies and PR sources.
+
+A separate Mac trial used four synthetic Coord requests for the project picker. A coordinator client resumed and acknowledged its checkpoint. A temporary harness ran OpenCode Go DeepSeek V4.1 Flash for a proposal, Muse Ember 1.1 for audit, GLM 5.3 Flash for critique and Antigravity Hydrogen Medium for polish. Each used one grant and a bound MCP client. A replacement coordinator recovered all four pending reviews before owner-side file verification. Browser checks covered keyboard dismissal, switching projects and saving a message only to the selected ledger. The automated suite never invokes those models.
+
 ## Optional Coherence pilot
 
 Run `scripts/check-coherence` with Node.js 22.18+, npm and rust-analyzer on macOS arm64 or Linux. Use `rustup component add rust-analyzer` if missing. The script installs [Coherence 1.18.0](https://github.com/PostHog/coherence/tree/v1.18.0) in a separate directory. It checks the [triage rule](../crates/intake/Intake.spec.md) without installing agent hooks or keeping a server running. Telemetry is disabled. The local run store is ignored.

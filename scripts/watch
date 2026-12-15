@@ -5,6 +5,7 @@ import { intakeCycle } from './intake-cycle.mjs'
 import { prepareHandoff } from './handoff.mjs'
 import { publishHealth, staleTracker } from './operations.mjs'
 import { refreshEvidence } from './observations.mjs'
+import { repositories } from '../adapters/identifiers.mjs'
 import { spawnSync } from 'node:child_process'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
@@ -44,6 +45,8 @@ const config = sessions(options)
 const root = fileURLToPath(new URL('../', import.meta.url))
 const cli = process.env.COORD_BIN ?? resolve(root, 'target/debug/coord')
 const db = resolve(positionals[0])
+const repos = repositories(options.workboard)
+const workboard = repos.find((entry) => entry.workboard)?.workboard ?? options.workboard
 const bridge = resolve(root, 'adapters/paseo/read.mjs')
 if (config.path || config.pinned.length) {
   try {
@@ -99,13 +102,11 @@ function cycle() {
       backlog: feed.backlog
     })
   }
-  const intake = intakeCycle({ db, cli, workboard: options.workboard, selection, now: Date.now() })
+  const intake = intakeCycle({ db, cli, workboard, selection, now: Date.now() })
   const handoff = process.env.COORD_HANDOFF_AUTO === '1' ? prepareHandoff(db, config, cli) : { state: 'disabled' }
-  const repo = process.env.COORD_TRACKER_REPO
   const observations = refreshEvidence(
-    options.workboard,
-    repo,
-    repo ? run(cli, [db, 'waits', String(now())]).work : [],
+    repos,
+    repos.length ? run(cli, [db, 'waits', String(now())]).work : [],
     (data) => run(cli, [db, 'track'], data)
   )
   if (observations.saved) {
@@ -128,7 +129,7 @@ function cycle() {
     try {
       privateDirectory(db)
       publishHealth(db, health)
-      const published = saveBoard(db, run(cli, [db, 'board']), options.workboard, selection)
+      const published = saveBoard(db, run(cli, [db, 'board']), workboard, selection)
       if (published) {
         run(cli, [db, 'admin'], {
           kind: 'tracker',

@@ -2,6 +2,8 @@
 
 Keep the database and owner key on one private host. Run the monitor there. Run one restricted worker per participating worker identity. A worker polls once per minute, including while the browser is closed. A model is needed only for tasks you route to an agent. The worker never opens a paid session, runs a supplied shell command or posts to a conversation.
 
+For [multiple projects](projects.md), point each gateway at its project database. Set `project` to its registered ID in the worker configuration. Use the same host ID and capacity limit across all projects on a physical host. A missing or mismatched project prevents pickup.
+
 ## Capture and review
 
 1. Start the app with the selected sources. Each pass checks deadlines and drafts up to 48 short, unambiguous requests or questions from up to eight sources. Check **Needs attention** for suggested requests, incomplete passages, possible follow-ups and missing proof. Relayed reports stay separate. Source messages stay pending until reviewed.

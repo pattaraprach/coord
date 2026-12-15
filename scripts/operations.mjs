@@ -40,6 +40,8 @@ export function operations(db, snapshot, briefing, links) {
   const { queue = [], hosts = [] } = snapshot.dispatch ?? {}
   const { work = [], requests = [] } = snapshot
   const queued = new Set(queue.map((item) => item.id))
+  if (snapshot.dispatch?.fleet_unavailable)
+    add('fleet unavailable', 'fleet', 'operator', 'Check the project ledgers. New grants are blocked.')
   if (snapshot.dispatch?.paused)
     add('dispatch paused', 'restore', 'owner', 'Reconcile outstanding work and hosts before resuming.')
   if (health.failed || (health.at != null && Math.abs(Date.now() / 1000 - health.at) > 180))
@@ -69,7 +71,7 @@ export function operations(db, snapshot, briefing, links) {
         item.due ? 'overdue evidence' : 'submitted evidence',
         item.id,
         'owner',
-        item.next_action,
+        'Check the evidence in Requests.',
         [
           item.deliverable,
           'attempt ' + item.attempt + ' / generation ' + item.generation,

@@ -35,7 +35,7 @@ impl Item {
     }
 }
 
-pub(super) fn validate_repo(repo: &str) -> Result<(), AppError> {
+pub(crate) fn validate_repo(repo: &str) -> Result<(), AppError> {
     let valid = |s: &str| {
         !s.is_empty()
             && s.bytes()

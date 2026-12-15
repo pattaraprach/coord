@@ -1,6 +1,7 @@
 import { createContext, useContext, useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import type { Submission } from "@/lib/snapshot";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
 import type { Suggestion } from "./Suggestions";
 
@@ -27,7 +28,7 @@ export type Action =
   | { kind: "link"; id: number; suggestion: Suggestion }
   | { kind: "capture" }
   | { kind: "resolve"; id: number; suggestion?: Suggestion; attach?: number }
-  | { kind: "review"; request: Request; result: Result }
+  | { kind: "review"; request: Request; result: Result; proof?: Submission }
   | { kind: "history"; id: number };
 type Owner = { open: (action: Action) => void };
 export const OwnerContext = createContext<Owner | null>(null);
@@ -43,7 +44,7 @@ export function OwnerButton({ action, children }: { action: Action; children: Re
 }
 
 export async function api<T>(key: string, path: string, input?: object): Promise<T> {
-  const response = await fetch("/api/" + path, {
+  const response = await fetch("./api/" + path, {
     method: input ? "POST" : "GET",
     headers: { Authorization: "Bearer " + key, "Content-Type": "application/json" },
     body: input && JSON.stringify(input),
@@ -75,11 +76,13 @@ const lines = (s: string) =>
 
 export function OwnerDialog({
   edit,
+  project,
   requests,
   save,
   close,
 }: {
   edit: Editor;
+  project?: string;
   requests: Request[];
   save: (body: object) => Promise<void>;
   close: () => void;
@@ -117,6 +120,9 @@ export function OwnerDialog({
                 ...(choice !== "cancel" && { deliverable: action.result.name }),
                 ...(choice === "accept" && {
                   criteria: action.result.criteria,
+                  ...(action.proof && {
+                    submission: { attempt: action.proof.attempt, generation: action.proof.generation },
+                  }),
                   sha256: read("digest"),
                   environment: read("environment"),
                 }),
@@ -148,6 +154,7 @@ export function OwnerDialog({
                 : "Message #" + action.id}
           </DialogTitle>
           <DialogDescription>
+            {project && <span className="block font-medium text-foreground">{project}</span>}
             {action.kind === "capture"
               ? "Save to Messages for review. No worker will start."
               : action.kind === "review"
@@ -260,6 +267,15 @@ export function OwnerDialog({
                 </select>
                 {choice === "accept" && (
                   <>
+                    {action.proof && (
+                      <div className="space-y-1 rounded-md bg-muted p-3 text-[13px] [overflow-wrap:anywhere]">
+                        <p>
+                          {action.proof.environment} · Attempt {action.proof.attempt}
+                        </p>
+                        <p>{action.proof.text}</p>
+                        <p>Reported SHA-256 · {action.proof.sha256}</p>
+                      </div>
+                    )}
                     <p>
                       Verify the artifact and criteria first. Coord records your decision and the digest you supply.
                     </p>

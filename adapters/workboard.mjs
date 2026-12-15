@@ -1,6 +1,7 @@
 import { branchParents, readPlan, releasePlan, workKind } from './release-plan.mjs'
 import { DatabaseSync } from 'node:sqlite'
 import { statSync } from 'node:fs'
+import { referencePattern, taskIdPattern } from './identifiers.mjs'
 
 function prState(pr) {
   if (pr.state === 'merged') {
@@ -100,12 +101,11 @@ export function fileReferences(path) {
   try {
     if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='notes'").get()) return {}
     const refs = new Map()
-    const query = db.prepare(
-      "SELECT task, substr(text,1,8192) AS body FROM notes WHERE text GLOB '*T[0-9][0-9][0-9][0-9].*' ORDER BY at DESC LIMIT 10000"
-    )
+    const query = db.prepare('SELECT task, substr(text,1,8192) AS body FROM notes ORDER BY at DESC LIMIT 10000')
     for (const { task, body } of query.iterate()) {
-      if (!/^W\d+$/.test(task)) continue
-      for (const ref of body.match(/\bT\d{4}\.\d+\b/g) ?? []) {
+      if (!taskIdPattern().test(task)) continue
+      for (const ref of body.toUpperCase().match(referencePattern({ legacy: true })) ?? []) {
+        if (ref.startsWith('#') || ref.startsWith('ADR')) continue
         if (!refs.has(task)) refs.set(task, new Set())
         if (refs.get(task).size < 64) refs.get(task).add(ref)
       }

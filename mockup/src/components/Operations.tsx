@@ -51,16 +51,21 @@ export function Operations({ data: { alerts, intake, handoff }, rotation, go }: 
             <details key={kind} className="group">
               <summary className="flex cursor-pointer list-none items-center gap-2 py-2 text-[13px] [&::-webkit-details-marker]:hidden">
                 <ChevronRight aria-hidden className="size-4 shrink-0 text-muted-foreground group-open:rotate-90" />
-                <span className="font-medium first-letter:uppercase">{words(kind)}</span>
+                <span className="font-medium first-letter:uppercase">
+                  {kind === "submitted evidence" ? "Ready for review" : words(kind)}
+                </span>
                 <Badge variant="warning-light">{items.length}</Badge>
-                <span className="min-w-0 truncate text-muted-foreground">{items[0].action}</span>
+                <span className="min-w-0 whitespace-normal text-muted-foreground">{items[0].action}</span>
               </summary>
               <ul className="max-h-72 divide-y overflow-y-auto pl-6 text-[13px] [overflow-wrap:anywhere]">
                 {items.map((item) => (
                   <li key={item.id} className="space-y-1 py-2">
                     <p>
                       {kind === "message review" || kind === "suggested requests" ? (
-                        <button className="cursor-pointer font-medium underline" onClick={() => go("messages", item.id)}>
+                        <button
+                          className="cursor-pointer font-medium underline"
+                          onClick={() => go("messages", item.id)}
+                        >
                           {item.id}
                         </button>
                       ) : (

@@ -79,3 +79,7 @@ Bind a generation at connection startup. Let Execution check it under the same w
 ## When a worker goes silent
 
 A poller could release a slot on timeout and immediately retry. If the first process is still writing, both processes consume the same budget and can publish competing results. With a durable reservation, timeout instead blocks publication and keeps capacity occupied. Execution owns the decision. It accepts evidence of absence, a recovered result or continued uncertainty. An expired worker cannot renew itself. The [lost-reply tests](../../../verification/operations.test.mjs) cover the second design.
+
+## Two projects claim the last slot
+
+Passing a project ID to a common work API requires every caller and query to scope even repeated request numbers. Independent databases simplify that boundary but can both grant the last slot. Bind each endpoint to one ledger at startup. Execution locks the workspace, reads all members and commits one local grant. An unreadable member blocks the grant. Only aggregate host use crosses the project boundary in a board response.

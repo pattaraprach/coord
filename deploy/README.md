@@ -58,3 +58,15 @@ For reporting over SSH, configure the trusted host to run `/opt/coord/coord /var
 ## Coordinator connection
 
 Use a trusted launcher on the database host to nominate a replacement. Bind the replacement’s session and generation to its own fixed stdio command, `/opt/coord/coord /var/lib/coord/coord.sqlite mcp --coordinator SESSION GENERATION`. Install `skills/coord/SKILL.md` from the bundle in the coordinator profile. Keep private SQLite files and the admin command inaccessible to untrusted agents. Backup copies retain role history, retire previous bindings, hold uncertain work and start paused. Stop old connections before restoring a backup and nominate a fresh identity before reconnecting.
+
+## Multiple projects
+
+Prepare [the private workspace](../docs/projects.md) under `/var/lib/coord`. Use the same unit and replace its start command with this systemd drop-in. Use one service per workspace. Confirm the group fits the unit limits before enabling workers.
+
+```ini
+[Service]
+ExecStart=
+ExecStart=/usr/bin/node /opt/coord/scripts/workspace /var/lib/coord/workspace.json
+```
+
+Keep the same port at both ends of the SSH tunnel. Open `/p/coord/` if `coord` is the registered project ID. Use the workspace key. Monitor all children as one group.

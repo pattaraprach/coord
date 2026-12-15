@@ -1,7 +1,8 @@
 import { looksRelayed } from '../adapters/paseo/relay.mjs'
+import { referencePattern, taskIdPattern, issueIdPattern } from '../adapters/identifiers.mjs'
 
 function identifiers(text) {
-  return new Set(text.toUpperCase().match(/(?<![\w/])(?:W\d+|[A-Z]{2,8}-\d+|#\d+|ADR[ -]?\d+)\b/g) ?? [])
+  return new Set(text.toUpperCase().match(referencePattern({ legacy: true })) ?? [])
 }
 
 function phrases(text) {
@@ -93,7 +94,7 @@ export function followUps(board, tasks = []) {
 function workId(text) {
   const ids = identifiers(text)
   const [id] = ids
-  if (ids.size === 1 && /^(?:W|ERP-)[1-9]\d*$/.test(id)) return id
+  if (ids.size === 1 && (taskIdPattern().test(id) || issueIdPattern().test(id))) return id
 }
 
 export function handoffLeads(board, monitor, links, relayIds) {

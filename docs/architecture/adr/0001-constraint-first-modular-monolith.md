@@ -15,7 +15,7 @@ The reference is pinned to the ERP revision reviewed for this decision. Coord ow
 
 ## Decision
 
-Run one authoritative Rust application on an always-on Linux host independent of development workers. Use one service-owned SQLite database in WAL mode. Clients and workers communicate through authenticated interfaces. Keep the Mac optional for running already accepted work.
+Run one authoritative Rust application on an always-on Linux host independent of development workers. Use one service-owned SQLite database in WAL mode per project. Keep a workspace on one filesystem and serialize dispatch with a shared OS file lock. Read every member’s reservations before writing a grant to its owning project. This keeps crash recovery local to one transaction. Clients and workers communicate through authenticated interfaces. Keep the Mac optional for running already accepted work.
 
 Give each capability and table one owner. Expose the smallest operation that answers the consumer’s question. Protect both the canonical entry point and the inputs or writers a second implementation would need. A dashboard may display a readiness verdict. It may never recalculate readiness from raw tables.
 

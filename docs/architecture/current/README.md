@@ -9,6 +9,7 @@ The [CLI](../../../src/main.rs) maps arguments and prints a reply. The [intake c
 | Responsibility | Allowed path | Check |
 | --- | --- | --- |
 | Source gaps and passage matching | [Domain](../../../crates/domain/src/lib.rs) has no runtime dependencies | [Cargo graph test](../../../tests/architecture.rs) rejects storage and reverse dependencies |
+| Project identity and fleet membership | [Project](../../../crates/intake/src/project/mod.rs) owns the registered repositories, project ledger and lock. Execution owns grants and counts reservations across verified members. | [Fleet checks](../../../verification/project-fleet.test.mjs) reject missing members, crossed checkpoints and double grants |
 | Recording | [Capture](../../../crates/intake/src/requests/capture.rs) creates the private permit required by [Messaging](../../../crates/intake/src/messaging/capture.rs) | Compile-fail examples and a deferred database constraint reject bypasses |
 | Interpretation | [Resolution](../../../crates/intake/src/requests/resolve.rs) checks permissions and replay. [Planning](../../../crates/intake/src/requests/resolve/plan.rs) decides the change. [Application](../../../crates/intake/src/requests/resolve/apply.rs) saves it | [Ownership tests](../../../crates/intake/tests/ownership.rs) compare migrations and literal SQLx calls with their owners |
 | Read-only views | [Inspection](../../../crates/intake/src/requests/view.rs) uses a read-only snapshot | Foreign reads and writers outside their designated feature fail the ownership check |

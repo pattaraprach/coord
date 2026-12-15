@@ -51,7 +51,7 @@ function Preview({ file, token, path, close }: { file: Item; token: string; path
     const controller = new AbortController();
     let src: string | undefined;
     async function load() {
-      const res = await fetch("/api/files/" + file.id, {
+      const res = await fetch("./api/files/" + file.id, {
         headers: { Authorization: "Bearer " + token },
         signal: controller.signal,
         cache: "no-store",

@@ -115,8 +115,13 @@ pub(crate) async fn overview(db: &mut SqliteConnection, now: i64) -> Result<Valu
     if db::version(db).await? < 7 {
         return Ok(json!({"hosts":[],"queue":[],"paused":false}));
     }
-    let hosts = capacity::capacities(db, None)
-        .await?
+    let project = crate::project::identity(db).await?;
+    let (readings, unavailable) = match capacity::fleet(db, None, None).await {
+        Ok((readings, _)) => (readings, false),
+        Err(_) if project.is_some() => (Vec::new(), true),
+        Err(error) => return Err(error),
+    };
+    let hosts = readings
         .iter()
         .map(|h| h.view(now))
         .collect::<Result<Vec<_>, _>>()?;
@@ -133,9 +138,19 @@ pub(crate) async fn overview(db: &mut SqliteConnection, now: i64) -> Result<Valu
         .fetch_optional(&mut *db)
         .await?;
         let target = work::target(db, &item.id).await?;
-        queue.push(row(&item, queued_at, &target, attempt.as_ref(), now)?);
+        let mut entry = row(&item, queued_at, &target, attempt.as_ref(), now)?;
+        if let Some(id) = &project {
+            entry["project"] = json!(id);
+        }
+        queue.push(entry);
     }
-    Ok(json!({"hosts":hosts,"queue":queue,"paused":super::control::paused(db).await?}))
+    let mut result =
+        json!({"hosts":hosts,"queue":queue,"paused":super::control::paused(db).await?});
+    if let Some(id) = project {
+        result["project"] = json!(id);
+        result["fleet_unavailable"] = json!(unavailable);
+    }
+    Ok(result)
 }
 
 pub(crate) async fn schedule(

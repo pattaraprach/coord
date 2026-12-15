@@ -10,6 +10,7 @@ use crate::{
     evidence, fault,
 };
 use items::Item;
+pub(crate) use items::validate_repo;
 use serde::Deserialize;
 use serde_json::json;
 use sqlx::SqliteConnection;
@@ -51,6 +52,7 @@ enum Command {
 async fn apply(db: &mut SqliteConnection, command: &Command) -> Result<Vec<Item>, AppError> {
     match command {
         Command::Import(item) => {
+            crate::project::require_repo(db, &item.repo).await?;
             items::import(db, item).await?;
             Ok(vec![])
         }
@@ -65,6 +67,7 @@ async fn apply(db: &mut SqliteConnection, command: &Command) -> Result<Vec<Item>
             state,
         } => {
             items::validate_repo(repo)?;
+            crate::project::require_repo(db, repo).await?;
             evidence::observe(db, repo, *pr, *seq, *state).await?;
             Ok(sqlx::query_as(
                 "SELECT w.* FROM work_items w JOIN prerequisites p ON p.item=w.id \
@@ -141,4 +144,10 @@ pub(crate) async fn track(
             Err(error)
         }
     }
+}
+
+pub(crate) async fn repositories(conn: &mut SqliteConnection) -> Result<Vec<String>, AppError> {
+    Ok(sqlx::query_scalar("SELECT DISTINCT repo FROM work_items")
+        .fetch_all(conn)
+        .await?)
 }

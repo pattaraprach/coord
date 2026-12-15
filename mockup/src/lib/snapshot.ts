@@ -32,7 +32,26 @@ export type Journey = {
   budget?: { days: Reading[]; other: Reading[]; invalid: number } | null;
   journal?: string | null;
 };
+export type Submission = {
+  id: string;
+  state: string;
+  request: number;
+  revision: number;
+  deliverable: string;
+  attempt: number;
+  generation: number;
+  environment: string;
+  sha256: string;
+  text: string;
+};
+export type Workspace = { current: string; projects: { id: string; name: string }[] };
 export type Snapshot = {
+  workspace?: Workspace;
+  dispatch?: {
+    fleet_unavailable?: boolean;
+    queue: Submission[];
+    hosts: { host: string; observed_at: number; slots: number; reserved: number; fresh: boolean }[];
+  };
   operations?: {
     handoff?: { state: string };
     alerts: { id: string; kind: string; action: string; actor: string; detail: string }[];

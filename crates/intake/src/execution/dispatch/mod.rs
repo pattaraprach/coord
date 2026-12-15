@@ -21,6 +21,7 @@ const MILESTONE: i64 = 900;
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum Command {
     Status,
+    Bind(crate::project::Binding),
     Freeze,
     Resume,
     Host(capacity::Observation),
@@ -54,13 +55,19 @@ impl Command {
                 Some(&u.action)
             }
             Self::Reconcile(r) => Some(&r.action),
-            Self::Host(_) | Self::Enqueue(_) | Self::Status | Self::Freeze | Self::Resume => None,
+            Self::Bind(_)
+            | Self::Host(_)
+            | Self::Enqueue(_)
+            | Self::Status
+            | Self::Freeze
+            | Self::Resume => None,
         }
     }
 
     async fn apply(&self, conn: &mut SqliteConnection, now: i64) -> Result<Value, AppError> {
         use attempts::Event;
         match self {
+            Self::Bind(binding) => binding.bind(conn).await,
             Self::Freeze => control::freeze(conn, now).await,
             Self::Resume => control::resume(conn).await,
             Self::Status => overview(conn, now).await,
@@ -140,13 +147,21 @@ pub async fn dispatch(path: &str, now: i64, input: &str) -> Reply {
         }
         let command: Command = serde_json::from_str(input)?;
         if matches!(command, Command::Status) {
-            if !std::path::Path::new(path).try_exists()? {
+            if !crate::project::reserved(path) && !std::path::Path::new(path).try_exists()? {
                 return CommandReply::ok(&json!({"hosts":[],"queue":[],"paused":false}));
             }
             let mut conn = db::open_reader(path).await?;
             return CommandReply::ok(&overview(&mut conn, now).await?);
         }
+        if let Command::Bind(binding) = &command {
+            binding.initialize(path)?;
+        }
         let mut conn = db::open_writer(path).await?;
+        let _fleet = if matches!(command, Command::Freeze) {
+            None
+        } else {
+            crate::project::serialize(&mut conn).await?
+        };
         db::begin_immediate(&mut conn).await?;
         match command.write(&mut conn, now).await {
             Ok(reply) => {

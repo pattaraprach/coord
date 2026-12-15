@@ -1,5 +1,6 @@
 import { sanitize } from '../adapters/interpret/input.mjs'
 import { looksRelayed } from '../adapters/paseo/relay.mjs'
+import { issueIdPattern, referencePattern, taskIdPattern } from '../adapters/identifiers.mjs'
 
 function references(text) {
   return [
@@ -8,7 +9,7 @@ function references(text) {
         .slice(0, 8192)
         .replace(/https?:\/\/\S+/gi, '')
         .toUpperCase()
-        .match(/(?<![\w/-])(?:W[1-9]\d*|#[1-9]\d*|ERP-[1-9]\d*)\b/g) ?? []
+        .match(referencePattern()) ?? []
     )
   ]
 }
@@ -17,7 +18,8 @@ export function requestedTasks(messages) {
   const related = new Set()
   for (const message of messages) {
     if (looksRelayed(message)) continue
-    for (const ref of references(message.text)) if (ref.startsWith('W')) related.add(ref)
+    const taskId = taskIdPattern()
+    for (const ref of references(message.text)) if (taskId.test(ref)) related.add(ref)
   }
   return { related: [...related] }
 }
@@ -29,10 +31,11 @@ function taskIndex(tasks) {
     index.get(ref).add(id)
   }
   for (const task of tasks ?? []) {
-    if (!/^W[1-9]\d*$/.test(task.id)) continue
+    if (!taskIdPattern().test(task.id)) continue
     add(task.id, task.id)
     for (const pr of task.prs ?? []) add('#' + pr.n, task.id)
-    for (const ref of references(task.title ?? '')) if (ref.startsWith('ERP-')) add(ref, task.id)
+    const issueId = issueIdPattern()
+    for (const ref of references(task.title ?? '')) if (issueId.test(ref)) add(ref, task.id)
   }
   return index
 }

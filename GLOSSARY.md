@@ -4,6 +4,20 @@ Coord tracks what the owner asked for across conversations, machines and changes
 
 ## Language
 
+### Projects
+
+**Workspace**
+
+The projects one owner operates together. They share machines and the limits on what those machines can run.
+
+**Project**
+
+A named collection of repositories, conversations, requests, decisions, work and results with its own coordinator. The same work number in two projects identifies two different commitments.
+
+**Fleet**
+
+The worker hosts available to a workspace. Each running or uncertain attempt consumes its host’s capacity across all projects.
+
 ### Intake
 
 **Source event**

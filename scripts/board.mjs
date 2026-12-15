@@ -33,6 +33,7 @@ export function ownerView(db, snapshot, workboard, selection) {
   const leads = handoffLeads(snapshot, monitor, links, relays)
   return {
     ...snapshot,
+    workspace: process.env.COORD_WORKSPACE ? JSON.parse(process.env.COORD_WORKSPACE) : undefined,
     operations: operations(db, snapshot, briefing, [...links, ...leads]),
     monitor,
     relays,

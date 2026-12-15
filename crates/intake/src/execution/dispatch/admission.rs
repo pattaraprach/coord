@@ -105,19 +105,11 @@ impl Claim {
             }
         }
         label(&self.host)?;
-        let Some(capacity) = capacity::capacities(db, Some(&self.host)).await?.pop() else {
-            return Ok(json!({"assignment":null}));
-        };
-        let reserved: Option<i64> = sqlx::query_scalar(
-            "SELECT attempt FROM dispatch_attempts
-              WHERE worker=? AND state IN ('claimed','running','held')",
-        )
-        .bind(&self.worker)
-        .fetch_optional(&mut *db)
-        .await?;
-        if reserved.is_some() || !capacity.fits(now, 1, 1, 1) {
+        let (hosts, busy) = capacity::fleet(db, Some(&self.host), Some(&self.worker)).await?;
+        if busy || hosts.first().is_none_or(|host| !host.fits(now, 1, 1, 1)) {
             return Ok(json!({"assignment":null}));
         }
+        let capacity = &hosts[0];
         let queue: Vec<Requirements> = sqlx::query_as(
             "SELECT q.* FROM dispatch_queue q
             WHERE (allowed_host IS NULL OR allowed_host=?) AND NOT EXISTS
@@ -143,13 +135,17 @@ impl Claim {
             if self.id.as_ref().is_some_and(|id| id != &item.id) {
                 break;
             }
+            capacity.register(db).await?;
             let (attempt,generation):(i64,i64)=sqlx::query_as(
                 "INSERT INTO dispatch_attempts(id,generation,host,worker,action,state,deadline)
                 VALUES(?,(SELECT COALESCE(MAX(generation),0)+1 FROM dispatch_attempts WHERE id=?),?,?,?,'claimed',?)
                 RETURNING attempt,generation")
                 .bind(&item.id).bind(&item.id).bind(&self.host).bind(&self.worker).bind(&self.action)
-                .bind(now+PICKUP).fetch_one(db).await?;
+                .bind(now+PICKUP).fetch_one(&mut *db).await?;
             let mut assigned = target.assignment;
+            if let Some(project) = crate::project::identity(db).await? {
+                assigned["project"] = json!(project);
+            }
             assigned["attempt"] = json!(attempt);
             assigned["generation"] = json!(generation);
             assigned["host"] = json!(self.host);

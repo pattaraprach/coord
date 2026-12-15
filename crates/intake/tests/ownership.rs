@@ -10,6 +10,7 @@ use syn::{
 };
 
 const OWNERS: &[(&str, &str)] = &[
+    ("project_binding", "project"),
     ("independent_work", "work"),
     ("dispatch_control", "execution"),
     ("dispatch_hosts", "execution"),
@@ -51,6 +52,9 @@ fn permitted(file: &str, table: &str, stmt: &Statement) -> bool {
     }
     match stmt {
         Statement::Query(_) => true,
+        _ if table == "project_binding" => {
+            matches!(stmt, Statement::Insert(_)) && file == "project/mod.rs"
+        }
         _ if table == "dispatch_control" => {
             matches!(stmt, Statement::Update(_)) && file == "execution/dispatch/control.rs"
         }
@@ -200,6 +204,7 @@ fn reject_foreign_reads_and_alternate_writers() {
             "UPDATE tracker_view SET observed=42",
         ),
         ("work/items.rs", "SELECT * FROM coordinator_terms"),
+        ("work/items.rs", "SELECT * FROM project_binding"),
         (
             "requests/resolve/apply.rs",
             "INSERT INTO suggestions(topic) VALUES(1)",

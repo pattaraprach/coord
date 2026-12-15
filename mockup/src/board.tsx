@@ -1,3 +1,4 @@
+import { ProjectSwitcher, Fleet } from "./components/ProjectSwitcher";
 import { FeatureFiles } from "./components/FeatureFiles";
 import { type Feed, type Snapshot, time, sourceName, words } from "./lib/snapshot";
 import { Releases } from "./components/Releases";
@@ -87,7 +88,7 @@ const online = snapshot === null;
 function initialKey() {
   if (!online) return "";
   const key = location.hash.slice(1);
-  if (key) history.replaceState(null, "", "/");
+  if (key) history.replaceState(null, "", location.pathname);
   return key || sessionStorage.getItem("owner") || "";
 }
 
@@ -111,6 +112,8 @@ function Board() {
   const load = async (token: string) => {
     try {
       const fresh = await api<Snapshot>(token, "board");
+      const route = location.pathname.match(/^\/p\/([a-z][a-z0-9-]*)\/$/);
+      if (route && fresh.workspace?.current !== route[1]) throw new Error("Project mismatch. Reopen the workspace.");
       sessionStorage.setItem("owner", token);
       setData(fresh);
       setError("");
@@ -152,6 +155,11 @@ function Board() {
       document.removeEventListener("visibilitychange", refreshVisible);
     };
   }, [key, edit, view.page]);
+  const workspace = data?.workspace;
+  const project = workspace?.projects.find((item) => item.id === workspace.current);
+  useEffect(() => {
+    if (project) document.title = project.name + " · Coord";
+  }, [project]);
   if (typeof snapshot === "string") return <p>Build a private snapshot with scripts/watch and the --board option.</p>;
   if (!data)
     return (
@@ -252,7 +260,8 @@ function Board() {
             </div>
             {key && (
               <Button
-                aria-label="Capture a message"
+                aria-label={project ? "Capture a message in " + project.name : "Capture a message"}
+                className="size-11 md:size-8"
                 variant="outline"
                 size="icon-sm"
                 onClick={() => void open({ kind: "capture" })}
@@ -261,19 +270,20 @@ function Board() {
               </Button>
             )}
           </div>
-          <nav aria-label="Workspace" className="flex px-2 pb-2 md:mt-5 md:flex-col md:gap-1 md:px-3">
+          {workspace && <ProjectSwitcher workspace={workspace} interactive={!!key && !edit} />}
+          <nav aria-label="Workspace" className="flex px-2 pb-2 md:mt-3 md:flex-col md:gap-1 md:px-3">
             {pages.map(([id, label, Icon]) => (
               <button
                 key={id}
                 aria-current={page === id ? "page" : undefined}
-                className="flex min-w-0 flex-1 cursor-pointer flex-col items-center justify-center gap-1 rounded-lg px-1 py-2 text-[10px] sm:text-xs font-medium text-muted-foreground transition-colors hover:bg-muted aria-[current=page]:bg-accent aria-[current=page]:text-foreground md:flex-row md:justify-start md:gap-3 md:px-3 md:text-[13px]"
+                className="relative flex min-w-0 flex-1 cursor-pointer flex-col items-center justify-center gap-1 rounded-lg px-1 py-2 text-[10px] sm:text-xs font-medium text-muted-foreground transition-colors hover:bg-muted aria-[current=page]:bg-accent aria-[current=page]:text-foreground md:flex-row md:justify-start md:gap-3 md:px-3 md:text-[13px]"
                 onClick={() => go(id)}
               >
                 <Icon className="size-[17px]" strokeWidth={1.75} />
                 {label}
                 {!!counts[id] && (
-                  <span className="ml-auto hidden text-xs font-normal text-muted-foreground tabular md:block">
-                    {counts[id]}
+                  <span className="absolute right-0 top-0 rounded bg-background px-1 text-[10px] font-medium text-foreground tabular md:static md:ml-auto md:bg-transparent md:text-xs md:font-normal md:text-muted-foreground">
+                    {Number(counts[id]) > 99 ? "99+" : counts[id]}
                   </span>
                 )}
               </button>
@@ -306,7 +316,10 @@ function Board() {
             </div>
           </header>
           <div className="mx-auto max-w-[1240px] space-y-6 px-5 py-6 md:px-8 md:py-8 xl:px-12">
-            {data.rotation && (
+            {page === "overview" && data.operations && (
+              <Operations data={data.operations} rotation={data.rotation} go={go} />
+            )}
+            {data.rotation && page === "overview" && (
               <Rotation
                 rotation={data.rotation}
                 onRotate={
@@ -336,7 +349,9 @@ function Board() {
             )}
             {page === "overview" && (
               <>
-                {data.operations && <Operations data={data.operations} rotation={data.rotation} go={go} />}
+                {workspace && !briefing && (
+                  <p className="text-xs text-muted-foreground">No workboard comparison available for this project.</p>
+                )}
                 {!!overdue && (
                   <Button variant="outline" onClick={() => go("requests")}>
                     {overdue} checks due
@@ -346,11 +361,12 @@ function Board() {
                   <Briefing data={briefing} now={now * 1000} go={go} links={links.length} pending={pending} />
                 )}
                 {(!briefing || !!requests.length) && <Requests {...data} />}
-                {!briefing && (
+                {!briefing && messages.length > 0 && (
                   <Button variant="outline" onClick={() => go("messages")}>
                     Review messages · {messages.length}
                   </Button>
                 )}
+                {workspace && <Fleet dispatch={data.dispatch} now={now} />}
                 <div className="md:hidden">{sessions}</div>
               </>
             )}
@@ -391,7 +407,15 @@ function Board() {
           </div>
         </main>
       </div>
-      {edit && <OwnerDialog edit={edit} requests={requests} save={save} close={() => setEdit(undefined)} />}
+      {edit && (
+        <OwnerDialog
+          project={project?.name}
+          edit={edit}
+          requests={requests}
+          save={save}
+          close={() => setEdit(undefined)}
+        />
+      )}
     </OwnerContext.Provider>
   );
 }

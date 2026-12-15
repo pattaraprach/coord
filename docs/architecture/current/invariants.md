@@ -75,3 +75,7 @@ Capture cannot prove that the source sent every message, or that an authorized i
 | E2 | Every meaningful milestone is distinct. Replaying a message cannot extend a deadline. | [Worker protocol](../../../verification/operations.test.mjs) retries the same text with a fresh action. |
 | E3 | Submitted proof stays open for owner review. Scope, generation, digest, environment and criteria must match at acceptance. | [Verification](../../../verification/verify-result.test.mjs) changes the file or revokes approval between preview and acceptance. |
 | H4 | A backup cannot resume with live writer authority. | [Restore](../../../verification/operations.test.mjs) rejects the copied coordinator and holds unresolved reservations until reconciliation. |
+
+## Project isolation and shared capacity
+
+A project owns its repository allowlist, local work IDs, messages, approvals, checkpoints and evidence. Registration can extend membership. It cannot discard a member or repository. The [project tests](../../../verification/project-fleet.test.mjs) race two processes, withhold one ledger and replay the wrong checkpoint. A grant requires every ledger to agree on membership. Count all active and uncertain reservations against the same worker, slots, memory and CPU before committing. A normal write must never create a missing project ledger.

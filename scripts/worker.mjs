@@ -78,7 +78,8 @@ function matches(job, binding) {
   )
 }
 
-function sendTo(config, input) {
+function sendTo(config, message) {
+  const input = { ...message, project: config.project }
   if (!config.via) return gateway(config, input)
   if (config.db || typeof config.via !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,126}$/.test(config.via))
     throw Error('Invalid SSH alias')
@@ -121,7 +122,7 @@ function restoreResult(folder, active, send) {
   try {
     const proof = localFile(receiptPath(folder, active.action), 16384)
     const stored = JSON.parse(proof)
-    if (!['attempt', 'generation', 'action'].every((k) => active[k] === stored[k])) throw Error('Binding changed')
+    if (!['attempt', 'generation', 'action', 'project'].every((k) => active[k] === stored[k])) throw Error('Binding changed')
     return send(submission(stored, proof))
   } catch {
     return { state: 'reconcile', attempt: active.attempt }
@@ -144,7 +145,8 @@ function sessionProfile(config, assignment) {
         '-oClearAllForwardings=yes',
         config.agentVia,
         'coord-attempt',
-        ...pair
+        ...pair,
+        ...(config.project ? [config.project] : [])
       ]
     }
   } else {
@@ -167,7 +169,7 @@ async function execute(job, assignment, capacity, config, send, sample) {
   const update = (kind, text) => send({ kind, action: kind + '-' + action, attempt, generation, text })
   let input
   try {
-    if (!matches(job, assignment)) throw Error('Wrong subject')
+    if (config.project !== assignment.project || !matches(job, assignment)) throw Error('Wrong subject')
     if (!capacityFor(capacity, await sample(), assignment)) throw Error('Local pressure')
     if (job.operation === 'session') return sessionProfile(config, assignment)
     input = localFile(job.input, maxInput)
@@ -189,6 +191,7 @@ async function execute(job, assignment, capacity, config, send, sample) {
       action,
       host,
       id: assignment.id,
+      project: assignment.project,
       request: assignment.request,
       revision: assignment.revision,
       subject: assignment.subject,
@@ -205,13 +208,14 @@ async function execute(job, assignment, capacity, config, send, sample) {
 }
 
 export async function cycle(config, sample = observe, send = (input) => sendTo(config, input)) {
-  const { capacity, queued, active } = send(await sample())
+  const { capacity, queued, active, project } = send(await sample())
+  if (project !== config.project) throw Error('Wrong project for worker')
   const folder = config.proofs
   if (active) {
     if (active.state === 'held') return { state: 'reconcile', attempt: active.attempt }
     if (config.jobs.some((job) => job.id === active.id && job.operation === 'session'))
       return { state: active.state, attempt: active.attempt, generation: active.generation }
-    return restoreResult(folder, active, send)
+    return restoreResult(folder, { ...active, project }, send)
   }
   if (!config.jobs.length || !queued || !capacity.fresh || capacity.reserved >= capacity.slots)
     return { state: 'idle' }

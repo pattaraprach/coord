@@ -17,3 +17,5 @@
 
 /adapters/interpret/node_modules/
 *.owner-key
+
+/.impeccable/critique/

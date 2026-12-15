@@ -52,3 +52,7 @@ Change runtimes at a verified handoff. Preserve request revision, decisions, bra
 ## Recover a private backup
 
 Follow the [operations guide](../../operations.md). Backup freezes only the verified copy. Execution retires copied coordinator terms, holds live attempts and invalidates readings together. Reconcile all runtime activity since the snapshot before resuming. A backup cannot know actions taken after it was made. The [restore test](../../../verification/operations.test.mjs) checks the source and copy independently.
+
+## If a project ledger disappears
+
+Stop new grants across the workspace. Keep local records readable and flag unavailable capacity. A normal write fails against the missing file. Recover the registered member with [the workspace procedure](../../projects.md#upgrade-and-recover). After a partial registration, rerun the complete manifest with the group stopped. Never shrink the list to bypass a failed member. The OS releases the fleet lock on process death. SQLite recovers the one transaction that records the grant.

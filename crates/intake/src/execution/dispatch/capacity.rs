@@ -89,7 +89,7 @@ impl Capacity {
     }
 }
 
-pub(super) async fn capacities(
+async fn capacities(
     db: &mut SqliteConnection,
     host: Option<&str>,
 ) -> Result<Vec<Capacity>, AppError> {
@@ -111,8 +111,9 @@ pub(super) async fn verify(
     now: i64,
     host: &str,
 ) -> Result<(), AppError> {
-    if capacities(db, Some(host))
+    if fleet(db, Some(host), None)
         .await?
+        .0
         .first()
         .is_some_and(|h| h.fits(now, 0, 0, 0))
     {
@@ -130,4 +131,68 @@ pub(super) async fn invalidate(db: &mut SqliteConnection, now: i64) -> Result<()
         .execute(db)
         .await?;
     Ok(())
+}
+
+async fn busy(conn: &mut SqliteConnection, worker: Option<&str>) -> Result<bool, AppError> {
+    let Some(worker) = worker else {
+        return Ok(false);
+    };
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM dispatch_attempts
+              WHERE worker=? AND state IN ('claimed','running','held'))",
+    )
+    .bind(worker)
+    .fetch_one(conn)
+    .await?)
+}
+
+impl Capacity {
+    pub(super) async fn register(&self, conn: &mut SqliteConnection) -> Result<(), AppError> {
+        let h = &self.observation;
+        sqlx::query("INSERT INTO dispatch_hosts(host,observed_at,slots,free_mb,cpu_idle) VALUES(?,?,?,?,?) ON CONFLICT(host) DO NOTHING")
+            .bind(&h.host).bind(h.observed_at).bind(h.slots).bind(h.free_mb).bind(h.cpu_idle)
+            .execute(conn).await?;
+        Ok(())
+    }
+
+    fn include(&mut self, other: Self) {
+        self.reserved += other.reserved;
+        self.reserved_mb += other.reserved_mb;
+        self.reserved_cpu += other.reserved_cpu;
+        let observation = &mut self.observation;
+        let reading = other.observation;
+        match reading.observed_at.cmp(&observation.observed_at) {
+            std::cmp::Ordering::Greater => *observation = reading,
+            std::cmp::Ordering::Equal => {
+                observation.cpu_idle = observation.cpu_idle.min(reading.cpu_idle);
+                observation.free_mb = observation.free_mb.min(reading.free_mb);
+                observation.slots = observation.slots.min(reading.slots);
+            }
+            std::cmp::Ordering::Less => {}
+        }
+    }
+}
+
+pub(super) async fn fleet(
+    db: &mut SqliteConnection,
+    host: Option<&str>,
+    worker: Option<&str>,
+) -> Result<(Vec<Capacity>, bool), AppError> {
+    let mut peers = crate::project::peers(db).await?;
+    let mut hosts = std::collections::BTreeMap::<String, Capacity>::new();
+    let mut reserved = false;
+    for conn in std::iter::once(db).chain(peers.iter_mut()) {
+        reserved |= busy(conn, worker).await?;
+        for reading in capacities(conn, host).await? {
+            match hosts.entry(reading.observation.host.clone()) {
+                std::collections::btree_map::Entry::Occupied(mut entry) => {
+                    entry.get_mut().include(reading);
+                }
+                std::collections::btree_map::Entry::Vacant(entry) => {
+                    entry.insert(reading);
+                }
+            }
+        }
+    }
+    Ok((hosts.into_values().collect(), reserved))
 }

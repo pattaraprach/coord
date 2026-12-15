@@ -1,0 +1,151 @@
+#!/usr/bin/env node
+import { parseArgs } from 'node:util'
+import { spawn, spawnSync, execFileSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
+import {
+  loadWorkspace,
+  prepareProjects,
+  projectEnvironment,
+  bindInput,
+  persistWorkspaceRegistry
+} from './workspace-config.mjs'
+import { ownerWorkspaceServer } from './workspace-server.mjs'
+
+process.umask(0o077)
+const { values, positionals } = parseArgs({
+  allowPositionals: true,
+  options: { listen: { type: 'string', default: '7840' }, once: { type: 'boolean' } }
+})
+const listenPort = Number(values.listen)
+if (positionals.length !== 1 || !Number.isInteger(listenPort) || listenPort < 1024 || listenPort > 65535) {
+  throw new Error('workspace <absolute-private-workspace.json> [--listen 7840] [--once]')
+}
+
+const workspace = loadWorkspace(positionals[0])
+const entries = prepareProjects(workspace)
+const bin = process.env.COORD_BIN ?? fileURLToPath(new URL('../target/debug/coord', import.meta.url))
+const script = (name) => fileURLToPath(new URL('./' + name, import.meta.url))
+const metadata = workspace.projects.map(({ id, name }) => ({ id, name }))
+
+for (const entry of entries) {
+  const env = projectEnvironment(entry.project, { current: entry.project.id, projects: metadata })
+  execFileSync(bin, [entry.db, 'dispatch'], {
+    input: JSON.stringify(bindInput(entry.project, workspace.ids)),
+    encoding: 'utf8',
+    stdio: ['pipe', 'pipe', 'inherit'],
+    env: { ...env, COORD_CRASH: '' },
+    timeout: 20000,
+    maxBuffer: 8 * 1024 * 1024
+  })
+}
+persistWorkspaceRegistry(workspace)
+
+function argsFor(entry, once) {
+  const args = [entry.db, '--board']
+  if (entry.workboard) args.push('--workboard', entry.workboard)
+  if (once) args.push('--once')
+  if (entry.project.coordinatorFile) {
+    args.push(
+      '--coordinator-file',
+      entry.project.coordinatorFile,
+      '--coordinator-server',
+      entry.project.coordinatorServer
+    )
+  }
+  for (const agent of entry.project.agents ?? []) args.push('--agent', agent)
+  if (entry.project.port) args.push('--port', String(entry.project.port))
+  return args
+}
+
+if (values.once) {
+  const failures = []
+  for (const entry of entries) {
+    const env = projectEnvironment(entry.project, { current: entry.project.id, projects: metadata })
+    if (entry.project.coordinatorFile) env.COORD_HANDOFF_AUTO = '1'
+    try {
+      const result = spawnSync(process.execPath, [script('watch'), ...argsFor(entry, true)], {
+        encoding: 'utf8',
+        env: { ...env, COORD_CRASH: '' },
+        stdio: 'inherit',
+        timeout: 180000
+      })
+      if (result.error || result.status !== 0) failures.push(entry.project.id)
+    } catch {
+      failures.push(entry.project.id)
+    }
+  }
+  if (failures.length) throw new Error(`Monitor failed for projects: ${failures.join(', ')}`)
+  process.exit(0)
+}
+
+const children = []
+let shuttingDown = false
+let server
+
+function stop(code) {
+  if (shuttingDown) return
+  shuttingDown = true
+  process.exitCode = code
+  server?.close()
+  server?.closeAllConnections()
+  for (const child of children) child.kill('SIGTERM')
+}
+
+process.once('SIGINT', () => stop(0))
+process.once('SIGTERM', () => stop(0))
+
+function startProject(entry) {
+  const args = [script('start'), entry.db, '--listen', '0']
+  if (entry.workboard) args.push('--workboard', entry.workboard)
+  if (entry.project.port) args.push('--port', String(entry.project.port))
+  if (entry.project.coordinatorFile) {
+    args.push(
+      '--coordinator-file',
+      entry.project.coordinatorFile,
+      '--coordinator-server',
+      entry.project.coordinatorServer
+    )
+  }
+  for (const agent of entry.project.agents ?? []) args.push('--agent', agent)
+  const env = projectEnvironment(entry.project, { current: entry.project.id, projects: metadata })
+  if (entry.project.coordinatorFile) env.COORD_HANDOFF_AUTO = '1'
+  env.COORD_INTERNAL = '1'
+  const child = spawn(process.execPath, args, { env, stdio: ['ignore', 'ignore', 'inherit', 'ipc'] })
+  children.push(child)
+  return new Promise((resolveReady, reject) => {
+    let ready = false
+    child.on('message', (message) => {
+      if (
+        ready ||
+        message?.type !== 'ready' ||
+        !Number.isInteger(message.port) ||
+        message.port < 1 ||
+        message.port > 65535
+      )
+        return
+      ready = true
+      entry.internalPort = message.port
+      resolveReady()
+    })
+    child.once('error', reject)
+    child.once('exit', (code, signal) => {
+      if (!ready) reject(new Error(`Project ${entry.project.id} failed to start (${signal ?? code})`))
+      else if (!shuttingDown) stop(1)
+    })
+  })
+}
+
+try {
+  await Promise.all(entries.map(startProject))
+  if (shuttingDown) process.exit(0)
+  const result = ownerWorkspaceServer(workspace, entries, listenPort)
+  server = result.server
+  server.on('error', () => stop(1))
+  server.on('listening', () => {
+    const address = server.address()
+    process.stdout.write(`Coord workspace listening at http://127.0.0.1:${address.port}/\n`)
+  })
+} catch (error) {
+  stop(1)
+  throw error
+}

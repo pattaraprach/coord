@@ -3,7 +3,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const cli = process.env.COORD_BIN ?? fileURLToPath(new URL('../target/debug/coord', import.meta.url))
 const identity = /^[a-zA-Z0-9_.-]{1,80}$/
-export function gateway({ db, host, worker, slots }, input) {
+export function gateway({ db, host, worker, slots }, { project: expected, ...input }) {
   if (
     typeof host !== 'string' ||
     typeof worker !== 'string' ||
@@ -24,17 +24,20 @@ export function gateway({ db, host, worker, slots }, input) {
         env: { ...process.env, COORD_CRASH: '' }
       })
     )
+  if (send({ kind: 'status' }).project !== expected) throw Error('Wrong project for worker')
   switch (input.kind) {
     case 'host': {
       const { observed_at, cpu_idle, free_mb } = input
       send({ kind: 'host', host, slots, observed_at, cpu_idle, free_mb })
-      const { queue, hosts } = send({ kind: 'status' })
+      const { queue, hosts, project, fleet_unavailable } = send({ kind: 'status' })
+      if (fleet_unavailable) throw Error('Project ledgers unavailable')
       const capacity = hosts.find((row) => row.host === host)
       const active = queue.find(
         (row) => row.worker === worker && row.host === host && ['running', 'claimed', 'held'].includes(row.state)
       )
       return {
         capacity,
+        project,
         active: active
           ? {
               id: active.id,

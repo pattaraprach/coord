@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { closeSync, constants, fstatSync, lstatSync, openSync, opendirSync, readSync, realpathSync } from 'node:fs'
 import { basename, dirname, extname, isAbsolute, join, resolve } from 'node:path'
+import { referencePattern } from './identifiers.mjs'
 
 const types = {
   '.html': 'text/html',
@@ -21,7 +22,7 @@ const text = (value) =>
         .slice(0, 200)
     : ''
 const refs = (value) =>
-  [...new Set((value.match(/\b(?:W\d+|ERP-\d+|T\d+\.\d+)\b|#\d+\b/gi) ?? []).map((r) => r.toUpperCase()))].slice(
+  [...new Set((value.toUpperCase().match(referencePattern({ legacy: true })) ?? []).map((r) => r.toUpperCase()))].slice(
     0,
     12
   )
