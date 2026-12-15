@@ -1,3 +1,4 @@
+import { branchParents, readPlan, releasePlan, workKind } from './release-plan.mjs'
 import { DatabaseSync } from 'node:sqlite'
 import { statSync } from 'node:fs'
 
@@ -15,37 +16,79 @@ function prState(pr) {
   return pr.checks === 'success' ? 'checks passed' : 'checks unconfirmed'
 }
 
-function readTask(task, prs, now) {
-  const changes = prs.map(pr => ({ n: pr.n, base: pr.base, live: pr.live, state: prState(pr) }))
-  const last = Math.max(Date.parse(task.touched) || 0,
-    ...prs.filter(p => p.state === 'open').map(p => Date.parse(p.pushed) || 0))
-  const quiet = !['waiting', 'waiting-owner', 'dropped', 'live', 'done', 'parked', 'merged'].includes(task.state)
-    && last > 0 && now - last > 12 * 3600000
+function readTask(task, prs, now, parents, plan) {
+  const changes = prs.map((pr) => ({
+    n: pr.n,
+    base: pr.base,
+    live: pr.live,
+    state: prState(pr),
+    rawState: pr.state ?? 'unknown',
+    title: pr.title,
+    branch: pr.branch,
+    checks: pr.checks || null,
+    draft: !!pr.draft,
+    merge: pr.merge,
+    pushed: pr.pushed,
+    mergedAt: pr.merged_at,
+    parent: parents.get(pr.n),
+    ...workKind(task, pr, plan)
+  }))
+  const last = Math.max(
+    Date.parse(task.touched) || 0,
+    ...prs.filter((p) => p.state === 'open').map((p) => Date.parse(p.pushed) || 0)
+  )
+  const quiet =
+    !['waiting', 'waiting-owner', 'dropped', 'live', 'done', 'parked', 'merged'].includes(task.state) &&
+    last > 0 &&
+    now - last > 12 * 3600000
   return { ...task, quiet, prs: changes }
 }
 
 export function reconcile(path, items, now) {
-  const ids = new Set(items.flatMap(item => item.related))
+  const plan = readPlan(path)
+  const required = new Set(plan.roots.flatMap((root) => [root.id, ...root.entries.map((e) => e.task)]))
+  const ids = new Set(items.flatMap((item) => item.related))
   const db = new DatabaseSync(path, { readOnly: true, timeout: 3000 })
   try {
     db.exec('PRAGMA query_only=ON; BEGIN')
-    const rows = db.prepare('SELECT id,title,state,who,"next",waits,eta,touched FROM tasks ORDER BY touched DESC,id').all()
+    const rows = db
+      .prepare('SELECT id,title,state,who,"next",waits,eta,touched FROM tasks ORDER BY touched DESC,id')
+      .all()
     const droppedNote = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='notes'").get()
-      ? db.prepare('SELECT text FROM notes WHERE task=? ORDER BY at DESC LIMIT 1') : null
-    const getPrs = db.prepare('SELECT n,state,draft,"merge",checks,base,live,pushed FROM prs WHERE task=? ORDER BY n')
+      ? db.prepare('SELECT text FROM notes WHERE task=? ORDER BY at DESC LIMIT 1')
+      : null
+    const prs = db.prepare('SELECT * FROM prs ORDER BY n').all()
+    const parents = branchParents(prs)
+    const ancestors = new Set(parents.values())
+    const perTask = new Map()
+    for (const pr of prs) {
+      if (!perTask.has(pr.task)) perTask.set(pr.task, [])
+      perTask.get(pr.task).push(pr)
+      if (ancestors.has(pr.n) || pr.state === 'open') required.add(pr.task)
+    }
     const tasks = []
     const remaining = new Set(ids)
     for (const task of rows) {
       const referenced = remaining.delete(task.id)
-      const closed = ['merged','live','done','dropped','parked'].includes(task.state)
-      if (!referenced && closed && !(Date.parse(task.touched) >= now - 86400000)) continue
+      const closed = ['merged', 'live', 'done', 'dropped', 'parked'].includes(task.state)
+      if (!referenced && !required.has(task.id) && closed && !(Date.parse(task.touched) >= now - 86400000))
+        continue
       const id = task.id
       if (task.state === 'dropped') task.note = droppedNote?.get(id)?.text ?? null
-      tasks.push(readTask(task, getPrs.all(id), now))
+      tasks.push(readTask(task, perTask.get(id) ?? [], now, parents, plan))
     }
     db.exec('COMMIT')
-    const modified = Math.max(...[path, path + '-wal'].map(file => statSync(file, { throwIfNoEntry: false })?.mtimeMs ?? 0))
-    return { tasks, missing: [...remaining].sort(), modified, readAt: now, coverage: 'active' }
+    const modified = Math.max(
+      ...[path, path + '-wal'].map((file) => statSync(file, { throwIfNoEntry: false })?.mtimeMs ?? 0)
+    )
+    return {
+      tasks,
+      releasePlan: releasePlan(tasks, plan),
+      missing: [...remaining].sort(),
+      modified,
+      readAt: now,
+      coverage: 'active'
+    }
   } finally {
     db.close()
   }

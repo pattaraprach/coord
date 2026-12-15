@@ -1,5 +1,6 @@
 import { DatabaseSync } from 'node:sqlite'
 import { reconcile } from '../adapters/workboard.mjs'
+import { releaseJourneys } from './release-history.mjs'
 
 const hour = 3600000
 export function schedule(now) {
@@ -52,6 +53,7 @@ export function briefings(dbPath, workboard, suggestions, now = Date.now()) {
       current = null
     }
     let latest = null
+    const journeys = current ? releaseJourneys(db, current) : {}
     if (current) {
       const prior = db.prepare('SELECT slot FROM briefings ORDER BY slot DESC LIMIT 1').get()
       const baseline = db.prepare('SELECT snapshot FROM briefings WHERE slot < ? ORDER BY slot DESC LIMIT 1').get(slot)
@@ -66,7 +68,10 @@ export function briefings(dbPath, workboard, suggestions, now = Date.now()) {
     }
     const history = db.prepare('SELECT slot,summary FROM briefings ORDER BY slot DESC LIMIT 8').all()
       .map(row => ({ slot: row.slot, ...JSON.parse(row.summary) }))
-    return { next, latest, unavailable: !current, history, tasks: current?.tasks ?? [], modified: current?.modified ?? null }
+    return {
+      next, latest, unavailable: !current, history, journeys, releasePlan: current?.releasePlan,
+      tasks: current?.tasks ?? [], modified: current?.modified ?? null
+    }
   } finally {
     db.close()
   }

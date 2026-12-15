@@ -85,10 +85,11 @@ export function Messages({ messages, relays, suggestions, links, related, reques
                   .filter((link) => link.receipt === row.id)
                   .map((l) => (
                     <p key={l.topic} className="text-blocked-ink">
-                      Possible follow-up ·{" "}
+                      {l.topicSource ? "Possible match from " + sourceName(l.topicSource) : "Possible follow-up"} ·{" "}
                       {typeof l.topic === "number"
                         ? "Request #" + l.topic
-                        : suggestions.find((t) => t.source === row.source && t.key === l.topic)?.title}{" "}
+                        : suggestions.find((t) => t.source === (l.topicSource ?? row.source) && t.key === l.topic)
+                            ?.title}{" "}
                       · {l.reason}
                     </p>
                   ))}

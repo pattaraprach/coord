@@ -23,6 +23,8 @@ scripts/start "$db" --open
 - **Messages** preserves pending text. Capture with the plus button. Open a message to inspect similar earlier topics. Linking as a follow-up changes a suggestion and leaves the original pending. Use Review message to create a request, amend all of its required results or record why no work is needed. Use an exact passage to keep the rest pending.
 - **Requests** separates confirmed results and source history from suggestions. Verify evidence independently before recording its SHA-256 and environment. A waiver needs a reason. Cancelling a request affects all of its results.
 
+After a coordinator switch, check **Possible match** for the shared work ID and earlier message. A match needs one exact workboard ID or ERP issue key in both sessions on the same Paseo host. Review the new message independently. Linking a suggestion still requires both messages to come from one session.
+
 The [local ranking](scripts/related.mjs) uses SQLite FTS5 over earlier same-source quotations. It offers at most three alternatives. [Specific shared references](scripts/follow-ups.mjs) can also appear in the briefing. Neither mechanism sends text to a model or changes scope. To evaluate on private data locally, pipe `target/debug/coord "$db" board` into `node verification/replay-follow-ups.mjs "$source" "$last_receipt"`. Only counts are printed. Each batch sees quotations from earlier batches. The previous suggestions are a working reference and can contain mistakes.
 
 ## Try the local fixture
@@ -67,6 +69,14 @@ Omit `--once` to keep checking until stopped. The loop waits 60 seconds between 
 - `status` shows due waits, the pending receipt count and each session's signal. After three minutes without a check, treat the snapshot as stale. A running session with at least 30 minutes of observed silence is `quiet` once caught up. Neither signal authorizes a retry.
 - `gap` or `unavailable` preserves the last good cursor. Check daemon connectivity and history before resuming. A one-shot scan exits unsuccessfully on a failed feed. Ongoing scans retry and print opened and cleared wait IDs. There is no outbound notification.
 - The database contains plaintext user-message text. A relay can also produce these events. Treat them as untrusted. `inbox` shows the text locally. Attachments are not archived. Keep the directory private and protect the logs, which include session and work IDs.
+
+## Read Releases
+
+Open **Releases → Trains** for the next action on each feature. Expand a train for stage order, dependencies and PRs. Inspect its PRs to open the filtered **CI journey** grid. **Work type** groups bugs, features, CI and maintenance across trains. Standalone PRs stay available. A PR with both a conflict and a failed check counts once in the blocked total.
+
+The [workboard adapter](adapters/workboard.mjs) reads the optional `work-features.json` beside the tracker database. It reuses `pins` and `stacks` with ordered `task`, `label`, `issue`, `state` and `after` fields. Plan membership takes precedence over inferred groups. Remaining changes group by an unambiguous target branch or a shared task. Optional `"kinds": {"W42": "Bug"}` overrides the work type for one task. Valid values are `Bug`, `Feature`, `CI`, `Maintenance` and `Other`. Inferred types are display hints only.
+
+Open a grid row to see the last 12 changed observations from the last 14 days. Each successful workboard read records changes in the private briefing database. The grid shows the required check reported by the tracker, including unknown or skipped checks. Runs between reads can be absent. Deployment needs a recorded live commit.
 
 ## Follow coordinator handoffs
 

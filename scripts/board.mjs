@@ -1,5 +1,5 @@
 import { relatedTopics } from './related.mjs'
-import { followUps } from './follow-ups.mjs'
+import { followUps, handoffLeads } from './follow-ups.mjs'
 import { briefings } from './briefings.mjs'
 import { looksRelayed } from '../adapters/paseo/relay.mjs'
 import { readFileSync, statSync, writeFileSync, renameSync, rmSync, realpathSync, existsSync } from 'node:fs'
@@ -23,7 +23,8 @@ export function ownerView(db, snapshot, workboard, selection) {
     missing: selection.missing,
     watching: selection.targets.map(t => t.source)
   }
-  return { ...snapshot, monitor, relays, briefing, links, related: relatedTopics(snapshot) }
+  const leads = handoffLeads(snapshot, monitor, links, relays)
+  return { ...snapshot, monitor, relays, briefing, links: [...links, ...leads], related: relatedTopics(snapshot) }
 }
 
 export function privateDirectory(db) {

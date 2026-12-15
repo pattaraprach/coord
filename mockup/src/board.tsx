@@ -1,4 +1,5 @@
 import { type Feed, type Snapshot, time, sourceName, words } from "./lib/snapshot";
+import { Releases } from "./components/Releases";
 import { Rotation } from "./components/Rotation";
 import { Requests } from "./components/Requests";
 import { Messages } from "./components/Messages";
@@ -198,7 +199,7 @@ function Board() {
   const counts = {
     overview: 0,
     work: briefing?.latest?.nextSteps.length,
-    releases: briefing?.tasks.flatMap((t) => t.prs).length,
+    releases: briefing?.tasks.flatMap((t) => t.prs).filter((pr) => pr.rawState === "open").length,
     requests: requests.filter((r) => !["fulfilled", "cancelled"].includes(r.status)).length,
     messages: pending,
   };
@@ -349,7 +350,11 @@ function Board() {
             )}
             {(page === "work" || page === "releases") &&
               (briefing ? (
-                <Tracker key={page + filter} data={briefing} releases={page === "releases"} initial={filter} />
+                page === "releases" ? (
+                  <Releases data={briefing} />
+                ) : (
+                  <Tracker key={page + filter} data={briefing} initial={filter} />
+                )
               ) : (
                 <p>Connect a workboard to see tasks and release evidence.</p>
               ))}

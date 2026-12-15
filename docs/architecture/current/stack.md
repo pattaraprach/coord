@@ -49,3 +49,9 @@ Start with compiler errors, Clippy, module tests and real SQLite race tests. Use
 ## Briefing consistency
 
 The monitor clock advances without changing the work. Comparing scan times would reject a valid handoff after every poll. Reuse the already locked `sha2` 0.10 dependency to fingerprint the generation, availability and complete ordered handoff projection. Include unseen pages. A fingerprint detects changed content and conveys no identity or authorization.
+
+## Release view
+
+The workboard supplies a current PR snapshot. It cannot reconstruct past observations. The [briefing history](../../../scripts/release-history.mjs) retains changes in the existing private SQLite store and skips writes on identical polls. The [release plan](../../../adapters/release-plan.mjs) reads the tracker’s ordered stages and branch references. Neither projection changes eligibility or accepts evidence.
+
+Use [ReUI Data Grid](https://reui.io/components/data-grid) with TanStack Table 9.3.1 for sortable, expandable rows. The earlier task list had a single status per PR and hid concurrent check and merge failures. The [grid](../../../mockup/src/components/ReleaseGrid.tsx) keeps those facts in separate columns. Registry sources use the existing local `cn` helper and omit unused bindings for strict TypeScript.

@@ -1,3 +1,4 @@
+import type { Pull, ReleasePlan, Change } from "@/lib/releases";
 import { useState } from "react";
 import { ArrowRight, ChevronRight, Clock3, GitPullRequest, Layers3 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -13,7 +14,6 @@ export type NextStep = {
   state: string;
   quiet: boolean;
 };
-type Pull = { n: number; state: string; base: string; live: string };
 export type Task = NextStep & { prs: Pull[]; touched: string; eta: string };
 export type Summary = {
   dropped: { id: string; title: string; note: string | null }[];
@@ -37,6 +37,8 @@ export type Summary = {
   openChecksPassed: number[];
 };
 export type Briefings = {
+  releasePlan?: ReleasePlan;
+  journeys?: Record<string, Change[]>;
   unavailable: boolean;
   latest: Summary | null;
   history: (Summary & { slot: number })[];
@@ -326,7 +328,7 @@ export function Briefing({
                 </p>
                 {current && (
                   <Button variant="outline" size="sm" onClick={() => go("releases")}>
-                    View pull requests <ArrowRight />
+                    View release trains <ArrowRight />
                   </Button>
                 )}
               </section>
@@ -338,15 +340,10 @@ export function Briefing({
   );
 }
 
-export function Tracker({ data, releases, initial }: { data: Briefings; releases: boolean; initial: string }) {
+export function Tracker({ data, initial }: { data: Briefings; initial: string }) {
   const [term, setTerm] = useState("");
-  const [filter, setFilter] = useState(initial || (releases ? "all" : "open"));
-  const tasks = data.tasks;
-  const rows = releases
-    ? tasks.flatMap((t) =>
-        t.prs.map((pr) => ({ ...t, state: pr.state, quiet: false, prs: [pr], title: "#" + pr.n + " · " + t.title })),
-      )
-    : tasks;
+  const [filter, setFilter] = useState(initial || "open");
+  const rows = data.tasks;
   const shown = rows
     .filter(
       (t) =>
@@ -360,11 +357,9 @@ export function Tracker({ data, releases, initial }: { data: Briefings; releases
     );
   return (
     <section className="space-y-5">
-      <h1 className="text-2xl font-semibold tracking-tight">{releases ? "Releases" : "Work"}</h1>
+      <h1 className="text-2xl font-semibold tracking-tight">Work</h1>
       <p className="text-muted-foreground">
-        {releases
-          ? "Workboard pull requests. A merge alone does not establish deployment."
-          : "Open work, tasks updated in the last 24 hours and earlier conversation matches. Most recent updates first."}
+        Open work, tasks updated in the last 24 hours and earlier conversation matches. Most recent updates first.
       </p>
       <div className="flex flex-wrap gap-2">
         <Input
@@ -381,7 +376,7 @@ export function Tracker({ data, releases, initial }: { data: Briefings; releases
           onChange={(e) => setFilter(e.target.value)}
           className="rounded-lg border px-3 text-[13px] capitalize"
         >
-          {Array.from(new Set([...(releases ? [] : ["open"]), "all", ...rows.map((t) => t.state)])).map((k) => (
+          {Array.from(new Set(["open", "all", ...rows.map((t) => t.state)])).map((k) => (
             <option key={k} value={k}>
               {k}
             </option>

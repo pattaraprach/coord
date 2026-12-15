@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFile, spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -88,7 +88,7 @@ test('a foreign listener cannot collect the owner key, reflect or replay a launc
   assert.ok(!JSON.stringify(seen).includes(key))
   assert.deepEqual(opened(), [])
   const accept = reopen(key, port, [
-    resolve(args[0], '../watch'),
+    resolve(realpathSync(args[0]), '../watch'),
     db,
     '--board',
     '--interval',

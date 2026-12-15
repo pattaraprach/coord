@@ -1,10 +1,11 @@
+import { sourceName } from "@/lib/snapshot";
 import { OwnerButton } from "./Owner";
 import { Evidence, type Task } from "@/components/Briefing";
 import { useState } from "react";
 import { ChevronRight, Search } from "lucide-react";
 import { Badge } from "@/components/reui/badge";
 
-export type FollowUp = { receipt: number; topic: string | number; reason: string };
+export type FollowUp = { receipt: number; topic: string | number; topicSource?: string; reason: string };
 type Link = { receipt: number; role: string; quote: string };
 export type Suggestion = {
   source: string;
@@ -70,9 +71,9 @@ export function Suggestions({
       (items.some((row) => row.kind === "request") ? "request" : (items[0]?.kind ?? "request")),
   );
   if (!items.length) return null;
-  const originals = new Map(messages.map((row) => [row.id, row.text]));
+  const originals = new Map(messages.map((row) => [row.id, row]));
   const linked = (item: Suggestion) =>
-    links.filter((l) => l.topic === item.key && messages.some((m) => m.id === l.receipt && m.source === item.source));
+    links.filter((l) => l.topic === item.key && (l.topicSource ?? originals.get(l.receipt)?.source) === item.source);
   const include = (item: Suggestion, key: string) => (key === "follow" ? linked(item).length > 0 : matches(item, key));
   const term = query.trim().toLowerCase();
   const rows = items
@@ -83,7 +84,7 @@ export function Suggestions({
             ...item.outcomes,
             ...item.related,
             item.depends,
-            ...linked(item).map((l) => originals.get(l.receipt)),
+            ...linked(item).flatMap((l) => [originals.get(l.receipt)?.text, l.reason, "#" + l.receipt]),
             ...item.evidence.flatMap((e) => [e.quote, "#" + e.receipt]),
           ].some((value) => value?.toLowerCase().includes(term))
         : include(item, filter),
@@ -164,17 +165,28 @@ export function Suggestions({
                 {linked(item).map((link) => (
                   <div className="space-y-2 rounded-md bg-blocked-soft p-3" key={link.receipt}>
                     <p className="font-medium text-blocked-ink">
-                      Possible follow-up #{link.receipt} · {link.reason}
+                      {link.topicSource ? "Possible match" : "Possible follow-up"} #{link.receipt} · {link.reason}
                     </p>
-                    <p className="whitespace-pre-wrap">{originals.get(link.receipt)}</p>
-                    <OwnerButton action={{ kind: "link", id: link.receipt, suggestion: item }}>
-                      Link as follow-up
-                    </OwnerButton>
+                    {link.topicSource && (
+                      <p className="text-xs text-muted-foreground">
+                        {sourceName(link.topicSource)} → {sourceName(originals.get(link.receipt)?.source ?? "")}
+                      </p>
+                    )}
+                    <p className="whitespace-pre-wrap" dir="auto">
+                      {originals.get(link.receipt)?.text}
+                    </p>
+                    {link.topicSource ? (
+                      <OwnerButton action={{ kind: "resolve", id: link.receipt }}>Review message</OwnerButton>
+                    ) : (
+                      <OwnerButton action={{ kind: "link", id: link.receipt, suggestion: item }}>
+                        Link as follow-up
+                      </OwnerButton>
+                    )}
                   </div>
                 ))}
                 {item.evidence.map((e, i) => (
                   <blockquote key={i} className="border-l-2 pl-3">
-                    <Source link={e} text={originals.get(e.receipt)} />
+                    <Source link={e} text={originals.get(e.receipt)?.text} />
                     <div className="mt-2">
                       <OwnerButton action={{ kind: "resolve", id: e.receipt, suggestion: item }}>
                         Review passage
