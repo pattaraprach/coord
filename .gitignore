@@ -8,3 +8,7 @@
 
 /.tear-failures/
 /.tear/
+
+/verification/node_modules/
+/verification/coherence/node_modules/
+/.coherence/

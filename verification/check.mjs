@@ -1,0 +1,77 @@
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { cpSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const coord = resolve(process.argv[2])
+const checker = fileURLToPath(new URL('./node_modules/.bin/everystate', import.meta.url))
+const reference = process.env.TLA2TOOLS_JAR
+const dir = mkdtempSync(join(tmpdir(), 'coord-models-'))
+
+function run(command, args, expected = 0, input) {
+  const result = spawnSync(command, args, {
+    cwd: dir, input, encoding: 'utf8', timeout: 30000,
+    env: { ...process.env, COORD_CRASH: '' },
+  })
+  if (result.error) throw result.error
+  assert.equal(result.status, expected, [command, ...args, result.stdout, result.stderr].join(' '))
+  return result.stdout.trim()
+}
+
+function check(spec, config, expected, property) {
+  const args = ['-workers', '1', '-config', config + '.cfg', spec + '.tla']
+  const result = JSON.parse(run(checker, ['-json', ...args], expected))
+  assert.equal(result.status, { 0: 'ok', 12: 'invariant', 13: 'liveness' }[expected])
+  if (property) assert.equal(result.name, property)
+  if (reference) {
+    const output = run('java', ['-Xmx256m', '-XX:+UseParallelGC', '-cp', resolve(reference), 'tlc2.TLC', ...args], expected)
+    if (property) assert.ok(output.includes(property), output)
+    else assert.ok(output.includes(result.distinct + ' distinct states found'), output)
+  }
+  console.log(config, property ? 'rejected as expected by ' + property : result.distinct + ' states passed')
+}
+
+function checkTrace() {
+  const db = join(dir, 'trace.sqlite')
+  const inspect = () => {
+    const { receipts, sources } = JSON.parse(run(coord, [db, 'inbox']))
+    return {
+      seen: receipts.map(r => r.position),
+      pending: receipts.filter(r => r.is_pending).map(r => r.position),
+      cursor: sources.length ? sources[0].contiguous_position : 0,
+      count: receipts.length,
+    }
+  }
+  const trace = [{ state: inspect() }]
+  for (const position of [1, 3, 3, 2]) {
+    const event = { source: 'demo', id: 'e' + position, position, text: 'Compare two mockups' }
+    const receipt = JSON.parse(run(coord, [db, 'capture'], 0, JSON.stringify(event)))
+    const state = inspect()
+    assert.equal(receipt.acknowledged, true)
+    assert.equal(receipt.acknowledged_position, state.cursor)
+    trace.push({ action: 'CaptureEvent', params: [position], state })
+  }
+  const args = ['conform', '-trace', 'trace.json', 'Capture.tla']
+  writeFileSync(join(dir, 'trace.json'), JSON.stringify(trace))
+  console.log(run(checker, args))
+  trace[2].state.cursor = 3
+  writeFileSync(join(dir, 'trace.json'), JSON.stringify(trace))
+  run(checker, args, 20)
+  console.log('Rejected a trace that acknowledged event 3 before event 2')
+}
+
+try {
+  cpSync(new URL('./models/', import.meta.url), dir, { recursive: true })
+  assert.equal(run(checker, ['--version']), 'everystate 0.4.12')
+  check('Capture', 'Capture', 0)
+  check('Dispatch', 'Dispatch', 0)
+  check('Dispatch', 'BlindRetry', 12, 'NoDuplicate')
+  check('Dispatch', 'EarlyRelease', 12, 'HoldCapacity')
+  check('Dispatch', 'Silent', 13, 'VisibleOutcome')
+  if (reference) console.log('TLC confirmed all five verdicts')
+  checkTrace()
+} finally {
+  rmSync(dir, { recursive: true, force: true })
+}

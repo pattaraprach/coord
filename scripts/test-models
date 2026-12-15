@@ -1,0 +1,8 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")/.."
+if [ ! -x verification/node_modules/.bin/everystate ]; then
+    npm ci --prefix verification --include=dev --ignore-scripts --no-audit --no-fund
+fi
+cargo build --locked --bin coord
+exec node verification/check.mjs "${CARGO_TARGET_DIR:-target}/debug/coord"

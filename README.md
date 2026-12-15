@@ -32,7 +32,9 @@ scripts/verify
 
 The [same command](scripts/verify) runs locally and in [CI](.github/workflows/verify.yml). It checks formatting, BeautifulRust lints, dependency and table ownership, recovery, documentation and the concurrent model. [OpenCode](opencode.json) loads the Rust writing and review guides for this project.
 
-See the [invariants and replay commands](docs/architecture/current/invariants.md) for the rules under test. Run the model with Tear 0.3.1 or Node.js and npx. The Rust property tests run under Cargo alone.
+Full verification requires Rust, Node.js 20+ and npm. It runs Tear 0.3.1 and Everystate 0.4.12. CI also checks the TLA+ models with TLC. See the [invariants and replay commands](docs/architecture/current/invariants.md) and [model assumptions](verification/README.md). The Rust property tests run under Cargo alone.
+
+Use `scripts/check-coherence` for the optional Rust call-site check. The [pilot](verification/README.md#optional-coherence-pilot) explains its coverage and prerequisites.
 
 The project uses [BeautifulRust](https://github.com/morganlinton/BeautifulRust/tree/355776404b0a115df476401f86e3cbe2bc9cd15d) for Rust writing, review and porting. The local copy includes the three skills and their references, the Cargo lint table, Clippy settings and [upstream license](.agents/skills/BeautifulRust-LICENSE). The upstream evaluation projects are excluded.
 

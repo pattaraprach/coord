@@ -1,0 +1,6 @@
+{
+  "name": "coord-verification",
+  "private": true,
+  "engines": { "node": ">=20" },
+  "devDependencies": { "everystate": "0.4.12" }
+}

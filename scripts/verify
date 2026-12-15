@@ -6,3 +6,4 @@ cargo clippy --locked --workspace --all-targets --all-features -- -D warnings -F
 cargo test --locked --workspace
 RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace --no-deps
 scripts/test-tear --seed 1214 --runs 50 --max-steps 8 --concurrency 2
+scripts/test-models

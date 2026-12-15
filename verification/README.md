@@ -1,0 +1,39 @@
+# What the checks establish
+
+Run `scripts/test-models` from the repository root. It builds the local CLI and runs [Everystate](https://github.com/mattzcarey/everystate/tree/v0.4.12) with one worker. Node.js 20+ and npm are required. The first run installs the locked checker in this directory. Only synthetic input and temporary databases are used.
+
+[CI](../.github/workflows/verify.yml) also runs the same specifications with [TLC 1.8.0](https://github.com/tlaplus/tlaplus/releases/tag/v1.8.0). To use the reference checker locally, set `TLA2TOOLS_JAR` to the absolute path of that release's verified `tla2tools.jar` and run `scripts/test-models` with Java installed. The check requires matching successful state counts and the expected failure type and property for each negative control.
+
+## Capture runs against the implementation
+
+[Capture](models/Capture.tla) models one source with three positions, one stable ID per position and identical wording. A step represents one committed [capture transaction](../crates/intake/src/requests/capture.rs). All eight subsets of received events are reachable. Repeats must preserve the receipt count. Every receipt remains pending because this model includes no resolutions. The cursor stops before the first missing event.
+
+[The trace check](check.mjs) starts with an empty inbox. It starts a fresh CLI process for each delivery and read. Delivering `1, 3, 3, 2` must give cumulative acknowledgements `1, 1, 1, 3`. The check compares the replies with the persisted inbox and verifies the trace against the specification. Changing the second acknowledgement in the trace to 3 must fail. The observed behavior was checked against Coord commit `666b3ff`.
+
+The finite trace covers one execution. [Tear and the recovery tests](../docs/architecture/current/invariants.md) still own overlapping processes, termination during a transaction, malformed inputs and resolution conflicts.
+
+## Dispatch checks a proposed design
+
+[Dispatch](models/Dispatch.tla) models the [lost launch reply](../docs/architecture/current/recovery.md#if-a-launch-reply-is-lost) for one reserved slot, one action and at most one retry. `Send` can produce a reply, lose a reply after launch or leave no remote session. `Recover` either receives conclusive evidence or routes uncertainty to review. `Retry` requires proof that the first call did not launch a worker.
+
+| Policy | Required outcome |
+| --- | --- |
+| [Reconcile](models/Dispatch.cfg) | Reach an attached session or a visible review, with capacity held. |
+| [Blind retry](models/BlindRetry.cfg) | `NoDuplicate` fails when the original session already exists. |
+| [Release early](models/EarlyRelease.cfg) | `HoldCapacity` fails when recovery frees the reservation without confirmation. |
+| [Silent wait](models/Silent.cfg) | `VisibleOutcome` fails when an unanswered launch can remain invisible indefinitely. |
+
+Progress assumes continuously enabled operations eventually run. A visible review can still require human intervention. The model assumes a definitive negative lookup rules out delayed execution. Adapters unable to guarantee that must choose review. Real host budgets, elapsed time, session fencing, multiple workers and paid launches are outside this proof. Coord has no live dispatcher yet.
+
+## Optional Coherence pilot
+
+Run `scripts/check-coherence` with Node.js 22.18+, npm and rust-analyzer on macOS arm64 or Linux. Use `rustup component add rust-analyzer` if missing. The script installs [Coherence 1.18.0](https://github.com/PostHog/coherence/tree/v1.18.0) in a separate directory. It checks the [triage rule](../crates/intake/Intake.spec.md) without installing agent hooks or keeping a server running. Telemetry is disabled. The local run store is ignored.
+
+A disposable copy of `666b3ff` produced these results.
+
+| Deliberate change | Coherence triage rule | [SQL ownership test](../crates/intake/tests/ownership.rs) |
+| --- | --- | --- |
+| Add a second caller of `create_triage` inside its Rust module | Rejected the named caller | Passed |
+| Read `receipts` directly in Requests with `SELECT id FROM receipts` | Passed | Rejected the foreign read |
+
+Keep SQL ownership mandatory. Use Coherence when changing the capture path. The pilot checks a single call restriction. It does not establish general coverage of the repository's architecture.

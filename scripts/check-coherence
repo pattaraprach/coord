@@ -1,0 +1,12 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")/.."
+checker=verification/coherence/node_modules/.bin/coherence
+if [ ! -x "$checker" ]; then
+    npm ci --prefix verification/coherence --include=dev --ignore-scripts --omit=optional --no-audit --no-fund
+fi
+export COHERENCE_TELEMETRY=0
+export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-2}"
+
+"$checker" run --no-server --fail-on-not-run --invariant Triage
+"$checker" spec --check

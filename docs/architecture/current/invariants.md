@@ -11,6 +11,8 @@ An invariant must hold after every committed change, including recovery. The [li
 | I5 | A resolution changes all its targets or none. Each amendment keeps existing deliverables and criteria and adds exactly one revision against the current base. Two competing changes to that base can have at most one winner. | Crash after the amendment but before creating the other request. Race two processes on separate connections. Check that the losing message remains visible. |
 | I6 | Exact retries of a successful change return the saved outcome, even after later revisions. Changed input with the same change ID cannot mutate scope. | Replay the third resolution after the fourth. Compare the original outcome, current revisions and outstanding question. |
 
+The [capture model and trace](../../../verification/README.md#capture-runs-against-the-implementation) check I1–I3 for exact replay and ordering. The Rust tests cover the additional cases in the table.
+
 ## Run and replay
 
 ```sh

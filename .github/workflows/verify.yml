@@ -11,4 +11,11 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup component add clippy rustfmt
+      - name: Fetch the TLC reference checker
+        run: |
+          curl --fail --location --retry 3 -o "$RUNNER_TEMP/tla2tools.jar" \
+            https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar
+          echo "23fd7a13617b05a86f2ed3de0d86776968fa1f4096bbff2f5db98190728d091d  $RUNNER_TEMP/tla2tools.jar" | sha256sum --check
       - run: scripts/verify
+        env:
+          TLA2TOOLS_JAR: ${{ runner.temp }}/tla2tools.jar

@@ -1,0 +1,5 @@
+{
+  "name": "coord-coherence-pilot",
+  "private": true,
+  "devDependencies": { "@posthog/coherence": "1.18.0" }
+}
