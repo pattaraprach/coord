@@ -1,0 +1,54 @@
+import type { Suggestion, FollowUp } from "@/components/Suggestions";
+import type { Request } from "@/components/Owner";
+import type { Briefings } from "@/components/Briefing";
+export type Feed = {
+  source: string;
+  signal: string;
+  observed_at: number;
+  position: number;
+  activity_at: number | null;
+  backlog: boolean;
+};
+type Wait = {
+  id: string;
+  request: number;
+  status: string;
+  deliverable: string;
+  due: boolean;
+  next_actor: string;
+  next_action: string;
+  check_at: number;
+};
+type Message = { id: number; source: string; text: string };
+export type Snapshot = {
+  history: {
+    receipt: number;
+    quote: string;
+    request: number | null;
+    revision: number | null;
+    reason: string | null;
+    related?: string[];
+  }[];
+  related: Record<number, (number | string)[]>;
+  links: FollowUp[];
+  briefing: Briefings | null;
+  suggestions: Suggestion[];
+  relays: number[];
+  checked_at: number | null;
+  feeds: Feed[];
+  messages: Message[];
+  requests: Request[];
+  work: Wait[];
+};
+
+export const time = (seconds: number) =>
+  new Date(seconds * 1000).toLocaleString(undefined, {
+    day: "numeric",
+    month: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  });
+export const words = (value: string) => value.replaceAll("_", " ");
+export const sourceName = (source: string) =>
+  source.startsWith("paseo/") ? "Paseo · " + source.split("/").at(-1)?.slice(0, 8) : source;

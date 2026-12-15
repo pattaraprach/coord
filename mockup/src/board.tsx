@@ -1,177 +1,343 @@
-import { Briefing, type Briefings } from "@/components/Briefing";
-import { Suggestions, type Suggestion } from '@/components/Suggestions';
+import { type Feed, type Snapshot, time, sourceName, words } from "./lib/snapshot";
+import { Requests } from "./components/Requests";
+import { Messages } from "./components/Messages";
+import { Briefing, Tracker, type Navigate } from "@/components/Briefing";
+import { Suggestions } from "@/components/Suggestions";
 import { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { Radio, RefreshCw, Search } from "lucide-react";
+import { OwnerContext, OwnerDialog, api, editor, type Action, type Editor } from "@/components/Owner";
+import { Input } from "@/components/ui/input";
+import {
+  LayoutDashboard,
+  ListChecks,
+  GitPullRequest,
+  MessageSquareText,
+  Files,
+  Plus,
+  Radio,
+  RefreshCw,
+} from "lucide-react";
 import { Badge } from "@/components/reui/badge";
 import { Button } from "@/components/ui/button";
 import { WorkerIcon } from "@/components/WorkerIcon";
 import "@/index.css";
 
-type Feed = {
-  source: string; signal: string; observed_at: number; position: number;
-  activity_at: number | null; backlog: boolean;
-};
-type Request = {
-  id: number; title: string; revision: number; status: string; missing: string[]; next_action: string | null;
-};
-type Wait = {
-  id: string; request: number; status: string; deliverable: string; due: boolean;
-  next_actor: string; next_action: string; check_at: number;
-};
-type Message = { id: number; source: string; text: string };
-type Snapshot = {
-  briefing: Briefings | null;
-  suggestions: Suggestion[]; relays: number[];
-  checked_at: number | null; feeds: Feed[]; messages: Message[]; requests: Request[]; work: Wait[];
-};
-
-const time = (seconds: number) => new Date(seconds * 1000).toLocaleString(undefined, {
-  day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", second: "2-digit",
-});
 const current = () => Math.floor(Date.now() / 1000);
 const stale = (at: number | null, now: number) => at === null || at > now || now - at > 180;
-const words = (value: string) => value.replaceAll("_", " ");
-const sourceName = (source: string) => source.startsWith("paseo/")
-  ? "Paseo · " + source.split("/").at(-1)?.slice(0, 8) : source;
-
 function Session({ feed, now }: { feed: Feed; now: number }) {
   const signal = stale(feed.observed_at, now) ? "stale" : feed.signal;
   const active = signal === "running" || signal === "idle";
   return (
-    <li className="flex min-w-0 items-center gap-3 border-b py-3">
-      {active ? <WorkerIcon state={signal === "running" ? "running" : "held"} label={words(signal)} />
-        : <span className="grid h-12 w-14 shrink-0 place-items-center text-muted-foreground"><Radio size={18} /></span>}
+    <li className="flex min-w-0 items-center gap-2 border-b py-3">
+      {active ? (
+        <WorkerIcon state={signal === "running" ? "running" : "held"} label={words(signal)} />
+      ) : (
+        <span className="grid h-12 w-14 shrink-0 place-items-center text-muted-foreground">
+          <Radio size={18} />
+        </span>
+      )}
       <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-center gap-2">
-          <span className="font-medium [overflow-wrap:anywhere]" title={feed.source}>{sourceName(feed.source)}</span>
-          <Badge size="sm" variant={signal === "running" ? "success-light" : signal === "idle" ? "secondary" : "warning-light"}>
+          <span className="truncate text-xs font-medium" title={feed.source}>
+            {sourceName(feed.source)}
+          </span>
+          <Badge
+            size="sm"
+            variant={signal === "running" ? "success-light" : signal === "idle" ? "secondary" : "warning-light"}
+          >
             {words(signal)}
           </Badge>
         </div>
         <p className="mt-1 text-xs text-muted-foreground tabular">
           {feed.position.toLocaleString()} captured
-          {feed.backlog ? " · Import incomplete" : feed.activity_at && " · Last activity " + time(feed.activity_at)}
+          {feed.backlog
+            ? " · Import incomplete"
+            : feed.activity_at && (
+                <span className="mt-1 block" title={time(feed.activity_at)}>
+                  Active{" "}
+                  {new Date(feed.activity_at * 1000).toLocaleTimeString("en-GB", {
+                    hour: "2-digit",
+                    minute: "2-digit",
+                  })}
+                </span>
+              )}
         </p>
       </div>
     </li>
   );
 }
 
-function Requests({ requests, work }: Pick<Snapshot, "requests" | "work">) {
-  return (
-    <section aria-labelledby="requests">
-      <h2 id="requests" className="mb-3 font-semibold">Requests <span className="ml-1 text-muted-foreground">{requests.length}</span></h2>
-      {!requests.length && <p className="text-[13px] text-muted-foreground">No confirmed requests yet. Captured messages still need review.</p>}
-      {!!requests.length && <ul className="divide-y rounded-lg border">
-        {requests.map(request => (
-          <li key={request.id} className="space-y-2 px-4 py-3 [overflow-wrap:anywhere]">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="text-xs text-muted-foreground">#{request.id} · v{request.revision}</span>
-              <h3 className="font-medium">{request.title}</h3>
-              <Badge size="sm" variant={request.status === "fulfilled" ? "success-light" : "secondary"}>{words(request.status)}</Badge>
-            </div>
-            {request.next_action && !work.some(row => row.request === request.id && row.due) && <p className="text-[13px] first-letter:uppercase">{request.next_action}</p>}
-            {!!request.missing.length && <p className="text-xs text-muted-foreground">Missing · {request.missing.join(" · ")}</p>}
-            {work.filter(row => row.request === request.id).map(row => (
-              <div key={row.id} className="flex flex-wrap items-center gap-2 border-t pt-2 text-[13px]">
-                <Badge size="sm" variant={row.due ? "warning-light" : "secondary"}>{row.due ? "Check due" : words(row.status)}</Badge>
-                <span>{row.deliverable} · {words(row.next_actor)} · {words(row.next_action)}</span>
-                <span className="ml-auto text-xs text-muted-foreground">{time(row.check_at)}</span>
-              </div>
-            ))}
-          </li>
-        ))}
-      </ul>}
-    </section>
-  );
+const pages = [
+  ["overview", "Overview", LayoutDashboard],
+  ["work", "Work", ListChecks],
+  ["releases", "Releases", GitPullRequest],
+  ["requests", "Requests", Files],
+  ["messages", "Messages", MessageSquareText],
+] as const;
+type Page = (typeof pages)[number][0];
+const snapshot: Snapshot | string | null = JSON.parse(document.getElementById("snapshot")!.textContent!);
+const online = snapshot === null;
+function initialKey() {
+  if (!online) return "";
+  const key = location.hash.slice(1);
+  if (key) history.replaceState(null, "", "/");
+  return key || sessionStorage.getItem("owner") || "";
 }
 
-function Messages({ messages, relays, suggestions }: Pick<Snapshot, "messages" | "relays" | "suggestions">) {
-  const [mode, setMode] = useState("unlinked");
-  const linked = new Set(suggestions.flatMap(item => item.evidence.map(e => e.receipt)));
-  const forwarded = new Set(relays);
-  const unlinked = messages.filter(row => !linked.has(row.id) && !forwarded.has(row.id));
-  const selected = mode === "unlinked" ? unlinked : mode === "reports" ? messages.filter(row => forwarded.has(row.id)) : messages;
-  const [query, setQuery] = useState("");
-  const [limit, setLimit] = useState(30);
-  const search = query.trim().toLowerCase();
-  const rows = search ? messages.filter(row =>
-    row.text.toLowerCase().includes(search) || row.source.toLowerCase().includes(search) || "#" + row.id === search
-  ) : selected;
-  return (
-    <section aria-labelledby="messages">
-      <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
-        <h2 id="messages" className="font-semibold">Source messages <span className="ml-1 text-muted-foreground tabular">{rows.length.toLocaleString()}</span></h2>
-        <label className="flex h-8 w-full items-center gap-2 rounded-lg border px-2.5 focus-within:ring-2 focus-within:ring-ring/40 sm:w-64">
-          <Search aria-hidden className="size-3.5 text-muted-foreground" />
-          <input type="search" aria-label="Search messages" placeholder="Search messages" className="w-full text-[13px] outline-none"
-            value={query} onChange={event => { setQuery(event.target.value); setLimit(30); }} />
-        </label>
-      </div>
-      <div className="mb-3 flex flex-wrap gap-4 text-xs text-muted-foreground">
-        {Object.entries({unlinked: "Unlinked · " + unlinked.length, reports: "Likely relays · " + relays.length, all: "All pending · " + messages.length}).map(([key,label]) =>
-          <button key={key} aria-pressed={!search && mode === key} className="cursor-pointer aria-pressed:font-medium aria-pressed:text-foreground"
-            onClick={() => {setMode(key);setQuery("");setLimit(30);}}>{label}</button>
-        )}
-      </div>
-      {!rows.length ? <p className="py-6 text-sm">{search ? "No matching messages." : "No messages in this view."}</p> :
-        <div className="divide-y overflow-hidden rounded-lg border">
-          {rows.slice(0, limit).map(row => (
-            <details key={row.id} className="group">
-              <summary className="flex cursor-pointer items-center gap-3 px-3 py-3 text-[13px] hover:bg-muted/60 focus-visible:outline-offset-[-2px]">
-                <span className="w-11 shrink-0 text-xs text-muted-foreground tabular">#{row.id}</span>
-                <span className="min-w-0 flex-1 truncate group-open:font-medium">{row.text}</span>
-                <span className="hidden max-w-40 truncate text-xs text-muted-foreground sm:block">{sourceName(row.source)}</span>
-              </summary>
-              <div className="space-y-3 bg-muted/40 p-4 [overflow-wrap:anywhere]">
-                <p className="text-xs text-muted-foreground">{row.source}</p>
-                <p className="whitespace-pre-wrap" dir="auto">{row.text}</p>
-              </div>
-            </details>
-          ))}
-        </div>}
-      {rows.length > limit && <Button className="mt-3" size="sm" variant="outline" onClick={() => setLimit(limit + 30)}>Show more</Button>}
-    </section>
-  );
-}
-
-function Board({ data }: { data: Snapshot }) {
-  const [now, setNow] = useState(current);
+function Board() {
+  const [data, setData] = useState(typeof snapshot === "object" ? snapshot : null);
+  const [key, setKey] = useState(initialKey);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
   useEffect(() => {
-    const timer = window.setInterval(() => setNow(current()), 5000);
+    if (!notice) return;
+    const timer = window.setTimeout(() => setNotice(""), 4500);
+    return () => window.clearTimeout(timer);
+  }, [notice]);
+  const [edit, setEdit] = useState<Editor>();
+  const [now, setNow] = useState(current);
+  const [view, setView] = useState<{ page: Page; filter: string }>({ page: "overview", filter: "" });
+  const go: Navigate = (page, filter = "") => {
+    setView({ page, filter });
+    window.scrollTo(0, 0);
+  };
+  const load = async (token: string) => {
+    try {
+      const fresh = await api<Snapshot>(token, "board");
+      sessionStorage.setItem("owner", token);
+      setData(fresh);
+      setError("");
+    } catch (e) {
+      if (e instanceof Error && e.message === "Owner key required") {
+        sessionStorage.removeItem("owner");
+        setKey("");
+        setData(null);
+      }
+      setError(e instanceof Error ? e.message : "Refresh failed.");
+    }
+  };
+  useEffect(() => {
+    if (key) void load(key);
+  }, [key]);
+  useEffect(() => {
+    const tick = window.setInterval(() => setNow(current()), 5000);
     const refresh = window.setInterval(() => {
-      if (document.hidden || window.scrollY > 0 || document.activeElement !== document.body) return;
-      if (document.querySelector("details[open]") || document.querySelector("select")?.selectedIndex || Array.from(document.querySelectorAll("input")).some(input => input.value)) return;
-      if (window.getSelection()?.isCollapsed === false) return;
-      window.location.reload();
-    }, 60_000);
+      if (
+        document.hidden ||
+        edit ||
+        window.scrollY ||
+        document.querySelector("details[open]") ||
+        document.querySelector("select")?.selectedIndex ||
+        document.querySelector("input:focus") ||
+        Array.from(document.querySelectorAll("input")).some((input) => input.value) ||
+        window.getSelection()?.isCollapsed === false
+      )
+        return;
+      if (key) void load(key);
+      else if (!online && view.page === "overview") location.reload();
+    }, 60000);
     return () => {
-      window.clearInterval(timer);
+      window.clearInterval(tick);
       window.clearInterval(refresh);
     };
-  }, []);
-  const old = stale(data.checked_at, now);
+  }, [key, edit, view.page]);
+  if (typeof snapshot === "string") return <p>Build a private snapshot with scripts/watch and the --board option.</p>;
+  if (!data)
+    return (
+      <main className="mx-auto mt-[20vh] max-w-sm space-y-5 p-5">
+        <h1 className="text-2xl font-semibold">Coord</h1>
+        {error && <p role="alert">{error}</p>}
+        {key ? (
+          <Button onClick={() => void load(key)}>Reload workspace</Button>
+        ) : (
+          <form
+            className="space-y-3"
+            onSubmit={(e) => {
+              e.preventDefault();
+              setKey(String(new FormData(e.currentTarget).get("key")).trim());
+            }}
+          >
+            <label>
+              Owner key
+              <Input name="key" type="password" autoComplete="current-password" required />
+            </label>
+            <Button type="submit">Open workspace</Button>
+          </form>
+        )}
+      </main>
+    );
+  const open = async (action: Action) => {
+    try {
+      setEdit(await editor(key, action));
+      setError("");
+      setNotice("");
+    } catch {
+      setError("Cannot open this record. Reload to check the connection.");
+    }
+  };
+  const save = async (body: object) => {
+    if (!edit) return;
+    const result = await api<{ receipt?: number }>(key, edit.action.kind, body);
+    setEdit(undefined);
+    setNotice("Saved. " + (edit.action.kind === "capture" ? "Review the new message." : "No worker was launched."));
+    if (edit.action.kind === "capture") go("messages");
+    if (edit.action.kind === "resolve" || edit.action.kind === "link") go("requests");
+    await load(key);
+    if (edit.action.kind === "capture" && result.receipt) await open({ kind: "resolve", id: result.receipt });
+  };
+  const { page, filter } = view;
+  const { briefing, feeds, requests, messages, suggestions, links, work, relays } = data;
+  const seen = new Set([...relays, ...suggestions.flatMap((t) => t.evidence.map((e) => e.receipt))]);
+  const pending = messages.filter((m) => !seen.has(m.id)).length;
+  const counts = {
+    overview: 0,
+    work: briefing?.latest?.nextSteps.length,
+    releases: briefing?.tasks.flatMap((t) => t.prs).length,
+    requests: requests.filter((r) => !["fulfilled", "cancelled"].includes(r.status)).length,
+    messages: pending,
+  };
+  const overdue = work.filter((w) => w.due).length;
+  const sessions = (
+    <ul aria-label="Sessions">
+      {feeds.map((feed) => (
+        <Session key={feed.source} feed={feed} now={now} />
+      ))}
+    </ul>
+  );
   return (
-    <main className="mx-auto max-w-[1000px] space-y-7 px-5 py-6 pb-16 lg:px-8">
-      <header className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-xl font-semibold tracking-tight">Coord</h1>
-        <div className="flex items-center gap-2 text-xs text-muted-foreground">
-          {old && <Badge size="sm" variant="warning-light">Stale</Badge>}
-          <span>{data.checked_at ? "Checked " + time(data.checked_at) : "No checks yet"}</span>
-          <Button onClick={() => location.reload()} size="icon-sm" variant="outline" aria-label="Reload saved board" title="Reload saved board"><RefreshCw /></Button>
-        </div>
-      </header>
-      {!!data.feeds.length && <ul aria-label="Sessions">{data.feeds.map(feed => <Session key={feed.source} feed={feed} now={now} />)}</ul>}
-      {(!!data.requests.length || !data.suggestions.length) && <Requests requests={data.requests} work={data.work} />}
-      {data.briefing && <Briefing data={data.briefing} now={now * 1000} />}
-      <Suggestions tasks={data.briefing?.tasks ?? []} items={data.suggestions} messages={data.messages} />
-      <Messages messages={data.messages} relays={data.relays} suggestions={data.suggestions} />
-    </main>
+    <OwnerContext.Provider value={key ? { open } : null}>
+      <div className="min-h-dvh md:grid md:grid-cols-[220px_minmax(0,1fr)]">
+        <aside className="border-b bg-sidebar md:sticky md:top-0 md:flex md:h-dvh md:flex-col md:overflow-auto md:border-r md:border-b-0">
+          <div className="flex h-16 items-center justify-between px-5">
+            <div className="flex items-center gap-2.5 text-lg font-semibold tracking-tight">
+              <svg width="28" height="24" viewBox="0 0 28 24" fill="none" strokeWidth="2.4" aria-hidden>
+                <circle cx="10" cy="12" r="8" stroke="currentColor" />
+                <circle cx="18" cy="12" r="8" stroke="var(--attention)" />
+              </svg>
+              Coord
+            </div>
+            {key && (
+              <Button
+                aria-label="Capture a message"
+                variant="outline"
+                size="icon-sm"
+                onClick={() => void open({ kind: "capture" })}
+              >
+                <Plus />
+              </Button>
+            )}
+          </div>
+          <nav aria-label="Workspace" className="flex px-2 pb-2 md:mt-5 md:flex-col md:gap-1 md:px-3">
+            {pages.map(([id, label, Icon]) => (
+              <button
+                key={id}
+                aria-current={page === id ? "page" : undefined}
+                className="flex min-w-0 flex-1 cursor-pointer flex-col items-center justify-center gap-1 rounded-lg px-1 py-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-muted aria-[current=page]:bg-accent aria-[current=page]:text-foreground md:flex-row md:justify-start md:gap-3 md:px-3 md:text-[13px]"
+                onClick={() => go(id)}
+              >
+                <Icon className="size-[17px]" strokeWidth={1.75} />
+                {label}
+                {!!counts[id] && (
+                  <span className="ml-auto hidden text-xs font-normal text-muted-foreground tabular md:block">
+                    {counts[id]}
+                  </span>
+                )}
+              </button>
+            ))}
+          </nav>
+          <div className="mt-auto hidden px-4 pb-5 md:block">
+            {!!feeds.length && <h2 className="text-xs font-medium text-muted-foreground">Sessions</h2>}
+            {sessions}
+            <p className="mt-4 text-xs text-muted-foreground">{key ? "Private workspace" : "Read-only snapshot"}</p>
+          </div>
+        </aside>
+        <main className="min-w-0">
+          <header className="flex h-14 items-center justify-between gap-3 border-b px-5 text-xs text-muted-foreground md:px-8">
+            <span className="font-medium text-foreground">{pages.find(([id]) => id === page)?.[1]}</span>
+            <div className="flex items-center gap-2">
+              {stale(data.checked_at, now) && (
+                <Badge size="sm" variant="warning-light">
+                  Stale
+                </Badge>
+              )}
+              <span className="tabular">{data.checked_at ? "Checked " + time(data.checked_at) : "No checks yet"}</span>
+              <Button
+                size="icon-sm"
+                variant="ghost"
+                aria-label="Refresh board"
+                onClick={() => (key ? void load(key) : location.reload())}
+              >
+                <RefreshCw />
+              </Button>
+            </div>
+          </header>
+          <div className="mx-auto max-w-[1240px] space-y-6 px-5 py-6 md:px-8 md:py-8 xl:px-12">
+            {error && (
+              <p role="alert" className="text-exception-ink">
+                {error}
+              </p>
+            )}
+            {notice && (
+              <p role="status" className="text-progress-ink">
+                {notice}
+              </p>
+            )}
+            {page === "overview" && (
+              <>
+                {!!overdue && (
+                  <Button variant="outline" onClick={() => go("requests")}>
+                    {overdue} checks due
+                  </Button>
+                )}
+                {briefing && (
+                  <Briefing data={briefing} now={now * 1000} go={go} links={links.length} pending={pending} />
+                )}
+                {(!briefing || !!requests.length) && <Requests {...data} />}
+                {!briefing && (
+                  <Button variant="outline" onClick={() => go("messages")}>
+                    Review messages · {pending}
+                  </Button>
+                )}
+                <div className="md:hidden">{sessions}</div>
+              </>
+            )}
+            {(page === "work" || page === "releases") &&
+              (briefing ? (
+                <Tracker key={page + filter} data={briefing} releases={page === "releases"} initial={filter} />
+              ) : (
+                <p>Connect a workboard to see tasks and release evidence.</p>
+              ))}
+            {page === "requests" && (
+              <>
+                <Requests {...data} />
+                {data.history.some((h) => h.reason) && (
+                  <details>
+                    <summary className="cursor-pointer text-[13px]">Messages reviewed as no work</summary>
+                    {data.history
+                      .filter((h) => h.reason)
+                      .map((h, i) => (
+                        <p key={i} className="my-3 [overflow-wrap:anywhere]">
+                          #{h.receipt} · {h.quote} · {h.reason}
+                        </p>
+                      ))}
+                  </details>
+                )}
+                <Suggestions
+                  key={filter}
+                  initial={filter}
+                  links={links}
+                  tasks={briefing?.tasks ?? []}
+                  items={suggestions}
+                  messages={messages}
+                />
+              </>
+            )}
+            {page === "messages" && <Messages {...data} />}
+          </div>
+        </main>
+      </div>
+      {edit && <OwnerDialog edit={edit} requests={requests} save={save} close={() => setEdit(undefined)} />}
+    </OwnerContext.Provider>
   );
 }
-
-const snapshot: Snapshot | string = JSON.parse(document.getElementById("snapshot")!.textContent!);
-createRoot(document.getElementById("root")!).render(
-  typeof snapshot === "string" ? <p>Build a private snapshot with scripts/watch and the --board option.</p> : <Board data={snapshot} />,
-);
+createRoot(document.getElementById("root")!).render(<Board />);

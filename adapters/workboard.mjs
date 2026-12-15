@@ -26,7 +26,7 @@ function readTask(task, prs, now) {
 
 export function reconcile(path, items, now) {
   const ids = [...new Set(items.flatMap(item => item.related))].sort()
-  const db = new DatabaseSync(path, { readOnly: true })
+  const db = new DatabaseSync(path, { readOnly: true, timeout: 3000 })
   try {
     db.exec('PRAGMA query_only=ON; BEGIN')
     const getTask = db.prepare('SELECT id,title,state,who,"next",waits,eta,touched FROM tasks WHERE id=?')

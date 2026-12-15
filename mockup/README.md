@@ -2,6 +2,10 @@
 
 Run `npm ci && npm run build` here. The [private board](../README.md#open-the-private-board) uses `dist-board/board.html` as a template. Only the monitor combines it with private data. Open the resulting `Coord.html` in the private database directory.
 
+## Owner app
+
+The [loopback service](../README.md#open-the-owner-app) uses the same board entry point. Its shell contains no private snapshot. Authenticated reads populate the real views. The [offline copy](../README.md#open-the-private-board) renders the snapshot with write controls absent. Neither imports the demo store.
+
 ## Interactive demo
 
 Open `dist/index.html`. The file works offline. All data is synthetic. Reload to reset decisions and read markers. The mockup has no connection to the [local CLI](../README.md).

@@ -1,0 +1,126 @@
+import { createServer } from 'node:http'
+import { randomBytes, timingSafeEqual } from 'node:crypto'
+import { execFileSync } from 'node:child_process'
+import { existsSync, lstatSync, readFileSync, writeFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+import { ownerView, privateDirectory } from './board.mjs'
+
+const bin = process.env.COORD_BIN ?? fileURLToPath(new URL('../target/debug/coord', import.meta.url))
+const template = new URL('../mockup/dist-board/board.html', import.meta.url)
+const limit = 128 * 1024
+const uuid = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i
+
+export function ownerKey(db) {
+  privateDirectory(db)
+  const path = db + '.owner-key'
+  if (!existsSync(path)) writeFileSync(path, randomBytes(32).toString('hex'), { flag: 'wx', mode: 0o600 })
+  const info = lstatSync(path)
+  if (!info.isFile() || info.uid !== process.getuid() || info.mode & 0o077) throw Error('Unsafe key file')
+  const key = readFileSync(path, 'utf8').trim()
+  if (!/^[a-f0-9]{64}$/.test(key)) throw Error('Invalid owner key')
+  return key
+}
+
+function call(db, command, input, id) {
+  const args = [db, command]
+  if (id !== undefined) args.push(String(id))
+  return JSON.parse(
+    execFileSync(bin, args, {
+      input: JSON.stringify(input),
+      encoding: 'utf8',
+      stdio: 'pipe',
+      timeout: 20000,
+      env: { ...process.env, COORD_CRASH: '' },
+      maxBuffer: 8 * 1024 * 1024
+    })
+  )
+}
+
+function action(db, path, data) {
+  if (path === '/api/inspect' && Number.isSafeInteger(data.id) && data.id > 0) {
+    return call(db, 'inspect', undefined, data.id)
+  }
+  if (path === '/api/capture' && uuid.test(data.id) && typeof data.text === 'string' && data.text.trim()) {
+    return call(db, 'capture', { source: 'owner/' + data.id, position: 1, id: data.id, text: data.text })
+  }
+  if (path === '/api/link') {
+    const board = call(db, 'board')
+    const message = board.messages.find((m) => m.id === data.id)
+    const prior = board.suggestions.find((t) => t.source === message?.source && t.key === data.key)
+    if (!prior || !prior.evidence.some((e) => e.receipt < data.id)) throw Error('Unknown topic')
+    if (prior.evidence.some((e) => e.receipt === data.id)) return { saved: 0 }
+    if (prior.revision !== data.revision) throw Error('Topic changed')
+    const { source, ...item } = prior
+    item.evidence.push({ receipt: data.id, quote: message.text, role: 'follow_up' })
+    item.revision++
+    return call(db, 'suggest', { source, items: [item] })
+  }
+  if (path === '/api/resolve' && uuid.test(data.change_id)) {
+    return call(db, 'resolve', { ...data, actor: 'owner' })
+  }
+  if (path === '/api/review' && ['accept', 'waive', 'withdraw', 'cancel'].includes(data.kind)) {
+    return call(db, 'review', { ...data, actor: 'owner' })
+  }
+  throw Error('Unsupported action')
+}
+
+export function ownerServer(db, workboard, key) {
+  privateDirectory(db)
+  if (!existsSync(db)) call(db, 'tick', undefined, Math.floor(Date.now() / 1000))
+  const expected = Buffer.from('Bearer ' + key)
+  const shell = readFileSync(template, 'utf8')
+    .replace("default-src 'none';", "default-src 'none'; connect-src 'self';")
+    .replace(
+      '<script id="snapshot" type="application/json">"COORD_BOARD_DATA"</script>',
+      '<script id="snapshot" type="application/json">null</script>'
+    )
+  if (!shell.includes('application/json">null</script>')) throw Error('Build the owner UI first')
+  return createServer({ requestTimeout: 12000, headersTimeout: 8000 }, async (req, res) => {
+    const host = '127.0.0.1:' + req.socket.localPort
+    res.setHeader('Cache-Control', 'no-store')
+    res.setHeader('Content-Security-Policy', "frame-ancestors 'none'")
+    res.setHeader('X-Content-Type-Options', 'nosniff')
+    res.setHeader('Referrer-Policy', 'no-referrer')
+    const send = (code, body) => {
+      res.writeHead(code, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify(body))
+    }
+    if (req.headers.host !== host || (req.headers.origin && req.headers.origin !== 'http://' + host))
+      return send(403, {})
+    if (req.url === '/' && req.method === 'GET') {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+      res.end(shell)
+      return
+    }
+    const auth = Buffer.from(req.headers.authorization ?? '')
+    if (auth.length !== expected.length || !timingSafeEqual(auth, expected)) return send(401, {})
+    if (req.method === 'GET' && req.url === '/api/board') {
+      try {
+        return send(200, ownerView(db, call(db, 'board'), workboard))
+      } catch {
+        return send(503, { error: 'Board unavailable. Check the monitor and database.' })
+      }
+    }
+    if (
+      req.method !== 'POST' ||
+      req.headers.origin !== 'http://' + host ||
+      req.headers['content-type'] !== 'application/json'
+    )
+      return send(403, {})
+    try {
+      let size = 0
+      const chunks = []
+      for await (const chunk of req) {
+        size += chunk.length
+        if (size > limit) return send(413, {})
+        chunks.push(chunk)
+      }
+      const data = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+      return send(200, action(db, req.url, data))
+    } catch {
+      return send(409, {
+        error: 'Check the current revision, the exact wording and all required fields before retrying.'
+      })
+    }
+  })
+}

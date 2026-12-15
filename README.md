@@ -1,8 +1,29 @@
 # Coord
 
-Coord is a proposed system for keeping development work moving across machines. Give an instruction once, follow each promised result, and see what needs a decision even when the original conversation is gone.
+Coord keeps a private record of development requests, work and the results that still need proof. Give an instruction once, follow each promised result, and see what needs a decision even when the original conversation is gone.
 
-**Local prototype** · Rust and SQLite on one machine. The CLI tracks requests and outstanding work. A [local monitor](#run-the-monitor) checks waits and reads selected Paseo timelines. Agents can use MCP over standard input and output. The [owner board](#open-the-private-board) reads the same database. The [interactive demo](mockup/README.md) uses sample data. Shared hosting, authentication and worker dispatch remain planned.
+**Private owner app** · Rust and SQLite own the work record. The [monitor](#run-the-monitor) checks waits and reads selected Paseo sessions. The [app](#open-the-owner-app) supports owner review, the [HTML copy](#open-the-private-board) works offline, and [MCP](#connect-a-local-agent) supports status and reporting. The [demo](mockup/README.md) uses sample data. The existing dispatcher retains worker authority.
+
+## Open the owner app
+
+Use Node.js 24 and a current Rust toolchain. On a private host follow [deployment and recovery](deploy/README.md). For a local trial from the checkout, run the following with a new private database.
+
+```sh
+cargo build --locked
+npm ci --prefix mockup --ignore-scripts
+npm run build --prefix mockup
+db="$(mktemp -d)/coord.sqlite"
+scripts/start "$db" --open
+```
+
+`--open` opens the Mac browser and signs in for the current tab. On Linux omit this flag. Open `http://127.0.0.1:7840/` and use the private key beside the database with the suffix `.owner-key`. Keep the entire directory private. The key permits owner writes. Stop with Control-C. Pass the same database path to resume. To follow sessions, install the [Paseo adapter](#run-the-monitor) and add one `--agent` per session. Add `--workboard /private/work.db` for task and release evidence. The monitor also saves the private HTML copy each pass.
+
+- **Overview** shows the latest briefing, changes, unlinked messages, possible follow-ups, dropped tasks and release evidence. Use the time menu to review saved briefings.
+- **Work and Releases** filter and search the tracker. Opening a row shows its recorded owner, next step and PR state. Imported IDs are possible matches.
+- **Messages** preserves pending text. Capture with the plus button. Open a message to inspect similar earlier topics. Linking as a follow-up changes a suggestion and leaves the original pending. Use Review message to create a request, amend all of its required results or record why no work is needed. Use an exact passage to keep the rest pending.
+- **Requests** separates confirmed results and source history from suggestions. Verify evidence independently before recording its SHA-256 and environment. A waiver needs a reason. Cancelling a request affects all of its results.
+
+The [local ranking](scripts/related.mjs) uses SQLite FTS5 over earlier same-source quotations. It offers at most three alternatives. [Specific shared references](scripts/follow-ups.mjs) can also appear in the briefing. Neither mechanism sends text to a model or changes scope. To evaluate on private data locally, pipe `target/debug/coord "$db" board` into `node verification/replay-follow-ups.mjs "$source" "$last_receipt"`. Only counts are printed. Each batch sees quotations from earlier batches. The previous suggestions are a working reference and can contain mistakes.
 
 ## Try the local fixture
 
@@ -60,7 +81,7 @@ open "$(dirname "$db")/Coord.html"
 
 Include your `--agent` arguments to refresh sessions. Keep `--board` on recurring runs. A scan saves `Coord.html` next to SQLite using a temporary file and a rename. If saving fails, the last good file remains. Check the timestamp. An idle browser at the top of the page reloads once a minute. Searching or reading an expanded row pauses reload. The refresh button reloads the saved file.
 
-The board is read-only. Search unresolved messages by text, source or `#` followed by a receipt number. Each row shows the original message, including any parts already resolved. Confirmed requests, missing results and waiting work appear separately. A receipt alone never creates a request.
+The exported HTML file is read-only. Use the [owner app](#open-the-owner-app) to save changes. Search unresolved messages by text, source or `#` followed by a receipt number. Each row shows the original message, including any parts already resolved. Confirmed requests, missing results and waiting work appear separately. A receipt alone never creates a request.
 
 **Keep the HTML private.** It contains the original message text and session identifiers. The local `board` command reads this data in one SQLite snapshot. MCP has no board tool. The browser uses local assets and opens no network connections. The monitor limits each CLI response to 8 MiB. If the owner export exceeds that limit, capture continues and the saved board ages until the export fits again.
 

@@ -150,15 +150,14 @@ pub(crate) async fn suggest(
     }
 }
 
-pub(crate) async fn active(db: &mut SqliteConnection) -> Result<Vec<Value>, AppError> {
+pub(crate) async fn active(
+    db: &mut SqliteConnection,
+    reviewed: &BTreeSet<i64>,
+    history: &mut [Value],
+) -> Result<Vec<Value>, AppError> {
     if db::version(db).await? < 5 {
         return Ok(vec![]);
     }
-    let reviewed: Vec<i64> = sqlx::query_scalar(
-        "SELECT receipt_id FROM intake_state WHERE version>0 ORDER BY receipt_id",
-    )
-    .fetch_all(&mut *db)
-    .await?;
     let bodies: Vec<(String, String)> = sqlx::query_as(
         "SELECT s.source,s.body FROM suggestions s WHERE NOT EXISTS \
         (SELECT 1 FROM suggestions n WHERE n.source=s.source AND n.topic=s.topic AND n.revision>s.revision) ORDER BY s.rowid",
@@ -167,15 +166,37 @@ pub(crate) async fn active(db: &mut SqliteConnection) -> Result<Vec<Value>, AppE
     let mut visible = vec![];
     for (source, body) in bodies {
         let item: Suggestion = serde_json::from_str(&body)?;
-        if item
-            .evidence
-            .iter()
-            .all(|e| reviewed.binary_search(&e.receipt).is_err())
-        {
+        if item.evidence.iter().all(|e| !reviewed.contains(&e.receipt)) {
             let mut view = serde_json::to_value(item)?;
             view["source"] = json!(source);
             visible.push(view);
+        } else if !item.related.is_empty() {
+            retain_candidates(history, &item);
         }
     }
     Ok(visible)
+}
+
+fn retain_candidates(history: &mut [Value], item: &Suggestion) {
+    for part in history {
+        if part["request"].is_null() {
+            continue;
+        }
+        let Some(text) = part["quote"].as_str() else {
+            continue;
+        };
+        if item
+            .evidence
+            .iter()
+            .any(|link| part["receipt"] == link.receipt && text.contains(&link.quote))
+        {
+            let mut candidates = part["related"].as_array().cloned().unwrap_or_default();
+            for id in &item.related {
+                if !candidates.iter().any(|prior| prior == id) {
+                    candidates.push(json!(id));
+                }
+            }
+            part["related"] = Value::Array(candidates);
+        }
+    }
 }

@@ -19,25 +19,44 @@ pub(crate) async fn pending_ids(db: &mut SqliteConnection) -> Result<Vec<i64>, A
 
 pub(crate) async fn owner_board(db: &mut SqliteConnection) -> Result<Value, AppError> {
     let pending: BTreeSet<_> = pending_ids(db).await?.into_iter().collect();
-    let messages: Vec<_> = messaging::list_receipts(db)
-        .await?
-        .into_iter()
-        .rev()
-        .filter(|row| pending.contains(&row.id))
-        .map(|row| json!({"id":row.id,"source":row.source,"text":row.text}))
-        .collect();
+    let reviewed: BTreeSet<i64> =
+        sqlx::query_scalar("SELECT receipt_id FROM intake_state WHERE version>0")
+            .fetch_all(&mut *db)
+            .await?
+            .into_iter()
+            .collect();
+    let mut messages = Vec::new();
+    let mut history = Vec::new();
+    for row in messaging::list_receipts(db).await?.into_iter().rev() {
+        if pending.contains(&row.id) {
+            messages.push(json!({"id":row.id,"source":row.source,"text":row.text}));
+        }
+        if reviewed.contains(&row.id) {
+            for part in load_dispositions(db, row.id).await? {
+                if part.kind != "pending" {
+                    history.push(json!({
+                        "receipt":row.id, "source":row.source, "quote":part.passage,
+                        "request":part.request_id, "revision":part.revision,
+                        "kind":part.kind,"reason":part.reason
+                    }));
+                }
+            }
+        }
+    }
     let requests: Vec<_> = load_requests(db)
         .await?
         .into_iter()
         .map(|r| {
             json!({
                 "id":r["id"], "title":r["title"], "revision":r["revision"],
-                "status":r["status"], "missing":r["missing"], "next_action":r["next_action"]
+                "status":r["status"], "missing":r["missing"], "next_action":r["next_action"],
+                "receipts":r["receipts"], "deliverables":r["deliverables"],
+                "cancellation":r["cancellation"]
             })
         })
         .collect();
-    let suggestions = super::suggestions::active(db).await?;
-    Ok(json!({"requests":requests,"messages":messages,"suggestions":suggestions}))
+    let suggestions = super::suggestions::active(db, &reviewed, &mut history).await?;
+    Ok(json!({"requests":requests,"messages":messages,"suggestions":suggestions,"history":history}))
 }
 
 fn parse_json_or_null(raw: Option<&str>) -> Result<Value, AppError> {

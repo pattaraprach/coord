@@ -1,0 +1,85 @@
+#!/usr/bin/env node
+import { parseArgs } from 'node:util'
+import { resolve } from 'node:path'
+import { execFile, spawn } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
+import { writeFileSync, rmSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
+import { ownerKey, ownerServer } from './owner.mjs'
+
+process.umask(0o077)
+const { values, positionals } = parseArgs({
+  allowPositionals: true,
+  options: {
+    open: { type: 'boolean' },
+    listen: { type: 'string', default: '7840' },
+    workboard: { type: 'string' },
+    agent: { type: 'string', multiple: true, default: [] },
+    port: { type: 'string', default: '6767' },
+    interval: { type: 'string', default: '60' }
+  }
+})
+const port = Number(values.listen)
+if (
+  positionals.length !== 1 ||
+  !Number.isInteger(port) ||
+  port < 1024 ||
+  port > 65535 ||
+  values.agent.some((id) => !/^srv_[\w-]+\/[\w-]+$/.test(id)) ||
+  !Number.isInteger(+values.interval) ||
+  +values.interval < 10 ||
+  +values.interval > 120 ||
+  !Number.isInteger(+values.port) ||
+  +values.port < 1 ||
+  +values.port > 65535
+) {
+  throw Error(
+    'start <private-db> [--agent server/agent] [--workboard file] [--listen port] [--port paseo-port] [--interval 10..120] [--open]'
+  )
+}
+const db = resolve(positionals[0])
+const key = ownerKey(db)
+const server = ownerServer(db, values.workboard, key)
+const args = [
+  fileURLToPath(new URL('./watch', import.meta.url)),
+  db,
+  '--board',
+  '--interval',
+  values.interval,
+  '--port',
+  values.port
+]
+for (const agent of values.agent) args.push('--agent', agent)
+if (values.workboard) args.push('--workboard', values.workboard)
+let monitor
+let closing = false
+let launch
+function stop(code) {
+  if (closing) return
+  closing = true
+  process.exitCode = code
+  monitor?.kill('SIGTERM')
+  server.close()
+  server.closeAllConnections()
+  if (launch) rmSync(launch, { force: true })
+}
+process.once('SIGINT', () => stop(0))
+process.once('SIGTERM', () => stop(0))
+server.listen(port, '127.0.0.1', () => {
+  const url = 'http://127.0.0.1:' + port + '/'
+  console.log('Coord listening at ' + url)
+  monitor = spawn(process.execPath, args, { stdio: ['ignore', 'ignore', 'inherit'] })
+  monitor.on('exit', () => stop(1))
+  monitor.on('error', () => stop(1))
+  if (values.open) {
+    launch = db + '.' + randomUUID() + '.html'
+    writeFileSync(launch, '<script>location.replace("' + url + '#' + key + '")</script>', {
+      flag: 'wx',
+      mode: 0o600
+    })
+    execFile('open', [launch], (error) => {
+      if (error) console.error('Unable to open browser. Open the printed local address.')
+      setTimeout(() => rmSync(launch, { force: true }), 10000).unref()
+    })
+  }
+})

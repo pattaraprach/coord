@@ -35,6 +35,12 @@ The [model adapter](../../../adapters/interpret/run.mjs) can propose a batch thr
 
 The [workboard reader](../../../adapters/workboard.mjs) maps tentative IDs to read-only tracker evidence. Copying PR states into confirmed work would let a false match close an unrelated request. The [briefing](../../../scripts/briefings.mjs) owns only the display history in a separate file. It reads no Coord tables and has no path to resolve, launch or release work.
 
+## Single-owner host
+
+The [loopback host](../../../scripts/owner.mjs) authenticates an owner key and checks the host, browser origin and action path. Accepting CLI arguments from a browser would expose source observations, monitoring and worker capabilities. The fixed adapter permits owner capture, inspection, exact passage resolution, follow-up links and result review. Rust checks revisions and authority in the existing transaction. The monitor runs in a separate process. MCP has no access to this key through its tools. A user with independent shell access to the data directory is trusted.
+
+The read-only copy and authenticated app use the same [projection](../../../scripts/board.mjs). Resolving a passage hides its previous suggestion. The owner history preserves possible tracker references where the resolved passage contains the cited quote. Search ranks prior same-source evidence locally. Matching never changes a request. [Owner tests](../../../verification/owner.test.mjs) cover stale updates, mixed sources, replay and backup.
+
 ## Deployment target
 
 ```mermaid

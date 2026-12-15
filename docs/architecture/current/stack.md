@@ -22,6 +22,8 @@ The [Rust MCP SDK](https://github.com/modelcontextprotocol/rust-sdk) `rmcp` 3.14
 
 The [optional interpreter](../../../adapters/interpret/package.json) pins Zod for strict response validation. Provider JSON mode cannot detect invented or missing receipt IDs. A local coverage check validates the full batch before the Rust writer checks the original text. Node 24 supplies fetch, SQLite and the clock. The existing watch loop and unique time slots cover scheduled snapshots without a second scheduler.
 
+The owner host uses Node 24 HTTP on loopback, a private per-database key and an SSH tunnel for a remote owner. The existing CLI enforces domain changes. [SQLite FTS5](https://sqlite.org/fts5.html) handles ranked local search. The Node SQLite backup API produces private copies and each copy passes an integrity check. The [systemd unit](../../../deploy/coord.service) supervises the app and monitor together. Team authentication, public networking and worker launch remain outside this host.
+
 ## Candidates by need
 
 | Need | First candidate | Adoption test |

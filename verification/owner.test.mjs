@@ -1,0 +1,174 @@
+import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
+import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { once } from 'node:events'
+import test from 'node:test'
+import { ownerKey, ownerServer } from '../scripts/owner.mjs'
+import { followUps } from '../scripts/follow-ups.mjs'
+import { relatedTopics } from '../scripts/related.mjs'
+
+function fixture(t) {
+  const dir = mkdtempSync(join(tmpdir(), 'coord-owner-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const path = join(dir, 'owner.sqlite')
+  const cli = (cmd, input) =>
+    JSON.parse(
+      execFileSync(process.env.COORD_BIN ?? 'target/debug/coord', [path, cmd], { input: JSON.stringify(input) })
+    )
+  const load = (name) => JSON.parse(readFileSync('fixtures/' + name + '.json'))
+  cli('capture', load('1-capture'))
+  cli('suggest', load('suggestions'))
+  return { path, cli, load }
+}
+
+async function connect(t, path) {
+  const key = ownerKey(path)
+  assert.equal(statSync(path + '.owner-key').mode & 0o777, 0o600)
+  const server = ownerServer(path, undefined, key)
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const close = () => {
+    server.closeAllConnections()
+    server.close()
+  }
+  t.after(close)
+  const origin = 'http://127.0.0.1:' + server.address().port
+  const api = (cmd, data, headers) =>
+    fetch(origin + '/api/' + cmd, {
+      method: data ? 'POST' : 'GET',
+      headers: { Authorization: 'Bearer ' + key, Origin: origin, 'Content-Type': 'application/json', ...headers },
+      body: data && JSON.stringify(data)
+    })
+  return { close, api, origin, key }
+}
+
+test('private shell excludes data and key, actions reject foreign origins and arbitrary commands', async (t) => {
+  const { path, cli } = fixture(t)
+  const { api, origin, key } = await connect(t, path)
+  const shell = await (await fetch(origin)).text()
+  assert.ok(!shell.includes(key) && !shell.includes('Give me three mockups'))
+  assert.equal((await fetch(origin + '/api/board')).status, 401)
+  assert.equal((await api('board', null, { Authorization: 'Bearer invalid' })).status, 401)
+  assert.equal((await api('resolve', {}, { Origin: 'https://example.org' })).status, 403)
+  assert.equal((await api('capture', {}, { 'Content-Type': 'text/plain' })).status, 403)
+  assert.equal((await api('track', { kind: 'approve' })).status, 409)
+  assert.equal((await api('capture', { text: 'x'.repeat(135000) })).status, 413)
+  assert.equal(cli('status').pending, 1)
+})
+
+test('linking a follow-up twice leaves every receipt pending, stale links and cross-source IDs fail', async (t) => {
+  const { path, cli } = fixture(t)
+  const { api } = await connect(t, path)
+  for (const n of [2, 3])
+    cli('capture', {
+      source: 'demo',
+      position: n,
+      id: 'm' + n,
+      text: 'Recheck W42 before measuring tablet layouts.'
+    })
+  const before = await (await api('board')).json()
+  assert.deepEqual(
+    before.links.map((l) => l.receipt),
+    [2, 3]
+  )
+  const link = { id: 2, key: 'design-comparison', revision: 1 }
+  assert.equal((await (await api('link', link)).json()).saved, 1)
+  assert.equal((await (await api('link', link)).json()).saved, 0)
+  assert.equal((await api('link', { ...link, id: 3 })).status, 409)
+  const body = { id: randomUUID(), text: 'Follow up W42' }
+  assert.equal((await api('capture', body)).status, 200)
+  assert.equal((await api('capture', body)).status, 200)
+  assert.equal((await api('link', { ...link, id: 4, revision: 2 })).status, 409)
+  assert.equal(cli('status').pending, 4)
+  const after = cli('board')
+  assert.equal(after.suggestions.find((s) => s.key === link.key).evidence[1].role, 'follow_up')
+  assert.deepEqual(after.requests, [])
+})
+
+test('owner confirmation survives restart with workboard references, prior wording and missing results', async (t) => {
+  const { path, cli, load } = fixture(t)
+  const { api, close } = await connect(t, path)
+  const payload = { ...load('1-resolve'), actor: 'worker', change_id: randomUUID() }
+  assert.equal((await api('resolve', payload)).status, 200)
+  assert.equal((await api('resolve', payload)).status, 200)
+  assert.equal((await api('resolve', { ...payload, change_id: randomUUID() })).status, 409)
+  close()
+  cli('capture', { source: 'demo', position: 2, id: 'm2', text: 'Add W42 on mobile.' })
+  const second = await connect(t, path)
+  const board = await (await second.api('board')).json()
+  assert.deepEqual(board.history[0].related, ['W42'])
+  assert.equal(board.history[0].quote, load('1-capture').text)
+  assert.deepEqual(board.links, [{ receipt: 2, topic: 1, reason: 'W42' }])
+  assert.deepEqual(board.requests[0].missing, load('1-resolve').parts[0].deliverables)
+  assert.equal(board.requests.length, 1)
+  assert.equal(board.suggestions.length, 0)
+  const proof = {
+    kind: 'accept',
+    request: 1,
+    revision: 1,
+    deliverable: 'Comparison',
+    criteria: [],
+    sha256: 'a'.repeat(64),
+    environment: 'QA'
+  }
+  assert.equal((await second.api('review', proof)).status, 200)
+  assert.equal(cli('board').requests[0].missing.length, 4)
+  assert.equal((await second.api('review', { ...proof, revision: 2 })).status, 409)
+  assert.equal((await (await second.api('inspect', { id: 1 })).json()).original_text, load('1-capture').text)
+})
+
+test('earlier evidence only, no relays, future text, ambiguous references or cross-session results', () => {
+  const source = 'paseo/srv_test/session'
+  const topic = (key, receipt, quote) => ({ key, source, related: ['W8'], evidence: [{ receipt, quote }] })
+  const suggestions = [
+    topic('a', 1, 'Compare hotel pricing'),
+    topic('b', 3, 'Check packages'),
+    topic('c', 8, 'Verify nightly benchmark')
+  ]
+  const messages = [
+    'Compare hotel pricing',
+    'Nightly benchmark',
+    'Check packages',
+    'W8',
+    '[mac-permit] Hotel pricing',
+    'Hotel pricing',
+    'Hotel pricing'
+  ].map((text, i) => ({ id: i + 1, source: i === 5 ? 'other' : source, text }))
+  const board = { suggestions, messages }
+  assert.deepEqual(followUps(board), [{ receipt: 7, topic: 'a', reason: 'hotel pricing' }])
+  assert.deepEqual(relatedTopics(board), { 7: ['a'] })
+  assert.equal(messages.length, 7)
+})
+
+test('backup reopens with current evidence and excludes the owner key', (t) => {
+  const { path, cli, load } = fixture(t)
+  ownerKey(path)
+  cli('resolve', load('1-resolve'))
+  cli('review', {
+    actor: 'owner',
+    request: 1,
+    revision: 1,
+    kind: 'accept',
+    deliverable: 'Comparison',
+    sha256: 'b'.repeat(64),
+    criteria: [],
+    environment: 'demo'
+  })
+  const out = path + '.backup'
+  execFileSync(process.execPath, ['scripts/backup', path, out], { stdio: 'pipe' })
+  const restored = JSON.parse(
+    execFileSync(process.env.COORD_BIN ?? 'target/debug/coord', [join(out, 'coord.sqlite'), 'board'])
+  )
+  assert.deepEqual(restored.requests[0].missing, [
+    'Three mockups',
+    'Baseline benchmark',
+    'Approved implementation',
+    'Follow-up benchmark'
+  ])
+  assert.equal(restored.requests[0].deliverables[1].evidence[0].environment, 'demo')
+  assert.equal(statSync(join(out, 'coord.sqlite.owner-key'), { throwIfNoEntry: false }), undefined)
+  assert.throws(() => execFileSync(process.execPath, ['scripts/backup', path, out], { stdio: 'pipe' }))
+})

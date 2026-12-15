@@ -16,3 +16,4 @@
 /adapters/paseo/node_modules/
 
 /adapters/interpret/node_modules/
+*.owner-key

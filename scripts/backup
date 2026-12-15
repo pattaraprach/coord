@@ -1,0 +1,37 @@
+#!/usr/bin/env node
+import { backup, DatabaseSync } from 'node:sqlite'
+import { existsSync, mkdirSync, renameSync, rmSync } from 'node:fs'
+import { join, resolve } from 'node:path'
+import { randomUUID } from 'node:crypto'
+import { privateDirectory } from './board.mjs'
+
+process.umask(0o077)
+const [database, dest] = process.argv.slice(2)
+if (!database || !dest || existsSync(dest)) throw Error('backup <database> <new directory in private storage>')
+privateDirectory(resolve(database))
+const stage = resolve(dest) + '.staging-' + randomUUID()
+mkdirSync(stage, { mode: 0o700 })
+try {
+  for (const suffix of ['', '.briefings.sqlite', '.interpret.sqlite']) {
+    if (suffix && !existsSync(database + suffix)) continue
+    const source = new DatabaseSync(database + suffix, { readOnly: true })
+    const file = join(stage, 'coord.sqlite' + suffix)
+    try {
+      await backup(source, file)
+    } finally {
+      source.close()
+    }
+    const restored = new DatabaseSync(file, { readOnly: true })
+    try {
+      if (restored.prepare('PRAGMA integrity_check').get().integrity_check !== 'ok')
+        throw Error('Backup failed verification')
+      if (!suffix) restored.prepare('SELECT receipt_id FROM intake_state LIMIT 1').get()
+    } finally {
+      restored.close()
+    }
+  }
+  privateDirectory(join(stage, 'coord.sqlite'))
+  renameSync(stage, dest)
+} finally {
+  rmSync(stage, { force: true, recursive: true })
+}

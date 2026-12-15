@@ -40,7 +40,7 @@ function summarize(current, prior, requests) {
 }
 
 export function briefings(dbPath, workboard, suggestions, now = Date.now()) {
-  const db = new DatabaseSync(dbPath)
+  const db = new DatabaseSync(dbPath, { timeout: 3000 })
   try {
     db.exec('CREATE TABLE IF NOT EXISTS briefings (slot INTEGER PRIMARY KEY, snapshot TEXT NOT NULL, summary TEXT NOT NULL)')
     const { slot, next } = schedule(now)
@@ -52,15 +52,16 @@ export function briefings(dbPath, workboard, suggestions, now = Date.now()) {
     }
     let latest = null
     if (current) {
-      db.exec('BEGIN IMMEDIATE')
-      const prior = db.prepare('SELECT slot,snapshot FROM briefings ORDER BY slot DESC LIMIT 1').get()
+      const prior = db.prepare('SELECT slot FROM briefings ORDER BY slot DESC LIMIT 1').get()
       const baseline = db.prepare('SELECT snapshot FROM briefings WHERE slot < ? ORDER BY slot DESC LIMIT 1').get(slot)
       latest = summarize(current, baseline && JSON.parse(baseline.snapshot), suggestions)
       if (!prior || prior.slot < slot) {
-        db.prepare('INSERT INTO briefings VALUES(?,?,?)').run(slot, JSON.stringify(current), JSON.stringify(latest))
+        db.exec('BEGIN IMMEDIATE')
+        db.prepare('INSERT INTO briefings SELECT ?,?,? WHERE NOT EXISTS (SELECT 1 FROM briefings WHERE slot>=?)')
+          .run(slot, JSON.stringify(current), JSON.stringify(latest), slot)
         db.prepare('DELETE FROM briefings WHERE slot < ?').run(slot - 14 * 24 * hour)
+        db.exec('COMMIT')
       }
-      db.exec('COMMIT')
     }
     const history = db.prepare('SELECT slot,summary FROM briefings ORDER BY slot DESC LIMIT 8').all()
       .map(row => ({ slot: row.slot, ...JSON.parse(row.summary) }))

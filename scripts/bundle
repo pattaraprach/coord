@@ -1,0 +1,31 @@
+#!/bin/sh
+set -eu
+if [ "$#" != 1 ] || [ -e "$1" ]; then
+  echo "Usage: scripts/bundle <new directory outside the checkout>" >&2
+  exit 2
+fi
+out="$(cd "$(dirname "$1")" && pwd -P)/$(basename "$1")"
+cd "$(dirname "$0")/.."
+case "$out/" in "$(pwd -P)/"*) echo "Choose a directory outside Coord" >&2; exit 2;; esac
+node -e 'if(Number(process.versions.node.split(".")[0]) < 24) throw Error("Use Node.js 24 or newer")'
+cargo build --release --locked --bin coord
+stage=$(mktemp -d "$out.build.XXXXXX")
+trap 'rm -rf "$stage"' EXIT
+mkdir -p "$stage/target/debug" "$stage/adapters" "$stage/mockup" "$stage/deploy"
+cp "${CARGO_TARGET_DIR:-target}/release/coord" "$stage/coord"
+ln -s ../../coord "$stage/target/debug/coord"
+mkdir "$stage/scripts"
+cp scripts/*.mjs scripts/start scripts/backup scripts/watch scripts/interpret scripts/review-pack "$stage/scripts/"
+cp deploy/coord.service deploy/README.md "$stage/deploy/"
+for name in paseo interpret; do
+  dir="$stage/adapters/$name"
+  mkdir "$dir"
+  cp adapters/"$name"/*.mjs adapters/"$name"/package*.json "$dir/"
+  npm ci --prefix "$dir" --omit=dev --ignore-scripts --no-audit --no-fund
+done
+cp adapters/workboard.mjs "$stage/adapters/"
+cp -R mockup/src mockup/tsconfig.json mockup/package*.json mockup/*.html mockup/vite.config.ts "$stage/mockup/"
+npm ci --prefix "$stage/mockup" --ignore-scripts --no-audit --no-fund
+npm run build --prefix "$stage/mockup"
+rm -rf "$stage/mockup/node_modules" "$stage/mockup/src" "$stage/mockup/dist"
+mv "$stage" "$out"

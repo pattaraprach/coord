@@ -1,0 +1,27 @@
+[Unit]
+Description=Coord private owner app and monitor
+After=network-online.target
+
+[Service]
+Type=simple
+User=coord
+Group=coord
+StateDirectory=coord
+StateDirectoryMode=0700
+WorkingDirectory=/opt/coord
+EnvironmentFile=-/etc/coord.env
+Environment=COORD_BIN=/opt/coord/coord
+ExecStart=/usr/bin/node /opt/coord/scripts/start /var/lib/coord/coord.sqlite $COORD_SOURCES
+Restart=on-failure
+RestartSec=10
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+MemoryMax=768M
+CPUQuota=50%
+TasksMax=64
+
+[Install]
+WantedBy=multi-user.target
