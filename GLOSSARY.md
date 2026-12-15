@@ -97,3 +97,15 @@ The finding that each required deliverable of a revision has sufficient evidence
 **Acknowledgement**
 
 Confirmation by a recipient that they received a specific update. Reading an update grants no permission to act.
+
+**Coordinator generation**
+
+One numbered term for the main coordinator role. A runtime session can return under another generation. Its original connection retains its original number.
+
+**Handoff**
+
+A nominated successor reads a briefing as a candidate. Acceptance makes it the active coordinator and ends the prior holder’s access in one transaction. Worker identities and owner decisions stay in place.
+
+**Briefing checkpoint**
+
+A fingerprint of the generation and all sections available for handoff, including rows beyond the overview. Acceptance requires the same checkpoint. A routine successful poll with unchanged facts preserves it.

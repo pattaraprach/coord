@@ -1,52 +1,11 @@
 import assert from 'node:assert/strict'
-import { spawn, spawnSync } from 'node:child_process'
-import { chmodSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
-import { createInterface } from 'node:readline'
+import { spawnSync } from 'node:child_process'
+import { chmodSync, readFileSync, statSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import test from 'node:test'
 
-const cli = resolve(process.env.COORD_BIN ?? 'target/debug/coord')
-function database(t) {
-  const dir = mkdtempSync(join(tmpdir(), 'coord-watch-'))
-  t.after(() => rmSync(dir, { recursive: true, force: true }))
-  return join(dir, 'demo.sqlite')
-}
-function run(cmd, args, input) {
-  const p = spawnSync(cmd, args, { encoding: 'utf8', input: JSON.stringify(input), timeout: 18000 })
-  assert.equal(p.status, 0, p.error?.message ?? p.stderr)
-  return JSON.parse(p.stdout)
-}
-
-async function connect(t, db, ...flags) {
-  const child = spawn(cli, [db, 'mcp', ...flags])
-  t.after(() => child.kill())
-  const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]()
-  let id = 0
-  const send = data => child.stdin.write(JSON.stringify({ jsonrpc: '2.0', ...data }) + '\n')
-  async function rpc(method, params) {
-    send({ id: ++id, method, params })
-    const line = await lines.next()
-    assert.equal(line.done, false)
-    const response = JSON.parse(line.value)
-    assert.equal(response.id, id)
-    return response
-  }
-  const init = await rpc('initialize', { protocolVersion: '2025-06-18', capabilities: {},
-    clientInfo: { name: 'fixture', version: '1' } })
-  assert.ok(init.result.capabilities.tools)
-  send({ method: 'notifications/initialized' })
-  const names = (await rpc('tools/list', {})).result.tools.map(tool => tool.name).sort()
-  return { names, call: (name, args = {}) => rpc('tools/call', { name, arguments: args }) }
-}
-
+import { cli, database, run, connect, refused, body } from './mcp-fixture.mjs'
 const report = { id: 't1', position: 1, text: 'Private result to review' }
-const refused = r => assert.ok(r.error || r.result.isError)
-function body(r) {
-  assert.ok(!r.error && !r.result.isError, JSON.stringify(r))
-  return JSON.parse(r.result.content[0].text)
-}
-
 test('default MCP capability exposes only status, including after another process writes', { timeout: 10000 }, async t => {
   const db = database(t)
   const reader = await connect(t, db)

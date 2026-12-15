@@ -83,7 +83,10 @@ try {
   check('Dispatch', 'BlindRetry', 12, 'NoDuplicate')
   check('Dispatch', 'EarlyRelease', 12, 'HoldCapacity')
   check('Dispatch', 'Silent', 13, 'VisibleOutcome')
-  if (reference) console.log('TLC confirmed all six verdicts')
+  check('Handoff', 'Handoff', 0)
+  check('Handoff', 'Unfenced', 12, 'CurrentWriter')
+  check('Handoff', 'Unchecked', 12, 'CurrentBriefing')
+  if (reference) console.log('TLC confirmed all nine verdicts')
   checkTrace()
 } finally {
   rmSync(dir, { recursive: true, force: true })

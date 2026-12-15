@@ -37,3 +37,7 @@ A disposable copy of `666b3ff` produced these results.
 | Read `receipts` directly in Requests with `SELECT id FROM receipts` | Passed | Rejected the foreign read |
 
 Keep SQL ownership mandatory. Use Coherence when changing the capture path. The pilot checks a single call restriction. It does not establish general coverage of the repository's architecture.
+
+## Handoff checks a bounded transfer
+
+[Handoff](models/Handoff.tla) explores three generations and up to two changes to the work. [Unfenced](models/Unfenced.cfg) allows a retired generation to write. [Unchecked](models/Unchecked.cfg) accepts an outdated briefing. Both controls must violate their respective invariants. The [MCP tests](rotation.test.mjs) check real SQLite transactions and process failure. Tear’s `handoff` test exercises colliding and repeated connections through the CLI.

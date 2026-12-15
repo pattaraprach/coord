@@ -10,6 +10,7 @@ coord-domain = { path = "../domain" }
 serde.workspace = true
 serde_json.workspace = true
 sqlx.workspace = true
+sha2 = "0.10"
 
 [dev-dependencies]
 syn = { version = "2", features = ["full", "visit"] }

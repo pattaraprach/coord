@@ -51,3 +51,15 @@ scripts/test-tear --test capture --concurrency 2 --replay tpbt1_VFBCVAEBdQkjguXG
 ## Outside this proof
 
 Capture cannot prove that the source sent every message, or that an authorized interpretation understood every promise. Process exit does not simulate disk corruption or power loss. The fixture recognizes standalone #numbers for one lowercase repository per note. Owner review covers a whole deliverable at once. It accepts one digest or waiver per target and preserves a withdrawn waiver. Real authentication, periodic reconciliation, artifact verification, execution leases and host budgets require separate checks in [later slices](../../plans/0001-request-continuity.md#2-prove-that-work-cannot-disappear-into-a-wait).
+
+## Coordinator continuity
+
+| ID | Rule | Rejection case |
+| --- | --- | --- |
+| H1 | At most one unexpired generation can append a coordinator note. | A candidate, an expired holder and a retired A after A → B → A all fail. |
+| H2 | Acceptance consumes the current briefing for the nominated generation. | Change scope, a pending report, tracker availability or a note after resume and reject the old checkpoint. |
+| H3 | A crash leaves the previous or the next generation in control. | Kill the process before and after commit. Reopen and prove only the durable holder can write. |
+| H4 | Worker identity survives a handoff. | Retry the same report after transfer and count one receipt. |
+| H5 | An unavailable source preserves the last successful work list with a warning. | Fail the source after a good scan and attempt an older update. |
+
+[Real MCP sessions](../../../verification/rotation.test.mjs) exercise these rules. The [Tear host](../../../tests/model/intake.rs) overlaps candidate connections and requires one generation per distinct fresh identity. [Handoff](../../../verification/models/Handoff.tla) covers H1 and H2 in a bounded model.

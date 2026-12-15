@@ -1,4 +1,5 @@
 import { type Feed, type Snapshot, time, sourceName, words } from "./lib/snapshot";
+import { Rotation } from "./components/Rotation";
 import { Requests } from "./components/Requests";
 import { Messages } from "./components/Messages";
 import { Briefing, Tracker, type Navigate } from "@/components/Briefing";
@@ -299,6 +300,19 @@ function Board() {
             </div>
           </header>
           <div className="mx-auto max-w-[1240px] space-y-6 px-5 py-6 md:px-8 md:py-8 xl:px-12">
+            {data.rotation && (
+              <Rotation
+                rotation={data.rotation}
+                onRotate={
+                  key
+                    ? async (generation) => {
+                        await api(key, "rotate", { generation });
+                        await load(key);
+                      }
+                    : undefined
+                }
+              />
+            )}
             {monitor?.missing && (
               <p role="alert" className="text-exception-ink">
                 Coordinator ID unavailable. Conversation capture is paused for this source. Check the handoff file.

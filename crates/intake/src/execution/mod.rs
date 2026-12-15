@@ -1,0 +1,187 @@
+mod handoffs;
+mod resume;
+mod tracker;
+
+use crate::{
+    Reply, db,
+    error::{AppError, CommandReply},
+    fault, unix_seconds,
+};
+use handoffs::Terms;
+use serde_json::{Value, json};
+use sqlx::SqliteConnection;
+
+const DEFAULT_ROTATE: i64 = 8 * 3600;
+const DEFAULT_EXPIRY: i64 = 24 * 3600;
+
+/// Identity fixed by the trusted process launcher for one coordinator connection.
+#[derive(Clone, Debug)]
+pub struct Coordinator {
+    session: String,
+    generation: i64,
+}
+
+impl Coordinator {
+    /// Bind the session and generation once. Every operation checks them against durable state.
+    pub fn bind(session: String, generation: i64) -> Self {
+        Self {
+            session,
+            generation,
+        }
+    }
+
+    /// Get a bounded snapshot or one additional section of the same role's work.
+    pub async fn resume(&self, path: &str, section: Option<&str>, offset: usize) -> Reply {
+        async {
+            let mut conn = db::open_reader(path).await?;
+            let terms = Terms::load(&mut conn).await?;
+            let now = unix_seconds()?;
+            let state = terms.authorize(self, now)?;
+            let snapshot = resume::Snapshot::read(&mut conn).await?;
+            let mut page = snapshot.page(section, offset)?;
+            page["role"] = json!("main-coordinator");
+            page["generation"] = json!(self.generation);
+            page["state"] = json!(state);
+            page["rotation"] = terms.summary(now);
+            page["checkpoint"] = json!(snapshot.checkpoint(self.generation)?);
+            CommandReply::ok(&page)
+        }
+        .await
+        .into()
+    }
+
+    /// Accept the nominated term only if the briefing has not changed.
+    pub async fn ready(&self, path: &str, checkpoint: &str) -> Reply {
+        write(path, Change::Activate(self, checkpoint)).await
+    }
+
+    /// Record a non-authoritative note under a stable action identity.
+    pub async fn note(&self, path: &str, id: &str, kind: &str, text: &str) -> Reply {
+        write(path, Change::Note(self, id, kind, text)).await
+    }
+}
+
+/// Owner-only scheduling and observation, unavailable through agent tools.
+pub async fn administer(path: &str, input: &str) -> Reply {
+    let command = match serde_json::from_str(input) {
+        Ok(parsed) => parsed,
+        Err(e) => return Err(AppError::from(e)).into(),
+    };
+    write(path, Change::Owner(command)).await
+}
+
+/// Read the current term and rotation signal without an owner transcript.
+pub async fn rotation(path: &str) -> Reply {
+    async {
+        let mut conn = db::open_reader(path).await?;
+        CommandReply::ok(&summary(&mut conn, unix_seconds()?).await?)
+    }
+    .await
+    .into()
+}
+
+pub(crate) async fn summary(conn: &mut SqliteConnection, now: i64) -> Result<Value, AppError> {
+    if db::version(conn).await? < 6 {
+        return Ok(Value::Null);
+    }
+    Ok(Terms::load(conn).await?.summary(now))
+}
+
+#[derive(serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+enum Admin {
+    Attach {
+        session: String,
+    },
+    Nominate {
+        session: String,
+        expected: i64,
+        rotate_after: Option<i64>,
+        expires_after: Option<i64>,
+    },
+    Signal {
+        generation: i64,
+        reason: String,
+    },
+    Tracker {
+        observed: i64,
+        tasks: Option<Vec<Value>>,
+    },
+}
+
+enum Change<'a> {
+    Owner(Admin),
+    Activate(&'a Coordinator, &'a str),
+    Note(&'a Coordinator, &'a str, &'a str, &'a str),
+}
+
+async fn write(path: &str, change: Change<'_>) -> Reply {
+    async {
+        let mut conn = db::open_writer(path).await?;
+        db::begin_immediate(&mut conn).await?;
+        let result = apply(&mut conn, change).await;
+        match result {
+            Ok(value) => {
+                let reply = CommandReply::ok(&value)?;
+                fault::crash_if("handoff_before_commit");
+                db::commit(&mut conn).await?;
+                fault::crash_if("handoff_after_commit");
+                Ok(reply)
+            }
+            Err(e) => {
+                db::rollback(&mut conn).await?;
+                Err(e)
+            }
+        }
+    }
+    .await
+    .into()
+}
+
+async fn apply(conn: &mut SqliteConnection, change: Change<'_>) -> Result<Value, AppError> {
+    let now = unix_seconds()?;
+    let terms = Terms::load(conn).await?;
+    match change {
+        Change::Owner(Admin::Attach { session }) => {
+            return terms.attach(conn, &session, now).await;
+        }
+        Change::Owner(Admin::Nominate {
+            session,
+            expected,
+            rotate_after,
+            expires_after,
+        }) => {
+            terms
+                .nominate(
+                    conn,
+                    &session,
+                    expected,
+                    now,
+                    rotate_after.unwrap_or(DEFAULT_ROTATE),
+                    expires_after.unwrap_or(DEFAULT_EXPIRY),
+                )
+                .await?;
+        }
+        Change::Owner(Admin::Signal { generation, reason }) => {
+            terms.signal(conn, generation, &reason).await?;
+        }
+        Change::Owner(Admin::Tracker { observed, tasks }) => {
+            return tracker::observe(conn, observed, tasks).await;
+        }
+        Change::Activate(binding, checkpoint) => {
+            if terms.authorize(binding, now)? == handoffs::Access::Candidate {
+                let snapshot = resume::Snapshot::read(conn).await?;
+                if snapshot.checkpoint(binding.generation)? != checkpoint {
+                    return Err(AppError::Conflict(
+                        "briefing changed, call coord_resume again".into(),
+                    ));
+                }
+                terms.activate(conn, binding, unix_seconds()?).await?;
+            }
+        }
+        Change::Note(binding, id, kind, text) => {
+            return terms.note(conn, binding, now, id, kind, text).await;
+        }
+    }
+    Ok(Terms::load(conn).await?.summary(now))
+}

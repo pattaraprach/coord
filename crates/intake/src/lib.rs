@@ -12,6 +12,8 @@ mod db;
 mod decisions;
 mod error;
 mod evidence;
+mod execution;
+pub use execution::{Coordinator, administer, rotation};
 mod fault;
 mod messaging;
 mod requests;
@@ -200,6 +202,7 @@ pub async fn board(path: &str) -> Reply {
         let now = unix_seconds()?;
         let mut view = requests::owner_board(&mut conn).await?;
         let (checked_at, _) = work::latest(&mut conn).await?;
+        view["rotation"] = execution::summary(&mut conn, now).await?;
         view["checked_at"] = json!(checked_at);
         view["feeds"] = json!(messaging::checkpoints::list(&mut conn, now).await?);
         let items: Vec<_> = work::list(&mut conn, Some(now))

@@ -40,3 +40,7 @@ The [ownership map](../current/README.md) proposes boundaries under these constr
 One writer simplifies coordination across modules. Losing that host pauses new grants until recovery. Test restore and reconciliation before enabling unattended dispatch. Each integration must show which actions it can safely retry. A runtime can be replaced between attempts even when its live conversation cannot be transferred.
 
 Start architecture checks with no exceptions. Require executable rejection cases for prohibited dependencies, foreign table access and duplicate decision paths. Keep human review for semantic duplication the checks cannot detect.
+
+## Coordinator replacement
+
+Execution owns the [handoff decision](../../handoff.md). Bind an immutable session and generation at launch. Approve the transfer only in the transaction that verifies the candidate and its current briefing. Keep model-authored notes advisory. Authority over capture, owner review, fulfillment and worker dispatch stays with the existing decision owners.

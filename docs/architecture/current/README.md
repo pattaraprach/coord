@@ -23,11 +23,15 @@ The SQL check covers the literal query entry points in this implementation. New 
 
 Saving the provider cursor in a separate script would let a crash skip a page. Instead, [Requests](../../../crates/intake/src/requests/capture/page.rs) runs the existing capture path and commits the [Messaging checkpoint](../../../crates/intake/src/messaging/checkpoints.rs) in the same transaction. Messaging owns source identity and progress. [Work](../../../crates/intake/src/work/checks.rs) owns the due snapshot and compares successive scans. Reads derive freshness from the clock.
 
-The [watch loop](../../../scripts/watch) schedules bounded reads. The [Paseo adapter](../../../adapters/paseo/read.mjs) maps one session to a source and checks history continuity. A replacement adapter must supply a stable source, history epoch, page boundaries and ordered message IDs. The [MCP host](../../../src/mcp.rs) controls access to status and reporting. Neither adapter can decide completion.
+The [watch loop](../../../scripts/watch) schedules bounded reads. The [Paseo adapter](../../../adapters/paseo/read.mjs) maps one session to a source and checks history continuity. A replacement adapter must supply a stable source, history epoch, page boundaries and ordered message IDs. The [MCP host](../../../src/mcp.rs) controls access to status, reporting and the coordinator connection. Neither adapter can decide completion.
 
 The [coordinator selector](../../../adapters/paseo/coordinator.mjs) reads a trusted pointer on every poll. It can change which timeline to inspect. It cannot transplant a cursor or accept a message on behalf of another source. The [workboard reader](../../../adapters/workboard.mjs) includes active and recently updated tasks independently of suggested links. [Handoff checks](../../../verification/handoff.test.mjs) cover pointer changes and missing IDs.
 
 The [owner view](../../../mockup/src/board.tsx) reads a private snapshot. Putting transcript text in the shared status response would expose it to every MCP client. Instead the [CLI](../../../src/main.rs) alone exposes `board`. Requests selects messages awaiting review and current deliverables. Work evaluates waits. The [publisher](../../../scripts/board.mjs) only combines the resulting view with the compiled template. The synthetic demo has a separate entry point.
+
+## Coordinator handoff
+
+[Execution](../../../crates/intake/src/execution/handoffs.rs) owns `coordinator_terms` and `coordinator_notes`. Its [tracker adapter](../../../crates/intake/src/execution/tracker.rs) stores the monitor’s last observation in `tracker_view`. The [resume projection](../../../crates/intake/src/execution/resume.rs) consumes published views from Requests and Work. Only a trusted launcher can nominate. The candidate can read private context. Only the active session and generation can add notes. [Protocol tests](../../../verification/rotation.test.mjs) check transfers and crashes.
 
 ## Interpreting messages
 
@@ -84,7 +88,7 @@ A consumer defines a narrow interface for the facts or capability it needs. The 
 | --- | --- |
 | Requests | Event capture, receipts, source coverage and reporting intent through Messaging, decisions from Decisions and verified results from Evidence |
 | Work | Required scope from Requests, approvals from Decisions and prerequisite results from Evidence |
-| Execution | Eligible work from Work, current authorization from Decisions, reservations from Fleet, durable dispatch through Messaging and receipt registration through Evidence |
+| Execution | Current request views from Requests, wait assessments and eligible work from Work, current authorization from Decisions, reservations from Fleet, durable dispatch through Messaging and receipt registration through Evidence |
 | Fleet | Host observations and capacity controls through its own infrastructure |
 | Decisions | Subject identities and versions supplied with the decision request |
 | Evidence | Immutable artifact bytes and external check results through its own infrastructure |

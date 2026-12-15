@@ -8,7 +8,10 @@ fn allowed(package: &str, dependency: &str) -> bool {
             dependency,
             "coord-intake" | "tokio" | "rmcp" | "serde" | "serde_json"
         ),
-        "coord-intake" => matches!(dependency, "coord-domain" | "serde" | "serde_json" | "sqlx"),
+        "coord-intake" => matches!(
+            dependency,
+            "coord-domain" | "serde" | "serde_json" | "sqlx" | "sha2"
+        ),
         _ => false,
     }
 }

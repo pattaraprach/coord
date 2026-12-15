@@ -10,6 +10,9 @@ use syn::{
 };
 
 const OWNERS: &[(&str, &str)] = &[
+    ("coordinator_terms", "execution"),
+    ("coordinator_notes", "execution"),
+    ("tracker_view", "execution"),
     ("suggestions", "requests"),
     ("due_snapshot", "work"),
     ("feed_checkpoints", "messaging"),
@@ -42,6 +45,14 @@ fn permitted(file: &str, table: &str, stmt: &Statement) -> bool {
     }
     match stmt {
         Statement::Query(_) => true,
+        Statement::Insert(_) | Statement::Update(_) if table == "tracker_view" => {
+            file == "execution/tracker.rs"
+        }
+        Statement::Insert(_) if *owner == "execution" => file == "execution/handoffs.rs",
+        Statement::Update(_) if *owner == "execution" => {
+            table == "coordinator_terms" && file == "execution/handoffs.rs"
+        }
+        _ if *owner == "execution" => false,
         _ if table == "suggestions" => {
             matches!(stmt, Statement::Insert(_)) && file == "requests/suggestions.rs"
         }
@@ -152,6 +163,19 @@ fn queries_stay_with_their_owner() {
 #[test]
 fn reject_foreign_reads_and_alternate_writers() {
     for (file, sql) in [
+        (
+            "execution/resume.rs",
+            "UPDATE coordinator_terms SET activated=42",
+        ),
+        (
+            "execution/handoffs.rs",
+            "UPDATE coordinator_notes SET body='x'",
+        ),
+        (
+            "execution/handoffs.rs",
+            "UPDATE tracker_view SET observed=42",
+        ),
+        ("work/items.rs", "SELECT * FROM coordinator_terms"),
         (
             "requests/resolve/apply.rs",
             "INSERT INTO suggestions(topic) VALUES(1)",

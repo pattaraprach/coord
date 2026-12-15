@@ -7,10 +7,21 @@ use std::process::ExitCode;
 async fn main() -> io::Result<ExitCode> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     let reply = match args.as_slice() {
-        [path, cmd] if cmd == "mcp" => return mcp::serve(path, None).await,
+        [path, cmd] if cmd == "mcp" => return mcp::serve(path, None, None).await,
         [path, cmd, option, worker] if cmd == "mcp" && option == "--reporter" => {
-            return mcp::serve(path, Some(worker)).await;
+            return mcp::serve(path, Some(worker), None).await;
         }
+        [path, cmd, option, session, generation] if cmd == "mcp" && option == "--coordinator" => {
+            let binding = coord_intake::Coordinator::bind(
+                session.clone(),
+                generation.parse().map_err(io::Error::other)?,
+            );
+            return mcp::serve(path, None, Some(binding)).await;
+        }
+        [path, cmd] if cmd == "admin" => {
+            coord_intake::administer(path, &io::read_to_string(io::stdin().lock())?).await
+        }
+        [path, cmd] if cmd == "rotation" => coord_intake::rotation(path).await,
         [path, cmd] if cmd == "suggest" => {
             coord_intake::suggest(path, &io::read_to_string(io::stdin().lock())?).await
         }
@@ -43,7 +54,7 @@ async fn main() -> io::Result<ExitCode> {
         }
         _ => {
             return Err(io::Error::other(
-                "usage: coord <db> capture|resolve|inbox|inspect <receipt>|review|track|waits <unix-seconds>|tick <unix-seconds>|status|board|suggest|sync|mcp [--reporter ID]",
+                "usage: coord <db> capture|resolve|inbox|inspect <receipt>|review|track|waits <unix-seconds>|tick <unix-seconds>|status|board|suggest|sync|admin|rotation|mcp [--reporter ID | --coordinator SESSION GENERATION]",
             ));
         }
     };

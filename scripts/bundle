@@ -14,7 +14,8 @@ trap 'rm -rf "$stage"' EXIT
 mkdir -p "$stage/target/debug" "$stage/adapters" "$stage/mockup" "$stage/deploy"
 cp "${CARGO_TARGET_DIR:-target}/release/coord" "$stage/coord"
 ln -s ../../coord "$stage/target/debug/coord"
-mkdir "$stage/scripts"
+mkdir "$stage/scripts" "$stage/skills"
+cp -R skills/coord "$stage/skills/"
 cp scripts/*.mjs scripts/start scripts/backup scripts/watch scripts/interpret scripts/review-pack "$stage/scripts/"
 cp deploy/coord.service deploy/README.md "$stage/deploy/"
 for name in paseo interpret; do

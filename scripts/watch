@@ -83,6 +83,12 @@ function cycle() {
   if (options.board) {
     try {
       const published = saveBoard(db, run(cli, [db, 'board']), options.workboard, selection)
+      if (published) {
+        run(cli, [db, 'admin'], {
+          kind: 'tracker', observed: published.latest?.readAt ?? Date.now(),
+          tasks: published.unavailable ? null : published.tasks
+        })
+      }
       if (published?.unavailable) {
         process.stderr.write('Workboard unavailable. Check the read-only source.\n')
         return false

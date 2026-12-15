@@ -69,3 +69,9 @@ Start with **Requests and Messaging**. Deleting Requests pushes revision and dis
 Introduce Work when dependencies must wake waiting items. Execution earns its place when a launch reply can be lost. Fleet must account for reservations across work items, even after one lease expires. Evidence becomes independent when checks or artifacts serve several requests. Until work also needs to enforce approvals, keep simple scope authorization inside Requests. Extract Decisions when revocation and approval scope would otherwise be duplicated across callers. Move the rule and its tests together.
 
 Keep pure policy in process. Exercise storage through real disposable SQLite. At the runtime seam, pair a synthetic adapter that records effects with a real provider adapter. Run the same recovery cases through both. Add another seam when two adapters demonstrate what varies.
+
+## Which coordinator may write after a crash?
+
+Resolving a session name on each call silently upgrades a retired connection if that name returns. A handoff based on a farewell summary also fails when the holder dies without writing one.
+
+Bind a generation at connection startup. Let Execution check it under the same writer lock that commits the note or accepts the handoff. A candidate reads from the existing durable record. If a note wins the race, acceptance needs a new briefing. If acceptance wins, the old note fails. The [race test](../../../verification/rotation.test.mjs) permits exactly these two outcomes.

@@ -45,3 +45,7 @@ The owner host uses Node 24 HTTP on loopback, a private per-database key and an 
 Use distinct types for request, work item, attempt and artifact IDs. Model transitions as explicit outcomes. Recheck persistent authority inside the transaction even when an in-memory value was valid earlier.
 
 Start with compiler errors, Clippy, module tests and real SQLite race tests. Use the [Tear checks](invariants.md) for generated properties and overlapping CLI calls. Extend the model as later slices add more states. Check protocol safety and progress using [Everystate with TLC as reference](../../../verification/README.md). Keep Coherence optional while its pilot covers one call restriction. Consider Kani for a small pure transition rule only if its proof adds coverage beyond those tests. No proof about in-memory state establishes what an external service actually did.
+
+## Briefing consistency
+
+The monitor clock advances without changing the work. Comparing scan times would reject a valid handoff after every poll. Reuse the already locked `sha2` 0.10 dependency to fingerprint the generation, availability and complete ordered handoff projection. Include unseen pages. A fingerprint detects changed content and conveys no identity or authorization.

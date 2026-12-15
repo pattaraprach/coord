@@ -21,6 +21,16 @@ type Wait = {
 };
 type Message = { id: number; source: string; text: string };
 export type Snapshot = {
+  rotation?: {
+    active: {
+      session: string;
+      generation: number;
+      reason: string | null;
+      rotate_at: number;
+      expires_at: number;
+    } | null;
+    candidate: { session: string; generation: number; expired: boolean } | null;
+  } | null;
   monitor?: { coordinator: string | null; missing: boolean; watching: string[] };
   history: {
     receipt: number;

@@ -54,3 +54,7 @@ For reporting over SSH, configure the trusted host to run `/opt/coord/coord /var
 2. Shut the laptop and observe an independent worker report after reconnecting. Confirm the original text, owner, next step and missing evidence.
 3. Restore a backup privately and compare outstanding results before any dispatch change. Keep separate off-host backups with restricted access.
 4. Check `journalctl -u coord` if the monitor stops. A missing tracker should show an unavailable warning. Resolve source gaps before changing any cursor.
+
+## Coordinator connection
+
+Use a trusted launcher on the database host to nominate a replacement. Bind the replacement’s session and generation to its own fixed stdio command, `/opt/coord/coord /var/lib/coord/coord.sqlite mcp --coordinator SESSION GENERATION`. Install `skills/coord/SKILL.md` from the bundle in the coordinator profile. Keep private SQLite files and the admin command inaccessible to untrusted agents. Backups include role bindings. Stop old connections before restoring a backup and nominate a fresh identity before reconnecting.

@@ -8,13 +8,17 @@ use tear_host::{
 };
 use tempfile::TempDir;
 
-struct Intake;
+#[derive(Clone, Copy)]
+enum Trial {
+    Capture,
+    Attach,
+}
 
 fn issue(problem: impl std::fmt::Display) -> Failure {
     Failure::assert("cli", problem.to_string())
 }
 
-fn run(dir: &Path, position: Option<u8>) -> Result<Value, Failure> {
+fn run(trial: Trial, dir: &Path, position: Option<u8>) -> Result<Value, Failure> {
     let exe = std::env::current_exe().map_err(issue)?;
     let binary = exe
         .parent()
@@ -23,10 +27,11 @@ fn run(dir: &Path, position: Option<u8>) -> Result<Value, Failure> {
         .join("coord");
     let mut child = Command::new(binary)
         .arg(dir.join("trial.db"))
-        .arg(if position.is_some() {
-            "capture"
-        } else {
-            "inbox"
+        .arg(match (trial, position) {
+            (Trial::Capture, Some(_)) => "capture",
+            (Trial::Capture, None) => "inbox",
+            (Trial::Attach, Some(_)) => "admin",
+            (Trial::Attach, None) => "rotation",
         })
         .env_remove("COORD_CRASH")
         .stdin(Stdio::piped())
@@ -35,7 +40,12 @@ fn run(dir: &Path, position: Option<u8>) -> Result<Value, Failure> {
         .spawn()
         .map_err(issue)?;
     if let Some(n) = position {
-        let msg = json!({"source":"inbox","position":n,"id":format!("m{n}"),"text":"Same wording"});
+        let msg = match trial {
+            Trial::Attach => json!({"kind":"attach","session":format!("session-{n}")}),
+            Trial::Capture => {
+                json!({"source":"inbox","position":n,"id":format!("m{n}"),"text":"Same wording"})
+            }
+        };
         serde_json::to_writer(
             child.stdin.take().ok_or_else(|| issue("missing stdin"))?,
             &msg,
@@ -44,6 +54,14 @@ fn run(dir: &Path, position: Option<u8>) -> Result<Value, Failure> {
     }
     let output = child.wait_with_output().map_err(issue)?;
     if !output.status.success() {
+        if matches!(trial, Trial::Attach)
+            && position.is_some()
+            && output.status.code() == Some(1)
+            && let Ok(reply) = serde_json::from_slice::<Value>(&output.stdout)
+            && reply["error"] == "denied"
+        {
+            return Ok(reply);
+        }
         return Err(issue(format!(
             "{} {}",
             String::from_utf8_lossy(&output.stderr),
@@ -53,7 +71,7 @@ fn run(dir: &Path, position: Option<u8>) -> Result<Value, Failure> {
     serde_json::from_slice(&output.stdout).map_err(issue)
 }
 
-impl Host for Intake {
+impl Host for Trial {
     type App = TempDir;
     type Action = u8;
     type Reply = Value;
@@ -64,22 +82,32 @@ impl Host for Intake {
     }
 
     fn act(&self, db: &mut TempDir, n: u8, _: &HostCtx) -> Result<Value, Failure> {
-        run(db.path(), Some(n))
+        run(*self, db.path(), Some(n))
     }
 
     fn round(&self, db: &mut TempDir, ns: Vec<u8>, _: &HostCtx) -> Result<Vec<Value>, Failure> {
-        parallel_round(db, ns, |dir, n| run(dir.path(), Some(n)))
+        parallel_round(db, ns, |dir, n| run(*self, dir.path(), Some(n)))
     }
 }
 
-impl Test for Intake {
+impl Test for Trial {
     type State = BTreeSet<u8>;
     type Action = u8;
 
     fn info(&self) -> TestInfo {
         TestInfo {
-            id: "capture".into(),
-            description: Some("Duplicate and reordered source events".into()),
+            id: match self {
+                Self::Capture => "capture",
+                Self::Attach => "handoff",
+            }
+            .into(),
+            description: Some(
+                match self {
+                    Self::Capture => "Duplicate and reordered source events",
+                    Self::Attach => "Overlapping and repeated candidate connections",
+                }
+                .into(),
+            ),
             max_steps: Some(8),
             bug: None,
             services: None,
@@ -91,7 +119,7 @@ impl Test for Intake {
     }
 
     fn hosts(&self) -> Hosts {
-        Hosts::new().host("coord", Intake)
+        Hosts::new().host("coord", *self)
     }
     fn state(&self) -> Self::State {
         BTreeSet::new()
@@ -111,7 +139,19 @@ impl Test for Intake {
         if w.state.is_empty() {
             return Ok(());
         }
-        let view = run(w.app::<TempDir>("coord").path(), None)?;
+        let view = run(*self, w.app::<TempDir>("coord").path(), None)?;
+        if matches!(self, Self::Attach) {
+            if view["latest"] != json!(w.state.len())
+                || view["candidate"]["generation"] != json!(w.state.len())
+                || !view["active"].is_null()
+            {
+                return Err(Failure::assert(
+                    "one-generation-per-new-session",
+                    format!("{view} for {:?}", w.state),
+                ));
+            }
+            return Ok(());
+        }
         let receipts = view["receipts"]
             .as_array()
             .ok_or_else(|| issue("missing receipts"))?;
@@ -144,5 +184,5 @@ impl Test for Intake {
 }
 
 fn main() -> std::io::Result<()> {
-    serve_tests(vec![Box::new(Intake)])
+    serve_tests(vec![Box::new(Trial::Capture), Box::new(Trial::Attach)])
 }

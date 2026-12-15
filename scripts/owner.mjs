@@ -38,6 +38,9 @@ function call(db, command, input, id) {
 }
 
 function action(db, path, data) {
+  if (path === '/api/rotate' && Number.isSafeInteger(data.generation) && data.generation > 0) {
+    return call(db, 'admin', { kind: 'signal', generation: data.generation, reason: 'owner' })
+  }
   if (path === '/api/inspect' && Number.isSafeInteger(data.id) && data.id > 0) {
     return call(db, 'inspect', undefined, data.id)
   }
