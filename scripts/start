@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { writeFileSync, rmSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { ownerKey, ownerServer } from './owner.mjs'
+import { reopen } from './reopen.mjs'
 
 process.umask(0o077)
 const { values, positionals } = parseArgs({
@@ -40,7 +41,6 @@ if (
 const config = sessions(values)
 const db = resolve(positionals[0])
 const key = ownerKey(db)
-const server = ownerServer(db, values.workboard, key, config)
 const args = [
   fileURLToPath(new URL('./watch', import.meta.url)),
   db,
@@ -55,7 +55,42 @@ for (const agent of config.pinned) args.push('--agent', agent)
 if (values.workboard) args.push('--workboard', values.workboard)
 let monitor
 let closing = false
-let launch
+const url = 'http://127.0.0.1:' + port + '/'
+const launches = new Set()
+const existing = reopen(key, port, args)
+const server = ownerServer(
+  db,
+  values.workboard,
+  key,
+  config,
+  values.open
+    ? (headers) => {
+        const proof = existing.accept(headers)
+        if (proof && !closing) {
+          openWorkspace()
+          return proof
+        }
+        return null
+      }
+    : undefined
+)
+
+function openWorkspace() {
+  const launch = db + '.' + randomUUID() + '.html'
+  writeFileSync(launch, '<script>location.replace("' + url + '#' + key + '")</script>', {
+    flag: 'wx',
+    mode: 0o600
+  })
+  launches.add(launch)
+  execFile('open', [launch], (error) => {
+    if (error) console.error('Unable to open browser. Open the printed local address.')
+    setTimeout(() => {
+      rmSync(launch, { force: true })
+      launches.delete(launch)
+    }, 10000).unref()
+  })
+}
+
 function stop(code) {
   if (closing) return
   closing = true
@@ -63,25 +98,30 @@ function stop(code) {
   monitor?.kill('SIGTERM')
   server.close()
   server.closeAllConnections()
-  if (launch) rmSync(launch, { force: true })
+  for (const launch of launches) rmSync(launch, { force: true })
 }
 process.once('SIGINT', () => stop(0))
 process.once('SIGTERM', () => stop(0))
+server.on('error', async (error) => {
+  if (error.code === 'EADDRINUSE') {
+    if (values.open && (await existing.request())) {
+      console.log('Reopened the running Coord workspace at ' + url)
+      return
+    }
+    console.error(
+      'Port ' +
+        port +
+        ' is in use. Stop the previous Coord window with Control-C or use --listen with a free port.'
+    )
+  } else {
+    console.error('Coord could not listen at ' + url + ' (' + error.code + ').')
+  }
+  stop(1)
+})
 server.listen(port, '127.0.0.1', () => {
-  const url = 'http://127.0.0.1:' + port + '/'
   console.log('Coord listening at ' + url)
   monitor = spawn(process.execPath, args, { stdio: ['ignore', 'ignore', 'inherit'] })
   monitor.on('exit', () => stop(1))
   monitor.on('error', () => stop(1))
-  if (values.open) {
-    launch = db + '.' + randomUUID() + '.html'
-    writeFileSync(launch, '<script>location.replace("' + url + '#' + key + '")</script>', {
-      flag: 'wx',
-      mode: 0o600
-    })
-    execFile('open', [launch], (error) => {
-      if (error) console.error('Unable to open browser. Open the printed local address.')
-      setTimeout(() => rmSync(launch, { force: true }), 10000).unref()
-    })
-  }
+  if (values.open) openWorkspace()
 })

@@ -68,7 +68,7 @@ function action(db, path, data) {
   throw Error('Unsupported action')
 }
 
-export function ownerServer(db, workboard, key, config) {
+export function ownerServer(db, workboard, key, config, reopen) {
   privateDirectory(db)
   if (!existsSync(db)) call(db, 'tick', undefined, Math.floor(Date.now() / 1000))
   const expected = Buffer.from('Bearer ' + key)
@@ -95,6 +95,16 @@ export function ownerServer(db, workboard, key, config) {
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
       res.end(shell)
       return
+    }
+    if (reopen && req.method === 'POST' && req.url === '/api/reopen') {
+      try {
+        const proof = reopen(req.headers)
+        if (!proof) return send(403, {})
+        res.writeHead(204, { 'X-Coord-Proof': proof })
+        return res.end()
+      } catch {
+        return send(503, { error: 'Unable to reopen workspace.' })
+      }
     }
     const auth = Buffer.from(req.headers.authorization ?? '')
     if (auth.length !== expected.length || !timingSafeEqual(auth, expected)) return send(401, {})

@@ -16,7 +16,7 @@ db="$(mktemp -d)/coord.sqlite"
 scripts/start "$db" --open
 ```
 
-`--open` opens the Mac browser and signs in for the current tab. On Linux omit this flag. Open `http://127.0.0.1:7840/` and use the private key beside the database with the suffix `.owner-key`. Keep the entire directory private. The key permits owner writes. Stop with Control-C. Pass the same database path to resume. To follow sessions, install the [Paseo adapter](#run-the-monitor) and add one `--agent` per session. Add `--workboard /private/work.db` for task and release evidence. The monitor also saves the private HTML copy each pass.
+`--open` opens the Mac browser and signs in for the current tab. Opening the same build again with the same settings reuses the running app and monitor. If another build or configuration owns the port, stop that Coord window with Control-C before switching. For an unrelated service, leave it running and choose another port with `--listen`. On Linux omit this flag. Open `http://127.0.0.1:7840/` and use the private key beside the database with the suffix `.owner-key`. Keep the entire directory private. The key permits owner writes. Stop with Control-C. Pass the same database path to resume. To follow sessions, install the [Paseo adapter](#run-the-monitor) and add one `--agent` per session. Add `--workboard /private/work.db` for task and release evidence. The monitor also saves the private HTML copy each pass.
 
 - **Overview** shows the latest briefing, changes, unlinked messages, possible follow-ups, dropped tasks and release evidence. Use the time menu to review saved briefings.
 - **Work and Releases** filter and search the tracker. Opening a row shows its recorded owner, next step and PR state. Imported IDs are possible matches.
