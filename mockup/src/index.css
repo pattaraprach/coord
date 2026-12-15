@@ -1,0 +1,143 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+:root {
+  --radius: 0.5rem;
+
+  --background: #fff;
+  --foreground: #18181b;
+  --card: #fff;
+  --card-foreground: var(--foreground);
+  --popover: #fff;
+  --popover-foreground: var(--foreground);
+  --primary: #18181b;
+  --primary-foreground: #fff;
+  --secondary: #f4f4f5;
+  --secondary-foreground: var(--foreground);
+  --muted: #f4f4f5;
+  --muted-foreground: #65656f;
+  --accent: #ededf0;
+  --accent-foreground: var(--foreground);
+  --destructive: #dc2626;
+  --border: #e6e6e9;
+  --input: #dfdfe4;
+  --ring: #2563eb;
+  --sidebar: #fafafa;
+  --rail-ink: #64646e;
+  /* Signal hues */
+  --attention: oklch(0.6 0.15 62);
+  --attention-soft: oklch(0.955 0.04 75);
+  --attention-ink: oklch(0.45 0.11 55);
+  --blocked: oklch(0.52 0.13 285);
+  --blocked-soft: oklch(0.955 0.025 285);
+  --blocked-ink: oklch(0.42 0.13 285);
+  --exception: oklch(0.57 0.19 32);
+  --exception-soft: oklch(0.955 0.035 32);
+  --exception-ink: oklch(0.47 0.17 32);
+  --progress: oklch(0.56 0.11 165);
+  --progress-soft: oklch(0.955 0.03 165);
+  --progress-ink: oklch(0.42 0.09 165);
+
+  /* ReUI extended tokens used by @reui/badge. In ReUI, `-foreground` is the
+     ink colour that "-light" and "-outline" badges print in. */
+  --info: var(--blocked);
+  --info-foreground: var(--blocked-ink);
+  --success: var(--progress);
+  --success-foreground: var(--progress-ink);
+  --warning: var(--attention);
+  --warning-foreground: var(--attention-ink);
+  --invert: var(--foreground);
+  --invert-foreground: var(--background);
+  --destructive-foreground: var(--exception-ink);
+  --focus: var(--ring);
+  --focus-foreground: oklch(0.42 0.12 250);
+}
+
+@theme inline {
+  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  --font-mono: var(--font-sans);
+
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-sidebar: var(--sidebar);
+  --color-rail-ink: var(--rail-ink);
+
+  --color-attention: var(--attention);
+  --color-attention-soft: var(--attention-soft);
+  --color-attention-ink: var(--attention-ink);
+  --color-blocked: var(--blocked);
+  --color-blocked-soft: var(--blocked-soft);
+  --color-blocked-ink: var(--blocked-ink);
+  --color-exception: var(--exception);
+  --color-exception-soft: var(--exception-soft);
+  --color-exception-ink: var(--exception-ink);
+  --color-progress: var(--progress);
+  --color-progress-soft: var(--progress-soft);
+  --color-progress-ink: var(--progress-ink);
+
+  --color-info: var(--info);
+  --color-info-foreground: var(--info-foreground);
+  --color-success: var(--success);
+  --color-success-foreground: var(--success-foreground);
+  --color-warning: var(--warning);
+  --color-warning-foreground: var(--warning-foreground);
+  --color-invert: var(--invert);
+  --color-invert-foreground: var(--invert-foreground);
+  --color-focus: var(--focus);
+  --color-focus-foreground: var(--focus-foreground);
+
+  --ease-out-quint: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  html {
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+  }
+  body {
+    @apply bg-background text-foreground font-sans;
+    font-feature-settings: "ss01", "cv11";
+    font-size: 14px;
+    line-height: 1.45;
+  }
+  .tabular {
+    font-variant-numeric: tabular-nums;
+  }
+  ::selection {
+    background: #dbeafe;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
+}

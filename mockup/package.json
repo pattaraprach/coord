@@ -1,0 +1,35 @@
+{
+  "name": "coord-mockup",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Interactive design mockup of the Coord owner inbox. Synthetic fixtures only.",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "build": "tsc --noEmit -p tsconfig.json && vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "@base-ui/react": "^1.9.0",
+    "class-variance-authority": "^0.7.1",
+    "clsx": "^2.1.1",
+    "lucide-react": "^1.92.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "sonner": "^2.0.8",
+    "tailwind-merge": "^3.7.3"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.3.5",
+    "@types/node": "^26.6.12",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "tailwindcss": "^4.3.5",
+    "tw-animate-css": "^1.5.0",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.3",
+    "vite-plugin-singlefile": "^2.3.4"
+  }
+}

@@ -2,7 +2,7 @@
 
 Coord is a proposed system for keeping development work moving across machines. Give an instruction once, follow each promised result, and see what needs a decision even when the original conversation is gone.
 
-**Local prototype** · Rust and SQLite on one machine. The CLI records synthetic requests and replays them after interruption. The server, dashboard, worker dispatch and remote authentication remain planned.
+**Local prototype** · Rust and SQLite on one machine. The CLI records synthetic requests, tracks waits and checks which results are missing. The [interactive inbox](mockup/README.md) uses separate sample data. The server, real authentication and worker dispatch remain planned.
 
 ## Try the local fixture
 
@@ -23,6 +23,39 @@ target/debug/coord "$db" inspect 3
 Expect four receipts, two requests and a question about “that other thing”. Receipt 3 links a change to the comparison with a separate investigation. Repeat the loop with the same database to check replay. Repeated captures should reference their original receipts. Repeated resolutions return their original outcomes.
 
 Use synthetic records only. Local actors are test inputs. Anyone with access to the database can act as the owner. Keep it off the network.
+
+## Reconcile a wait
+
+Use a separate database for the first revision. Run from the repository root after building the CLI.
+
+```sh
+db="$(mktemp -d)/wait.sqlite"
+target/debug/coord "$db" capture < fixtures/1-capture.json
+target/debug/coord "$db" resolve < fixtures/1-resolve.json
+target/debug/coord "$db" track < fixtures/wait.json
+target/debug/coord "$db" waits 100
+```
+
+The [fixture](fixtures/wait.json) mentions three PRs. The next check is due at Unix second 100. The item still needs the owner to confirm all three links. Run the following commands in the same shell.
+
+```sh
+target/debug/coord "$db" track <<'JSON'
+{"kind":"confirm","actor":"owner","id":"board:42","repo":"demo/design","prs":[11,12,13]}
+JSON
+target/debug/coord "$db" track <<'JSON'
+{"kind":"approve","actor":"owner","id":"board:42","revision":1,"subject":"preview-b:v2"}
+JSON
+for pr in 11 12 13; do
+  target/debug/coord "$db" track <<JSON
+{"kind":"observe","actor":"source","repo":"demo/design","pr":$pr,"seq":1,"state":"merged"}
+JSON
+done
+target/debug/coord "$db" waits 101
+```
+
+Only the last observation releases the item. A retry returns an empty release list. Read the current state after losing a reply. Eligibility still requires a separate capacity check and execution grant before launch. The fixture makes no external calls.
+
+Use [review](tests/recovery/fulfillment.rs) to record the owner's acceptance of all criteria for one deliverable, waive it, withdraw a waiver or cancel the request. The fixture records the supplied digest and environment. It cannot verify remote bytes or benchmark quality.
 
 ## Verify changes
 
