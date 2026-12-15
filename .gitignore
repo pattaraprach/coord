@@ -1,0 +1,10 @@
+.DS_Store
+/target/
+*.sqlite*
+*.db
+*.db-*
+*.coord-init.lock
+.env
+
+/.tear-failures/
+/.tear/

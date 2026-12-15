@@ -1,0 +1,85 @@
+# Architecture and ownership
+
+[ADR 0001](../adr/0001-constraint-first-modular-monolith.md) sets the constraints. This map proposes seven decision owners. Start with Requests and Messaging. The [interface comparison](interface-design.md) explains when to introduce the others. The local CLI implements intake only. [Intake invariants](invariants.md) describe the checks in this slice.
+
+## Enforced locally
+
+The [CLI](../../../src/main.rs) maps arguments and prints a reply. The [intake crate](../../../crates/intake/src/lib.rs) exposes four operations. Two alternatives were considered. Passing a writable connection to the CLI lets any command bypass triage. Keeping the connection private lets Rust reject direct calls to internal writers.
+
+| Responsibility | Allowed path | Check |
+| --- | --- | --- |
+| Source gaps and passage matching | [Domain](../../../crates/domain/src/lib.rs) has no runtime dependencies | [Cargo graph test](../../../tests/architecture.rs) rejects storage and reverse dependencies |
+| Recording | [Capture](../../../crates/intake/src/requests/capture.rs) creates the private permit required by [Messaging](../../../crates/intake/src/messaging/capture.rs) | Compile-fail examples and a deferred database constraint reject bypasses |
+| Interpretation | [Resolution](../../../crates/intake/src/requests/resolve.rs) checks permissions and replay. [Planning](../../../crates/intake/src/requests/resolve/plan.rs) decides the change. [Application](../../../crates/intake/src/requests/resolve/apply.rs) saves it | [Ownership tests](../../../crates/intake/tests/ownership.rs) compare migrations and literal SQLx calls with their owners |
+| Read-only views | [Inspection](../../../crates/intake/src/requests/view.rs) uses a read-only snapshot | Foreign reads and writers outside their designated feature fail the ownership check |
+
+The SQL check covers the literal query entry points in this implementation. New query APIs or generated SQL need an equivalent check. Requests and Messaging are private Rust modules in the same crate. Extraction into independent crates would require a new dependency decision.
+
+## Deployment target
+
+```mermaid
+flowchart TB
+    Clients["Web, Mac and agent clients"] -->|HTTPS or MCP| Host
+    subgraph Server["Always-on Linux VPS"]
+        Host["Coord host"] --> Modules["Feature modules"]
+        Modules --> DB[("Private SQLite database")]
+        Modules --> Adapters["Owner-specific adapters"]
+    end
+    Adapters --> Runtime["Paseo or T3 on worker hosts"]
+    Adapters --> Jobs["Optional Dagu jobs"]
+    Adapters --> Systems["It's a Plan, GitHub and private R2"]
+```
+
+The modules below share a process. Keep policy in its owning module. A client, tool or scheduler may display a verdict or request an operation. Only the host assembles their dependencies. Runtime connections must work without routing through a Mac. The owner may use an independent web client even if every runtime is unavailable.
+
+## Decision owners
+
+| Owner | Owns and writes | Sole decision |
+| --- | --- | --- |
+| Requests | Triage, dispositions, links to original receipts, revisions, deliverables, criteria and fulfillment | What does this message require and are all requirements for this revision satisfied? |
+| Work | Work items, dependencies, wait reasons, next checks and queue order | Which work is eligible and in what order? |
+| Execution | Attempts, execution leases, authority generations, runtime bindings and recovery history | Which attempt may act or submit a result? |
+| Fleet | Host inventory, observations, resource budgets and reservations | Can this host reserve capacity for this attempt? |
+| Decisions | Questions, answers, approval scope, waivers and revocations | Is this exact action or artifact version authorized? |
+| Evidence | Artifact metadata, versions, checksums, verification receipts and comparisons | What did the check establish, for which subject and revision? |
+| Messaging | Source cursors, immutable inbound events, receipts, outgoing actions, delivery attempts and acknowledgements | What was captured, delivered or acknowledged? |
+
+Requests owns the [intake operations](interface-design.md#recommendation). Messaging owns the original wording. The [lifecycle](lifecycle.md) separates fulfillment from reporting. An owner can still be owed a report after the work has passed verification.
+
+It's a Plan remains authoritative for project issues. GitHub supplies PR and CI facts. R2 stores private bytes. Coord stores stable references and the facts used to reach each decision. Imported records keep their source identity. Conflicting facts trigger review.
+
+## Allowed dependencies
+
+A consumer defines a narrow interface for the facts or capability it needs. The host binds that interface to the owner's published operation. A caller cannot import another owner's domain, application implementation, repository or write command.
+
+| Consumer | Facts or actions it may request |
+| --- | --- |
+| Requests | Event capture, receipts, source coverage and reporting intent through Messaging, decisions from Decisions and verified results from Evidence |
+| Work | Required scope from Requests, approvals from Decisions and prerequisite results from Evidence |
+| Execution | Eligible work from Work, current authorization from Decisions, reservations from Fleet, durable dispatch through Messaging and receipt registration through Evidence |
+| Fleet | Host observations and capacity controls through its own infrastructure |
+| Decisions | Subject identities and versions supplied with the decision request |
+| Evidence | Immutable artifact bytes and external check results through its own infrastructure |
+| Messaging | Transport receipts and source positions through its own infrastructure |
+
+For a multi-owner write, the initiating use case owns transaction order and passes the same transaction to owner operations. Each participant writes only its own data. Keep network calls outside the transaction.
+
+**Dispatch example.** Execution obtains a conditional claim from Work, obtains the Fleet reservation, grants one attempt and records a dispatch intent through Messaging. Commit all four changes together or none. A sender can now deliver that intent. If the connection drops, follow the [recovery contract](recovery.md).
+
+## Feature shape
+
+For an illustrative `execution/application/features/accept_result/` slice, keep endpoint mapping, typed input, handler and behavior tests together. The handler checks the active grant and current authorization before accepting a result. It delegates evidence registration. An adapter maps a provider result into the local input. It cannot mark the request fulfilled.
+
+| Constraint | Planned enforcement |
+| --- | --- |
+| Domain isolation | Keep transport, storage and runtime SDKs out of domain code. Keep contracts data-only. Reject a fixture that puts a decision in a contract. |
+| Intake | Reject a second path that advances an owner message cursor without saving the event and its triage record. |
+| Module dependencies | When modules become separate crates, Cargo metadata checks reject forbidden edges. Private constructors restrict who creates verdicts. |
+| Canonical decisions | Pin the decision entry point and its protected reads or writes. Include a fixture that attempts a second path. |
+| Persistence | Register each table with its owner at creation. Reject cross-owner SQL and unowned migrations. Test concurrent claims against real disposable SQLite. |
+| Transport | Keep provider types and credentials inside adapters. Restrict Axum and MCP types to their entry points. Test equivalent authorization through each entry point. |
+| Recovery | Exercise crash points and reordered events. Verify the resulting records and actual external side effects. |
+
+## Dependency choices
+
+See [technology choices](stack.md) for candidates and acceptance tests. Use one dispatch authority for each job. Keep private network access, per-client identity and operation-specific authorization separate. A worker must never approve its own result or alter its host budget.

@@ -1,0 +1,37 @@
+# Technology choices
+
+[ADR 0001](../adr/0001-constraint-first-modular-monolith.md) sets the architecture. This page records the starting choices and what would justify each additional dependency. See [Cargo.toml](../../../Cargo.toml) for installed dependencies and [Cargo.lock](../../../Cargo.lock) for resolved versions.
+
+## Core direction
+
+- **Rust and Cargo.** Keep a single deployable server. Use workspace dependencies and private types to restrict who can create a grant, approve a revision or record fulfillment.
+- **SQLite with WAL.** Keep the writable file on the server's local disk. Use one application writer, short transactions, migrations and database constraints. Treat contention, a full disk and failed commits as visible failures. Acknowledge an event only after its transaction commits.
+- **Independent Linux VPS.** Start sizing tests at 2 vCPU and 4 GB of RAM. Reserve this host for coordination. Run coding sessions, CI and benchmarks on the existing worker fleet. Measure resource use before accepting this size.
+
+## First dependency checks
+
+For [capture and replay](../../plans/0001-request-continuity.md#1-capture-one-request-and-recover-it), use SQLite transactions and uniqueness constraints for atomicity and duplicate identity. Use SQLx for connection handling and migrations. Serialize first-open WAL setup and migration across CLI processes with the standard library file lock. SQLite serializes the subsequent writes. Keep disposition, revision conflicts and owner authority in Coord. Demonstrate a missing capability before introducing a queue, workflow engine or custom persistence layer.
+
+For worker protection, test the fleet’s existing resource controls before adding an agent daemon. Measure the cost of collecting observations at idle and during a saturated build. Include stale observations and a local launch refusal. The VPS must still serve the owner view while every worker declines work.
+
+## Candidates by need
+
+| Need | First candidate | Adoption test |
+| --- | --- | --- |
+| Storage and migrations | SQLx with SQLite | Race two claims, interrupt a write and replay migrations on a disposable database. |
+| Typed failures and inputs | thiserror and Serde | Propagate an uncertain outcome without turning it into success. Reject invalid inputs at the boundary. |
+| HTTP and live updates | Axum, Tokio and server-sent events | Reconnect a reader and recover missed updates from persisted state. |
+| Typed web client | utoipa and a generated TypeScript client | Generate the client from the API contract and catch an incompatible change in CI. |
+| Agent tools | Official Rust MCP SDK, rmcp | Reuse the HTTP use cases and authorization. Reject a worker attempting to approve its own evidence. |
+| Runtime access | Paseo SDK through a narrow TypeScript bridge and T3 CLI or MCP | Pass the same [handoff and recovery cases](recovery.md) without provider fields entering domain types. |
+| Repeatable jobs | Dagu | Demonstrate a recovery or operational advantage over direct execution. Keep request completion in Coord. |
+| Owner view | React, TypeScript, TanStack Query and shadcn/ui | Show current requests and exceptions without a model call. Add a Tauri client only for a demonstrated desktop need. |
+| Connectivity and storage | Tailscale and private R2 | Restrict client capabilities and isolate coordination artifacts from ERP data. Verify checksums on retrieval. |
+| Backups | Litestream with separate backup credentials | Restore on a clean host, reconcile external actions and avoid duplicate dispatch. |
+| Worker protection | Existing host admission controls, systemd and cgroups | Reject a heavy job when capacity is stale or exhausted. Exercise container workloads separately. |
+
+## Enforcing correctness
+
+Use distinct types for request, work item, attempt and artifact IDs. Model transitions as explicit outcomes. Recheck persistent authority inside the transaction even when an in-memory value was valid earlier.
+
+Start with compiler errors, Clippy, module tests and real SQLite race tests. Use the [Tear checks](invariants.md) for generated properties and overlapping CLI calls. Extend the model as later slices add more states. Consider Kani for a small pure transition rule only if its proof adds coverage beyond those tests. No proof about in-memory state establishes what an external service actually did.

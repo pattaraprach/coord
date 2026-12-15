@@ -1,0 +1,20 @@
+{
+  "actor": "owner",
+  "receipt": 1,
+  "expected_version": 0,
+  "change_id": "c1",
+  "parts": [
+    {
+      "kind": "new",
+      "passage": "Give me three mockups, compare them, measure the current flow, build the design I approve and measure it again.",
+      "title": "Design and measure",
+      "deliverables": [
+        "Three mockups",
+        "Comparison",
+        "Baseline benchmark",
+        "Approved implementation",
+        "Follow-up benchmark"
+      ]
+    }
+  ]
+}

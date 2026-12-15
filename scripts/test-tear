@@ -1,0 +1,9 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")/.."
+cargo build --locked --bin coord --example tear_intake
+host="${CARGO_TARGET_DIR:-target}/debug/examples/tear_intake"
+if command -v tear >/dev/null 2>&1; then
+    exec tear test --host "$host" "$@"
+fi
+exec npx --yes @anomaly/tear@0.3.1 test --host "$host" "$@"

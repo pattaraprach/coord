@@ -1,0 +1,79 @@
+# Coord
+
+Coord tracks what the owner asked for across conversations, machines and changes of plan. Use the terms below to distinguish a promise from the work and proof behind it.
+
+## Language
+
+### Intake
+
+**Source event**
+
+One message or change identified by its origin and position or ID. Repeated delivery of the same event has one identity.
+
+**Receipt**
+
+The durable record that Coord captured a source event. A receipt can exist while its meaning is still unclear.
+_Avoid_ “accepted request” for a captured message.
+
+**Disposition**
+
+An account of what a source event means, including any parts still waiting for interpretation. One message can start several requests, amend an existing one or require no work.
+
+**Request**
+
+An instruction from the owner with its original wording and a history of revisions.
+_Avoid_ “task” and “ticket” for an owner instruction.
+
+**Revision**
+
+One version of a request’s scope and acceptance criteria. An amendment creates a new revision of the same request.
+
+**Deliverable**
+
+One result the owner expects, with criteria for accepting it. A mockup, an evaluation and a benchmark can each be a separate deliverable.
+
+### Work
+
+**Work item**
+
+A unit of work that contributes to one or more deliverables. It keeps its place in the queue across waits and retries.
+
+**Dependency**
+
+A specific result or decision a work item needs before it can proceed.
+_Avoid_ “waiting” without naming the missing condition.
+
+**Attempt**
+
+One execution of a work item. Reconnecting to the same execution continues the same attempt.
+
+**Lease**
+
+Time-limited authority for one attempt to act on a work item.
+
+**Reservation**
+
+The share of a worker host’s capacity held for an attempt. A reservation can outlast a lease when the worker may still be running.
+
+### Proof and communication
+
+**Evidence**
+
+A versioned result and the facts established by checks on that result.
+_Avoid_ “done” for a worker’s claim of success.
+
+**Decision**
+
+An authorized answer to a specific question about an exact subject and version. A choice among existing options need not change the scope.
+
+**Waiver**
+
+An authorized decision to excuse a named requirement for a specific revision.
+
+**Fulfillment**
+
+The finding that each required deliverable of a revision has sufficient evidence or a valid waiver. Cancellation is a separate outcome.
+
+**Acknowledgement**
+
+Confirmation by a recipient that they received a specific update. Reading an update grants no permission to act.

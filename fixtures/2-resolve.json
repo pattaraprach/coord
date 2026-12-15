@@ -1,0 +1,13 @@
+{
+  "actor": "owner",
+  "receipt": 2,
+  "expected_version": 0,
+  "change_id": "c2",
+  "parts": [
+    {
+      "kind": "no_work",
+      "passage": "Thanks for the update.",
+      "reason": "Acknowledges an update without requesting work"
+    }
+  ]
+}

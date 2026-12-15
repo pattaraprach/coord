@@ -1,0 +1,70 @@
+# Coord
+
+Coord is a proposed system for keeping development work moving across machines. Give an instruction once, follow each promised result, and see what needs a decision even when the original conversation is gone.
+
+**Local prototype** · Rust and SQLite on one machine. The CLI records synthetic requests and replays them after interruption. The server, dashboard, worker dispatch and remote authentication remain planned.
+
+## Try the local fixture
+
+Use a fresh temporary directory. The sample resolutions refer to receipt numbers assigned in this order. Run from the repository root with Rust and Cargo installed.
+
+```sh
+cargo build --locked
+demo=$(mktemp -d)
+db="$demo/coord.sqlite"
+for n in 1 2 3 4; do
+  target/debug/coord "$db" capture < "fixtures/$n-capture.json" || break
+  target/debug/coord "$db" resolve < "fixtures/$n-resolve.json" || break
+done
+target/debug/coord "$db" inbox
+target/debug/coord "$db" inspect 3
+```
+
+Expect four receipts, two requests and a question about “that other thing”. Receipt 3 links a change to the comparison with a separate investigation. Repeat the loop with the same database to check replay. Repeated captures should reference their original receipts. Repeated resolutions return their original outcomes.
+
+Use synthetic records only. Local actors are test inputs. Anyone with access to the database can act as the owner. Keep it off the network.
+
+## Verify changes
+
+```sh
+scripts/verify
+```
+
+The [same command](scripts/verify) runs locally and in [CI](.github/workflows/verify.yml). It checks formatting, BeautifulRust lints, dependency and table ownership, recovery, documentation and the concurrent model. [OpenCode](opencode.json) loads the Rust writing and review guides for this project.
+
+See the [invariants and replay commands](docs/architecture/current/invariants.md) for the rules under test. Run the model with Tear 0.3.1 or Node.js and npx. The Rust property tests run under Cargo alone.
+
+The project uses [BeautifulRust](https://github.com/morganlinton/BeautifulRust/tree/355776404b0a115df476401f86e3cbe2bc9cd15d) for Rust writing, review and porting. The local copy includes the three skills and their references, the Cargo lint table, Clippy settings and [upstream license](.agents/skills/BeautifulRust-LICENSE). The upstream evaluation projects are excluded.
+
+## What the owner should see
+
+> Give me three mockups, compare them, measure the current flow, build the design I approve and measure it again.
+
+| Deliverable | Example status | What proves it |
+| --- | --- | --- |
+| Three mockups | Ready for review | Three versioned previews |
+| Comparison | Available | Evaluation against the agreed criteria |
+| Baseline | Available | Measurements, environment and revision |
+| Implementation | Waiting for owner | A decision on a specific design version releases this work |
+| Performance comparison | Waiting for implementation | Comparable before and after measurements on the accepted change |
+
+The owner can see the remaining work without asking a coordinator for a summary. A worker can change hosts or tools without changing the request. A closed laptop leaves already accepted work on the server.
+
+## Start here
+
+| Document | Question it answers |
+| --- | --- |
+| [Product brief](PRODUCT.md) | What must never get lost? |
+| [Glossary](GLOSSARY.md) | What is the difference between a request, a work item and an attempt? |
+| [Request lifecycle](docs/architecture/current/lifecycle.md) | What changes when a message adds work or an approval goes stale? |
+| [ADR 0001](docs/architecture/adr/0001-constraint-first-modular-monolith.md) | Which design rules carry over from RSH ERP? |
+| [Architecture and ownership](docs/architecture/current/README.md) | Which module makes each decision? |
+| [Interface design](docs/architecture/current/interface-design.md) | Which alternatives did we compare and which modules should we build first? |
+| [Technology choices](docs/architecture/current/stack.md) | Which dependencies should we evaluate and how? |
+| [Recovery and runtime contract](docs/architecture/current/recovery.md) | What happens after a crash, duplicate event or runtime change? |
+| [First implementation plan](docs/plans/0001-request-continuity.md) | What should we prove before enabling live dispatch? |
+| [Contributor instructions](AGENTS.md) | What constraints apply when changing Coord? |
+
+Start with **capture and recovery of one request**. Prove it can survive interruption before giving Coord authority to launch a worker.
+
+Coord is independent of the ERP application and the existing operational coordination repository. Keep private conversations, runtime databases, credentials and work artifacts outside this repository.

@@ -1,0 +1,50 @@
+# Recovery and runtime contract
+
+The [ownership map](README.md) names the decision makers. These rules define what they must preserve when a process, connection or host disappears.
+
+## Capture before acknowledgement
+
+1. Give each incoming event a source identity and stable event ID. Include the host and session when IDs are local. A replay of the same event returns its existing receipt. Two different events with the same wording remain distinct.
+2. Commit the source event, its pending handling or recorded outcome and the last contiguous source position together. For owner messages, use the [capture transaction](interface-design.md#recommendation). A gap must remain visible. Never advance a cursor past an unrecorded event.
+3. Acknowledge each committed event to its sender. A partial batch can acknowledge only the members that committed. For cumulative acknowledgements, stop at the last contiguous position. A repeated ID with a different payload requires investigation.
+4. Track acceptance, pickup, completion, notification and acknowledgement separately. Retain deadlines for missing pickup or acknowledgement. A successful send cannot close a handoff.
+
+The server can guarantee capture only for events it receives or can replay. Show unsynced client requests as pending. Show an unavailable or incomplete source as stale, including the last confirmed position. If an offline approval arrives after its subject changes, preserve the answer and request a new decision.
+
+## One active authority
+
+A work item can have several attempts over time. Give each grant a strictly increasing generation. Check the work item, attempt, current generation and expiry inside the write transaction. Do not let an expired attempt renew itself or publish a current result.
+
+Fleet uses existing machine telemetry and local resource limits. Software refreshes observations and checks deadlines even when every model is offline. Reject new work if observations are stale or the host cannot enforce the budget. Recheck locally just before launch so a sudden load spike can veto it. Release a reservation on a confirmed refusal. A lost response requires reconciliation.
+
+A lost heartbeat means execution is uncertain. A responsive host can also have a stalled worker. Check meaningful progress against a due milestone separately from connectivity. Unknown capacity prevents new reservations. Keep uncertain consumption reserved until reconciled.
+
+A lease protects writes that validate it. A disconnected worker may still change a branch or call an external service. Limit worker privileges, isolate each workspace and require current authority at the point of controlled publication.
+
+## If a launch reply is lost
+
+| Observation | Required action |
+| --- | --- |
+| The runtime shows one session for the durable action ID | Attach to it and record its host, session and workspace. |
+| The runtime proves the action did not execute | Retry with the same action ID if policy allows. |
+| Multiple matches, unavailable history or uncertain outcome | Hold the action, retain its reservation and show a recovery decision. Do not start another paid session. |
+| A previous attempt returns after reassignment | Retain late evidence for review. Reject the change to current state. |
+
+For an irreversible external action, use a stable action ID across delivery retries. If the destination offers neither duplicate protection nor reliable lookup, stop for review after an ambiguous response. A local transaction cannot guarantee exactly one remote effect.
+
+## Runtime replacement
+
+The internal identity is the Coord attempt ID. An adapter stores the external host, session or thread, workspace and checkpoint as a binding. Each adapter reports whether it can launch, find an existing action, read history, subscribe, resume, interrupt and retrieve outputs. An unsupported operation must return an explicit limitation.
+
+- **Paseo** can supply labelled sessions and timeline history. [Its SDK](https://paseo.sh/docs/sdk/events.md) restores live subscriptions after reconnection. The adapter must retrieve missed history and handle gaps.
+- **T3 Code** offers [thread commands and external MCP tools](https://t3.codes/docs/outside-agents). Reconcile thread state after interruption. Do not rely on buffered events as the durable ledger.
+- **Dagu** can run a bounded job. [Run identifiers](https://docs.dagu.sh/web-ui/api) help detect repeat submissions. Retrying a failed step can repeat an external write. Keep automatic retries limited to safe operations.
+
+Change runtimes at a verified handoff. Preserve request revision, decisions, branch, commit or private patch, test evidence and remaining steps. Verify the destination can reconstruct the work before retiring the original session. Live model context may be unavailable.
+
+## Protect work and restore service
+
+- Never delete a workspace because its lease expired or its PR merged. Check active use, uncommitted changes and unpublished commits. Verify a recoverable copy before authorized cleanup.
+- Keep credentials and private artifacts out of prompts, logs and shared reports unless explicitly required and authorized. Give workers scoped access only to the artifacts they need.
+- On restore, pause dispatch, fence previous authority, reconcile active sessions and remote effects, and recover source gaps before issuing new grants. A restored database can predate a real external action. Keep unresolved cases visible.
+- If the coordination host is unavailable, no new authority is issued. Locally accepted work must follow its grant limits. The dashboard must disclose the age of cached information.

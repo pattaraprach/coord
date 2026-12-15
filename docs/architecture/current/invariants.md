@@ -1,0 +1,40 @@
+# Intake invariants
+
+An invariant must hold after every committed change, including recovery. The [lifecycle](lifecycle.md) gives the owner’s examples. These checks cover the local fixture runner. Each test starts with synthetic input and a private database.
+
+| ID | What must stay true | Enforcement and test |
+| --- | --- | --- |
+| I1 | A source and event ID identify one immutable receipt. Different IDs may have identical wording. A different payload or ID occupying a recorded position raises a conflict. | Unique keys and immutable receipt content in the [migration](../../../crates/intake/migrations/0001_init.sql). [Recovery tests](../../../tests/recovery.rs) and the [Tear model](../../../tests/model/intake.rs) exercise replay. |
+| I2 | The cumulative acknowledgement equals the end of the longest recorded prefix starting at 1. A hole never counts as progress. The missing ranges cover exactly the absent positions through the highest received event. | SQLite checks advances. The [Rust property](../../../crates/domain/src/coverage.rs) compares the ranges with set difference. The model compares each committed batch with the positions delivered. |
+| I3 | A committed receipt has exactly one triage record. An interrupted transaction exposes no partial change. A reply cannot acknowledge an uncommitted event. | A deferred foreign key and a unique triage key reject a [second writer](../../../crates/intake/tests/storage.rs). Stop the CLI immediately before and after commit, reopen and replay. |
+| I4 | Only an owner resolution can change scope. Each passage is covered in order or left pending. Pending text is recoverable without the original session. | [Requests](../../../crates/intake/src/requests/resolve.rs) validates each part. Reject worker dispositions and stale revisions. Leave omitted phrases visible. Match repeated text to its next unresolved occurrence. The local actor label is a test fixture. |
+| I5 | A resolution changes all its targets or none. Each amendment keeps existing deliverables and criteria and adds exactly one revision against the current base. Two competing changes to that base can have at most one winner. | Crash after the amendment but before creating the other request. Race two processes on separate connections. Check that the losing message remains visible. |
+| I6 | Exact retries of a successful change return the saved outcome, even after later revisions. Changed input with the same change ID cannot mutate scope. | Replay the third resolution after the fourth. Compare the original outcome, current revisions and outstanding question. |
+
+## Run and replay
+
+```sh
+PBT_SEED=1214 cargo test --locked missing_positions_are_exactly_the_complement
+scripts/test-tear --seed 1214 --runs 50 --max-steps 8 --concurrency 2
+```
+
+The first command uses [tear-pbt](https://github.com/anomalyco/tear/tree/1d895602e09b4cd4dd7b6e90430e2d589987c076/crates/tear-pbt) inside Cargo. The second builds a [Rust host](https://github.com/anomalyco/tear/tree/1d895602e09b4cd4dd7b6e90430e2d589987c076/crates/tear-host) and drives the real CLI. It uses the installed Tear CLI or fetches version 0.3.1 via npx. Two child processes can race. Tear controls the input sequence. macOS and SQLite control actual process and lock scheduling.
+
+Replay the specific failure with its printed token.
+
+```sh
+PBT_REPLAY="$property_token" cargo test --locked missing_positions_are_exactly_the_complement
+scripts/test-tear --replay "$model_token"
+```
+
+In a disposable copy, changing the gap condition to skip a single missing event produced a minimal failure at cursor 0 with only event 2 present. The expected missing set is [1]. Preserve that case when changing the gap algorithm.
+
+A real failure occurred when two processes concurrently opened a new database with the same first event. Both tried to initialize WAL and the schema. The initialization lock is released before normal transaction handling. Replay the observed input with Tear 0.3.1.
+
+```sh
+scripts/test-tear --test capture --concurrency 2 --replay tpbt1_VFBCVAEBdQkjguXGCukBAAAEAAAAAgECAAAEALdXvs0
+```
+
+## Outside this proof
+
+Capture cannot prove that the source sent every message, or that an authorized interpretation understood every promise. Process exit does not simulate disk corruption or power loss. Real authentication, fulfillment, decision revocation, execution leases and host budgets require separate checks in [later slices](../../plans/0001-request-continuity.md#2-prove-that-work-cannot-disappear-into-a-wait).

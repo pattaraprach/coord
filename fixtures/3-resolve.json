@@ -1,0 +1,34 @@
+{
+  "actor": "owner",
+  "receipt": 3,
+  "expected_version": 0,
+  "change_id": "c3",
+  "parts": [
+    {
+      "kind": "amend",
+      "passage": "Also check keyboard access in the comparison.",
+      "request": 1,
+      "base_revision": 1,
+      "deliverables": [
+        "Three mockups",
+        "Comparison",
+        "Baseline benchmark",
+        "Approved implementation",
+        "Follow-up benchmark"
+      ],
+      "criteria": {
+        "Comparison": [
+          "Keyboard access"
+        ]
+      }
+    },
+    {
+      "kind": "new",
+      "passage": "Separately, investigate the export delay.",
+      "title": "Export delay",
+      "deliverables": [
+        "Investigation"
+      ]
+    }
+  ]
+}

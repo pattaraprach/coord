@@ -1,0 +1,21 @@
+[package]
+name = "coord-intake"
+version = "0.1.0"
+edition = "2024"
+publish = false
+rust-version = "1.89"
+
+[dependencies]
+coord-domain = { path = "../domain" }
+serde.workspace = true
+serde_json.workspace = true
+sqlx.workspace = true
+
+[dev-dependencies]
+syn = { version = "2", features = ["full", "visit"] }
+sqlparser = { version = "0.64", default-features = false, features = ["std", "visitor"] }
+tempfile = "3"
+tokio.workspace = true
+
+[lints]
+workspace = true

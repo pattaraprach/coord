@@ -1,0 +1,26 @@
+{
+  "actor": "owner",
+  "receipt": 4,
+  "expected_version": 0,
+  "change_id": "c4",
+  "parts": [
+    {
+      "kind": "amend",
+      "passage": "Make a mobile version of the mockups too",
+      "request": 1,
+      "base_revision": 2,
+      "deliverables": [
+        "Three mockups",
+        "Comparison",
+        "Baseline benchmark",
+        "Approved implementation",
+        "Follow-up benchmark",
+        "Mobile mockups"
+      ]
+    },
+    {
+      "kind": "pending",
+      "passage": "and check that other thing."
+    }
+  ]
+}

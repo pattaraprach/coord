@@ -1,0 +1,159 @@
+//! Check the `SQLx` entry points against the table owner and the writer for each use case.
+use sqlparser::ast::{Statement, visit_relations};
+use sqlparser::dialect::SQLiteDialect;
+use sqlparser::parser::Parser;
+use sqlx::{Connection, SqliteConnection};
+use std::{fs, ops::ControlFlow, path::Path};
+use syn::{
+    Expr, ExprCall, Lit,
+    visit::{self, Visit},
+};
+
+const OWNERS: &[(&str, &str)] = &[
+    ("sources", "messaging"),
+    ("receipts", "messaging"),
+    ("source_conflicts", "messaging"),
+    ("intake_state", "requests"),
+    ("changes", "requests"),
+    ("requests", "requests"),
+    ("deliverables", "requests"),
+    ("revisions", "requests"),
+    ("dispositions", "requests"),
+    ("resolution_conflicts", "requests"),
+];
+
+fn permitted(file: &str, table: &str, stmt: &Statement) -> bool {
+    let Some((_, owner)) = OWNERS.iter().find(|(name, _)| *name == table) else {
+        return false;
+    };
+    if file.split('/').next() != Some(*owner) {
+        return false;
+    }
+    match stmt {
+        Statement::Query(_) => true,
+        Statement::Insert(_) if table == "intake_state" => file == "requests/capture.rs",
+        Statement::Insert(_) if table == "resolution_conflicts" => file == "requests/resolve.rs",
+        Statement::Insert(_) | Statement::Update(_) if *owner == "messaging" => {
+            file == "messaging/capture.rs"
+        }
+        Statement::Insert(_) | Statement::Update(_) => file == "requests/resolve/apply.rs",
+        _ => false,
+    }
+}
+
+fn check_sql(file: &str, sql: &str) -> Result<(), String> {
+    let statements =
+        Parser::parse_sql(&SQLiteDialect {}, sql).map_err(|e| format!("{file} {e} in {sql}"))?;
+    for statement in &statements {
+        let violation = visit_relations(statement, |relation| {
+            let name = relation.to_string().to_lowercase();
+            if permitted(file, &name, statement) {
+                ControlFlow::Continue(())
+            } else {
+                ControlFlow::Break(format!("{file} has no authority for {name} in {sql}"))
+            }
+        });
+        if let ControlFlow::Break(error) = violation {
+            return Err(error);
+        }
+    }
+    Ok(())
+}
+
+struct Queries<'a>(&'a str);
+impl<'ast> Visit<'ast> for Queries<'_> {
+    fn visit_expr_call(&mut self, call: &'ast ExprCall) {
+        if let Expr::Path(path) = call.func.as_ref()
+            && let Some(method) = path.path.segments.last()
+            && matches!(
+                method.ident.to_string().as_str(),
+                "query" | "query_as" | "query_scalar" | "raw_sql"
+            )
+        {
+            let Some(Expr::Lit(literal)) = call.args.first() else {
+                panic!("{} requires static SQL", self.0);
+            };
+            let Lit::Str(sql) = &literal.lit else {
+                panic!("{} needs a query literal", self.0);
+            };
+            check_sql(self.0, &sql.value()).unwrap_or_else(|e| panic!("{e}"));
+        }
+        visit::visit_expr_call(self, call);
+    }
+}
+
+fn inspect(dir: &Path, root: &Path) {
+    for entry in fs::read_dir(dir).expect("walk intake sources") {
+        let file = entry.expect("read entry").path();
+        if file.is_dir() {
+            inspect(&file, root);
+        } else if file.extension().is_some_and(|ext| ext == "rs") {
+            let syntax = syn::parse_file(&fs::read_to_string(&file).expect("read Rust source"))
+                .expect("parse Rust source");
+            let relative = file
+                .strip_prefix(root)
+                .expect("inspected file is under src")
+                .to_string_lossy();
+            if relative == "requests.rs" {
+                assert!(
+                    interface_only(&syntax),
+                    "keep decisions in the owning feature, not requests.rs"
+                );
+            }
+            Queries(&relative).visit_file(&syntax);
+        }
+    }
+}
+
+#[test]
+fn queries_stay_with_their_owner() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    inspect(&root, &root);
+}
+
+#[test]
+fn reject_foreign_reads_and_alternate_writers() {
+    for (file, sql) in [
+        (
+            "requests/view.rs",
+            "SELECT * FROM requests JOIN receipts ON receipts.id=requests.id",
+        ),
+        (
+            "requests/resolve.rs",
+            "INSERT INTO intake_state(receipt_id) VALUES (1)",
+        ),
+        (
+            "messaging/history.rs",
+            "UPDATE sources SET contiguous_position=4",
+        ),
+        ("requests/view.rs", "UPDATE requests SET current_revision=2"),
+    ] {
+        assert!(
+            check_sql(file, sql).unwrap_err().contains("no authority"),
+            "expected ownership failure for {sql}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn every_migrated_table_has_exactly_one_owner() {
+    let mut conn = SqliteConnection::connect("sqlite::memory:").await.unwrap();
+    sqlx::migrate!("./migrations").run(&mut conn).await.unwrap();
+    let actual:Vec<String>=sqlx::query_scalar("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT GLOB 'sqlite_*' AND name!='_sqlx_migrations' ORDER BY name")
+        .fetch_all(&mut conn).await.unwrap();
+    let mut owned = OWNERS.iter().map(|(table, _)| *table).collect::<Vec<_>>();
+    owned.sort_unstable();
+    assert_eq!(actual, owned);
+}
+
+fn interface_only(file: &syn::File) -> bool {
+    file.items.iter().all(|i| {
+        matches!(i,syn::Item::Mod(m) if m.content.is_none()) || matches!(i, syn::Item::Use(_))
+    })
+}
+
+#[test]
+fn reject_policy_at_the_requests_entry_point() {
+    let invalid = syn::parse_file("mod capture; fn resolve() {}").unwrap();
+    assert!(!interface_only(&invalid));
+}
