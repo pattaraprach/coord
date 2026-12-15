@@ -169,20 +169,52 @@ pub async fn status(path: &str) -> Reply {
             return CommandReply::ok(&json!({"feeds":[],"checked_at":null,"stale":true,"due":[],"pending":0}));
         }
         let mut conn = db::open_reader(path).await?;
-        let pending = requests::pending_count(&mut conn).await?;
+        let pending = requests::pending_ids(&mut conn).await?.len();
         if db::version(&mut conn).await? < 4 {
             return CommandReply::ok(
                 &json!({"feeds":[],"checked_at":null,"stale":true,"due":[],"pending":pending}),
             );
         }
-        let elapsed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
-            .map_err(|_| AppError::Invalid("clock before epoch".into()))?;
-        let now = i64::try_from(elapsed.as_secs()).map_err(|_| AppError::Invalid("clock overflow".into()))?;
+        let now = unix_seconds()?;
         let feeds = messaging::checkpoints::list(&mut conn, now).await?;
         let (checked_at, due) = work::latest(&mut conn).await?;
         CommandReply::ok(
             &json!({"feeds":feeds,"checked_at":checked_at,"stale":messaging::checkpoints::stale(checked_at, now),"due":due,"pending":pending}),
         )
+    }
+    .await
+    .into()
+}
+
+fn unix_seconds() -> Result<i64, AppError> {
+    let elapsed = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|_| AppError::Invalid("clock before epoch".into()))?;
+    i64::try_from(elapsed.as_secs()).map_err(|_| AppError::Invalid("clock overflow".into()))
+}
+
+/// Read one private owner snapshot. Includes original text for unresolved receipts.
+pub async fn board(path: &str) -> Reply {
+    async {
+        let mut conn = db::open_reader(path).await?;
+        let now = unix_seconds()?;
+        let mut view = requests::owner_board(&mut conn).await?;
+        let (checked_at, _) = work::latest(&mut conn).await?;
+        view["checked_at"] = json!(checked_at);
+        view["feeds"] = json!(messaging::checkpoints::list(&mut conn, now).await?);
+        let items: Vec<_> = work::list(&mut conn, Some(now))
+            .await?
+            .into_iter()
+            .map(|row| {
+                json!({
+                    "id":row["id"], "request":row["request"], "deliverable":row["deliverable"],
+                    "status":row["status"], "due":row["due"], "check_at":row["check_at"],
+                    "next_actor":row["next_actor"], "next_action":row["next_action"]
+                })
+            })
+            .collect();
+        view["work"] = json!(items);
+        CommandReply::ok(&view)
     }
     .await
     .into()

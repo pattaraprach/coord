@@ -8,13 +8,35 @@ use coord_domain::unresolved_segments;
 use history::{load_requests, request_json, revision_json};
 use std::collections::BTreeSet;
 
-pub(crate) async fn pending_count(db: &mut sqlx::SqliteConnection) -> Result<i64, AppError> {
+pub(crate) async fn pending_ids(db: &mut SqliteConnection) -> Result<Vec<i64>, AppError> {
     Ok(sqlx::query_scalar(
-        "SELECT COUNT(*) FROM intake_state i WHERE NOT EXISTS (SELECT 1 FROM changes c \
+        "SELECT i.receipt_id FROM intake_state i WHERE NOT EXISTS (SELECT 1 FROM changes c \
         WHERE c.receipt_id=i.receipt_id AND json_extract(c.outcome_json,'$.fully_resolved')=1)",
     )
-    .fetch_one(db)
+    .fetch_all(db)
     .await?)
+}
+
+pub(crate) async fn owner_board(db: &mut SqliteConnection) -> Result<Value, AppError> {
+    let pending: BTreeSet<_> = pending_ids(db).await?.into_iter().collect();
+    let messages: Vec<_> = messaging::list_receipts(db)
+        .await?
+        .into_iter()
+        .rev()
+        .filter(|row| pending.contains(&row.id))
+        .map(|row| json!({"id":row.id,"source":row.source,"text":row.text}))
+        .collect();
+    let requests: Vec<_> = load_requests(db)
+        .await?
+        .into_iter()
+        .map(|r| {
+            json!({
+                "id":r["id"], "title":r["title"], "revision":r["revision"],
+                "status":r["status"], "missing":r["missing"], "next_action":r["next_action"]
+            })
+        })
+        .collect();
+    Ok(json!({"requests":requests,"messages":messages}))
 }
 
 fn parse_json_or_null(raw: Option<&str>) -> Result<Value, AppError> {

@@ -1,0 +1,30 @@
+import { readFileSync, statSync, writeFileSync, renameSync, rmSync, realpathSync, existsSync } from 'node:fs'
+import { dirname, join, sep } from 'node:path'
+import { randomUUID } from 'node:crypto'
+import { fileURLToPath } from 'node:url'
+
+const root = realpathSync(fileURLToPath(new URL('../', import.meta.url)))
+const marker = '"COORD_BOARD_DATA"'
+const tag = '<script id="snapshot" type="application/json">'
+
+export function saveBoard(db, snapshot) {
+  const dir = realpathSync(dirname(db))
+  const stat = statSync(dir)
+  if (dir === root || dir.startsWith(root + sep) || (stat.mode & 0o077) !== 0 || stat.uid !== process.getuid()) {
+    throw new Error('The owner board needs a private directory outside the repo')
+  }
+  const output = join(dir, 'Coord.html')
+  if (realpathSync(db) === output || (existsSync(output) && !readFileSync(output, 'utf8').includes(tag))) {
+    throw new Error('Refusing to replace a different file')
+  }
+  const template = readFileSync(join(root, 'mockup/dist-board/board.html'), 'utf8')
+  if (!template.includes(tag + marker + '</script>')) throw new Error('Build the board template first')
+  const data = JSON.stringify(snapshot).replaceAll('<', '\\u003c')
+  const temp = join(dir, '.coord-' + randomUUID())
+  try {
+    writeFileSync(temp, template.replace(tag + marker, () => tag + data), { flag: 'wx', mode: 0o600 })
+    renameSync(temp, output)
+  } finally {
+    rmSync(temp, { force: true })
+  }
+}

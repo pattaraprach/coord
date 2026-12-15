@@ -14,6 +14,7 @@ async fn main() -> io::Result<ExitCode> {
         [path, cmd] if cmd == "sync" => {
             coord_intake::sync(path, &io::read_to_string(io::stdin().lock())?).await
         }
+        [path, cmd] if cmd == "board" => coord_intake::board(path).await,
         [path, cmd] if cmd == "status" => coord_intake::status(path).await,
         [path, cmd, now] if cmd == "tick" => {
             coord_intake::tick(path, now.parse().map_err(io::Error::other)?).await
@@ -39,7 +40,7 @@ async fn main() -> io::Result<ExitCode> {
         }
         _ => {
             return Err(io::Error::other(
-                "usage: coord <db> capture|resolve|inbox|inspect <receipt>|review|track|waits <unix-seconds>|tick <unix-seconds>|status|sync|mcp [--reporter ID]",
+                "usage: coord <db> capture|resolve|inbox|inspect <receipt>|review|track|waits <unix-seconds>|tick <unix-seconds>|status|board|sync|mcp [--reporter ID]",
             ));
         }
     };

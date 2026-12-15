@@ -2,12 +2,12 @@
   "name": "coord-mockup",
   "version": "0.1.0",
   "private": true,
-  "description": "Interactive design mockup of the Coord owner inbox. Synthetic fixtures only.",
+  "description": "Private owner board and a separate interactive demo.",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "typecheck": "tsc --noEmit -p tsconfig.json",
-    "build": "tsc --noEmit -p tsconfig.json && vite build",
+    "build": "tsc --noEmit -p tsconfig.json && vite build && vite build --mode board",
     "preview": "vite preview"
   },
   "dependencies": {

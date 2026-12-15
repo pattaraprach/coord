@@ -101,3 +101,32 @@ fn malformed_second_message_rolls_back_the_entire_page() {
     assert_eq!(status["feeds"], json!([]));
     assert_eq!(run(db, "sync", &page())["captured"], 2);
 }
+
+#[test]
+fn owner_board_shows_captured_messages_separately_from_confirmed_work() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = &dir.path().join("owner.db");
+    fixture(db, 1, "capture");
+    fixture(db, 1, "resolve");
+    run(
+        db,
+        "track",
+        &serde_json::from_str(include_str!("../../fixtures/wait.json")).unwrap(),
+    );
+    run(db, "sync", &page());
+    tick(db, "101");
+    let board = run(db, "board", &Value::Null);
+    assert_eq!(board["requests"].as_array().unwrap().len(), 1);
+    assert_eq!(board["requests"][0]["title"], "Design and measure");
+    assert_eq!(board["requests"][0]["missing"].as_array().unwrap().len(), 5);
+    assert_eq!(board["work"][0]["due"], true);
+    assert_eq!(board["messages"].as_array().unwrap().len(), 2);
+    assert_eq!(board["messages"][0]["text"], "Measure again");
+    assert_eq!(board["feeds"][0]["through"], 7);
+    assert!(!board.to_string().contains("Waiting for #11"));
+    assert!(
+        !run(db, "status", &Value::Null)
+            .to_string()
+            .contains("Measure again")
+    );
+}

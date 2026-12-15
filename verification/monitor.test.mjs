@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { chmodSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import test from 'node:test'
 
@@ -99,4 +99,32 @@ test('an unavailable bridge leaves the previous cursor and local checks intact',
   const status = run(cli, [db, 'status'])
   assert.equal(status.stale, false)
   assert.equal(status.feeds[0].through, 12)
+})
+
+test('the private board survives restart, preserves text and rejects a public output directory', t => {
+  const db = database(t)
+  const dir = dirname(db)
+  const file = join(dir, 'Coord.html')
+  const publish = () => run(process.execPath, ['scripts/watch', db, '--once', '--board'])
+  const read = () => {
+    const html = readFileSync(file, 'utf8')
+    const text = html.match(/<script id="snapshot" type="application\/json">([\s\S]*?)<\/script>/)?.[1]
+    assert.ok(text)
+    assert.ok(!text.includes('<'))
+    return JSON.parse(text)
+  }
+  const text = '</script><script>window.injected = true</script> $&'
+  run(cli, [db, 'capture'], { ...report, source: 'demo', text })
+  publish()
+  assert.equal(statSync(file).mode & 0o777, 0o600)
+  assert.deepEqual(read().messages, [{ id: 1, source: 'demo', text }])
+  run(cli, [db, 'capture'], { ...report, source: 'demo', id: 't2', position: 2 })
+  chmodSync(dir, 0o755)
+  const refused = spawnSync(process.execPath, ['scripts/watch', db, '--once', '--board'], { encoding: 'utf8' })
+  assert.equal(refused.status, 1)
+  assert.match(refused.stderr, /Board update failed/)
+  assert.equal(read().messages.length, 1)
+  chmodSync(dir, 0o700)
+  publish()
+  assert.deepEqual(read().messages.map(m => m.id), [2, 1])
 })

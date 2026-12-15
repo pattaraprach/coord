@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { saveBoard } from './board.mjs'
 import { spawnSync } from 'node:child_process'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
@@ -11,6 +12,7 @@ const { values: options, positionals } = parseArgs({
   allowPositionals: true,
   options: {
     agent: { type: 'string', multiple: true, default: [] },
+    board: { type: 'boolean' },
     once: { type: 'boolean' },
     interval: { type: 'string', default: '60' },
     port: { type: 'string', default: '6767' }
@@ -20,7 +22,7 @@ const interval = Number(options.interval)
 const port = Number(options.port)
 if (positionals.length !== 1 || !Number.isInteger(interval) || interval < 10 || interval > 120 ||
     !Number.isInteger(port) || port < 1 || port > 65535) {
-  throw new Error('watch <db> [--agent serverId/agentId] [--once] [--interval 10..120] [--port 6767]')
+  throw new Error('watch <db> [--agent serverId/agentId] [--once] [--board] [--interval 10..120] [--port 6767]')
 }
 const targets = [...new Set(options.agent)].map(key => {
   if (!/^srv_[\w-]+\/[\w-]+$/.test(key)) throw new Error('expected serverId/agentId')
@@ -76,6 +78,14 @@ function cycle() {
   const status = run(cli, [db, 'status'])
   for (const result of results) {
     if (result.state !== 'sync_failed') result.signal = status.feeds.find(f => f.source === result.source)?.signal
+  }
+  if (options.board) {
+    try {
+      saveBoard(db, run(cli, [db, 'board']))
+    } catch {
+      process.stderr.write('Board update failed. Check the UI build, private directory, file size and available disk space.\n')
+      return false
+    }
   }
   process.stdout.write(JSON.stringify({ checked_at, due: due.length, opened, cleared, pending: status.pending, feeds: results }) + '\n')
   return !results.some(r => ['gap', 'unavailable', 'sync_failed'].includes(r.state))

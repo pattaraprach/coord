@@ -10,7 +10,7 @@ import { useMediaQuery } from "@/lib/use-media-query";
 
 const labels = { held: "Waiting", running: "Working", silent: "Stalled" };
 
-export function WorkerIcon({ state, compact = false }: { state: Reservation["state"]; compact?: boolean }) {
+export function WorkerIcon({ state, compact = false, label }: { label?: string; state: Reservation["state"]; compact?: boolean }) {
   const reduced = useMediaQuery("(prefers-reduced-motion: reduce)");
   const [playing, setPlaying] = useState(!compact);
   const asleep = state === "held";
@@ -39,12 +39,12 @@ export function WorkerIcon({ state, compact = false }: { state: Reservation["sta
     <span
       className={compact ? "relative block size-8 shrink-0" : "relative block h-12 w-14 shrink-0"}
       onPointerEnter={() => setPlaying(true)}
-      title={labels[state]}
+      title={label ?? labels[state]}
     >
       <img
         className="pointer-events-none absolute max-w-none select-none"
         src={animate ? motion : still}
-        alt={labels[state]}
+        alt={label ?? labels[state]}
         style={{
           imageRendering: "pixelated",
           width: width * scale,

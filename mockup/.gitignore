@@ -3,3 +3,4 @@ dist/
 *.local
 .remember/
 *.tsbuildinfo
+dist-board/

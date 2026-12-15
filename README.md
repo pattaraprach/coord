@@ -2,7 +2,7 @@
 
 Coord is a proposed system for keeping development work moving across machines. Give an instruction once, follow each promised result, and see what needs a decision even when the original conversation is gone.
 
-**Local prototype** · Rust and SQLite on one machine. The CLI tracks requests and outstanding work. A [local monitor](#run-the-monitor) checks waits and reads selected Paseo timelines. Agents can use MCP over standard input and output. The [interactive inbox](mockup/README.md) uses separate sample data. Shared hosting, authentication and worker dispatch remain planned.
+**Local prototype** · Rust and SQLite on one machine. The CLI tracks requests and outstanding work. A [local monitor](#run-the-monitor) checks waits and reads selected Paseo timelines. Agents can use MCP over standard input and output. The [owner board](#open-the-private-board) reads the same database. The [interactive demo](mockup/README.md) uses sample data. Shared hosting, authentication and worker dispatch remain planned.
 
 ## Try the local fixture
 
@@ -46,6 +46,23 @@ Omit `--once` to keep checking until stopped. The loop waits 60 seconds between 
 - `status` shows due waits, the pending receipt count and each session's signal. After three minutes without a check, treat the snapshot as stale. A running session with at least 30 minutes of observed silence is `quiet` once caught up. Neither signal authorizes a retry.
 - `gap` or `unavailable` preserves the last good cursor. Check daemon connectivity and history before resuming. A one-shot scan exits unsuccessfully on a failed feed. Ongoing scans retry and print opened and cleared wait IDs. There is no outbound notification.
 - The database contains plaintext user-message text. A relay can also produce these events. Treat them as untrusted. `inbox` shows the text locally. Attachments are not archived. Keep the directory private and protect the logs, which include session and work IDs.
+
+## Open the private board
+
+Build the UI once. Use a private directory owned by your account (mode `0700`) outside the repository. With the same `db` as above, run the following from the repository root.
+
+```sh
+npm ci --prefix mockup --ignore-scripts
+npm run build --prefix mockup
+scripts/watch "$db" --board --once
+open "$(dirname "$db")/Coord.html"
+```
+
+Include your `--agent` arguments to refresh sessions. Keep `--board` on recurring runs. A scan saves `Coord.html` next to SQLite using a temporary file and a rename. If saving fails, the last good file remains. Check the timestamp. An idle browser at the top of the page reloads once a minute. Searching or reading an expanded row pauses reload. The refresh button reloads the saved file.
+
+The board is read-only. Search unresolved messages by text, source or `#` followed by a receipt number. Each row shows the original message, including any parts already resolved. Confirmed requests, missing results and waiting work appear separately. A receipt alone never creates a request.
+
+**Keep the HTML private.** It contains the original message text and session identifiers. The local `board` command reads this data in one SQLite snapshot. MCP has no board tool. The browser uses local assets and opens no network connections. The monitor limits each CLI response to 8 MiB. If the owner export exceeds that limit, capture continues and the saved board ages until the export fits again.
 
 ## Connect a local agent
 

@@ -25,6 +25,8 @@ Saving the provider cursor in a separate script would let a crash skip a page. I
 
 The [watch loop](../../../scripts/watch) schedules bounded reads. The [Paseo adapter](../../../adapters/paseo/read.mjs) maps one session to a source and checks history continuity. A replacement adapter must supply a stable source, history epoch, page boundaries and ordered message IDs. The [MCP host](../../../src/mcp.rs) controls access to status and reporting. Neither adapter can decide completion.
 
+The [owner view](../../../mockup/src/board.tsx) reads a private snapshot. Putting transcript text in the shared status response would expose it to every MCP client. Instead the [CLI](../../../src/main.rs) alone exposes `board`. Requests selects messages awaiting review and current deliverables. Work evaluates waits. The [publisher](../../../scripts/board.mjs) only combines the resulting view with the compiled template. The synthetic demo has a separate entry point.
+
 ## Deployment target
 
 ```mermaid
