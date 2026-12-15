@@ -43,6 +43,10 @@ A unit of work that contributes to one or more deliverables. It keeps its place 
 A specific result or decision a work item needs before it can proceed.
 _Avoid_ “waiting” without naming the missing condition.
 
+**Eligibility**
+
+Work has enough confirmed prerequisites and authorization to seek capacity. Its first release is recorded once. Later changes can remove eligibility before execution.
+
 **Attempt**
 
 One execution of a work item. Reconnecting to the same execution continues the same attempt.

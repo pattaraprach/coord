@@ -188,6 +188,15 @@ async fn plan_amend(
             }),
         }));
     }
+    if super::super::review::cancellation(connection, request)
+        .await?
+        .is_some()
+    {
+        return Ok(Err(PlanConflict {
+            reason: "request_cancelled",
+            detail: json!({"request":request}),
+        }));
+    }
     let previous_rows = sqlx::query(
         "SELECT name, criteria_json FROM deliverables \
          WHERE request_id = ?1 AND revision = ?2 ORDER BY position",

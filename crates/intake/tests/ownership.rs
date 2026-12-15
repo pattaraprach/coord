@@ -10,6 +10,14 @@ use syn::{
 };
 
 const OWNERS: &[(&str, &str)] = &[
+    ("waivers", "decisions"),
+    ("cancellations", "requests"),
+    ("artifacts", "evidence"),
+    ("accepted_results", "evidence"),
+    ("work_items", "work"),
+    ("prerequisites", "work"),
+    ("pr_observations", "evidence"),
+    ("approvals", "decisions"),
     ("sources", "messaging"),
     ("receipts", "messaging"),
     ("source_conflicts", "messaging"),
@@ -31,6 +39,24 @@ fn permitted(file: &str, table: &str, stmt: &Statement) -> bool {
     }
     match stmt {
         Statement::Query(_) => true,
+        _ if table == "cancellations" => {
+            matches!(stmt, Statement::Insert(_)) && file == "requests/review.rs"
+        }
+        Statement::Update(_) if *owner == "evidence" => false,
+        Statement::Insert(_) if matches!(table, "artifacts" | "accepted_results") => {
+            file == "evidence/results.rs"
+        }
+        Statement::Insert(_) | Statement::Update(_) if table == "waivers" => {
+            file == "decisions/waivers.rs"
+        }
+        Statement::Insert(_) if *owner == "work" => file == "work/items.rs",
+        Statement::Update(_) if *owner == "work" => {
+            file == "work/readiness.rs" && table == "work_items"
+        }
+        Statement::Insert(_) if *owner == "evidence" => file == "evidence/mod.rs",
+        Statement::Insert(_) | Statement::Update(_) if *owner == "decisions" => {
+            file == "decisions/mod.rs"
+        }
         Statement::Insert(_) if table == "intake_state" => file == "requests/capture.rs",
         Statement::Insert(_) if table == "resolution_conflicts" => file == "requests/resolve.rs",
         Statement::Insert(_) | Statement::Update(_) if *owner == "messaging" => {
@@ -114,6 +140,25 @@ fn queries_stay_with_their_owner() {
 #[test]
 fn reject_foreign_reads_and_alternate_writers() {
     for (file, sql) in [
+        ("requests/review.rs", "SELECT * FROM artifacts"),
+        (
+            "requests/resolve/apply.rs",
+            "UPDATE cancellations SET reason='changed'",
+        ),
+        (
+            "evidence/results.rs",
+            "UPDATE artifacts SET environment='changed'",
+        ),
+        ("work/items.rs", "UPDATE waivers SET withdrawn=1"),
+        (
+            "requests/resolve/apply.rs",
+            "INSERT INTO cancellations(request) VALUES(1)",
+        ),
+        ("work/mod.rs", "SELECT * FROM approvals"),
+        ("work/items.rs", "SELECT * FROM deliverables"),
+        ("work/readiness.rs", "SELECT * FROM pr_observations"),
+        ("work/items.rs", "UPDATE work_items SET released=1"),
+        ("requests/view.rs", "SELECT * FROM work_items"),
         (
             "requests/view.rs",
             "SELECT * FROM requests JOIN receipts ON receipts.id=requests.id",

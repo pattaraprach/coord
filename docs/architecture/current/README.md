@@ -1,10 +1,10 @@
 # Architecture and ownership
 
-[ADR 0001](../adr/0001-constraint-first-modular-monolith.md) sets the constraints. This map proposes seven decision owners. Start with Requests and Messaging. The [interface comparison](interface-design.md) explains when to introduce the others. The local CLI implements intake only. [Intake invariants](invariants.md) describe the checks in this slice.
+[ADR 0001](../adr/0001-constraint-first-modular-monolith.md) sets the constraints. This map proposes seven decision owners. Start with Requests and Messaging. The [interface comparison](interface-design.md) explains when to introduce the others. The local CLI implements intake, waiting work and owner review. [Intake invariants](invariants.md) describe the checks in this slice.
 
 ## Enforced locally
 
-The [CLI](../../../src/main.rs) maps arguments and prints a reply. The [intake crate](../../../crates/intake/src/lib.rs) exposes four operations. Two alternatives were considered. Passing a writable connection to the CLI lets any command bypass triage. Keeping the connection private lets Rust reject direct calls to internal writers.
+The [CLI](../../../src/main.rs) maps arguments and prints a reply. The [intake crate](../../../crates/intake/src/lib.rs) exposes the fixture operations. Two alternatives were considered. Passing a writable connection to the CLI lets any command bypass triage. Keeping the connection private lets Rust reject direct calls to internal writers.
 
 | Responsibility | Allowed path | Check |
 | --- | --- | --- |
@@ -13,7 +13,11 @@ The [CLI](../../../src/main.rs) maps arguments and prints a reply. The [intake c
 | Interpretation | [Resolution](../../../crates/intake/src/requests/resolve.rs) checks permissions and replay. [Planning](../../../crates/intake/src/requests/resolve/plan.rs) decides the change. [Application](../../../crates/intake/src/requests/resolve/apply.rs) saves it | [Ownership tests](../../../crates/intake/tests/ownership.rs) compare migrations and literal SQLx calls with their owners |
 | Read-only views | [Inspection](../../../crates/intake/src/requests/view.rs) uses a read-only snapshot | Foreign reads and writers outside their designated feature fail the ownership check |
 
-The SQL check covers the literal query entry points in this implementation. New query APIs or generated SQL need an equivalent check. Requests and Messaging are private Rust modules in the same crate. Extraction into independent crates would require a new dependency decision.
+[Work](../../../crates/intake/src/work/readiness.rs) alone decides eligibility. A scan that releases rows on text matches would let an incidental PR number start work. The chosen design records candidate numbers separately from owner-confirmed links. It reads scope from Requests, exact approval from Decisions and PR observations from Evidence. The release marker and final input commit together. The marker records the first release. Current eligibility is always reassessed.
+
+[Requests](../../../crates/intake/src/requests/review.rs) checks the reviewed revision and criteria. [Evidence](../../../crates/intake/src/evidence/results.rs) records accepted artifact facts. [Decisions](../../../crates/intake/src/decisions/waivers.rs) records waivers and their withdrawal. Requests owns cancellation and the [owner view](../../../crates/intake/src/requests/view/history.rs). A request can remain open after all PRs merge.
+
+The SQL check covers the literal query entry points in this implementation. New query APIs or generated SQL need an equivalent check. Requests, Messaging, Work, Evidence and Decisions are private Rust modules in the same crate. Extraction into independent crates would require a new dependency decision.
 
 ## Deployment target
 

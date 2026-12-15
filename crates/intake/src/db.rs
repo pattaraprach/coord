@@ -53,3 +53,10 @@ pub(crate) async fn rollback(connection: &mut SqliteConnection) -> Result<(), Ap
     sqlx::query("ROLLBACK").execute(&mut *connection).await?;
     Ok(())
 }
+
+pub(crate) async fn version(connection: &mut SqliteConnection) -> Result<i64, AppError> {
+    let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+        .fetch_one(connection)
+        .await?;
+    Ok(version)
+}

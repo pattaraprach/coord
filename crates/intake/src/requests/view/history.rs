@@ -1,21 +1,24 @@
 use crate::error::AppError;
+use crate::requests::{review, scope};
 use serde_json::{Value, json};
 use sqlx::{Row, SqliteConnection};
-fn deliverable_json(name: &str, criteria: &[String]) -> Value {
-    let action = format!("produce {name}");
-    let check = format!("owner verifies {name} with evidence");
+
+fn deliverable_json(
+    name: &str,
+    criteria: &[String],
+    coverage: &scope::Coverage,
+    cancellation: Option<&str>,
+) -> Value {
+    let open = coverage.status() == "open" && cancellation.is_none();
+    let actor = open.then_some("worker");
+    let action = open.then(|| format!("produce {name}"));
+    let check = open.then(|| format!("owner verifies {name} with evidence"));
     json!({
-        "name": name,
-        "criteria": criteria,
-        "status": "open",
-        "actor": "worker",
-        "next_actor": "worker",
-        "next_action": action,
-        "next_check": check,
-        "action": action,
-        "check": check,
-        "evidence": [],
-        "has_evidence": false,
+        "name":name,"criteria":criteria,"status":coverage.status(),
+        "actor":actor,"next_actor":actor,"next_action":action,"next_check":check,
+        "action":action,"check":check,
+        "waiver":coverage.waiver,"evidence":coverage.proof.as_slice(),
+        "has_evidence":coverage.proof.is_some(),
     })
 }
 
@@ -35,6 +38,9 @@ pub(super) async fn revision_json(
     .bind(revision)
     .fetch_all(&mut *connection)
     .await?;
+    let cancellation = review::cancellation(connection, request_id).await?;
+    let mut missing = vec![];
+    let mut evidence = vec![];
     let mut deliverables = Vec::with_capacity(rows.len());
     let mut criteria_map = serde_json::Map::new();
     for row in rows {
@@ -42,7 +48,19 @@ pub(super) async fn revision_json(
         let criteria_json: String = row.get("criteria_json");
         let criteria: Vec<String> = serde_json::from_str(&criteria_json)?;
         criteria_map.insert(name.clone(), json!(criteria));
-        deliverables.push(deliverable_json(&name, &criteria));
+        let coverage = scope::coverage(connection, request_id, revision, &name).await?;
+        if coverage.status() == "open" {
+            missing.push(name.clone());
+        }
+        deliverables.push(deliverable_json(
+            &name,
+            &criteria,
+            &coverage,
+            cancellation.as_deref(),
+        ));
+        if let Some(proof) = coverage.proof {
+            evidence.push(proof);
+        }
     }
     Ok(json!({
         "request": request_id,
@@ -54,6 +72,7 @@ pub(super) async fn revision_json(
         "base_revision": base_revision,
         "deliverables": deliverables,
         "criteria": Value::Object(criteria_map),
+        "missing":missing,"evidence":evidence,"has_evidence":!evidence.is_empty(),
     }))
 }
 
@@ -74,7 +93,7 @@ pub(super) async fn request_json(
     let mut revisions = Vec::with_capacity(rows.len());
     let mut receipt_ids: Vec<i64> = Vec::new();
     let mut links = Vec::new();
-    let mut current_deliverables = Value::Array(Vec::new());
+    let mut current = None;
     let mut current_receipt = created_receipt;
     for row in rows {
         let revision: i64 = row.get("revision");
@@ -91,10 +110,7 @@ pub(super) async fn request_json(
         )
         .await?;
         if revision == current_revision {
-            current_deliverables = revision_value
-                .get("deliverables")
-                .cloned()
-                .unwrap_or(Value::Array(Vec::new()));
+            current = Some(revisions.len());
             current_receipt = receipt_id;
         }
         if !receipt_ids.contains(&receipt_id) {
@@ -103,6 +119,32 @@ pub(super) async fn request_json(
         links.push(json!({"receipt": receipt_id, "revision": revision}));
         revisions.push(revision_value);
     }
+    let latest =
+        &revisions[current.ok_or_else(|| AppError::NotFound("missing current revision".into()))?];
+    let cancellation = review::cancellation(connection, request_id).await?;
+    let pending = scope::pending_receipts(connection, request_id).await?;
+    let status = if cancellation.is_some() {
+        "cancelled"
+    } else if !pending.is_empty() {
+        "needs_clarification"
+    } else if latest["missing"].as_array().is_some_and(Vec::is_empty) {
+        "fulfilled"
+    } else {
+        "open"
+    };
+    let (actor, action, check) = match status {
+        "open" => (
+            Some("worker"),
+            Some("produce current deliverables"),
+            Some("owner verifies each deliverable has evidence"),
+        ),
+        "needs_clarification" => (
+            Some("owner"),
+            Some("clarify unresolved input"),
+            Some("review pending receipts"),
+        ),
+        _ => (None, None, None),
+    };
     Ok(json!({
         "id": request_id,
         "request": request_id,
@@ -113,15 +155,12 @@ pub(super) async fn request_json(
         "receipt": current_receipt,
         "receipts": receipt_ids,
         "revisions": revisions,
-        "deliverables": current_deliverables,
-        "links": links,
-        "status": "open",
-        "actor": "worker",
-        "next_actor": "worker",
-        "next_action": "produce current deliverables",
-        "next_check": "owner verifies each deliverable has evidence",
-        "evidence": [],
-        "has_evidence": false,
+        "deliverables":latest["deliverables"],"links":links,
+        "status":status,"cancellation":cancellation,"missing":latest["missing"],
+        "actor":actor,"next_actor":actor,
+        "next_action":action,"pending_receipts":pending,
+        "next_check":check,
+        "evidence":latest["evidence"],"has_evidence":latest["has_evidence"],
     }))
 }
 

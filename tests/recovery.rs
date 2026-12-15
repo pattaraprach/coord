@@ -286,3 +286,9 @@ fn duplicate_first_delivery_commits_one_receipt() {
     assert_eq!(view["receipts"].as_array().unwrap().len(), 1);
     assert_eq!(view["sources"][0]["contiguous_position"], 1);
 }
+
+#[path = "recovery/waits.rs"]
+mod waits;
+
+#[path = "recovery/fulfillment.rs"]
+mod fulfillment;

@@ -12,13 +12,22 @@ async fn main() -> io::Result<ExitCode> {
         [path, cmd] if cmd == "resolve" => {
             coord_intake::resolve(path, &io::read_to_string(io::stdin().lock())?).await
         }
+        [path, cmd] if cmd == "review" => {
+            coord_intake::review(path, &io::read_to_string(io::stdin().lock())?).await
+        }
+        [path, cmd] if cmd == "track" => {
+            coord_intake::track(path, &io::read_to_string(io::stdin().lock())?).await
+        }
+        [path, cmd, now] if cmd == "waits" => {
+            coord_intake::waits(path, now.parse().map_err(io::Error::other)?).await
+        }
         [path, cmd] if cmd == "inbox" => coord_intake::inbox(path).await,
         [path, cmd, id] if cmd == "inspect" => {
             coord_intake::inspect(path, id.parse().map_err(io::Error::other)?).await
         }
         _ => {
             return Err(io::Error::other(
-                "usage: coord <db> capture|resolve|inbox|inspect <receipt>",
+                "usage: coord <db> capture|resolve|inbox|inspect <receipt>|review|track|waits <unix-seconds>",
             ));
         }
     };

@@ -9,10 +9,13 @@
 //! use coord_intake::db::open_writer;
 //! ```
 mod db;
+mod decisions;
 mod error;
+mod evidence;
 mod fault;
 mod messaging;
 mod requests;
+mod work;
 
 use error::{AppError, CommandReply};
 use serde_json::json;
@@ -68,10 +71,13 @@ pub async fn resolve(path: &str, change: &str) -> Reply {
 pub async fn inbox(path: &str) -> Reply {
     async {
         if !Path::new(path).try_exists()? {
-            return CommandReply::ok(&requests::empty_inbox());
+            let mut view = requests::empty_inbox();
+            view["work"] = json!([]);
+            return CommandReply::ok(&view);
         }
         let mut conn = db::open_reader(path).await?;
-        let view = requests::inbox(&mut conn).await?;
+        let mut view = requests::inbox(&mut conn).await?;
+        view["work"] = serde_json::to_value(work::list(&mut conn, None).await?)?;
         CommandReply::ok(&view)
     }
     .await
@@ -90,6 +96,46 @@ pub async fn inspect(path: &str, id: i64) -> Reply {
         let mut conn = db::open_reader(path).await?;
         let view = requests::inspect(&mut conn, id).await?;
         CommandReply::ok(&view)
+    }
+    .await
+    .into()
+}
+
+/// Record a synthetic waiting item, explicit dependency links, a decision or a source observation.
+pub async fn track(path: &str, change: &str) -> Reply {
+    async {
+        let input = serde_json::from_str(change)?;
+        let mut conn = db::open_writer(path).await?;
+        work::track(&mut conn, &input).await
+    }
+    .await
+    .into()
+}
+
+/// Inspect work and due checks at a caller-supplied Unix time, without advancing state.
+pub async fn waits(path: &str, as_of: i64) -> Reply {
+    async {
+        if as_of < 0 {
+            return Err(AppError::Invalid(
+                "expected nonnegative Unix seconds".into(),
+            ));
+        }
+        if !Path::new(path).try_exists()? {
+            return CommandReply::ok(&json!({"work":[]}));
+        }
+        let mut conn = db::open_reader(path).await?;
+        CommandReply::ok(&json!({"work":work::list(&mut conn,Some(as_of)).await?}))
+    }
+    .await
+    .into()
+}
+
+/// Record the fixture owner's assessment of one exact revision.
+pub async fn review(path: &str, change: &str) -> Reply {
+    async {
+        let input = serde_json::from_str(change)?;
+        let mut conn = db::open_writer(path).await?;
+        requests::review(&mut conn, input).await
     }
     .await
     .into()

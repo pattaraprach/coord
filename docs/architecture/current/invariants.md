@@ -1,4 +1,4 @@
-# Intake invariants
+# Coordination invariants
 
 An invariant must hold after every committed change, including recovery. The [lifecycle](lifecycle.md) gives the owner’s examples. These checks cover the local fixture runner. Each test starts with synthetic input and a private database.
 
@@ -10,6 +10,9 @@ An invariant must hold after every committed change, including recovery. The [li
 | I4 | Only an owner resolution can change scope. Each passage is covered in order or left pending. Pending text is recoverable without the original session. | [Requests](../../../crates/intake/src/requests/resolve.rs) validates each part. Reject worker dispositions and stale revisions. Leave omitted phrases visible. Match repeated text to its next unresolved occurrence. The local actor label is a test fixture. |
 | I5 | A resolution changes all its targets or none. Each amendment keeps existing deliverables and criteria and adds exactly one revision against the current base. Two competing changes to that base can have at most one winner. | Crash after the amendment but before creating the other request. Race two processes on separate connections. Check that the losing message remains visible. |
 | I6 | Exact retries of a successful change return the saved outcome, even after later revisions. Changed input with the same change ID cannot mutate scope. | Replay the third resolution after the fourth. Compare the original outcome, current revisions and outstanding question. |
+| W1 | Text and time cannot release work. A release requires current scope, confirmed links, merged results and approval for the exact subject. Closed PRs need a decision. | [Wait tests](../../../tests/recovery/waits.rs) rotate which condition arrives last, race the last update, and interrupt both sides of commit. |
+| W2 | A cancellation, scope change or revoked approval removes eligibility. Old observations cannot overwrite newer facts. | Reject wrong actors, subject changes and stale or conflicting PR sequences. Read the persisted work item after each change. |
+| R1 | Fulfillment requires every current deliverable to have accepted evidence or an active waiver and no linked unresolved passage. Cancellation preserves unfinished results. | [Owner review tests](../../../tests/recovery/fulfillment.rs) cover a missing benchmark, shared proof, withdrawal, amendment and partial interpretation. |
 
 The [capture model and trace](../../../verification/README.md#capture-runs-against-the-implementation) check I1–I3 for exact replay and ordering. The Rust tests cover the additional cases in the table.
 
@@ -39,4 +42,4 @@ scripts/test-tear --test capture --concurrency 2 --replay tpbt1_VFBCVAEBdQkjguXG
 
 ## Outside this proof
 
-Capture cannot prove that the source sent every message, or that an authorized interpretation understood every promise. Process exit does not simulate disk corruption or power loss. Real authentication, fulfillment, decision revocation, execution leases and host budgets require separate checks in [later slices](../../plans/0001-request-continuity.md#2-prove-that-work-cannot-disappear-into-a-wait).
+Capture cannot prove that the source sent every message, or that an authorized interpretation understood every promise. Process exit does not simulate disk corruption or power loss. The fixture recognizes standalone #numbers for one lowercase repository per note. Owner review covers a whole deliverable at once. It accepts one digest or waiver per target and preserves a withdrawn waiver. Real authentication, periodic reconciliation, artifact verification, execution leases and host budgets require separate checks in [later slices](../../plans/0001-request-continuity.md#2-prove-that-work-cannot-disappear-into-a-wait).

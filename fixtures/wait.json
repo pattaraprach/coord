@@ -1,0 +1,12 @@
+{
+  "kind": "import",
+  "actor": "owner",
+  "id": "board:42",
+  "request": 1,
+  "revision": 1,
+  "deliverable": "Approved implementation",
+  "subject": "preview-b:v2",
+  "repo": "demo/design",
+  "note": "Waiting for #11, #12 and #13. Recheck #11.",
+  "check_at": 100
+}
