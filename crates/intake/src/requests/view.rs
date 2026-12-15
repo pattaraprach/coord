@@ -36,7 +36,8 @@ pub(crate) async fn owner_board(db: &mut SqliteConnection) -> Result<Value, AppE
             })
         })
         .collect();
-    Ok(json!({"requests":requests,"messages":messages}))
+    let suggestions = super::suggestions::active(db).await?;
+    Ok(json!({"requests":requests,"messages":messages,"suggestions":suggestions}))
 }
 
 fn parse_json_or_null(raw: Option<&str>) -> Result<Value, AppError> {

@@ -11,6 +11,9 @@ async fn main() -> io::Result<ExitCode> {
         [path, cmd, option, worker] if cmd == "mcp" && option == "--reporter" => {
             return mcp::serve(path, Some(worker)).await;
         }
+        [path, cmd] if cmd == "suggest" => {
+            coord_intake::suggest(path, &io::read_to_string(io::stdin().lock())?).await
+        }
         [path, cmd] if cmd == "sync" => {
             coord_intake::sync(path, &io::read_to_string(io::stdin().lock())?).await
         }
@@ -40,7 +43,7 @@ async fn main() -> io::Result<ExitCode> {
         }
         _ => {
             return Err(io::Error::other(
-                "usage: coord <db> capture|resolve|inbox|inspect <receipt>|review|track|waits <unix-seconds>|tick <unix-seconds>|status|board|sync|mcp [--reporter ID]",
+                "usage: coord <db> capture|resolve|inbox|inspect <receipt>|review|track|waits <unix-seconds>|tick <unix-seconds>|status|board|suggest|sync|mcp [--reporter ID]",
             ));
         }
     };

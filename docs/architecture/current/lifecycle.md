@@ -2,6 +2,10 @@
 
 **Proposed behavior.** Use the [glossary](../../../GLOSSARY.md) for terms and the [ownership map](README.md) for decision authority. The examples below are synthetic acceptance cases.
 
+## Before confirmation
+
+“Compare these designs and measure latency” can support two suggestions. A later “go ahead” may refer to only one of them. Keep the original messages pending. An exact quote establishes which text exists. It cannot establish the speaker’s authority, agreement on scope or delivery of the work.
+
 ## From a message to a promise
 
 > Give me three mockups, compare them, measure the current flow, build the design I approve and measure it again.

@@ -1,0 +1,18 @@
+#!/usr/bin/env node
+import { execFileSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
+import { looksRelayed } from '../adapters/paseo/relay.mjs'
+
+const [db, source, flag] = process.argv.slice(2)
+if (!db || !source || (flag && flag !== '--all')) throw new Error('review-pack <db> <source> [--all]')
+const cli = process.env.COORD_BIN ?? fileURLToPath(new URL('../target/debug/coord', import.meta.url))
+const board = JSON.parse(execFileSync(cli, [db, 'board'], { encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 }))
+const topics = board.suggestions.filter(item => item.source === source)
+const linked = new Set(topics.flatMap(topic => topic.evidence.map(e => e.receipt)))
+const pending = board.messages.filter(message => message.source === source)
+const relays = pending.filter(looksRelayed).map(row => row.id)
+const messages = pending.reverse()
+  .filter(row => flag || (!linked.has(row.id) && !looksRelayed(row)))
+  .map(({ id, text }) => ({ receipt: id, text }))
+const existing = flag ? topics : topics.map(({ key, revision, title }) => ({ key, revision, title }))
+console.log(JSON.stringify({ source, pending: pending.length, likelyRelays: relays.length, existing, messages }))

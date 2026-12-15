@@ -1,3 +1,4 @@
+import { Suggestions, type Suggestion } from '@/components/Suggestions';
 import { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { Radio, RefreshCw, Search } from "lucide-react";
@@ -19,6 +20,7 @@ type Wait = {
 };
 type Message = { id: number; source: string; text: string };
 type Snapshot = {
+  suggestions: Suggestion[]; relays: number[];
   checked_at: number | null; feeds: Feed[]; messages: Message[]; requests: Request[]; work: Wait[];
 };
 
@@ -83,25 +85,35 @@ function Requests({ requests, work }: Pick<Snapshot, "requests" | "work">) {
   );
 }
 
-function Messages({ messages }: { messages: Message[] }) {
+function Messages({ messages, relays, suggestions }: Pick<Snapshot, "messages" | "relays" | "suggestions">) {
+  const [mode, setMode] = useState("unlinked");
+  const linked = new Set(suggestions.flatMap(item => item.evidence.map(e => e.receipt)));
+  const forwarded = new Set(relays);
+  const unlinked = messages.filter(row => !linked.has(row.id) && !forwarded.has(row.id));
+  const selected = mode === "unlinked" ? unlinked : mode === "reports" ? messages.filter(row => forwarded.has(row.id)) : messages;
   const [query, setQuery] = useState("");
   const [limit, setLimit] = useState(30);
   const search = query.trim().toLowerCase();
   const rows = search ? messages.filter(row =>
     row.text.toLowerCase().includes(search) || row.source.toLowerCase().includes(search) || "#" + row.id === search
-  ) : messages;
+  ) : selected;
   return (
     <section aria-labelledby="messages">
       <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
-        <h2 id="messages" className="font-semibold">Needs review <span className="ml-1 text-muted-foreground tabular">{rows.length.toLocaleString()}</span></h2>
+        <h2 id="messages" className="font-semibold">Source messages <span className="ml-1 text-muted-foreground tabular">{rows.length.toLocaleString()}</span></h2>
         <label className="flex h-8 w-full items-center gap-2 rounded-lg border px-2.5 focus-within:ring-2 focus-within:ring-ring/40 sm:w-64">
           <Search aria-hidden className="size-3.5 text-muted-foreground" />
           <input type="search" aria-label="Search messages" placeholder="Search messages" className="w-full text-[13px] outline-none"
             value={query} onChange={event => { setQuery(event.target.value); setLimit(30); }} />
         </label>
       </div>
-      <p className="mb-3 text-xs text-muted-foreground">Newest first · Includes relayed reports. Open a row to read the original message.</p>
-      {!rows.length ? <p className="py-6 text-sm">{search ? "No matching messages." : "Nothing waiting for review."}</p> :
+      <div className="mb-3 flex flex-wrap gap-4 text-xs text-muted-foreground">
+        {Object.entries({unlinked: "Unlinked · " + unlinked.length, reports: "Likely relays · " + relays.length, all: "All pending · " + messages.length}).map(([key,label]) =>
+          <button key={key} aria-pressed={!search && mode === key} className="cursor-pointer aria-pressed:font-medium aria-pressed:text-foreground"
+            onClick={() => {setMode(key);setQuery("");setLimit(30);}}>{label}</button>
+        )}
+      </div>
+      {!rows.length ? <p className="py-6 text-sm">{search ? "No matching messages." : "No messages in this view."}</p> :
         <div className="divide-y overflow-hidden rounded-lg border">
           {rows.slice(0, limit).map(row => (
             <details key={row.id} className="group">
@@ -128,7 +140,7 @@ function Board({ data }: { data: Snapshot }) {
     const timer = window.setInterval(() => setNow(current()), 5000);
     const refresh = window.setInterval(() => {
       if (document.hidden || window.scrollY > 0 || document.activeElement !== document.body) return;
-      if (document.querySelector("details[open]") || document.querySelector<HTMLInputElement>("input")?.value) return;
+      if (document.querySelector("details[open]") || Array.from(document.querySelectorAll("input")).some(input => input.value)) return;
       if (window.getSelection()?.isCollapsed === false) return;
       window.location.reload();
     }, 60_000);
@@ -149,8 +161,9 @@ function Board({ data }: { data: Snapshot }) {
         </div>
       </header>
       {!!data.feeds.length && <ul aria-label="Sessions">{data.feeds.map(feed => <Session key={feed.source} feed={feed} now={now} />)}</ul>}
-      <Requests requests={data.requests} work={data.work} />
-      <Messages messages={data.messages} />
+      {(!!data.requests.length || !data.suggestions.length) && <Requests requests={data.requests} work={data.work} />}
+      <Suggestions items={data.suggestions} messages={data.messages} />
+      <Messages messages={data.messages} relays={data.relays} suggestions={data.suggestions} />
     </main>
   );
 }

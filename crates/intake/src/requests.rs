@@ -1,4 +1,6 @@
+mod suggestions;
 pub(crate) use capture::sync;
+pub(crate) use suggestions::suggest;
 pub(crate) use view::{owner_board, pending_ids};
 mod capture;
 mod dispositions;

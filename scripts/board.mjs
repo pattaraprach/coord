@@ -1,3 +1,4 @@
+import { looksRelayed } from '../adapters/paseo/relay.mjs'
 import { readFileSync, statSync, writeFileSync, renameSync, rmSync, realpathSync, existsSync } from 'node:fs'
 import { dirname, join, sep } from 'node:path'
 import { randomUUID } from 'node:crypto'
@@ -19,7 +20,8 @@ export function saveBoard(db, snapshot) {
   }
   const template = readFileSync(join(root, 'mockup/dist-board/board.html'), 'utf8')
   if (!template.includes(tag + marker + '</script>')) throw new Error('Build the board template first')
-  const data = JSON.stringify(snapshot).replaceAll('<', '\\u003c')
+  const relays = snapshot.messages.filter(looksRelayed).map(row => row.id)
+  const data = JSON.stringify({ ...snapshot, relays }).replaceAll('<', '\\u003c')
   const temp = join(dir, '.coord-' + randomUUID())
   try {
     writeFileSync(temp, template.replace(tag + marker, () => tag + data), { flag: 'wx', mode: 0o600 })

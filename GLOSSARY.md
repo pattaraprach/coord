@@ -19,6 +19,10 @@ The last timeline boundary saved together with all message receipts on that page
 The durable record that Coord captured a source event. A receipt can exist while its meaning is still unclear.
 _Avoid_ “accepted request” for a captured message.
 
+**Suggestion**
+
+A reading of one or more messages that someone can check against the original words. A suggestion may describe an ask, a question, an operating rule or a past decision. It carries no authority. One message can support several suggestions.
+
 **Disposition**
 
 An account of what a source event means, including any parts still waiting for interpretation. One message can start several requests, amend an existing one or require no work.

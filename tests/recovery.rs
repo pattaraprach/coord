@@ -295,3 +295,6 @@ mod fulfillment;
 
 #[path = "recovery/monitor.rs"]
 mod monitor;
+
+#[path = "recovery/suggestions.rs"]
+mod suggestions;

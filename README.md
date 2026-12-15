@@ -64,6 +64,26 @@ The board is read-only. Search unresolved messages by text, source or `#` follow
 
 **Keep the HTML private.** It contains the original message text and session identifiers. The local `board` command reads this data in one SQLite snapshot. MCP has no board tool. The browser uses local assets and opens no network connections. The monitor limits each CLI response to 8 MiB. If the owner export exceeds that limit, capture continues and the saved board ages until the export fits again.
 
+## Extract suggestions from a session
+
+`scripts/review-pack "$db" "$source"` prints private JSON for an authorized reviewer. Use the full source from `status`, such as `paseo/srv_example/agent-id`. The default pack shows pending messages with no suggestion and no recognized relay header. Use `--all` to audit the entire pending set, including partially covered messages, likely reports and the complete existing suggestions. Short replies and quoted worker text need special care. This step never contacts a model.
+
+For each independent ask, group amendments and follow-ups. List deliverables separately. Record uncertain prerequisites in `depends` and tentative workboard IDs in `related`. Keep questions, rules and historical answers separate. The same receipt may support multiple groups. Verify against the full messages before saving. The CLI checks quotations and source identity. A reviewer judges the interpretation.
+
+Try this on a private test database after building the CLI.
+
+```sh
+sample="$(mktemp -d)/demo.sqlite"
+target/debug/coord "$sample" capture < fixtures/1-capture.json
+scripts/review-pack "$sample" demo
+target/debug/coord "$sample" suggest < fixtures/suggestions.json
+scripts/watch "$sample" --once --board
+```
+
+Follow the [batch example](fixtures/suggestions.json). Each `key` identifies a topic within its source. Start at revision 1. For a correction, submit the whole topic at the next revision. Retrying the latest identical revision adds nothing. The batch commits together. Supported kinds are `request`, `question`, `operating_rule` and `decision`. Evidence roles are `ask`, `amendment`, `follow_up`, `context` and `answer`.
+
+The board shows suggestions separately from confirmed work. A direct owner disposition, including a partial one, removes affected suggestions from view. Receipts with prior dispositions need individual review. Matching text or work IDs alone cannot establish approval or completion.
+
 ## Connect a local agent
 
 Configure a stdio MCP client with the absolute path to `target/debug/coord` as the command and `["/absolute/private/watch.sqlite", "mcp"]` as arguments. `coord_status` reads the same snapshot without transcript bodies. For a trusted reporting process append `["--reporter", "worker-1"]`. This adds `coord_report`. Provide a stable `id`, positive sequential `position` starting at 1 and `text`. Retry the same payload after an uncertain reply.

@@ -10,6 +10,7 @@ use syn::{
 };
 
 const OWNERS: &[(&str, &str)] = &[
+    ("suggestions", "requests"),
     ("due_snapshot", "work"),
     ("feed_checkpoints", "messaging"),
     ("waivers", "decisions"),
@@ -41,6 +42,9 @@ fn permitted(file: &str, table: &str, stmt: &Statement) -> bool {
     }
     match stmt {
         Statement::Query(_) => true,
+        _ if table == "suggestions" => {
+            matches!(stmt, Statement::Insert(_)) && file == "requests/suggestions.rs"
+        }
         Statement::Insert(_) | Statement::Update(_) if table == "feed_checkpoints" => {
             file == "messaging/checkpoints.rs"
         }
@@ -148,6 +152,11 @@ fn queries_stay_with_their_owner() {
 #[test]
 fn reject_foreign_reads_and_alternate_writers() {
     for (file, sql) in [
+        (
+            "requests/resolve/apply.rs",
+            "INSERT INTO suggestions(topic) VALUES(1)",
+        ),
+        ("work/items.rs", "SELECT * FROM suggestions"),
         (
             "messaging/capture.rs",
             "UPDATE feed_checkpoints SET through=99",

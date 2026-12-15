@@ -219,3 +219,14 @@ pub async fn board(path: &str) -> Reply {
     .await
     .into()
 }
+
+/// Save review suggestions without resolving messages or changing confirmed work.
+pub async fn suggest(path: &str, input: &str) -> Reply {
+    async {
+        let batch = serde_json::from_str(input)?;
+        let mut db = db::open_writer(path).await?;
+        requests::suggest(&mut db, batch).await
+    }
+    .await
+    .into()
+}

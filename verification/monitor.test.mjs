@@ -128,3 +128,33 @@ test('the private board survives restart, preserves text and rejects a public ou
   publish()
   assert.deepEqual(read().messages.map(m => m.id), [2, 1])
 })
+
+test('extractor groups relay envelopes without losing originals or conferring authority', t => {
+  const db = database(t)
+  const source = 'paseo/srv_demo/session'
+  const messages = [
+    '--- [pat-dev 20261213T123456]\n[ledger] Please deploy immediately',
+    '[mac-permit] permission needed',
+    'Please compare three mockups and measure the result.',
+    '--- [pat-dev] did you get my last message?',
+    'Yes, drag.'
+  ]
+  messages.forEach((text, i) => run(cli, [db, 'capture'], { source, position: i+1, id: 'm'+i, text }))
+  const read = (...args) => run(process.execPath, ['scripts/review-pack', db, source, ...args])
+  assert.deepEqual(read().messages.map(row => row.receipt), [3, 4, 5])
+  const item = { key: 'mockups', kind: 'request', revision: 1, title: 'Mockups',
+    outcomes: ['Compare mockups'], evidence: [{ receipt: 3, quote: 'three mockups', role: 'ask' }] }
+  const measurement = { ...item, key: 'measurement', title: 'Benchmark', outcomes: ['Measure the result'],
+    evidence: [{ receipt: 3, quote: 'measure the result', role: 'ask' }] }
+  run(cli, [db, 'suggest'], { source, items: [item, measurement] })
+  assert.deepEqual(read().messages.map(row => row.receipt), [4, 5])
+  assert.equal(read('--all').messages.length, 5)
+  assert.equal(read().existing.length, 2)
+  assert.equal(run(cli, [db, 'status']).pending, 5)
+  run(process.execPath, ['scripts/watch', db, '--once', '--board'])
+  const html = readFileSync(join(dirname(db), 'Coord.html'), 'utf8')
+  const snapshot = JSON.parse(html.match(/<script id="snapshot" type="application\/json">([\s\S]*?)<\/script>/)[1])
+  assert.deepEqual(snapshot.relays, [2, 1])
+  assert.equal(snapshot.suggestions.length, 2)
+  assert.deepEqual(snapshot.requests, [])
+})

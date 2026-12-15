@@ -1,0 +1,23 @@
+{
+  "source": "demo",
+  "items": [
+    {
+      "key": "design-comparison",
+      "revision": 1,
+      "kind": "request",
+      "title": "Compare three designs",
+      "outcomes": ["Prepare three mockups", "Compare them"],
+      "related": ["W42"],
+      "evidence": [{"receipt": 1, "role": "ask", "quote": "Give me three mockups, compare them"}]
+    },
+    {
+      "key": "performance",
+      "revision": 1,
+      "kind": "request",
+      "title": "Measure the effect of the approved design",
+      "outcomes": ["Record the baseline", "Implement the approved design", "Repeat the measurement"],
+      "depends": "Wait for a design decision before implementation.",
+      "evidence": [{"receipt": 1, "role": "ask", "quote": "measure the current flow, build the design I approve and measure it again."}]
+    }
+  ]
+}

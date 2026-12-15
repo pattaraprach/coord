@@ -27,6 +27,10 @@ The [watch loop](../../../scripts/watch) schedules bounded reads. The [Paseo ada
 
 The [owner view](../../../mockup/src/board.tsx) reads a private snapshot. Putting transcript text in the shared status response would expose it to every MCP client. Instead the [CLI](../../../src/main.rs) alone exposes `board`. Requests selects messages awaiting review and current deliverables. Work evaluates waits. The [publisher](../../../scripts/board.mjs) only combines the resulting view with the compiled template. The synthetic demo has a separate entry point.
 
+## Interpreting messages
+
+Treating an extraction as an owner resolution would let a misread answer silently change scope. [Requests](../../../crates/intake/src/requests/suggestions.rs) stores suggestions in a separate revision history. The CLI exposes them through the private board. They have no effect on timing, permissions, release, acceptance or completion. A [Paseo envelope check](../../../adapters/paseo/relay.mjs) groups likely reports for display and [extraction](../../../scripts/review-pack). It cannot establish who wrote a message.
+
 ## Deployment target
 
 ```mermaid
