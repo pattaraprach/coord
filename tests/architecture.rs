@@ -10,7 +10,7 @@ fn allowed(package: &str, dependency: &str) -> bool {
         ),
         "coord-intake" => matches!(
             dependency,
-            "coord-domain" | "serde" | "serde_json" | "sqlx" | "sha2"
+            "coord-domain" | "serde" | "serde_json" | "sqlx" | "sha2" | "tokio"
         ),
         _ => false,
     }

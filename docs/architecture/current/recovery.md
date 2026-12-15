@@ -48,3 +48,7 @@ Change runtimes at a verified handoff. Preserve request revision, decisions, bra
 - Keep credentials and private artifacts out of prompts, logs and shared reports unless explicitly required and authorized. Give workers scoped access only to the artifacts they need.
 - On restore, pause dispatch, fence previous authority, reconcile active sessions and remote effects, and recover source gaps before issuing new grants. A restored database can predate a real external action. Keep unresolved cases visible.
 - If the coordination host is unavailable, no new authority is issued. Locally accepted work must follow its grant limits. The dashboard must disclose the age of cached information.
+
+## Recover a private backup
+
+Follow the [operations guide](../../operations.md). Backup freezes only the verified copy. Execution retires copied coordinator terms, holds live attempts and invalidates readings together. Reconcile all runtime activity since the snapshot before resuming. A backup cannot know actions taken after it was made. The [restore test](../../../verification/operations.test.mjs) checks the source and copy independently.

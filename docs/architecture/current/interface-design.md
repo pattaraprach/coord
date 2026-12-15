@@ -75,3 +75,7 @@ Keep pure policy in process. Exercise storage through real disposable SQLite. At
 Resolving a session name on each call silently upgrades a retired connection if that name returns. A handoff based on a farewell summary also fails when the holder dies without writing one.
 
 Bind a generation at connection startup. Let Execution check it under the same writer lock that commits the note or accepts the handoff. A candidate reads from the existing durable record. If a note wins the race, acceptance needs a new briefing. If acceptance wins, the old note fails. The [race test](../../../verification/rotation.test.mjs) permits exactly these two outcomes.
+
+## When a worker goes silent
+
+A poller could release a slot on timeout and immediately retry. If the first process is still writing, both processes consume the same budget and can publish competing results. With a durable reservation, timeout instead blocks publication and keeps capacity occupied. Execution owns the decision. It accepts evidence of absence, a recovered result or continued uncertainty. An expired worker cannot renew itself. The [lost-reply tests](../../../verification/operations.test.mjs) cover the second design.

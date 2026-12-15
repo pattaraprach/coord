@@ -4,14 +4,14 @@ import { Button } from "./ui/button";
 import { OwnerButton } from "./Owner";
 import { type Snapshot, sourceName } from "@/lib/snapshot";
 
-export function Messages({ messages, relays, suggestions, links, related, requests }: Snapshot) {
-  const [mode, setMode] = useState("unlinked");
+export function Messages({ messages, relays, suggestions, links, related, requests, initial }: Snapshot & { initial: string }) {
+  const [mode, setMode] = useState(initial === "unlinked" ? "unlinked" : "all");
   const linked = new Set(suggestions.flatMap((item) => item.evidence.map((e) => e.receipt)));
   const forwarded = new Set(relays);
   const unlinked = messages.filter((row) => !linked.has(row.id) && !forwarded.has(row.id));
   const selected =
     mode === "unlinked" ? unlinked : mode === "reports" ? messages.filter((row) => forwarded.has(row.id)) : messages;
-  const [query, setQuery] = useState("");
+  const [query, setQuery] = useState(initial.startsWith("#") ? initial : "");
   const [limit, setLimit] = useState(30);
   const search = query.trim().toLowerCase();
   const rows = search

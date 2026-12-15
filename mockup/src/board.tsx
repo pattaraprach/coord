@@ -1,6 +1,7 @@
 import { FeatureFiles } from "./components/FeatureFiles";
 import { type Feed, type Snapshot, time, sourceName, words } from "./lib/snapshot";
 import { Releases } from "./components/Releases";
+import { Operations } from "./components/Operations";
 import { Rotation } from "./components/Rotation";
 import { Requests } from "./components/Requests";
 import { Messages } from "./components/Messages";
@@ -205,7 +206,7 @@ function Board() {
     work: briefing?.latest?.nextSteps.length,
     releases: briefing?.tasks.flatMap((t) => t.prs).filter((pr) => pr.rawState === "open").length,
     requests: requests.filter((r) => !["fulfilled", "cancelled"].includes(r.status)).length,
-    messages: pending,
+    messages: messages.length,
   };
   const overdue = work.filter((w) => w.due).length;
   const monitor = data.monitor;
@@ -335,6 +336,7 @@ function Board() {
             )}
             {page === "overview" && (
               <>
+                {data.operations && <Operations data={data.operations} rotation={data.rotation} go={go} />}
                 {!!overdue && (
                   <Button variant="outline" onClick={() => go("requests")}>
                     {overdue} checks due
@@ -346,7 +348,7 @@ function Board() {
                 {(!briefing || !!requests.length) && <Requests {...data} />}
                 {!briefing && (
                   <Button variant="outline" onClick={() => go("messages")}>
-                    Review messages · {pending}
+                    Review messages · {messages.length}
                   </Button>
                 )}
                 <div className="md:hidden">{sessions}</div>
@@ -385,7 +387,7 @@ function Board() {
                 />
               </>
             )}
-            {page === "messages" && <Messages {...data} />}
+            {page === "messages" && <Messages key={filter} {...data} initial={filter} />}
           </div>
         </main>
       </div>

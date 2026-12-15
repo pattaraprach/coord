@@ -24,6 +24,7 @@ enum Action {
         criteria: Vec<String>,
         sha256: String,
         environment: String,
+        submission: Option<crate::execution::Submission>,
     },
     Waive {
         deliverable: String,
@@ -107,6 +108,7 @@ async fn apply(db: &mut SqliteConnection, input: Review) -> Result<(), AppError>
             criteria,
             sha256,
             environment,
+            submission,
             ..
         } => {
             if serde_json::from_str::<Vec<String>>(&criteria_json)? != criteria {
@@ -114,18 +116,14 @@ async fn apply(db: &mut SqliteConnection, input: Review) -> Result<(), AppError>
                     "review must cover all current criteria".into(),
                 ));
             }
-            evidence::accept(
-                db,
-                request,
-                revision,
-                &name,
-                &criteria,
-                &evidence::Proof {
-                    sha256,
-                    environment,
-                },
-            )
-            .await
+            let proof = evidence::Proof {
+                sha256,
+                environment,
+            };
+            if let Some(binding) = submission {
+                binding.verify(db, request, revision, &name, &proof).await?;
+            }
+            evidence::accept(db, request, revision, &name, &criteria, &proof).await
         }
         Action::Waive { ref reason, .. } => {
             decisions::waive(db, request, revision, &name, reason).await

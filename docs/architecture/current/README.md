@@ -1,6 +1,6 @@
 # Architecture and ownership
 
-[ADR 0001](../adr/0001-constraint-first-modular-monolith.md) sets the constraints. This map proposes seven decision owners. Start with Requests and Messaging. The [interface comparison](interface-design.md) explains when to introduce the others. The local CLI implements intake, waiting work and owner review. [Intake invariants](invariants.md) describe the checks in this slice.
+[ADR 0001](../adr/0001-constraint-first-modular-monolith.md) sets the constraints. This map proposes seven decision owners. Start with Requests and Messaging. The [interface comparison](interface-design.md) explains when to introduce the others. The local CLI implements intake, waiting work, execution grants, coordinator handoffs and owner review. [Intake invariants](invariants.md) describe the checks in this slice.
 
 ## Enforced locally
 
@@ -29,6 +29,12 @@ The [coordinator selector](../../../adapters/paseo/coordinator.mjs) reads a trus
 
 The [owner view](../../../mockup/src/board.tsx) reads a private snapshot. Putting transcript text in the shared status response would expose it to every MCP client. Instead the [CLI](../../../src/main.rs) alone exposes `board`. Requests selects messages awaiting review and current deliverables. Work evaluates waits. The [publisher](../../../scripts/board.mjs) only combines the resulting view with the compiled template. The synthetic demo has a separate entry point.
 
+## Worker execution
+
+[Work](../../../crates/intake/src/work/readiness.rs) publishes eligibility for an exact request revision and deliverable. [Execution](../../../crates/intake/src/execution/dispatch/mod.rs) owns dispatch control, queue, attempts and action replay. Its [capacity module](../../../crates/intake/src/execution/dispatch/capacity.rs) owns host readings and checks reservations in the same SQLite transaction. Fleet remains a responsibility inside Execution. The trusted [worker](../../../scripts/worker.mjs) can veto pickup. Only [Requests](../../../crates/intake/src/requests/review.rs) can accept evidence, after checking a referenced submission through Execution.
+
+The [monitor](../../../scripts/watch) reads the private workboard. The [observation adapter](../../../scripts/observations.mjs) only forwards exact confirmed links for the configured repository from a fresh snapshot. Intake drafts and tentative topic matches carry no authority. The [gateway](../../../scripts/host-gateway.mjs) fixes worker identity and slot ceiling. The [worker MCP launcher](../../../scripts/worker-mcp.mjs) fixes the attempt and generation. See [boundary tests](../../../verification/operations.test.mjs).
+
 ## Coordinator handoff
 
 [Execution](../../../crates/intake/src/execution/handoffs.rs) owns `coordinator_terms` and `coordinator_notes`. Its [tracker adapter](../../../crates/intake/src/execution/tracker.rs) stores the monitor’s last observation in `tracker_view`. The [resume projection](../../../crates/intake/src/execution/resume.rs) consumes published views from Requests and Work. Only a trusted launcher can nominate. The candidate can read private context. Only the active session and generation can add notes. [Protocol tests](../../../verification/rotation.test.mjs) check transfers and crashes.
@@ -43,7 +49,7 @@ The [workboard reader](../../../adapters/workboard.mjs) maps tentative IDs to re
 
 ## Single-owner host
 
-The [loopback host](../../../scripts/owner.mjs) authenticates an owner key and checks the host, browser origin and action path. Accepting CLI arguments from a browser would expose source observations, monitoring and worker capabilities. The fixed adapter permits owner capture, inspection, exact passage resolution, follow-up links and result review. Rust checks revisions and authority in the existing transaction. The monitor runs in a separate process. MCP has no access to this key through its tools. A user with independent shell access to the data directory is trusted.
+The [loopback host](../../../scripts/owner.mjs) authenticates an owner key and checks the host, browser origin and action path. Accepting CLI arguments from a browser would expose source observations, monitoring and worker capabilities. The fixed adapter permits owner capture, inspection, exact passage resolution, follow-up links, work authorization, queueing, reconciliation and result review. Rust checks revisions and authority in the existing transaction. The monitor runs in a separate process. MCP has no access to this key through its tools. A user with independent shell access to the data directory is trusted.
 
 The read-only copy and authenticated app use the same [projection](../../../scripts/board.mjs). Resolving a passage hides its previous suggestion. The owner history preserves possible tracker references where the resolved passage contains the cited quote. Search ranks prior same-source evidence locally. Matching never changes a request. [Owner tests](../../../verification/owner.test.mjs) cover stale updates, mixed sources, replay and backup.
 

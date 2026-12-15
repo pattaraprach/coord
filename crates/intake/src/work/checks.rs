@@ -1,7 +1,4 @@
-use crate::{
-    db,
-    error::{AppError, CommandReply},
-};
+use crate::error::{AppError, CommandReply};
 use serde_json::{Value, json};
 use sqlx::SqliteConnection;
 use std::collections::BTreeSet;
@@ -23,14 +20,18 @@ fn keys(rows: &[Value]) -> BTreeSet<&str> {
     rows.iter().filter_map(|item| item["id"].as_str()).collect()
 }
 
-async fn scan(db: &mut SqliteConnection, now: i64) -> Result<CommandReply, AppError> {
+pub(crate) async fn scan(
+    db: &mut SqliteConnection,
+    schedule: &super::Schedule,
+) -> Result<CommandReply, AppError> {
+    let now = schedule.now;
     let (at, prior) = latest(db).await?;
     if now < 0 || at.is_some_and(|time| time > now) {
         return Err(AppError::Conflict(
             "invalid or regressing check time".into(),
         ));
     }
-    let due: Vec<_> = super::list(db, Some(now))
+    let due: Vec<_> = super::list(db, Some(schedule))
         .await?
         .into_iter()
         .filter(|row| row["due"] == true)
@@ -55,18 +56,4 @@ async fn scan(db: &mut SqliteConnection, now: i64) -> Result<CommandReply, AppEr
     .execute(db)
     .await?;
     CommandReply::ok(&json!({"checked_at":now,"due":due,"opened":opened,"cleared":cleared}))
-}
-
-pub(crate) async fn tick(db: &mut SqliteConnection, now: i64) -> Result<CommandReply, AppError> {
-    db::begin_immediate(db).await?;
-    match scan(db, now).await {
-        Ok(reply) => {
-            db::commit(db).await?;
-            Ok(reply)
-        }
-        Err(error) => {
-            db::rollback(db).await?;
-            Err(error)
-        }
-    }
 }

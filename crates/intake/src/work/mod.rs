@@ -1,8 +1,8 @@
 mod checks;
-pub(crate) use checks::{latest, tick};
+pub(crate) use checks::{latest, scan};
 mod items;
 mod readiness;
-pub(crate) use readiness::list;
+pub(crate) use readiness::{Check, Schedule, Status, Target, list, target};
 
 use crate::{
     db, decisions,

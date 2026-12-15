@@ -67,6 +67,22 @@ Time-limited authority for one attempt to act on a work item.
 
 The share of a worker host’s capacity held for an attempt. A reservation can outlast a lease when the worker may still be running.
 
+**Pickup**
+
+A worker confirms that it has taken responsibility for a particular attempt before its deadline.
+
+**Progress**
+
+A new milestone for the current attempt. A repeated report or a host health check cannot extend the milestone deadline.
+
+**Submitted result**
+
+Proof offered for one attempt. The deliverable stays open until its current criteria are accepted or waived.
+
+**Recovery hold**
+
+An attempt may still be consuming resources. Keep its reservation until the host establishes what happened.
+
 **Possible follow-up**
 
 A later message that shares a reference or wording with an earlier topic in the same session. Linking the message to a suggestion keeps it available for review. An amendment changes the actual request and has a new revision.

@@ -10,13 +10,13 @@ coord-domain = { path = "../domain" }
 serde.workspace = true
 serde_json.workspace = true
 sqlx.workspace = true
+tokio.workspace = true
 sha2 = "0.10"
 
 [dev-dependencies]
 syn = { version = "2", features = ["full", "visit"] }
 sqlparser = { version = "0.64", default-features = false, features = ["std", "visitor"] }
 tempfile = "3"
-tokio.workspace = true
 
 [lints]
 workspace = true

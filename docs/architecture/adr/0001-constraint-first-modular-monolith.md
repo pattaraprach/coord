@@ -44,3 +44,7 @@ Start architecture checks with no exceptions. Require executable rejection cases
 ## Coordinator replacement
 
 Execution owns the [handoff decision](../../handoff.md). Bind an immutable session and generation at launch. Approve the transfer only in the transaction that verifies the candidate and its current briefing. Keep model-authored notes advisory. Authority over capture, owner review, fulfillment and worker dispatch stays with the existing decision owners.
+
+## Execution and capacity
+
+Keep [dispatch](../../../crates/intake/src/execution/dispatch/mod.rs) within Execution. Work publishes the authorized target. Execution makes a single transactional decision about eligibility, capacity and the next attempt. The host can decline before pickup. An ambiguous outcome stays reserved. Requests alone records acceptance after checking any submitted attempt. A [restore](../current/recovery.md#recover-a-private-backup) retires copied authority. The [ownership guard](../../../crates/intake/tests/ownership.rs) restricts table writers.

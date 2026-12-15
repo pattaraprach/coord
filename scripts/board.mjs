@@ -1,3 +1,5 @@
+import { operations } from './operations.mjs'
+import { requestedTasks } from './intake-review.mjs'
 import { ciJourney } from '../adapters/ci-journey.mjs'
 import { relatedTopics } from './related.mjs'
 import { followUps, handoffLeads } from './follow-ups.mjs'
@@ -16,7 +18,11 @@ export function ownerView(db, snapshot, workboard, selection) {
   const relays = snapshot.messages.filter(looksRelayed).map((row) => row.id)
   const retained = snapshot.history.filter((h) => h.related?.length)
   const briefing = workboard
-    ? briefings(db + '.briefings.sqlite', workboard, [...snapshot.suggestions, ...retained])
+    ? briefings(db + '.briefings.sqlite', workboard, [
+        ...snapshot.suggestions,
+        ...retained,
+        requestedTasks(snapshot.messages)
+      ])
     : null
   const links = followUps(snapshot, briefing?.tasks)
   const monitor = selection && {
@@ -27,6 +33,7 @@ export function ownerView(db, snapshot, workboard, selection) {
   const leads = handoffLeads(snapshot, monitor, links, relays)
   return {
     ...snapshot,
+    operations: operations(db, snapshot, briefing, [...links, ...leads]),
     monitor,
     relays,
     briefing,

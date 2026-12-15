@@ -16,6 +16,8 @@ struct Term {
     rotate_after: i64,
     expires_after: i64,
     reason: Option<String>,
+    #[sqlx(default)]
+    retired: bool,
 }
 
 impl Term {
@@ -24,6 +26,9 @@ impl Term {
     }
 
     fn expires(&self) -> i64 {
+        if self.retired {
+            return 0;
+        }
         self.activated
             .unwrap_or(self.nominated)
             .saturating_add(self.expires_after)
@@ -147,7 +152,8 @@ impl Terms {
             .checked_add(1)
             .ok_or_else(|| AppError::Invalid("generation overflow".into()))?;
         if self.latest().is_some_and(|t| {
-            t.generation == generation
+            !t.retired
+                && t.generation == generation
                 && t.session == session
                 && t.rotate_after == rotate
                 && t.expires_after == expires
@@ -263,4 +269,11 @@ pub(super) async fn notes(db: &mut SqliteConnection) -> Result<Vec<Value>, AppEr
     .fetch_all(db)
     .await?;
     Ok(rows.into_iter().map(|(id,generation,recorded,kind,body)|json!({"id":id,"generation":generation,"recorded":recorded,"kind":kind,"text":body})).collect())
+}
+
+pub(super) async fn retire_all(db: &mut SqliteConnection) -> Result<(), AppError> {
+    sqlx::query("UPDATE coordinator_terms SET retired=1 WHERE retired=0")
+        .execute(&mut *db)
+        .await?;
+    Ok(())
 }

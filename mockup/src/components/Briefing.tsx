@@ -175,7 +175,7 @@ export function Briefing({
   const review: [number, string, Page, string][] = [
     [links, "Possible follow-ups", "requests", "follow"],
     [report?.unmatched ?? 0, "Requests without a match", "requests", "unmatched"],
-    [pending, "Unlinked messages", "messages", ""],
+    [pending, "Unlinked messages", "messages", "unlinked"],
   ];
   return (
     <>

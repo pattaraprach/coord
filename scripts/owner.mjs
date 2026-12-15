@@ -62,6 +62,12 @@ function action(db, path, data) {
     item.revision++
     return call(db, 'suggest', { source, items: [item] })
   }
+  if (path === '/api/track' && ['import', 'confirm', 'approve', 'revoke'].includes(data.kind)) {
+    return call(db, 'track', { ...data, actor: 'owner' })
+  }
+  if (path === '/api/dispatch' && ['enqueue', 'reconcile'].includes(data.kind)) {
+    return call(db, 'dispatch', data)
+  }
   if (path === '/api/resolve' && uuid.test(data.change_id)) {
     return call(db, 'resolve', { ...data, actor: 'owner' })
   }

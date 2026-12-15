@@ -29,7 +29,11 @@ pub(crate) async fn owner_board(db: &mut SqliteConnection) -> Result<Value, AppE
     let mut history = Vec::new();
     for row in messaging::list_receipts(db).await?.into_iter().rev() {
         if pending.contains(&row.id) {
-            messages.push(json!({"id":row.id,"source":row.source,"text":row.text}));
+            let mut message = json!({"id":row.id,"source":row.source,"text":row.text});
+            if reviewed.contains(&row.id) {
+                message["reviewed"] = json!(true);
+            }
+            messages.push(message);
         }
         if reviewed.contains(&row.id) {
             for part in load_dispositions(db, row.id).await? {

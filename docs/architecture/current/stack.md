@@ -55,3 +55,9 @@ The monitor clock advances without changing the work. Comparing scan times would
 The workboard supplies a current PR snapshot. It cannot reconstruct past observations. The [briefing history](../../../scripts/release-history.mjs) retains changes in the existing private SQLite store and skips writes on identical polls. The [release plan](../../../adapters/release-plan.mjs) reads the tracker’s ordered stages and branch references. Neither projection changes eligibility or accepts evidence.
 
 Use [ReUI Data Grid](https://reui.io/components/data-grid) with TanStack Table 9.3.1 for sortable, expandable rows. The earlier task list had a single status per PR and hid concurrent check and merge failures. The [grid](../../../mockup/src/components/ReleaseGrid.tsx) keeps those facts in separate columns. Registry sources use the existing local `cn` helper and omit unused bindings for strict TypeScript.
+
+## Worker and monitor dependencies
+
+Reuse SQLite write transactions and unique indexes for claims and action replay. A separate broker cannot atomically validate current owner approval and reserve a slot in this database. The existing Tokio runtime now runs the blocking first-open file lock away from the executor. A synchronous waiter could otherwise block the task releasing the lock on a single-thread runtime. The [race test](../../../crates/intake/tests/dispatch.rs) exercises competing writers.
+
+Node provides OS readings, hashing and bounded file access. OpenSSH supplies transport and pinned commands. The [service unit](../../../deploy/coord-worker.service) limits the worker process. External sessions require their own OS budgets. Host admission controls only participating workers.

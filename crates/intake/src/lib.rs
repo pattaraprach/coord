@@ -13,7 +13,7 @@ mod decisions;
 mod error;
 mod evidence;
 mod execution;
-pub use execution::{Coordinator, administer, rotation};
+pub use execution::{Coordinator, administer, dispatch, rotation};
 mod fault;
 mod messaging;
 mod requests;
@@ -126,7 +126,8 @@ pub async fn waits(path: &str, as_of: i64) -> Reply {
             return CommandReply::ok(&json!({"work":[]}));
         }
         let mut conn = db::open_reader(path).await?;
-        CommandReply::ok(&json!({"work":work::list(&mut conn,Some(as_of)).await?}))
+        let schedule = execution::schedule(&mut conn, as_of).await?;
+        CommandReply::ok(&json!({"work":work::list(&mut conn,Some(&schedule)).await?}))
     }
     .await
     .into()
@@ -158,7 +159,22 @@ pub async fn sync(path: &str, page: &str) -> Reply {
 pub async fn tick(path: &str, now: i64) -> Reply {
     async {
         let mut conn = db::open_writer(path).await?;
-        work::tick(&mut conn, now).await
+        db::begin_immediate(&mut conn).await?;
+        let scan = async {
+            let schedule = execution::schedule(&mut conn, now).await?;
+            work::scan(&mut conn, &schedule).await
+        }
+        .await;
+        match scan {
+            Ok(reply) => {
+                db::commit(&mut conn).await?;
+                Ok(reply)
+            }
+            Err(error) => {
+                db::rollback(&mut conn).await?;
+                Err(error)
+            }
+        }
     }
     .await
     .into()
@@ -202,10 +218,12 @@ pub async fn board(path: &str) -> Reply {
         let now = unix_seconds()?;
         let mut view = requests::owner_board(&mut conn).await?;
         let (checked_at, _) = work::latest(&mut conn).await?;
+        view["dispatch"] = execution::overview(&mut conn, now).await?;
         view["rotation"] = execution::summary(&mut conn, now).await?;
         view["checked_at"] = json!(checked_at);
         view["feeds"] = json!(messaging::checkpoints::list(&mut conn, now).await?);
-        let items: Vec<_> = work::list(&mut conn, Some(now))
+        let schedule = execution::schedule(&mut conn, now).await?;
+        let items: Vec<_> = work::list(&mut conn, Some(&schedule))
             .await?
             .into_iter()
             .map(|row| {

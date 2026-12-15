@@ -10,6 +10,12 @@ use syn::{
 };
 
 const OWNERS: &[(&str, &str)] = &[
+    ("independent_work", "work"),
+    ("dispatch_control", "execution"),
+    ("dispatch_hosts", "execution"),
+    ("dispatch_queue", "execution"),
+    ("dispatch_attempts", "execution"),
+    ("dispatch_actions", "execution"),
     ("coordinator_terms", "execution"),
     ("coordinator_notes", "execution"),
     ("tracker_view", "execution"),
@@ -45,6 +51,24 @@ fn permitted(file: &str, table: &str, stmt: &Statement) -> bool {
     }
     match stmt {
         Statement::Query(_) => true,
+        _ if table == "dispatch_control" => {
+            matches!(stmt, Statement::Update(_)) && file == "execution/dispatch/control.rs"
+        }
+        _ if table == "dispatch_hosts" => {
+            matches!(stmt, Statement::Insert(_) | Statement::Update(_))
+                && file == "execution/dispatch/capacity.rs"
+        }
+        _ if table == "dispatch_queue" => {
+            matches!(stmt, Statement::Insert(_)) && file == "execution/dispatch/admission.rs"
+        }
+        _ if table == "dispatch_actions" => {
+            matches!(stmt, Statement::Insert(_)) && file == "execution/dispatch/mod.rs"
+        }
+        _ if table == "dispatch_attempts" => match stmt {
+            Statement::Insert(_) => file == "execution/dispatch/admission.rs",
+            Statement::Update(_) => file == "execution/dispatch/attempts.rs",
+            _ => false,
+        },
         Statement::Insert(_) | Statement::Update(_) if table == "tracker_view" => {
             file == "execution/tracker.rs"
         }
@@ -251,4 +275,36 @@ fn interface_only(file: &syn::File) -> bool {
 fn reject_policy_at_the_requests_entry_point() {
     let invalid = syn::parse_file("mod capture; fn resolve() {}").unwrap();
     assert!(!interface_only(&invalid));
+}
+
+#[test]
+fn only_admission_creates_attempts_and_only_the_attempt_owner_moves_them() {
+    assert!(
+        check_sql(
+            "execution/handoffs.rs",
+            "INSERT INTO dispatch_attempts(id) VALUES(?)"
+        )
+        .is_err()
+    );
+    assert!(
+        check_sql(
+            "execution/dispatch/admission.rs",
+            "UPDATE dispatch_attempts SET state='absent'"
+        )
+        .is_err()
+    );
+    assert!(
+        check_sql(
+            "execution/dispatch/capacity.rs",
+            "UPDATE dispatch_queue SET cpu=1"
+        )
+        .is_err()
+    );
+    assert!(
+        check_sql(
+            "execution/dispatch/attempts.rs",
+            "INSERT INTO independent_work(item) VALUES(?)"
+        )
+        .is_err()
+    );
 }

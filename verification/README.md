@@ -23,7 +23,9 @@ The finite trace covers one execution. [Tear and the recovery tests](../docs/arc
 | [Release early](models/EarlyRelease.cfg) | `HoldCapacity` fails when recovery frees the reservation without confirmation. |
 | [Silent wait](models/Silent.cfg) | `VisibleOutcome` fails when an unanswered launch can remain invisible indefinitely. |
 
-Progress assumes continuously enabled operations eventually run. A visible review can still require human intervention. The model assumes a definitive negative lookup rules out delayed execution. Adapters unable to guarantee that must choose review. Real host budgets, elapsed time, session fencing, multiple workers and paid launches are outside this proof. Coord has no live dispatcher yet.
+Progress assumes continuously enabled operations eventually run. A visible review can still require human intervention. The model assumes a definitive negative lookup rules out delayed execution. Adapters unable to guarantee that must choose review. Real host budgets, elapsed time, session fencing, multiple workers and paid launches are outside this proof. The implemented claim and recovery paths are exercised by [dispatch tests](../crates/intake/tests/dispatch.rs).
+
+[Lease](models/Lease.tla) checks one slot and up to two generations through release, pickup, timeout, reconciliation and proof. [ExpiredCapacity](models/ExpiredCapacity.cfg) frees an uncertain slot. [LateProof](models/LateProof.cfg) admits a previous generation. [LostPickup](models/LostPickup.cfg) hides an overdue job. Each control must break its matching invariant. The [Tear grant test](../tests/model/grant.rs) checks one fresh grant across overlapping CLI processes, including duplicate actions whose replies arrive in either order. [Operational tests](operations.test.mjs) check the scripts, a real benchmark, SSH command restrictions, MCP pickup and backup recovery.
 
 ## Optional Coherence pilot
 

@@ -46,3 +46,7 @@ One receipt leads to one request with five deliverables. The three previews are 
 3. Only the authenticated owner can change scope, approve, waive or cancel in the first release. An interpreter may propose a disposition. A worker can submit evidence. Neither role can authorize its own proposal.
 
 These defaults keep authority narrow while allowing independent work to continue. Test them with shadow traffic before expanding delegation.
+
+## Counterexample — no pickup after the last PR
+
+At the check time the final confirmed PR has merged and the approved benchmark can start. Removing it from the due list would hide an entire day without pickup. Keep it due. A claim starts a pickup deadline. Acknowledgement starts a milestone deadline. A healthy machine with a silent worker still enters recovery. A late worker cannot publish over its replacement. A submitted result creates a review deadline and fulfillment still requires owner verification. See the [executable case](../../../verification/operations.test.mjs).

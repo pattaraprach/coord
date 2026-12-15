@@ -1,0 +1,172 @@
+import { sanitize } from '../adapters/interpret/input.mjs'
+import { looksRelayed } from '../adapters/paseo/relay.mjs'
+
+function references(text) {
+  return [
+    ...new Set(
+      text
+        .slice(0, 8192)
+        .replace(/https?:\/\/\S+/gi, '')
+        .toUpperCase()
+        .match(/(?<![\w/-])(?:W[1-9]\d*|#[1-9]\d*|ERP-[1-9]\d*)\b/g) ?? []
+    )
+  ]
+}
+
+export function requestedTasks(messages) {
+  const related = new Set()
+  for (const message of messages) {
+    if (looksRelayed(message)) continue
+    for (const ref of references(message.text)) if (ref.startsWith('W')) related.add(ref)
+  }
+  return { related: [...related] }
+}
+
+function taskIndex(tasks) {
+  const index = new Map()
+  function add(ref, id) {
+    if (!index.has(ref)) index.set(ref, new Set())
+    index.get(ref).add(id)
+  }
+  for (const task of tasks ?? []) {
+    if (!/^W[1-9]\d*$/.test(task.id)) continue
+    add(task.id, task.id)
+    for (const pr of task.prs ?? []) add('#' + pr.n, task.id)
+    for (const ref of references(task.title ?? '')) if (ref.startsWith('ERP-')) add(ref, task.id)
+  }
+  return index
+}
+
+function simpleKind(text) {
+  if (
+    text.length > 400 ||
+    !sanitize(text) ||
+    /https?:\/\/|[<>`"“”]|\b(?:if|unless|or|maybe|instead|not|never|except|without|cancel|undo|approve|reject|revoke|deploy|merge|publish|delete|stop|pause)\b/i.test(
+      text
+    )
+  )
+    return
+  if (/^(?:who|what|when|where|why|how|which|is|are|has|have|does|did)\s+\S[^?]+\?$/i.test(text))
+    return 'question'
+  if (
+    /^(?:please\s+)?(?:add|build|check|compare|create|design|evaluate|explain|fix|implement|investigate|measure|prepare|review|run|show|summarize|test|update|write)\s+\S[^?]+$/i.test(
+      text
+    ) &&
+    !/^(?:please\s+)?\w+\s+(?:this|it|that|again|these|those|more)[.!]?$/i.test(text)
+  )
+    return 'request'
+}
+
+function classify(message, quotes, touched, link, index) {
+  const receipt = message.id
+  const related = []
+  const row = (reason, action) => ({ receipt, reason, action, related })
+  if (looksRelayed(message)) return row('relay', 'Check the sender before treating this report as an ask.')
+  if (message.reviewed || touched)
+    return row('review', 'Review the remaining passage without changing earlier decisions.')
+  if (quotes?.some((quote) => quote === message.text)) return
+  const text = message.text.trim()
+  if (text.length > 8192)
+    return row('review', 'Check the complete message in sections before grouping outcomes.')
+  const refs = references(text)
+  const missing = []
+  for (const ref of refs) {
+    const matches = index.get(ref)
+    if (!matches) missing.push(ref)
+    else for (const id of matches) if (!related.includes(id)) related.push(id)
+  }
+  if (quotes) return row('review', 'Check the words outside the quoted passage for another ask.')
+  if (
+    related.length > 1 ||
+    (refs.length > 1 && missing.length) ||
+    /[;\n]|[.?!,]\s+\S|\b(?:and|also|then|plus)\b|\s[&+]\s/i.test(text)
+  ) {
+    return row('multiple', 'Check each outcome separately and keep any prerequisites.')
+  }
+  if (
+    /\b(?:proof|evidence|screenshots?|benchmarks?|reports?|results?)\b/i.test(text) &&
+    /\b(?:missing|lost|where|awaiting|need|still|no)\b/i.test(text)
+  ) {
+    return row('missing_evidence', 'Find the requested result and check it against the original ask.')
+  }
+  if (link)
+    return {
+      ...row(
+        'follow_up',
+        link.topicSource
+          ? 'Compare the earlier session before deciding if this changes the request.'
+          : 'Compare the earlier topic and choose whether to attach this message.'
+      ),
+      topic: String(link.topic)
+    }
+  if (missing.length)
+    return row(
+      'missing_evidence',
+      'Check ' + missing[0].slice(0, 30) + ' against the tracker before linking.'
+    )
+  const kind = simpleKind(text)
+  if (!kind) return row('ambiguous', 'Check the surrounding conversation before deciding what was requested.')
+  const review = related.length
+    ? row('matched', 'Confirm the proposed link to ' + related[0] + '.')
+    : row('review', 'Check the requested outcome against the original wording.')
+  return {
+    ...review,
+    draft: {
+      key: 'local-' + receipt,
+      revision: 1,
+      kind,
+      title: text,
+      outcomes: [text],
+      related,
+      evidence: [{ receipt, quote: message.text, role: 'ask' }]
+    }
+  }
+}
+
+export function reviewQueue(snapshot, tasks, links = []) {
+  const index = taskIndex(tasks)
+  const touched = new Set(snapshot.history.map((h) => h.receipt))
+  const follow = new Map(links.map((link) => [link.receipt, link]))
+  const quotes = new Map()
+  const earliest = new Map()
+  const key = (source, value) => JSON.stringify([source, value])
+  function remember(source, { receipt, quote }, related = []) {
+    const exact = quote.length <= 400 ? [quote.trim().toLowerCase()] : []
+    for (const value of [...exact, ...related, ...references(quote)]) {
+      const name = key(source, value)
+      if (!earliest.has(name) || receipt < earliest.get(name)) earliest.set(name, receipt)
+    }
+  }
+  for (const h of snapshot.history) if (h.request != null) remember(h.source, h, h.related)
+  for (const item of snapshot.suggestions) {
+    for (const e of item.evidence) {
+      remember(item.source, e, item.related)
+      if (!quotes.has(e.receipt)) quotes.set(e.receipt, [])
+      quotes.get(e.receipt).push(e.quote)
+    }
+  }
+  const rows = []
+  for (const message of snapshot.messages) {
+    const id = message.id
+    const row = classify(message, quotes.get(id), touched.has(id), follow.get(id), index)
+    if (!row) continue
+    if (
+      row.draft &&
+      [row.draft.title.toLowerCase(), ...row.related].some(
+        (value) => earliest.get(key(message.source, value)) < id
+      )
+    ) {
+      rows.push({
+        receipt: id,
+        related: row.related,
+        reason: 'ambiguous',
+        action: 'Compare the earlier references before starting a separate request.'
+      })
+    } else rows.push(row)
+  }
+  return rows
+}
+
+export function intakeReview(snapshot, tasks, links) {
+  return reviewQueue(snapshot, tasks, links).map(({ draft, ...review }) => review)
+}

@@ -1,0 +1,25 @@
+[Unit]
+Description=Coord restricted worker
+After=network-online.target
+
+[Service]
+Type=simple
+User=coord-worker
+Group=coord-worker
+StateDirectory=coord-worker
+StateDirectoryMode=0700
+WorkingDirectory=/opt/coord
+ExecStart=/usr/bin/node /opt/coord/scripts/worker.mjs /var/lib/coord-worker/config.json
+Restart=on-failure
+RestartSec=15
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+MemoryMax=256M
+CPUQuota=50%
+TasksMax=32
+
+[Install]
+WantedBy=multi-user.target

@@ -103,7 +103,6 @@ pub(super) async fn confirm(
     let item = get(db, id).await?;
     let links: BTreeSet<_> = prs.iter().copied().collect();
     if item.repo != repo
-        || links.is_empty()
         || links.len() != prs.len()
         || links != item.candidates()
         || !item.current(db).await?
@@ -111,6 +110,12 @@ pub(super) async fn confirm(
         return Err(AppError::Conflict(
             "confirm every candidate for the current repository and scope".into(),
         ));
+    }
+    if links.is_empty() {
+        sqlx::query("INSERT INTO independent_work(item) VALUES(?) ON CONFLICT(item) DO NOTHING")
+            .bind(id)
+            .execute(&mut *db)
+            .await?;
     }
     for pr in links {
         sqlx::query(

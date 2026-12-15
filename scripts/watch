@@ -1,6 +1,10 @@
 #!/usr/bin/env node
 import { resolveSessions, sessions, sessionOptions } from '../adapters/paseo/coordinator.mjs'
-import { saveBoard } from './board.mjs'
+import { saveBoard, privateDirectory } from './board.mjs'
+import { intakeCycle } from './intake-cycle.mjs'
+import { prepareHandoff } from './handoff.mjs'
+import { publishHealth, staleTracker } from './operations.mjs'
+import { refreshEvidence } from './observations.mjs'
 import { spawnSync } from 'node:child_process'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
@@ -22,9 +26,19 @@ const { values: options, positionals } = parseArgs({
 })
 const interval = Number(options.interval)
 const port = Number(options.port)
-if ((options.workboard && !options.board) || positionals.length !== 1 || !Number.isInteger(interval) || interval < 10 || interval > 120 ||
-    !Number.isInteger(port) || port < 1 || port > 65535) {
-  throw new Error('watch <db> [--agent serverId/agentId] [--coordinator-server id --coordinator-file path] [--once] [--board [--workboard <path>]] [--interval 10..120] [--port 6767]')
+if (
+  (options.workboard && !options.board) ||
+  positionals.length !== 1 ||
+  !Number.isInteger(interval) ||
+  interval < 10 ||
+  interval > 120 ||
+  !Number.isInteger(port) ||
+  port < 1 ||
+  port > 65535
+) {
+  throw new Error(
+    'watch <db> [--agent serverId/agentId] [--coordinator-server id --coordinator-file path] [--once] [--board [--workboard <path>]] [--interval 10..120] [--port 6767]'
+  )
 }
 const config = sessions(options)
 const root = fileURLToPath(new URL('../', import.meta.url))
@@ -43,22 +57,26 @@ const now = () => Math.floor(Date.now() / 1000)
 
 function run(file, args, input, timeout = 20000) {
   const child = spawnSync(file, args, {
-    input: JSON.stringify(input), encoding: 'utf8', timeout, killSignal: 'SIGKILL',
-    maxBuffer: 8 * 1024 * 1024, env: { ...process.env, COORD_CRASH: '' }
+    input: JSON.stringify(input),
+    encoding: 'utf8',
+    timeout,
+    killSignal: 'SIGKILL',
+    maxBuffer: 8 * 1024 * 1024,
+    env: { ...process.env, COORD_CRASH: '' }
   })
   if (child.error || child.status !== 0) throw new Error('child failed')
   return JSON.parse(child.stdout)
 }
 
 function cycle() {
-  const tick = run(cli, [db, 'tick', String(now())])
+  let tick = run(cli, [db, 'tick', String(now())])
   const selection = resolveSessions(config)
   if (selection.missing) process.stderr.write('Coordinator pointer unavailable. Check the file and ID.\n')
   const { targets } = selection
   const feeds = targets.length ? run(cli, [db, 'status']).feeds : []
   const results = []
   for (const target of targets) {
-    const prior = feeds.find(f => f.source === target.source)
+    const prior = feeds.find((f) => f.source === target.source)
     let page
     try {
       page = run(process.execPath, [bridge], { target, prior, url }, 12000)
@@ -73,33 +91,76 @@ function cycle() {
       continue
     }
     const { feed, captured } = saved
-    results.push({ source: feed.source, state: feed.state, captured, through: feed.through, backlog: feed.backlog })
+    results.push({
+      source: feed.source,
+      state: feed.state,
+      captured,
+      through: feed.through,
+      backlog: feed.backlog
+    })
   }
+  const intake = intakeCycle({ db, cli, workboard: options.workboard, selection, now: Date.now() })
+  const handoff = process.env.COORD_HANDOFF_AUTO === '1' ? prepareHandoff(db, config, cli) : { state: 'disabled' }
+  const repo = process.env.COORD_TRACKER_REPO
+  const observations = refreshEvidence(
+    options.workboard,
+    repo,
+    repo ? run(cli, [db, 'waits', String(now())]).work : [],
+    (data) => run(cli, [db, 'track'], data)
+  )
+  if (observations.saved) {
+    const updated = run(cli, [db, 'tick', String(now())])
+    tick = {
+      ...updated,
+      opened: [...tick.opened, ...updated.opened],
+      cleared: [...tick.cleared, ...updated.cleared]
+    }
+  }
+  const health = { intake, observations, handoff: { state: handoff.state }, at: now() }
+  const failed = intake.failed || observations.failed || ['missing', 'refused'].includes(handoff.state)
   const { checked_at, due, opened, cleared } = tick
   const status = run(cli, [db, 'status'])
   for (const result of results) {
-    if (result.state !== 'sync_failed') result.signal = status.feeds.find(f => f.source === result.source)?.signal
+    if (result.state !== 'sync_failed')
+      result.signal = status.feeds.find((f) => f.source === result.source)?.signal
   }
   if (options.board) {
     try {
+      privateDirectory(db)
+      publishHealth(db, health)
       const published = saveBoard(db, run(cli, [db, 'board']), options.workboard, selection)
       if (published) {
         run(cli, [db, 'admin'], {
-          kind: 'tracker', observed: published.latest?.readAt ?? Date.now(),
-          tasks: published.unavailable ? null : published.tasks
+          kind: 'tracker',
+          observed: published.latest?.readAt ?? Date.now(),
+          tasks: published.unavailable || staleTracker(published.modified) ? null : published.tasks
         })
       }
-      if (published?.unavailable) {
-        process.stderr.write('Workboard unavailable. Check the read-only source.\n')
+      if (published?.unavailable || (published && staleTracker(published.modified))) {
+        process.stderr.write('Workboard unavailable or stale. Check the read-only source.\n')
         return false
       }
     } catch {
-      process.stderr.write('Board update failed. Check the UI build, private directory, file size and available disk space.\n')
+      process.stderr.write(
+        'Board update failed. Check the UI build, private directory, file size and available disk space.\n'
+      )
       return false
     }
   }
-  process.stdout.write(JSON.stringify({ checked_at, due: due.length, opened, cleared, pending: status.pending, feeds: results }) + '\n')
-  return !selection.missing && !results.some(r => ['gap', 'unavailable', 'sync_failed'].includes(r.state))
+  process.stdout.write(
+    JSON.stringify({
+      ...health,
+      checked_at,
+      due: due.length,
+      opened,
+      cleared,
+      pending: status.pending,
+      feeds: results
+    }) + '\n'
+  )
+  return (
+    !failed && !selection.missing && !results.some((r) => ['gap', 'unavailable', 'sync_failed'].includes(r.state))
+  )
 }
 
 do {

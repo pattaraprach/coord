@@ -1,6 +1,6 @@
 # Run Coord on a private host
 
-This release gives one owner a private app and runs a monitor independently of the browser. The current dispatcher keeps worker authority. Coord cannot grant capacity, start workers or deploy. The owner app accepts decisions, including evidence acceptance and waivers. Restrict the owner key to the person who can make those decisions.
+This release gives one owner a private app and runs a monitor independently of the browser. Coord grants attempts to explicitly configured workers after owner approval and capacity checks. Follow the [worker and recovery guide](../docs/operations.md) before enabling dispatch. Paid session creation and deployment stay with existing tooling. The owner app accepts decisions, including evidence acceptance and waivers. Restrict the owner key to the person who can make those decisions.
 
 ## Install
 
@@ -57,4 +57,4 @@ For reporting over SSH, configure the trusted host to run `/opt/coord/coord /var
 
 ## Coordinator connection
 
-Use a trusted launcher on the database host to nominate a replacement. Bind the replacement’s session and generation to its own fixed stdio command, `/opt/coord/coord /var/lib/coord/coord.sqlite mcp --coordinator SESSION GENERATION`. Install `skills/coord/SKILL.md` from the bundle in the coordinator profile. Keep private SQLite files and the admin command inaccessible to untrusted agents. Backups include role bindings. Stop old connections before restoring a backup and nominate a fresh identity before reconnecting.
+Use a trusted launcher on the database host to nominate a replacement. Bind the replacement’s session and generation to its own fixed stdio command, `/opt/coord/coord /var/lib/coord/coord.sqlite mcp --coordinator SESSION GENERATION`. Install `skills/coord/SKILL.md` from the bundle in the coordinator profile. Keep private SQLite files and the admin command inaccessible to untrusted agents. Backup copies retain role history, retire previous bindings, hold uncertain work and start paused. Stop old connections before restoring a backup and nominate a fresh identity before reconnecting.

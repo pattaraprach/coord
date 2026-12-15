@@ -51,7 +51,7 @@ scripts/test-tear --test capture --concurrency 2 --replay tpbt1_VFBCVAEBdQkjguXG
 
 ## Outside this proof
 
-Capture cannot prove that the source sent every message, or that an authorized interpretation understood every promise. Process exit does not simulate disk corruption or power loss. The fixture recognizes standalone #numbers for one lowercase repository per note. Owner review covers a whole deliverable at once. It accepts one digest or waiver per target and preserves a withdrawn waiver. Real authentication, periodic reconciliation, artifact verification, execution leases and host budgets require separate checks in [later slices](../../plans/0001-request-continuity.md#2-prove-that-work-cannot-disappear-into-a-wait).
+Capture cannot prove that the source sent every message, or that an authorized interpretation understood every promise. Process exit does not simulate disk corruption or power loss. The fixture recognizes standalone #numbers for one lowercase repository per note. Owner review covers a whole deliverable at once. It accepts one digest or waiver per target and preserves a withdrawn waiver. The dispatch checks below use private local fixtures. Production authentication, real host limits and the meaning of a submitted artifact require separate validation.
 
 ## Coordinator continuity
 
@@ -64,3 +64,14 @@ Capture cannot prove that the source sent every message, or that an authorized i
 | H5 | An unavailable source preserves the last successful work list with a warning. | Fail the source after a good scan and attempt an older update. |
 
 [Real MCP sessions](../../../verification/rotation.test.mjs) exercise these rules. The [Tear host](../../../tests/model/intake.rs) overlaps candidate connections and requires one generation per distinct fresh identity. [Handoff](../../../verification/models/Handoff.tla) covers H1 and H2 in a bounded model.
+
+## Dispatch and review
+
+| ID | Rule | Rejection case |
+| --- | --- | --- |
+| I11 | Every pending receipt stays visible as a draft, review item or relay. A suggestion has no execution authority. | [Mixed intake](../../../verification/intake-cycle.test.mjs) checks partial quotes, relays and duplicate scans. |
+| W4 | A ready item stays overdue until picked up or made ineligible. | [Next-day pickup](../../../verification/operations.test.mjs) repeats the scan after 24 hours. |
+| E1 | One current attempt per worker and job. Unknown execution consumes capacity. Only a fresh reading and sufficient headroom allow admission. | [Dispatch](../../../crates/intake/tests/dispatch.rs) races claims, expires pickup, revokes approval and rejects stale updates. |
+| E2 | Every meaningful milestone is distinct. Replaying a message cannot extend a deadline. | [Worker protocol](../../../verification/operations.test.mjs) retries the same text with a fresh action. |
+| E3 | Submitted proof stays open for owner review. Scope, generation, digest, environment and criteria must match at acceptance. | [Verification](../../../verification/verify-result.test.mjs) changes the file or revokes approval between preview and acceptance. |
+| H4 | A backup cannot resume with live writer authority. | [Restore](../../../verification/operations.test.mjs) rejects the copied coordinator and holds unresolved reservations until reconciliation. |

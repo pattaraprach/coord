@@ -6,16 +6,37 @@ A fresh coordinator can recover ongoing work even when its predecessor dies befo
 
 Use the [Coord skill](../skills/coord/SKILL.md) in the coordinator profile. Keep the database, owner CLI and launcher under a trusted local account. The role includes private project details, evidence references and worker reports. Give the coordinator only its own stdio connection. A process running arbitrary commands as the database owner can bypass the tool restrictions. For remote hosts, run the command on the service host through a restricted transport. Keep SQLite on local disk.
 
-**Paseo with a trusted selection file.** Configure this command as a stdio MCP server for the coordinator profile. Use absolute paths and Node 24.11 or newer on macOS or Linux.
+### Generate a Paseo binding on selection
+
+For an existing [monitor](../README.md#follow-coordinator-handoffs), set `COORD_HANDOFF_AUTO=1` in the trusted monitor process. This makes a change to the pointer an authorization to nominate a candidate. Keep the pointer and its directory under the owner’s control. Use a regular file containing one Paseo agent UUID. Use Node 24.11 or newer on macOS or Linux.
+
+```sh
+COORD_HANDOFF_AUTO=1 node /opt/coord/scripts/watch /private/coord.sqlite \
+  --coordinator-server srv_example --coordinator-file /private/coord-id --board
+```
+
+The first poll with a valid selection writes `/private/coord.sqlite.coordinator.mcp.json` with owner-only permissions. Have the trusted session launcher read the current `mcpServers.coord` entry at each startup. It supplies the command and arguments. The trusted runtime supplies `PASEO_AGENT_ID`. Keep the file private and pass only the stdio stream to the agent. The monitor leaves global client settings alone. Identity supplied by a remote caller cannot authenticate that caller.
+
+The launcher checks the selected identity, published configuration and live generation before opening MCP. A new candidate first gets read access. The previous holder keeps authority until the candidate accepts or the old grant expires. Reconnecting reuses a valid generation. The monitor rewrites stale bundle paths and repairs a missing generated file on its next poll. An existing connection remains tied to its original generation.
+
+| Monitor state | Action |
+| --- | --- |
+| `disabled` | Configure both pointer flags and enable automatic handoff only for a trusted selection. |
+| `missing` | Restore a valid pointer. Pinned worker capture stays independent. |
+| `refused` | Check file ownership, directory permissions, CLI access and the current rotation. Use a fresh UUID for expired or displaced sessions. Preserve any unrelated file at the config path. |
+| `candidate` | Load the current configuration and follow the [coordinator steps](../skills/coord/SKILL.md#coordinator). |
+| `active` | Continue from the persisted briefing. A repeated selection keeps the same generation. |
+
+### Manual connections
+
+**Paseo.** With automatic handoff disabled, capture alone grants no authority. A trusted runtime can opt into attaching at MCP startup with this command.
 
 ```sh
 node /opt/coord/scripts/coordinator.mjs /private/coord.sqlite \
   --coordinator-server srv_example --coordinator-file /private/coord-id
 ```
 
-This opt-in launcher checks the runtime's `PASEO_AGENT_ID` against the selected UUID. The file and its directory must be owner-controlled. Select the new session before starting its MCP connection. If the client starts earlier, reconnect after selection. A fresh matching session gets a candidate generation. An ordinary reconnect reuses its existing generation. A retired session cannot regain access by changing the file back. The trusted runtime must supply the identity. Environment variables alone do not authenticate remote clients.
-
-The [monitor](../README.md#follow-coordinator-handoffs) reads the same file for transcript capture independently. Changing the capture source alone grants no authority. The MCP binding stays fixed for the life of the connection. A newer nomination displaces any previous candidate.
+Select the matching session before starting the connection. The same identity and pointer checks apply. A newer nomination displaces any earlier candidate.
 
 **Other runtimes.** A trusted launcher can use the Rust CLI directly. In this example the database has no previous generation. For a replacement read `coord "$db" rotation` and pass its `latest` number as `expected`. Use a new session ID and pass the returned candidate generation to the MCP command.
 
@@ -35,4 +56,4 @@ Use `rotate_after` and `expires_after` in the nomination to change the default 8
 
 ## Recovery evidence
 
-[Rotation tests](../verification/rotation.test.mjs) exercise real stdio clients against a temporary database. They cover a killed coordinator with 30 requests, amended scope, pending approval, missing evidence, a replayed worker report, stale snapshots, a racing last note, and abrupt termination on either side of commit. This checks the protocol independently of model behavior.
+[Launcher tests](../verification/coordinator.test.mjs) verify pointer changes, missing profiles, replaced binaries, forged generations, retries and recovery of a missing benchmark through the generated MCP connection. [Rotation tests](../verification/rotation.test.mjs) exercise real stdio clients against a temporary database. They cover a killed coordinator with 30 requests, amended scope, pending approval, missing evidence, a replayed worker report, stale snapshots, a racing last note, and abrupt termination on either side of commit. This checks the protocol independently of model behavior.

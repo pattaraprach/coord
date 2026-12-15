@@ -1,4 +1,5 @@
-//! Tear drives overlapping deliveries against a fresh file through the actual CLI.
+//! Tear drives overlapping deliveries, handoffs and claims through the CLI.
+mod grant;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -12,6 +13,7 @@ use tempfile::TempDir;
 enum Trial {
     Capture,
     Attach,
+    Grant,
 }
 
 fn issue(problem: impl std::fmt::Display) -> Failure {
@@ -19,6 +21,27 @@ fn issue(problem: impl std::fmt::Display) -> Failure {
 }
 
 fn run(trial: Trial, dir: &Path, position: Option<u8>) -> Result<Value, Failure> {
+    match (trial, position) {
+        (Trial::Capture, Some(n)) => invoke(
+            dir,
+            &["capture"],
+            Some(
+                &json!({"source":"inbox","position":n,"id":format!("m{n}"),"text":"Same wording"}),
+            ),
+        ),
+        (Trial::Capture, None) => invoke(dir, &["inbox"], None),
+        (Trial::Attach, Some(n)) => invoke(
+            dir,
+            &["admin"],
+            Some(&json!({"kind":"attach","session":format!("session-{n}")})),
+        ),
+        (Trial::Attach, None) => invoke(dir, &["rotation"], None),
+        (Trial::Grant, Some(n)) => grant::claim(dir, n),
+        (Trial::Grant, None) => grant::status(dir),
+    }
+}
+
+fn invoke(dir: &Path, args: &[&str], input: Option<&Value>) -> Result<Value, Failure> {
     let exe = std::env::current_exe().map_err(issue)?;
     let binary = exe
         .parent()
@@ -27,35 +50,23 @@ fn run(trial: Trial, dir: &Path, position: Option<u8>) -> Result<Value, Failure>
         .join("coord");
     let mut child = Command::new(binary)
         .arg(dir.join("trial.db"))
-        .arg(match (trial, position) {
-            (Trial::Capture, Some(_)) => "capture",
-            (Trial::Capture, None) => "inbox",
-            (Trial::Attach, Some(_)) => "admin",
-            (Trial::Attach, None) => "rotation",
-        })
+        .args(args)
         .env_remove("COORD_CRASH")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .map_err(issue)?;
-    if let Some(n) = position {
-        let msg = match trial {
-            Trial::Attach => json!({"kind":"attach","session":format!("session-{n}")}),
-            Trial::Capture => {
-                json!({"source":"inbox","position":n,"id":format!("m{n}"),"text":"Same wording"})
-            }
-        };
+    if let Some(msg) = input {
         serde_json::to_writer(
             child.stdin.take().ok_or_else(|| issue("missing stdin"))?,
-            &msg,
+            msg,
         )
         .map_err(issue)?;
     }
     let output = child.wait_with_output().map_err(issue)?;
     if !output.status.success() {
-        if matches!(trial, Trial::Attach)
-            && position.is_some()
+        if args == ["admin"]
             && output.status.code() == Some(1)
             && let Ok(reply) = serde_json::from_slice::<Value>(&output.stdout)
             && reply["error"] == "denied"
@@ -78,7 +89,11 @@ impl Host for Trial {
     type Snap = ();
 
     fn open(&self, _: &HostCtx) -> Result<TempDir, Failure> {
-        tempfile::tempdir().map_err(issue)
+        let dir = tempfile::tempdir().map_err(issue)?;
+        if matches!(self, Self::Grant) {
+            grant::prepare(dir.path())?;
+        }
+        Ok(dir)
     }
 
     fn act(&self, db: &mut TempDir, n: u8, _: &HostCtx) -> Result<Value, Failure> {
@@ -90,8 +105,15 @@ impl Host for Trial {
     }
 }
 
+#[derive(Default, serde::Serialize)]
+struct Model {
+    seen: BTreeSet<u8>,
+    winner: Option<u8>,
+    fresh_grants: usize,
+}
+
 impl Test for Trial {
-    type State = BTreeSet<u8>;
+    type State = Model;
     type Action = u8;
 
     fn info(&self) -> TestInfo {
@@ -99,12 +121,14 @@ impl Test for Trial {
             id: match self {
                 Self::Capture => "capture",
                 Self::Attach => "handoff",
+                Self::Grant => "grant",
             }
             .into(),
             description: Some(
                 match self {
                     Self::Capture => "Duplicate and reordered source events",
                     Self::Attach => "Overlapping and repeated candidate connections",
+                    Self::Grant => "One slot shared by competing workers and replayed claims",
                 }
                 .into(),
             ),
@@ -122,7 +146,7 @@ impl Test for Trial {
         Hosts::new().host("coord", *self)
     }
     fn state(&self) -> Self::State {
-        BTreeSet::new()
+        Model::default()
     }
 
     fn choices(&self, _: &World<'_, Self::State>) -> Vec<Choice<u8>> {
@@ -130,24 +154,54 @@ impl Test for Trial {
     }
 
     fn act(&self, w: &mut World<'_, Self::State>, n: u8) -> Result<(), Failure> {
-        w.state.insert(n);
+        w.state.seen.insert(n);
         w.send("coord", n);
+        if matches!(self, Self::Grant) {
+            let competitor = w
+                .state
+                .winner
+                .filter(|winner| *winner != n)
+                .unwrap_or(n % 4 + 1);
+            w.send("coord", competitor);
+        }
+        Ok(())
+    }
+
+    fn reply(
+        &self,
+        w: &mut World<'_, Self::State>,
+        sent: &tear_host::Sent,
+        reply: Value,
+    ) -> Result<(), Failure> {
+        if matches!(self, Self::Grant) {
+            w.state.fresh_grants +=
+                grant::check_reply(&mut w.state.winner, sent.decode()?, &reply)?;
+        }
         Ok(())
     }
 
     fn check(&self, w: &World<'_, Self::State>) -> Result<(), Failure> {
-        if w.state.is_empty() {
+        if w.state.seen.is_empty() {
             return Ok(());
         }
         let view = run(*self, w.app::<TempDir>("coord").path(), None)?;
+        if matches!(self, Self::Grant) {
+            if w.state.fresh_grants != 1 {
+                return Err(Failure::assert(
+                    "exactly-one-original-grant",
+                    format!("{} originals", w.state.fresh_grants),
+                ));
+            }
+            return grant::check_status(w.state.winner, &view);
+        }
         if matches!(self, Self::Attach) {
-            if view["latest"] != json!(w.state.len())
-                || view["candidate"]["generation"] != json!(w.state.len())
+            if view["latest"] != json!(w.state.seen.len())
+                || view["candidate"]["generation"] != json!(w.state.seen.len())
                 || !view["active"].is_null()
             {
                 return Err(Failure::assert(
                     "one-generation-per-new-session",
-                    format!("{view} for {:?}", w.state),
+                    format!("{view} for {:?}", w.state.seen),
                 ));
             }
             return Ok(());
@@ -162,6 +216,7 @@ impl Test for Trial {
         actual.sort_unstable();
         let expected = w
             .state
+            .seen
             .iter()
             .map(|&n| Some(u64::from(n)))
             .collect::<Vec<_>>();
@@ -171,7 +226,7 @@ impl Test for Trial {
                 format!("{actual:?} expected {expected:?}"),
             ));
         }
-        let cursor = (1..=4).take_while(|n| w.state.contains(n)).count();
+        let cursor = (1..=4).take_while(|n| w.state.seen.contains(n)).count();
         let observed = &view["sources"][0]["contiguous_position"];
         if observed != &json!(cursor) {
             return Err(Failure::assert(
@@ -184,5 +239,9 @@ impl Test for Trial {
 }
 
 fn main() -> std::io::Result<()> {
-    serve_tests(vec![Box::new(Trial::Capture), Box::new(Trial::Attach)])
+    serve_tests(vec![
+        Box::new(Trial::Capture),
+        Box::new(Trial::Attach),
+        Box::new(Trial::Grant),
+    ])
 }

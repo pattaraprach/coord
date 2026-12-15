@@ -62,6 +62,15 @@ impl Snapshot {
         sections.insert("deliverables", outcomes);
         sections.insert("closed", closed);
         sections.insert("work", work::list(db, None).await?);
+        let dispatch = super::overview(db, crate::unix_seconds()?).await?;
+        sections.insert("assignments", rows(&dispatch, "queue")?.to_vec());
+        sections.insert(
+            "hosts",
+            rows(&dispatch, "hosts")?
+                .iter()
+                .map(|host| select(host, &["host", "slots", "fresh", "reserved"]))
+                .collect(),
+        );
         sections.insert("notes", handoffs::notes(db).await?);
         let mut reports = Vec::new();
         let mut pending = Vec::new();
@@ -133,7 +142,8 @@ impl Snapshot {
             for (key, items) in &self.sections {
                 let budget = match *key {
                     "requests" => 3800,
-                    "work" | "tracker" => 2100,
+                    "work" | "tracker" | "assignments" => 2100,
+                    "hosts" => 600,
                     "notes" | "reports" | "suggestions" => 1050,
                     "decisions" => 480,
                     _ => 0,

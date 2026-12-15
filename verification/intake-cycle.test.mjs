@@ -1,0 +1,275 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+import { execFileSync } from 'node:child_process'
+import { writeFileSync } from 'node:fs'
+import { cli, database, run } from './mcp-fixture.mjs'
+import { intakeCycle, intakeReview } from '../scripts/intake-cycle.mjs'
+import { followUps } from '../scripts/follow-ups.mjs'
+
+const source = 'paseo/srv_demo/session'
+function fixture(t) {
+  const db = database(t)
+  const invoke = (cmd, input) => run(cli, [db, cmd], input)
+  const workboard = db + '.work'
+  const tracker = new DatabaseSync(workboard)
+  tracker.exec(`CREATE TABLE tasks(id,title,state,who,"next",waits,eta,touched);
+    CREATE TABLE prs(n,state,draft,"merge",checks,base,live,pushed,task);
+    INSERT INTO tasks(id,title,state) VALUES ('W42','ERP-99 Profile','building'),('W43','Logs','done');
+    INSERT INTO prs(n,state,task) VALUES(215,'open','W42');`)
+  tracker.close()
+  const add = (messages, name = source, after = 0) =>
+    invoke('sync', {
+      source: name,
+      state: 'idle',
+      observed_at: 100 + after,
+      epoch: 'x',
+      after,
+      through: after + messages.length,
+      messages: messages.map((text, i) => ({ seq: i + 1 + after, text }))
+    })
+  const cycle = (overrides) => intakeCycle({ db, cli, workboard, ...overrides })
+  return { invoke, db, add, cycle, board: () => invoke('board') }
+}
+
+test('exact references produce private replayable suggestions and preserve every pending receipt', (t) => {
+  const { add, board, cycle, invoke } = fixture(t)
+  add(['Please fix W42', 'What happened to W43?', 'Compare checkout previews.'])
+  add(['Review #215'], 'owner/b')
+  add(['Test ERP-99'], 'owner/c')
+  const result = cycle()
+  assert.deepEqual(result, {
+    pending: 5,
+    covered: 5,
+    saved: 5,
+    unresolved: 0,
+    relays: 0,
+    deferred: 0,
+    failed: false
+  })
+  const snapshot = board()
+  assert.deepEqual(snapshot.requests, [])
+  assert.equal(snapshot.messages.length, 5)
+  const proposals = snapshot.suggestions.sort((a, b) => a.evidence[0].receipt - b.evidence[0].receipt)
+  assert.deepEqual(
+    proposals.map((s) => s.related),
+    [['W42'], ['W43'], [], ['W42'], ['W42']]
+  )
+  assert.equal(proposals[1].kind, 'question')
+  assert.deepEqual(proposals[2].outcomes, ['Compare checkout previews.'])
+  assert.deepEqual(proposals[0].evidence, [{ receipt: 1, quote: 'Please fix W42', role: 'ask' }])
+  assert.equal(invoke('status').pending, 5)
+  assert.equal(cycle().saved, 0)
+  assert.deepEqual(board().suggestions, snapshot.suggestions)
+  assert.deepEqual(intakeReview(snapshot, []), [])
+})
+
+test('separate relays, ambiguous replies, multiple asks, unknown tasks and follow-ups without deciding them', (t) => {
+  const { add, board, cycle } = fixture(t)
+  add([
+    'Fix W42',
+    '[runner24-watch] Fix W42',
+    'ok',
+    'Design mockups and compare benchmarks',
+    'Review W404',
+    'Where is the test evidence?',
+    'Check W42',
+    'Review W42',
+    'Approve the merge.',
+    'Update token=private',
+    'Fix W42 and W43'
+  ])
+  const result = cycle()
+  assert.equal(result.saved, 1)
+  assert.equal(result.relays, 1)
+  assert.equal(result.unresolved, 9)
+  assert.ok(!JSON.stringify(result).includes('private'))
+  const snap = board()
+  const tasks = [
+    { id: 'W42', prs: [] },
+    { id: 'W43', prs: [] }
+  ]
+  const rows = intakeReview(snap, tasks, followUps(snap, tasks)).sort((a, b) => a.receipt - b.receipt)
+  assert.deepEqual(
+    rows.map((r) => r.reason),
+    [
+      'relay',
+      'ambiguous',
+      'multiple',
+      'missing_evidence',
+      'missing_evidence',
+      'follow_up',
+      'follow_up',
+      'ambiguous',
+      'ambiguous',
+      'multiple'
+    ]
+  )
+  assert.deepEqual(rows.at(-1).related, ['W42', 'W43'])
+  assert.ok(rows.every((r) => r.action && !r.action.includes('private')))
+  assert.equal(cycle().saved, 0)
+  assert.equal(board().requests.length, 0)
+})
+
+test('owner edits win and partially interpreted text stays in review', (t) => {
+  const { add, board, cycle, invoke } = fixture(t)
+  add(['Fix the launch page', 'Review the remaining changes'])
+  assert.equal(cycle().saved, 2)
+  const { source: name, ...prior } = board().suggestions.find((s) => s.evidence[0].receipt === 2)
+  invoke('suggest', {
+    source: name,
+    items: [
+      {
+        ...prior,
+        revision: 2,
+        title: 'Owner wording',
+        evidence: [{ receipt: 2, role: 'ask', quote: 'remaining changes' }]
+      }
+    ]
+  })
+  invoke('resolve', {
+    actor: 'owner',
+    receipt: 1,
+    expected_version: 0,
+    change_id: 'c1',
+    parts: [{ kind: 'no_work', passage: 'Fix', reason: 'typo' }]
+  })
+  assert.equal(cycle().saved, 0)
+  const current = board()
+  assert.deepEqual(
+    current.suggestions.map((s) => s.title),
+    ['Owner wording']
+  )
+  assert.deepEqual(
+    intakeReview(current, []).map((r) => r.reason),
+    ['review', 'review']
+  )
+  assert.deepEqual(current.requests, [])
+})
+
+test('a lost save reply replays through Rust, and a missing tracker defers the unknown link', (t) => {
+  const { db, add, board, cycle } = fixture(t)
+  add(['Check a private fixture', 'Fix W42'])
+  const shim = db + '.sh'
+  writeFileSync(shim, '#!/bin/sh\n"' + cli + '" "$@" || exit 1\n[ "$2" != suggest ]\n', { mode: 0o700 })
+  const result = cycle({ cli: shim, workboard: db + '.absent' })
+  assert.equal(result.failed, true)
+  assert.equal(result.saved, 0)
+  assert.equal(result.deferred, 1)
+  assert.equal(board().suggestions.length, 1)
+  assert.equal(cycle().saved, 1)
+  assert.equal(cycle().saved, 0)
+  assert.equal(board().suggestions.length, 2)
+  assert.equal(cycle({ cli: db + '.missing' }).failed, true)
+})
+
+test('a backlog of 1400 receipts drains in bounded batches without creating work', (t) => {
+  const { add, board, cycle } = fixture(t)
+  for (let after = 0; after < 1400; after += 200) {
+    add(
+      Array.from({ length: 200 }, (_, i) => (after + i < 60 ? 'Review item' + i : 'ok')),
+      source,
+      after
+    )
+  }
+  const first = cycle()
+  assert.equal(first.saved, 48)
+  assert.equal(first.deferred, 12)
+  assert.equal(cycle().saved, 12)
+  assert.equal(cycle().saved, 0)
+  assert.equal(board().messages.length, 1400)
+  assert.deepEqual(board().requests, [])
+})
+
+test('a coordinator replacement gets an earlier session lead without copying work into the new source', (t) => {
+  const { add, cycle, board } = fixture(t)
+  const current = 'paseo/srv_demo/current'
+  add(['Fix W42'])
+  assert.equal(cycle().saved, 1)
+  add(['Check W42'], current)
+  const selection = { coordinator: current, targets: [{ source: current }], missing: false }
+  const result = cycle({ selection })
+  assert.equal(result.saved, 0)
+  assert.equal(result.unresolved, 1)
+  assert.deepEqual(
+    board().suggestions.map((s) => s.source),
+    [source]
+  )
+  add(['Check W42'], 'paseo/srv_other/session')
+  assert.equal(cycle({ selection }).saved, 1)
+})
+
+test('conflicting earlier topics cannot become a third suggestion', (t) => {
+  const { add, invoke, cycle, board } = fixture(t)
+  add(['Fix W42', 'Test W42', 'Review W42'])
+  const items = ['Fix W42', 'Test W42'].map((title, i) => ({
+    title,
+    key: 'manual-' + i,
+    kind: 'request',
+    revision: 1,
+    outcomes: [title],
+    related: ['W42'],
+    evidence: [{ receipt: i + 1, quote: title, role: 'ask' }]
+  }))
+  invoke('suggest', { source, items })
+  assert.equal(cycle().saved, 0)
+  assert.deepEqual(
+    intakeReview(board(), [{ id: 'W42', prs: [] }]).map((r) => r.reason),
+    ['ambiguous']
+  )
+})
+
+test('a deliberate pending disposition never blocks a later ask in the same source', (t) => {
+  const { add, invoke, cycle, board } = fixture(t)
+  add(['Review W42', 'Update the layout'])
+  invoke('resolve', {
+    actor: 'owner',
+    receipt: 1,
+    expected_version: 0,
+    change_id: 'later',
+    parts: [{ kind: 'pending', passage: 'Review W42' }]
+  })
+  const result = cycle()
+  assert.equal(result.failed, false)
+  assert.equal(result.saved, 1)
+  assert.deepEqual(
+    board().suggestions.map((s) => s.title),
+    ['Update the layout']
+  )
+  assert.equal(cycle().saved, 0)
+})
+
+test('a single catch-up cycle leaves a cross-session follow-up pending even when both messages just arrived', (t) => {
+  const { add, cycle, board } = fixture(t)
+  const current = 'paseo/srv_demo/replacement'
+  add(['Check W42'])
+  add(['Review W42'], current)
+  const selection = { coordinator: current, targets: [{ source: current }], missing: false }
+  assert.equal(cycle({ selection }).saved, 1)
+  assert.equal(cycle({ selection }).saved, 0)
+  assert.deepEqual(
+    board().suggestions.map((s) => s.source),
+    [source]
+  )
+})
+
+test('the recurring monitor drafts new asks once and prints counts without owner text', (t) => {
+  const { db, add, board } = fixture(t)
+  add(['Fix the private dashboard'])
+  const scan = () => {
+    const output = execFileSync(process.execPath, ['scripts/watch', db, '--once'], {
+      encoding: 'utf8',
+      env: { PATH: process.env.PATH, COORD_BIN: cli },
+      timeout: 15000
+    })
+    assert.ok(!output.includes('private dashboard'))
+    return JSON.parse(output).intake
+  }
+  assert.equal(scan().saved, 1)
+  assert.equal(scan().saved, 0)
+  add(['Please check the benchmark'], source, 1)
+  assert.equal(scan().saved, 1)
+  assert.equal(board().suggestions.length, 2)
+  assert.deepEqual(board().requests, [])
+})

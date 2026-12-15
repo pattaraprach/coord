@@ -1,0 +1,78 @@
+# Run approved work
+
+Keep the database and owner key on one private host. Run the monitor there. Run one restricted worker per participating worker identity. A worker polls once per minute, including while the browser is closed. A model is needed only for tasks you route to an agent. The worker never opens a paid session, runs a supplied shell command or posts to a conversation.
+
+## Capture and review
+
+1. Start the app with the selected sources. Each pass checks deadlines and drafts up to 48 short, unambiguous requests or questions from up to eight sources. Check **Needs attention** for suggested requests, incomplete passages, possible follow-ups and missing proof. Relayed reports stay separate. Source messages stay pending until reviewed.
+2. In **Messages**, confirm the exact passage, request and required results. A confirmed result with no work appears under **Unassigned deliverables**. A new scope requires fresh approval.
+3. For a private workboard mirror set `COORD_TRACKER_REPO=org/project` on the monitor. Only confirmed PRs in that repository can advance a wait. Publish a fresh SQLite snapshot atomically. The default maximum file age is 1,800 seconds. Set `COORD_TRACKER_MAX_AGE` in seconds to change it. File times measure snapshot freshness. The producer must avoid republishing stale upstream data. A missing or stale mirror blocks new observations. A recorded merge alone cannot satisfy a deliverable.
+4. For automatic handoff preparation set `COORD_HANDOFF_AUTO=1` and supply a trusted coordinator file and server. Give the selected session the generated `<db>.coordinator.mcp.json` profile. It must read the briefing and acknowledge the current checkpoint. A session switch never grants worker approval.
+
+## Authorize one job
+
+Work from the installation root. Use a private directory outside the installation. Replace the sample with the exact request, revision, deliverable, immutable subject and host. Use Unix seconds for `check_at`. List every prerequisite PR in the note and confirm its number in `prs`. An empty list means no prerequisites. The final `approve` is an owner decision.
+
+```sh
+db=/var/lib/coord/coord.sqlite
+node scripts/assign.mjs "$db" <<'JSON'
+{"work":{"id":"trial:1","request":1,"revision":1,"subject":"fixed-input-v1","deliverable":"Throughput report","repo":"sample/project","note":"Run locally","check_at":1800000000},"prs":[],"budget":{"memory_mb":256,"cpu":25,"host":"lab"},"approve":"fixed-input-v1"}
+JSON
+echo '{"kind":"status"}' | ./coord "$db" dispatch
+```
+
+The helper imports, confirms links, queues the budget and approves last. Inspect partial failures before repeating the identical input. Revocation requires a new subject for another grant. The owner API also allows `/api/track` for import, confirmation, approval and revocation and `/api/dispatch` for enqueue and reconciliation. Keep the CLI, owner key and database away from agents.
+
+## Bind the worker
+
+Use Node.js 24. Create a worker-owned directory with mode `0700` and a regular config file with mode `0600`. Use absolute canonical paths. For a local trusted trial, use this shape with the actual lowercase SHA-256 of the approved input.
+
+```json
+{
+  "db": "/private/lab/coord.sqlite",
+  "host": "lab",
+  "worker": "worker-a",
+  "slots": 1,
+  "proofs": "/private/lab/proofs",
+  "jobs": [
+    {
+      "id": "trial:1", "request": 1, "revision": 1,
+      "subject": "fixed-input-v1", "deliverable": "Throughput report",
+      "repo": "sample/project", "operation": "benchmark",
+      "input": "/private/lab/sample.txt", "sha256": "replace-with-approved-digest"
+    }
+  ]
+}
+```
+
+Run `node scripts/worker.mjs /private/lab/config.json --once` to check one cycle. Omit `--once` for continuous polling. A worker with `jobs: []` reports capacity only. Keep at most 64 explicit bindings. Use `digest` for one SHA-256 computation or `benchmark` for eight timed rounds on a regular file of at most 8 MiB. The worker writes a private `<action>.json` report before submitting its digest. If submission is interrupted, a restart can resend the same report while the attempt is current.
+
+For an existing, separately limited agent use `operation: "session"` without input or digest. Its launcher reads the generated `<action>.mcp.json` from the private proof directory and supplies that profile to the designated session. The worker polls for progress. The profile grants access to one attempt. Stop using it when the attempt ends. A local profile assumes a trusted account with database access. Use forced commands for isolation across machines.
+
+## Connect another machine
+
+Replace `db` with `"via": "coord-host"`. For sessions also set `"agentVia": "coord-agent"`. Configure these SSH aliases on the worker with distinct keys, verified host keys and no forwarding. Give the remote account only these restricted authorized-key entries, each on one line with the corresponding public key appended. Pin the database, worker identity, host and maximum slots on the server.
+
+```text
+restrict,command="/usr/bin/node /opt/coord/scripts/host-gateway.mjs /var/lib/coord/coord.sqlite lab worker-a 1" ssh-ed25519 REPLACE_HOST_KEY
+restrict,command="/usr/bin/node /opt/coord/scripts/worker-mcp.mjs /var/lib/coord/coord.sqlite lab worker-a" ssh-ed25519 REPLACE_AGENT_KEY
+```
+
+The gateway accepts a single host observation or worker operation per connection. The session key accepts only `coord-attempt N G` for an active assignment on that host. Keep each key with its designated process. Use the same slot ceiling for every identity on one host. Stagger polling by a few seconds to avoid conflicting observations. Use a private runtime account with a working shell for SSH forced commands. The monitor service account has no login shell by default. Keep access to the state directory restricted to the state owner.
+
+On Linux, `deploy/coord-worker.service` runs the poller as `coord-worker`. Give that account a private home under `/var/lib/coord-worker` for SSH config, the JSON config and proofs. Give it read access to the runtime. The unit limits the poller. Apply independent OS limits to external sessions before registering them. Include pre-existing workloads in the host budget. Set the slot ceiling to zero to drain admissions.
+
+Coord requires a reading younger than 120 seconds, a free slot and sufficient measured idle CPU and free memory after current reservations plus 10 percentage points and 512 MiB headroom. The worker checks again locally and requires at least 128 MiB and one logical CPU's share. Unknown capacity blocks new work. One-core hosts cannot meet this policy. Monitor and cap processes outside Coord separately.
+
+## Interruptions and proof
+
+- A worker has 120 seconds to pick up the attempt and 15 minutes per milestone. A repeated update cannot extend a deadline. Check overdue pickups, held attempts, missing evidence and stale hosts in **Needs attention**. Use `dispatch` status for the attempt and generation. Keep the same action ID when retrying an unchanged operation.
+- A held attempt keeps capacity. Inspect the runtime and proof directory. Record `unknown` or `running` to keep the hold. Use `finished` with `sha256` and `environment` to submit recovered evidence. Use `absent` only after ruling out a delayed start or a remaining effect. This permits another attempt on eligible work.
+
+```sh
+echo '{"kind":"reconcile","attempt":1,"generation":1,"action":"inspect-1","outcome":"unknown","text":"Runtime unavailable"}' | ./coord "$db" dispatch
+node scripts/verify-result.mjs "$db" 1 /private/review/report.json
+```
+
+- Transfer remote proof to a private owner-controlled file. Inspect its contents and compare them with the actual acceptance criteria. The command checks the digest and prints the current criteria. To accept, repeat it with `--accept --sha256 "$digest" --criteria "$criteria"` using the reviewed digest and complete ordered JSON array. Changed evidence or scope fails closed.
+- Use `scripts/backup "$db" /private/new-backup` before a move. It stages and checks SQLite copies, retires copied coordinator terms, holds active reservations and pauses the copy. Stop old writers before switching. Transfer private inputs, proof files, source configuration and credentials separately. Inspect work since the snapshot, including actions absent from the copy. Reconcile every hold, select a fresh coordinator and refresh readings. Only then run `echo '{"kind":"resume"}' | ./coord "$db" dispatch`. Keep a single active database.

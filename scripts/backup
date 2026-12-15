@@ -2,6 +2,8 @@
 import { backup, DatabaseSync } from 'node:sqlite'
 import { existsSync, mkdirSync, renameSync, rmSync } from 'node:fs'
 import { join, resolve } from 'node:path'
+import { execFileSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
 import { randomUUID } from 'node:crypto'
 import { privateDirectory } from './board.mjs'
 
@@ -30,7 +32,27 @@ try {
       restored.close()
     }
   }
-  privateDirectory(join(stage, 'coord.sqlite'))
+  const copy = join(stage, 'coord.sqlite')
+  privateDirectory(copy)
+  const cli = process.env.COORD_BIN ?? fileURLToPath(new URL('../target/debug/coord', import.meta.url))
+  const dispatch = (kind) =>
+    JSON.parse(
+      execFileSync(cli, [copy, 'dispatch'], {
+        input: JSON.stringify({ kind }),
+        stdio: 'pipe',
+        timeout: 20000,
+        maxBuffer: 8 * 1024 * 1024
+      })
+    )
+  dispatch('freeze')
+  if (dispatch('status').paused !== true) throw Error('Backup must have dispatch paused')
+  const verified = new DatabaseSync(copy, { readOnly: true })
+  try {
+    if (verified.prepare('PRAGMA integrity_check').get().integrity_check !== 'ok')
+      throw Error('Frozen backup failed verification')
+  } finally {
+    verified.close()
+  }
   renameSync(stage, dest)
 } finally {
   rmSync(stage, { force: true, recursive: true })

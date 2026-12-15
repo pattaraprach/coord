@@ -7,16 +7,33 @@ use std::process::ExitCode;
 async fn main() -> io::Result<ExitCode> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     let reply = match args.as_slice() {
-        [path, cmd] if cmd == "mcp" => return mcp::serve(path, None, None).await,
+        [path, cmd] if cmd == "mcp" => return mcp::serve(path, None, None, None).await,
+        [path, cmd, option, worker, attempt, generation]
+            if cmd == "mcp" && option == "--attempt" =>
+        {
+            let binding = mcp::Assignment::new(worker, attempt, generation)?;
+            return mcp::serve(path, None, None, Some(binding)).await;
+        }
+        [path, cmd] if cmd == "dispatch" => {
+            coord_intake::dispatch(path, now()?, &io::read_to_string(io::stdin().lock())?).await
+        }
+        [path, cmd, at] if cmd == "dispatch" => {
+            coord_intake::dispatch(
+                path,
+                at.parse().map_err(io::Error::other)?,
+                &io::read_to_string(io::stdin().lock())?,
+            )
+            .await
+        }
         [path, cmd, option, worker] if cmd == "mcp" && option == "--reporter" => {
-            return mcp::serve(path, Some(worker), None).await;
+            return mcp::serve(path, Some(worker), None, None).await;
         }
         [path, cmd, option, session, generation] if cmd == "mcp" && option == "--coordinator" => {
             let binding = coord_intake::Coordinator::bind(
                 session.clone(),
                 generation.parse().map_err(io::Error::other)?,
             );
-            return mcp::serve(path, None, Some(binding)).await;
+            return mcp::serve(path, None, Some(binding), None).await;
         }
         [path, cmd] if cmd == "admin" => {
             coord_intake::administer(path, &io::read_to_string(io::stdin().lock())?).await
@@ -54,7 +71,7 @@ async fn main() -> io::Result<ExitCode> {
         }
         _ => {
             return Err(io::Error::other(
-                "usage: coord <db> capture|resolve|inbox|inspect <receipt>|review|track|waits <unix-seconds>|tick <unix-seconds>|status|board|suggest|sync|admin|rotation|mcp [--reporter ID | --coordinator SESSION GENERATION]",
+                "usage: coord <db> capture|resolve|inbox|inspect <receipt>|review|track|waits <unix-seconds>|tick <unix-seconds>|status|board|suggest|sync|admin|rotation|dispatch [unix-seconds]|mcp [--reporter ID | --coordinator SESSION GENERATION | --attempt WORKER NUMBER GENERATION]",
             ));
         }
     };
@@ -64,4 +81,11 @@ async fn main() -> io::Result<ExitCode> {
     } else {
         ExitCode::FAILURE
     })
+}
+
+fn now() -> io::Result<i64> {
+    let elapsed = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(io::Error::other)?;
+    i64::try_from(elapsed.as_secs()).map_err(io::Error::other)
 }

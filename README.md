@@ -2,7 +2,7 @@
 
 Coord keeps a private record of development requests, work and the results that still need proof. Give an instruction once, follow each promised result, and see what needs a decision even when the original conversation is gone.
 
-**Private owner app** · Rust and SQLite own the work record. The [monitor](#run-the-monitor) checks waits and reads selected Paseo sessions. The [app](#open-the-owner-app) supports owner review, the [HTML copy](#open-the-private-board) works offline, and [MCP](#connect-a-local-agent) supports status, worker reports and [coordinator handoffs](docs/handoff.md). The [demo](mockup/README.md) uses sample data. The existing dispatcher retains worker authority.
+**Private owner app** · Rust and SQLite own the work record. The [monitor](#run-the-monitor) checks waits and reads selected Paseo sessions. The [app](#open-the-owner-app) supports owner review, the [HTML copy](#open-the-private-board) works offline, and [MCP](#connect-a-local-agent) supports status, worker reports and [coordinator handoffs](docs/handoff.md). The [demo](mockup/README.md) uses sample data. The [worker guide](docs/operations.md) covers owner authorization, capacity, restricted worker connections, lost replies, proof and restore. Existing launchers still own paid sessions.
 
 ## Open the owner app
 
@@ -18,6 +18,7 @@ scripts/start "$db" --open
 
 `--open` opens the Mac browser and signs in for the current tab. Opening the same build again with the same settings reuses the running app and monitor. If another build or configuration owns the port, stop that Coord window with Control-C before switching. For an unrelated service, leave it running and choose another port with `--listen`. On Linux omit this flag. Open `http://127.0.0.1:7840/` and use the private key beside the database with the suffix `.owner-key`. Keep the entire directory private. The key permits owner writes. Stop with Control-C. Pass the same database path to resume. To follow sessions, install the [Paseo adapter](#run-the-monitor) and add one `--agent` per session. Add `--workboard /private/work.db` for task and release evidence. The monitor also saves the private HTML copy each pass.
 
+- **Needs attention** groups suggested requests, unresolved messages, missing assignments, overdue pickups, stalled workers, stale readings and evidence awaiting review. Open a receipt number to check the original text.
 - **Overview** shows the latest briefing, changes, unlinked messages, possible follow-ups, dropped tasks and release evidence. Use the time menu to review saved briefings.
 - **Work and Releases** filter and search the tracker. Opening a row shows its recorded owner, next step and PR state. Imported IDs are possible matches.
 - **Messages** preserves pending text. Capture with the plus button. Open a message to inspect similar earlier topics. Linking as a follow-up changes a suggestion and leaves the original pending. Use Review message to create a request, amend all of its required results or record why no work is needed. Use an exact passage to keep the rest pending.
@@ -233,6 +234,6 @@ The owner can see the remaining work without asking a coordinator for a summary.
 | [First implementation plan](docs/plans/0001-request-continuity.md) | What should we prove before enabling live dispatch? |
 | [Contributor instructions](AGENTS.md) | What constraints apply when changing Coord? |
 
-Start with **capture and recovery of one request**. Prove it can survive interruption before giving Coord authority to launch a worker.
+Start with a synthetic request and a single [restricted worker](docs/operations.md). Test the host limits and a disconnected worker before authorizing real work.
 
 Coord is independent of the ERP application and the existing operational coordination repository. Keep private conversations, runtime databases, credentials and work artifacts outside this repository.

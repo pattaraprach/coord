@@ -55,6 +55,10 @@ test('private shell excludes data and key, actions reject foreign origins and ar
   assert.equal((await api('resolve', {}, { Origin: 'https://example.org' })).status, 403)
   assert.equal((await api('capture', {}, { 'Content-Type': 'text/plain' })).status, 403)
   assert.equal((await api('track', { kind: 'approve' })).status, 409)
+  for (const kind of ['host', 'claim', 'ack', 'freeze', 'resume']) {
+    assert.equal((await api('dispatch', { kind, host: 'lab', worker: 'example' })).status, 409)
+  }
+  assert.equal((await api('track', { kind: 'observe', repo: 'sample/project', pr: 8, seq: 1, state: 'merged' })).status, 409)
   assert.equal((await api('capture', { text: 'x'.repeat(135000) })).status, 413)
   assert.equal(cli('status').pending, 1)
 })

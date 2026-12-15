@@ -33,6 +33,11 @@ export type Journey = {
   journal?: string | null;
 };
 export type Snapshot = {
+  operations?: {
+    handoff?: { state: string };
+    alerts: { id: string; kind: string; action: string; actor: string; detail: string }[];
+    intake: { pending: number; relays: number; unresolved: number };
+  };
   ciJourney?: Journey;
   rotation?: {
     active: {

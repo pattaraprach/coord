@@ -10,7 +10,7 @@ use sqlx::SqliteConnection;
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
-enum Status {
+pub(crate) enum Status {
     ScopeChanged,
     NeedsClarification,
     Cancelled,
@@ -55,8 +55,6 @@ struct Assessment {
 fn assess(approval: Approval, links: &[Prerequisite]) -> Status {
     if approval == Approval::Revoked {
         Status::Revoked
-    } else if links.is_empty() {
-        Status::NeedsLinks
     } else if links.iter().any(|link| link.state == Some(State::Closed)) {
         Status::NeedsDecision
     } else if links.iter().any(|link| link.state != Some(State::Merged)) {
@@ -66,6 +64,19 @@ fn assess(approval: Approval, links: &[Prerequisite]) -> Status {
     } else {
         Status::Eligible
     }
+}
+
+async fn independent(db: &mut SqliteConnection, id: &str) -> Result<bool, AppError> {
+    if crate::db::version(db).await? < 7 {
+        return Ok(false);
+    }
+    Ok(
+        sqlx::query_scalar::<_, i64>("SELECT 1 FROM independent_work WHERE item=?")
+            .bind(id)
+            .fetch_optional(db)
+            .await?
+            .is_some(),
+    )
 }
 
 async fn evaluate(db: &mut SqliteConnection, item: &Item) -> Result<Assessment, AppError> {
@@ -85,6 +96,13 @@ async fn evaluate(db: &mut SqliteConnection, item: &Item) -> Result<Assessment, 
     }
     Ok(Assessment {
         status: match scope {
+            Scope::Open
+                if links.is_empty()
+                    && approval != Approval::Revoked
+                    && !independent(db, &item.id).await? =>
+            {
+                Status::NeedsLinks
+            }
             Scope::Open => assess(approval, &links),
             Scope::Pending => Status::NeedsClarification,
             Scope::Changed => Status::ScopeChanged,
@@ -93,6 +111,21 @@ async fn evaluate(db: &mut SqliteConnection, item: &Item) -> Result<Assessment, 
         },
         approval,
         links,
+    })
+}
+
+pub(crate) struct Target {
+    pub(crate) status: Status,
+    pub(crate) assignment: Value,
+    pub(crate) check_at: i64,
+}
+
+pub(crate) async fn target(db: &mut SqliteConnection, id: &str) -> Result<Target, AppError> {
+    let item = super::items::get(db, id).await?;
+    Ok(Target {
+        status: evaluate(db, &item).await?.status,
+        check_at: item.check_at,
+        assignment: serde_json::to_value(item)?,
     })
 }
 
@@ -120,9 +153,20 @@ struct WorkView<'a> {
     links: Vec<Prerequisite>,
 }
 
+pub(crate) struct Check {
+    pub(crate) actor: &'static str,
+    pub(crate) action: &'static str,
+    pub(crate) deadline: i64,
+}
+
+pub(crate) struct Schedule {
+    pub(crate) now: i64,
+    pub(crate) checks: std::collections::BTreeMap<String, Check>,
+}
+
 pub(crate) async fn list(
     db: &mut SqliteConnection,
-    as_of: Option<i64>,
+    schedule: Option<&Schedule>,
 ) -> Result<Vec<Value>, AppError> {
     if crate::db::version(db).await? < 2 {
         return Ok(vec![]);
@@ -131,18 +175,22 @@ pub(crate) async fn list(
         .fetch_all(&mut *db)
         .await?;
     let mut results = Vec::with_capacity(items.len());
-    for item in items {
+    for mut item in items {
         let Assessment {
             status,
             approval,
             links,
         } = evaluate(db, &item).await?;
-        let (actor, action) = status.next();
-        let due = as_of.map(|now| {
-            !matches!(
-                status,
-                Status::Eligible | Status::Cancelled | Status::Satisfied
-            ) && now >= item.check_at
+        let (actor, action) = if let Some(check) = schedule.and_then(|s| s.checks.get(&item.id))
+            && status == Status::Eligible
+        {
+            item.check_at = check.deadline;
+            (check.actor, check.action)
+        } else {
+            status.next()
+        };
+        let due = schedule.map(|s| {
+            !matches!(status, Status::Cancelled | Status::Satisfied) && s.now >= item.check_at
         });
         results.push(serde_json::to_value(WorkView {
             item: &item,

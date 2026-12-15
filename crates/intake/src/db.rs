@@ -9,11 +9,17 @@ const BUSY_TIMEOUT: Duration = Duration::from_secs(15);
 
 pub(crate) async fn open_writer(path: &str) -> Result<SqliteConnection, AppError> {
     // WAL setup and SQLx migration discovery can race before SQLite applies its busy timeout.
-    let guard = std::fs::File::options()
-        .create(true)
-        .append(true)
-        .open(format!("{path}.coord-init.lock"))?;
-    guard.lock()?;
+    let lock_path = format!("{path}.coord-init.lock");
+    let guard = tokio::task::spawn_blocking(move || {
+        let file = std::fs::File::options()
+            .create(true)
+            .append(true)
+            .open(lock_path)?;
+        file.lock()?;
+        Ok::<_, std::io::Error>(file)
+    })
+    .await
+    .map_err(std::io::Error::other)??;
     let options = SqliteConnectOptions::new()
         .filename(path)
         .create_if_missing(true)

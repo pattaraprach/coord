@@ -1,0 +1,156 @@
+import { intakeReview } from './intake-review.mjs'
+import { readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
+
+export function publishHealth(db, health) {
+  const path = db + '.monitor.json'
+  const temp = path + '.' + randomUUID()
+  try {
+    writeFileSync(temp, JSON.stringify(health), { mode: 0o600, flag: 'wx' })
+    renameSync(temp, path)
+  } finally {
+    rmSync(temp, { force: true })
+  }
+}
+
+function readHealth(db) {
+  if (!db) return {}
+  try {
+    return JSON.parse(readFileSync(db + '.monitor.json', 'utf8'))
+  } catch (err) {
+    return err.code === 'ENOENT' ? {} : { failed: true }
+  }
+}
+
+export function staleTracker(modified, now = Date.now()) {
+  const seconds = Number(process.env.COORD_TRACKER_MAX_AGE ?? 1800)
+  return (
+    !Number.isFinite(modified) ||
+    !Number.isSafeInteger(seconds) ||
+    seconds < 1 ||
+    modified > now + 60000 ||
+    now - modified > seconds * 1000
+  )
+}
+
+export function operations(db, snapshot, briefing, links) {
+  const health = readHealth(db)
+  const alerts = []
+  const add = (kind, id, actor, action, detail = '') => alerts.push({ kind, id, actor, action, detail })
+  const { queue = [], hosts = [] } = snapshot.dispatch ?? {}
+  const { work = [], requests = [] } = snapshot
+  const queued = new Set(queue.map((item) => item.id))
+  if (snapshot.dispatch?.paused)
+    add('dispatch paused', 'restore', 'owner', 'Reconcile outstanding work and hosts before resuming.')
+  if (health.failed || (health.at != null && Math.abs(Date.now() / 1000 - health.at) > 180))
+    add('monitor', 'scan', 'operator', 'Check the last scan and retry.')
+  if (health.intake?.failed) add('monitor', 'intake', 'operator', 'Refresh the tracker and retry pending intake.')
+  if (health.observations?.failed)
+    add('monitor', 'pr', 'operator', 'Reconcile missing or conflicting PR evidence.')
+  if (health.handoff?.state === 'candidate')
+    add('handoff', 'candidate', 'coordinator', 'Read the current briefing and accept the handoff.')
+  if (briefing?.unavailable || (briefing && staleTracker(briefing.modified))) {
+    add('stale source', 'tracker', 'operator', 'Restore the workboard feed. Treat task rows as historical.')
+  }
+  for (const host of hosts) {
+    if (!host.fresh)
+      add(
+        'stale host',
+        host.host,
+        'operator',
+        'Restore capacity readings before admitting work.',
+        host.reserved + ' reserved'
+      )
+  }
+  for (const item of queue) {
+    if (item.eligibility === 'satisfied' && !item.due && item.state !== 'held') continue
+    if (item.state === 'result') {
+      add(
+        item.due ? 'overdue evidence' : 'submitted evidence',
+        item.id,
+        'owner',
+        item.next_action,
+        [
+          item.deliverable,
+          'attempt ' + item.attempt + ' / generation ' + item.generation,
+          item.environment,
+          item.sha256,
+          item.text
+        ]
+          .filter(Boolean)
+          .join(' · ')
+      )
+    } else if (item.state === 'held' || (item.due && ['claimed', 'running'].includes(item.state))) {
+      add(
+        'recovery',
+        item.id,
+        'operator',
+        item.next_action,
+        [item.host, item.worker, item.text].filter(Boolean).join(' · ')
+      )
+    } else if (item.state === 'queued' && item.eligibility === 'eligible') {
+      add(
+        item.due ? 'overdue pickup' : 'awaiting pickup',
+        item.id,
+        'execution',
+        item.next_action,
+        [item.deliverable, item.text].filter(Boolean).join(' · ')
+      )
+    }
+  }
+  const assigned = new Set()
+  for (const item of work) {
+    if (!['cancelled', 'satisfied', 'scope_changed'].includes(item.status))
+      assigned.add(JSON.stringify([item.request, item.deliverable]))
+    if (queued.has(item.id) && item.status === 'eligible') continue
+    if (item.due || item.status === 'eligible')
+      add(
+        item.due ? 'overdue work' : 'awaiting assignment',
+        item.id,
+        item.next_actor,
+        item.next_action,
+        item.deliverable
+      )
+  }
+  for (const request of requests) {
+    if (['cancelled', 'fulfilled'].includes(request.status)) continue
+    for (const [i, name] of (request.missing ?? []).entries()) {
+      if (!assigned.has(JSON.stringify([request.id, name])))
+        add(
+          'unassigned deliverables',
+          request.id + '.' + request.revision + '.' + i,
+          'owner',
+          'Set the next action or verify existing proof.',
+          name
+        )
+    }
+  }
+  const review = intakeReview(snapshot, briefing?.tasks, links)
+  const unresolved = new Set(review.map((r) => r.receipt))
+  for (const message of snapshot.messages) {
+    if (!unresolved.has(message.id))
+      add('suggested requests', '#' + message.id, 'owner', 'Check the suggestion against the complete message.')
+  }
+  const pending = snapshot.messages.length
+  const relays = review.filter((r) => r.reason === 'relay').length
+  for (const row of review) {
+    if (row.reason !== 'relay')
+      add('message review', '#' + row.receipt, 'owner', row.action, row.related.join(' · '))
+  }
+  for (const task of briefing?.tasks ?? []) {
+    if (task.quiet || task.state === 'dropped' || (task.state === 'waiting' && !task.waits)) {
+      add(
+        'tracker follow-up',
+        task.id,
+        task.who || 'coordinator',
+        task.state === 'dropped'
+          ? 'Confirm the reason for dropping this work.'
+          : task.quiet
+            ? 'Check progress with the assigned worker.'
+            : 'Identify the missing prerequisite.',
+        task.title
+      )
+    }
+  }
+  return { handoff: health.handoff, alerts, intake: { pending, relays, unresolved: review.length - relays } }
+}
