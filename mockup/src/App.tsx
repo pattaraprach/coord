@@ -66,6 +66,7 @@ export default function App() {
   const openDecisions = s.items.filter((i) => i.decision && !decidedIds.has(i.id)).length;
   const counts = { inbox: filterCounts.changed || undefined, decisions: openDecisions || undefined };
   const selected = visible.find((i) => i.id === selectedId) ?? visible[0] ?? null;
+  const worker = s.hosts.find(h => h.id === selected?.host)?.reserved.find(slot => slot.item === selected?.id);
   useEffect(() => { setSelectedId(selected?.id ?? null); }, [selected?.id]);
 
 
@@ -277,7 +278,7 @@ export default function App() {
               {showDetailInline &&
                 (selected ? (
                   <Detail
-                    item={selected}
+                    item={selected} worker={worker}
                     decided={s.decided[selected.id]}
                     onDecide={decide}
                     onUndo={s.undoDecision}
@@ -291,7 +292,7 @@ export default function App() {
                 ))}
             </div>
           ) : view === "fleet" ? (
-            <FleetView items={s.items} onOpenItem={openItem} onOpenHost={openHost} />
+            <FleetView hosts={s.hosts} items={s.items} onOpenItem={openItem} onOpenHost={openHost} />
           ) : view === "evidence" ? (
             <EvidenceView items={s.items} onOpenItem={openItem} />
           ) : (
@@ -302,7 +303,7 @@ export default function App() {
         {showDetailOverlay && (
           <div className="fixed inset-0 z-40 flex animate-in duration-200 ease-out-quint slide-in-from-right-8 fade-in-0 sm:left-[60px]">
             <Detail
-              item={selected}
+              item={selected} worker={worker}
               decided={s.decided[selected.id]}
               onDecide={decide}
               onUndo={s.undoDecision}

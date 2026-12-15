@@ -3,13 +3,14 @@ import { ArrowUpRight, CheckCheck, Mail, MailWarning, Radio, Wifi, WifiOff } fro
 import { Badge } from "@/components/reui/badge";
 import { Button } from "@/components/ui/button";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
-import { hosts, modelStatus, type Evidence, type Item, type Report } from "@/data/fixtures";
+import { WorkerIcon } from "@/components/WorkerIcon";
+import { type Host, modelStatus, type Evidence, type Item, type Report } from "@/data/fixtures";
 import { evidenceMeta, signalMeta } from "@/lib/signal";
 import { cn } from "@/lib/utils";
 
 /* ───────────────────────── Work & fleet ───────────────────────── */
 
-export function FleetView({ items, onOpenItem, onOpenHost }: { items: Item[]; onOpenItem: (id: string) => void; onOpenHost: (h: string) => void }) {
+export function FleetView({ hosts, items, onOpenItem, onOpenHost }: { hosts: Host[]; items: Item[]; onOpenItem: (id: string) => void; onOpenHost: (h: string) => void }) {
   const used = hosts.reduce((n, h) => n + (h.health === "offline" ? 0 : h.reserved.length), 0);
   const total = hosts.reduce((n, h) => n + (h.health === "offline" ? 0 : h.slots), 0);
   const waiting = items.filter((i) => i.stuck?.condition.toLowerCase().includes("capacity"));
@@ -76,12 +77,7 @@ export function FleetView({ items, onOpenItem, onOpenHost }: { items: Item[]; on
                   <ul className="mt-3 flex flex-col gap-1 border-t pt-3">
                     {h.reserved.map((r, i) => (
                       <li key={i} className="flex items-center gap-2 text-[12.5px]">
-                        <span
-                          className={cn(
-                            "size-1.5 rounded-full",
-                            r.state === "running" ? "bg-progress" : r.state === "silent" ? "bg-attention" : "bg-blocked",
-                          )}
-                        />
+                        <WorkerIcon state={r.state} compact />
                         {r.item !== "—" ? (
                           <button
                             type="button"
@@ -93,7 +89,7 @@ export function FleetView({ items, onOpenItem, onOpenHost }: { items: Item[]; on
                         ) : (
                           <span className="font-mono text-[11.5px] text-muted-foreground">routine</span>
                         )}
-                        <span className="truncate text-muted-foreground">{r.label}</span>
+                        <span className="truncate text-muted-foreground">{r.label}{r.state === "held" && " · held"}</span>
                       </li>
                     ))}
                   </ul>

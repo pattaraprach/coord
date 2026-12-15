@@ -85,12 +85,19 @@ export interface Item {
   history: HistoryEntry[];
 }
 
+export interface Reservation {
+  item: string;
+  label: string;
+  state: "running" | "silent" | "held";
+  resumeOn?: string;
+}
+
 export interface Host {
   id: string;
   name: string;
   role: string;
   slots: number;
-  reserved: { item: string; label: string; state: "running" | "silent" | "held" }[];
+  reserved: Reservation[];
   heartbeat: string;
   health: "healthy" | "degraded" | "offline";
   note: string;
@@ -462,6 +469,7 @@ export const items: Item[] = [
     id: "REQ-0396",
     kind: "request",
     title: "Settings accessibility audit",
+    host: "studio-1",
     signal: "exception",
     headline: "The screen reader audit is required again.",
     stuck: {
@@ -579,7 +587,7 @@ export const hosts: Host[] = [
     role: "UI and build",
     slots: 4,
     reserved: [
-      { item: "REQ-0412", label: "Implementation · held", state: "held" },
+      { item: "REQ-0412", label: "Implementation", state: "held", resumeOn: "keep-v2" },
       { item: "REQ-0396", label: "A11y audit", state: "running" },
     ],
     heartbeat: "12 s ago",

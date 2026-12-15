@@ -21,13 +21,15 @@ import {
 import { Button } from "@/components/ui/button";
 
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
-import type { DecisionOption, Item } from "@/data/fixtures";
+import { WorkerIcon } from "@/components/WorkerIcon";
+import type { DecisionOption, Item, Reservation } from "@/data/fixtures";
 import { deliverableMeta, evidenceMeta, signalMeta } from "@/lib/signal";
 import type { RecordedDecision } from "@/lib/store";
 import { cn } from "@/lib/utils";
 
 interface Props {
   item: Item;
+  worker?: Reservation;
   decided?: RecordedDecision;
   onDecide: (itemId: string, optionId: string) => void;
   onUndo: (rec: RecordedDecision) => void;
@@ -36,7 +38,7 @@ interface Props {
   decisionFocusToken: number;
 }
 
-export function Detail({ item, decided, onDecide, onUndo, onBack, onOpenHost, decisionFocusToken }: Props) {
+export function Detail({ item, worker, decided, onDecide, onUndo, onBack, onOpenHost, decisionFocusToken }: Props) {
   const s = signalMeta[item.signal];
   const scrollRef = useRef<HTMLDivElement>(null);
   const [flash, setFlash] = useState<string | null>(null);
@@ -70,14 +72,20 @@ export function Detail({ item, decided, onDecide, onUndo, onBack, onOpenHost, de
       <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
         <div className="mx-auto flex max-w-[792px] flex-col gap-8 px-5 pt-7 pb-20 lg:px-10 lg:pt-10">
           <section>
+            {item.host && (
+              <button type="button" onClick={() => onOpenHost(item.host!)}
+                className="float-right ml-3 flex flex-col items-center gap-1 rounded-md text-xs text-muted-foreground hover:text-foreground"
+                aria-label={`Show work on ${item.host}`}>
+                {worker ? <WorkerIcon key={item.id + worker.state} state={worker.state} /> : <Server className="size-4" />}
+                {item.host}
+              </button>
+            )}
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] text-muted-foreground">
               <Badge variant={s.badge} radius="full">{s.label}</Badge>
               {item.stuck && <span>Since {item.stuck.since}</span>}
-              {item.host && <button type="button" onClick={() => onOpenHost(item.host!)}
-                className="ml-auto flex items-center gap-1.5 hover:text-foreground"><Server className="size-3.5" />{item.host}</button>}
             </div>
             <h2 className="mt-4 text-[24px] leading-tight font-semibold tracking-tight">{item.title}</h2>
-            <p className="mt-2 text-[14px] leading-[1.65] text-foreground/75">{item.stuck?.detail ?? item.headline}</p>
+            <p className="clear-both mt-2 text-[14px] leading-[1.65] text-foreground/75">{item.stuck?.detail ?? item.headline}</p>
             {(!item.decision || decided) && item.nextActor !== "—" && (
               <div className="mt-4 flex flex-wrap gap-x-2 gap-y-1 text-[13px]">
                 <span className="font-medium">{item.nextActor}</span><span>{item.nextAction}</span>

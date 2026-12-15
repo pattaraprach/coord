@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useState } from "react";
-import { items as seedItems, reports as seedReports, type Item, type Report } from "@/data/fixtures";
+import { hosts as seedHosts, type Host, items as seedItems, reports as seedReports, type Item, type Report } from "@/data/fixtures";
 import { signalOrder } from "@/lib/signal";
 
 export type View = "inbox" | "decisions" | "fleet" | "evidence" | "history";
@@ -20,6 +20,15 @@ export function useCoordState() {
   const [seen, setSeen] = useState<Set<string>>(new Set());
   const [decided, setDecided] = useState<Record<string, RecordedDecision>>({});
   const [clock, setClock] = useState(43); // minutes past 07:00, advances per decision
+
+  const hosts = useMemo<Host[]>(() => seedHosts.map(host => ({
+    ...host,
+    reserved: host.reserved.map(slot =>
+      slot.state === "held" && slot.resumeOn && slot.resumeOn === decided[slot.item]?.optionId
+        ? { ...slot, state: "running" }
+        : slot
+    ),
+  })), [decided]);
 
   const stamp = useCallback(() => {
     const m = clock;
@@ -101,6 +110,7 @@ export function useCoordState() {
 
   return {
     items: sorted,
+    hosts,
     reports,
     seen,
     decided,
