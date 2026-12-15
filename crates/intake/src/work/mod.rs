@@ -1,3 +1,5 @@
+mod checks;
+pub(crate) use checks::{latest, tick};
 mod items;
 mod readiness;
 pub(crate) use readiness::list;

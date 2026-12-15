@@ -7,3 +7,7 @@ cargo test --locked --workspace
 RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace --no-deps
 scripts/test-tear --seed 1214 --runs 50 --max-steps 8 --concurrency 2
 scripts/test-models
+if [ ! -d adapters/paseo/node_modules/@getpaseo/client ]; then
+    npm ci --prefix adapters/paseo --ignore-scripts --no-audit --no-fund
+fi
+COORD_BIN="${CARGO_TARGET_DIR:-target}/debug/coord" node --test adapters/paseo/page.test.mjs verification/monitor.test.mjs

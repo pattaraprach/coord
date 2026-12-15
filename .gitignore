@@ -12,3 +12,5 @@
 /verification/node_modules/
 /verification/coherence/node_modules/
 /.coherence/
+
+/adapters/paseo/node_modules/

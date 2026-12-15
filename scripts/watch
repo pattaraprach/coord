@@ -1,0 +1,93 @@
+#!/usr/bin/env node
+import { spawnSync } from 'node:child_process'
+import { createRequire } from 'node:module'
+import { fileURLToPath } from 'node:url'
+import { resolve } from 'node:path'
+import { parseArgs } from 'node:util'
+import { setTimeout as sleep } from 'node:timers/promises'
+
+process.umask(0o077)
+const { values: options, positionals } = parseArgs({
+  allowPositionals: true,
+  options: {
+    agent: { type: 'string', multiple: true, default: [] },
+    once: { type: 'boolean' },
+    interval: { type: 'string', default: '60' },
+    port: { type: 'string', default: '6767' }
+  }
+})
+const interval = Number(options.interval)
+const port = Number(options.port)
+if (positionals.length !== 1 || !Number.isInteger(interval) || interval < 10 || interval > 120 ||
+    !Number.isInteger(port) || port < 1 || port > 65535) {
+  throw new Error('watch <db> [--agent serverId/agentId] [--once] [--interval 10..120] [--port 6767]')
+}
+const targets = [...new Set(options.agent)].map(key => {
+  if (!/^srv_[\w-]+\/[\w-]+$/.test(key)) throw new Error('expected serverId/agentId')
+  const [server, agent] = key.split('/')
+  return { server, agent, source: 'paseo/' + key }
+})
+const root = fileURLToPath(new URL('../', import.meta.url))
+const cli = process.env.COORD_BIN ?? resolve(root, 'target/debug/coord')
+const db = resolve(positionals[0])
+const bridge = resolve(root, 'adapters/paseo/read.mjs')
+if (targets.length) {
+  try {
+    createRequire(bridge).resolve('@getpaseo/client')
+  } catch {
+    throw new Error('Install the Paseo adapter with npm ci --prefix adapters/paseo --ignore-scripts')
+  }
+}
+const url = 'ws://127.0.0.1:' + port + '/ws'
+const now = () => Math.floor(Date.now() / 1000)
+
+function run(file, args, input, timeout = 20000) {
+  const child = spawnSync(file, args, {
+    input: JSON.stringify(input), encoding: 'utf8', timeout, killSignal: 'SIGKILL',
+    maxBuffer: 8 * 1024 * 1024, env: { ...process.env, COORD_CRASH: '' }
+  })
+  if (child.error || child.status !== 0) throw new Error('child failed')
+  return JSON.parse(child.stdout)
+}
+
+function cycle() {
+  const tick = run(cli, [db, 'tick', String(now())])
+  const feeds = targets.length ? run(cli, [db, 'status']).feeds : []
+  const results = []
+  for (const target of targets) {
+    const prior = feeds.find(f => f.source === target.source)
+    let page
+    try {
+      page = run(process.execPath, [bridge], { target, prior, url }, 12000)
+    } catch {
+      page = { source: target.source, state: 'unavailable', observed_at: now() }
+    }
+    let saved
+    try {
+      saved = run(cli, [db, 'sync'], page)
+    } catch {
+      results.push({ source: target.source, state: 'sync_failed' })
+      continue
+    }
+    const { feed, captured } = saved
+    results.push({ source: feed.source, state: feed.state, captured, through: feed.through, backlog: feed.backlog })
+  }
+  const { checked_at, due, opened, cleared } = tick
+  const status = run(cli, [db, 'status'])
+  for (const result of results) {
+    if (result.state !== 'sync_failed') result.signal = status.feeds.find(f => f.source === result.source)?.signal
+  }
+  process.stdout.write(JSON.stringify({ checked_at, due: due.length, opened, cleared, pending: status.pending, feeds: results }) + '\n')
+  return !results.some(r => ['gap', 'unavailable', 'sync_failed'].includes(r.state))
+}
+
+do {
+  try {
+    const ok = cycle()
+    if (!ok && options.once) process.exitCode = 1
+  } catch {
+    process.stderr.write('Coord check failed. Verify the executable, database access and saved cursor.\n')
+    if (options.once) process.exitCode = 1
+  }
+  if (!options.once) await sleep(interval * 1000)
+} while (!options.once)

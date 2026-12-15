@@ -4,7 +4,10 @@ use std::{fs, path::Path, process::Command};
 
 fn allowed(package: &str, dependency: &str) -> bool {
     match package {
-        "coord" => matches!(dependency, "coord-intake" | "tokio"),
+        "coord" => matches!(
+            dependency,
+            "coord-intake" | "tokio" | "rmcp" | "serde" | "serde_json"
+        ),
         "coord-intake" => matches!(dependency, "coord-domain" | "serde" | "serde_json" | "sqlx"),
         _ => false,
     }
@@ -36,6 +39,8 @@ fn reject_direct_storage_and_reverse_dependencies() {
         ("coord", "sqlx"),
         ("coord-domain", "coord-intake"),
         ("coord-intake", "coord"),
+        ("coord-intake", "rmcp"),
+        ("coord-domain", "rmcp"),
     ] {
         assert!(!allowed(caller, dep));
     }

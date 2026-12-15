@@ -140,3 +140,50 @@ pub async fn review(path: &str, change: &str) -> Reply {
     .await
     .into()
 }
+
+/// Commit one normalized source page and its resume point in the same transaction.
+pub async fn sync(path: &str, page: &str) -> Reply {
+    async {
+        let input = serde_json::from_str(page)?;
+        let mut conn = db::open_writer(path).await?;
+        requests::sync(&mut conn, input).await
+    }
+    .await
+    .into()
+}
+
+/// Refresh the durable due-check snapshot without authorizing any work.
+pub async fn tick(path: &str, now: i64) -> Reply {
+    async {
+        let mut conn = db::open_writer(path).await?;
+        work::tick(&mut conn, now).await
+    }
+    .await
+    .into()
+}
+
+/// Return monitor observations without messages, private notes or provider responses.
+pub async fn status(path: &str) -> Reply {
+    async {
+        if !Path::new(path).try_exists()? {
+            return CommandReply::ok(&json!({"feeds":[],"checked_at":null,"stale":true,"due":[],"pending":0}));
+        }
+        let mut conn = db::open_reader(path).await?;
+        let pending = requests::pending_count(&mut conn).await?;
+        if db::version(&mut conn).await? < 4 {
+            return CommandReply::ok(
+                &json!({"feeds":[],"checked_at":null,"stale":true,"due":[],"pending":pending}),
+            );
+        }
+        let elapsed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+            .map_err(|_| AppError::Invalid("clock before epoch".into()))?;
+        let now = i64::try_from(elapsed.as_secs()).map_err(|_| AppError::Invalid("clock overflow".into()))?;
+        let feeds = messaging::checkpoints::list(&mut conn, now).await?;
+        let (checked_at, due) = work::latest(&mut conn).await?;
+        CommandReply::ok(
+            &json!({"feeds":feeds,"checked_at":checked_at,"stale":messaging::checkpoints::stale(checked_at, now),"due":due,"pending":pending}),
+        )
+    }
+    .await
+    .into()
+}

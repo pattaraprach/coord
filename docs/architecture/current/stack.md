@@ -14,6 +14,12 @@ For [capture and replay](../../plans/0001-request-continuity.md#1-capture-one-re
 
 For worker protection, test the fleet’s existing resource controls before adding an agent daemon. Measure the cost of collecting observations at idle and during a saturated build. Include stale observations and a local launch refusal. The VPS must still serve the owner view while every worker declines work.
 
+## Local integrations
+
+The [Paseo client](../../../adapters/paseo/package.json) pins `@getpaseo/client` 0.18.1 for host discovery and cursor-based timeline reads. The log CLI lacks the resume information needed for crash recovery. The bridge isolates the SDK in a short-lived Node process with a 12-second timeout. A tool call can span projected pages. [Adapter tests](../../../adapters/paseo/page.test.mjs) distinguish that overlap from an ambiguous message.
+
+The [Rust MCP SDK](https://github.com/modelcontextprotocol/rust-sdk) `rmcp` 3.14.0 owns stdio framing, negotiation and tool discovery. Coord selects tools per process and reuses the same intake operations as the CLI. [Protocol tests](../../../verification/monitor.test.mjs) exercise two actual clients against one database.
+
 ## Candidates by need
 
 | Need | First candidate | Adoption test |
@@ -22,8 +28,8 @@ For worker protection, test the fleet’s existing resource controls before addi
 | Typed failures and inputs | thiserror and Serde | Propagate an uncertain outcome without turning it into success. Reject invalid inputs at the boundary. |
 | HTTP and live updates | Axum, Tokio and server-sent events | Reconnect a reader and recover missed updates from persisted state. |
 | Typed web client | utoipa and a generated TypeScript client | Generate the client from the API contract and catch an incompatible change in CI. |
-| Agent tools | Official Rust MCP SDK, rmcp | Reuse the HTTP use cases and authorization. Reject a worker attempting to approve its own evidence. |
-| Runtime access | Paseo SDK through a narrow TypeScript bridge and T3 CLI or MCP | Pass the same [handoff and recovery cases](recovery.md) without provider fields entering domain types. |
+| Agent tools | Extend local rmcp to authenticated clients | Reuse the HTTP use cases and authorization. Reject a worker attempting to approve its own evidence. |
+| Runtime access | Paseo through the Node bridge and a future T3 CLI or MCP adapter | Pass the same [handoff and recovery cases](recovery.md) without provider fields entering domain types. |
 | Repeatable jobs | Dagu | Demonstrate a recovery or operational advantage over direct execution. Keep request completion in Coord. |
 | Owner view | React, TypeScript, TanStack Query and shadcn/ui | Show current requests and exceptions without a model call. Add a Tauri client only for a demonstrated desktop need. |
 | Connectivity and storage | Tailscale and private R2 | Restrict client capabilities and isolate coordination artifacts from ERP data. Verify checksums on retrieval. |

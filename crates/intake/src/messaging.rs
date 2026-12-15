@@ -1,4 +1,5 @@
 mod capture;
+pub(crate) mod checkpoints;
 mod history;
 mod response;
 pub(crate) use capture::{CaptureDecision, capture_event};

@@ -1,6 +1,8 @@
+mod page;
 use crate::error::{AppError, CommandReply};
 use crate::messaging::{CaptureDecision, CaptureInput};
 use crate::{db, fault, messaging};
+pub(crate) use page::sync;
 use sqlx::SqliteConnection;
 
 pub(crate) struct CapturePermit(());

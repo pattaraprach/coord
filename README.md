@@ -2,7 +2,7 @@
 
 Coord is a proposed system for keeping development work moving across machines. Give an instruction once, follow each promised result, and see what needs a decision even when the original conversation is gone.
 
-**Local prototype** · Rust and SQLite on one machine. The CLI records synthetic requests, tracks waits and checks which results are missing. The [interactive inbox](mockup/README.md) uses separate sample data. The server, real authentication and worker dispatch remain planned.
+**Local prototype** · Rust and SQLite on one machine. The CLI tracks requests and outstanding work. A [local monitor](#run-the-monitor) checks waits and reads selected Paseo timelines. Agents can use MCP over standard input and output. The [interactive inbox](mockup/README.md) uses separate sample data. Shared hosting, authentication and worker dispatch remain planned.
 
 ## Try the local fixture
 
@@ -22,7 +22,36 @@ target/debug/coord "$db" inspect 3
 
 Expect four receipts, two requests and a question about “that other thing”. Receipt 3 links a change to the comparison with a separate investigation. Repeat the loop with the same database to check replay. Repeated captures should reference their original receipts. Repeated resolutions return their original outcomes.
 
-Use synthetic records only. Local actors are test inputs. Anyone with access to the database can act as the owner. Keep it off the network.
+Keep tests synthetic. Local actors are test inputs. Anyone with access to the database can act as the owner. Keep it off the network.
+
+## Run the monitor
+
+Build the CLI above. Use Node.js 24 and a private SQLite path outside the checkout. Without an agent, the monitor only checks local waits.
+
+```sh
+db="$(mktemp -d)/watch.sqlite"
+scripts/watch "$db" --once
+target/debug/coord "$db" status
+```
+
+To read Paseo, install the pinned client. Replace the example with a server ID and agent ID from your trusted local Paseo daemon. Repeat `--agent` to follow more sessions, including sessions on registered hosts.
+
+```sh
+npm ci --prefix adapters/paseo --ignore-scripts
+scripts/watch "$db" --agent srv_example/agent-id --once
+```
+
+Omit `--once` to keep checking until stopped. The loop waits 60 seconds between scans. Set `--interval` to 10–120 seconds, `--port` for a different local daemon or `COORD_BIN` for a release binary. Each scan reads up to 100 projected entries per session, serially, starting at the oldest available boundary. A long history can take hours to catch up. The loop needs its host and the daemon online. No service is installed.
+
+- `status` shows due waits, the pending receipt count and each session's signal. After three minutes without a check, treat the snapshot as stale. A running session with at least 30 minutes of observed silence is `quiet` once caught up. Neither signal authorizes a retry.
+- `gap` or `unavailable` preserves the last good cursor. Check daemon connectivity and history before resuming. A one-shot scan exits unsuccessfully on a failed feed. Ongoing scans retry and print opened and cleared wait IDs. There is no outbound notification.
+- The database contains plaintext user-message text. A relay can also produce these events. Treat them as untrusted. `inbox` shows the text locally. Attachments are not archived. Keep the directory private and protect the logs, which include session and work IDs.
+
+## Connect a local agent
+
+Configure a stdio MCP client with the absolute path to `target/debug/coord` as the command and `["/absolute/private/watch.sqlite", "mcp"]` as arguments. `coord_status` reads the same snapshot without transcript bodies. For a trusted reporting process append `["--reporter", "worker-1"]`. This adds `coord_report`. Provide a stable `id`, positive sequential `position` starting at 1 and `text`. Retry the same payload after an uncertain reply.
+
+The server fixes the reporter name at startup. A report creates pending triage. Neither tool can approve, launch or complete work. This is a local tool restriction. A process with independent access to the SQLite file or CLI can bypass it.
 
 ## Reconcile a wait
 

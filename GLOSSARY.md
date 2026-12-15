@@ -10,6 +10,10 @@ Coord tracks what the owner asked for across conversations, machines and changes
 
 One message or change identified by its origin and position or ID. Repeated delivery of the same event has one identity.
 
+**Feed checkpoint**
+
+The last timeline boundary saved together with all message receipts on that page. The timeline can advance through tool activity without adding a message. A changed history or a missing page requires reconciliation.
+
 **Receipt**
 
 The durable record that Coord captured a source event. A receipt can exist while its meaning is still unclear.

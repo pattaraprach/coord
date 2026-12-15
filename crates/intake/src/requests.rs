@@ -1,3 +1,5 @@
+pub(crate) use capture::sync;
+pub(crate) use view::pending_count;
 mod capture;
 mod dispositions;
 mod resolve;

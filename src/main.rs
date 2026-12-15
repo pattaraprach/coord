@@ -1,4 +1,5 @@
-//! Local fixture runner. The intake crate owns validation, transactions and all decisions.
+//! Local CLI and MCP host. The intake crate owns validation, transactions and all decisions.
+mod mcp;
 use std::io::{self, Write};
 use std::process::ExitCode;
 
@@ -6,6 +7,17 @@ use std::process::ExitCode;
 async fn main() -> io::Result<ExitCode> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     let reply = match args.as_slice() {
+        [path, cmd] if cmd == "mcp" => return mcp::serve(path, None).await,
+        [path, cmd, option, worker] if cmd == "mcp" && option == "--reporter" => {
+            return mcp::serve(path, Some(worker)).await;
+        }
+        [path, cmd] if cmd == "sync" => {
+            coord_intake::sync(path, &io::read_to_string(io::stdin().lock())?).await
+        }
+        [path, cmd] if cmd == "status" => coord_intake::status(path).await,
+        [path, cmd, now] if cmd == "tick" => {
+            coord_intake::tick(path, now.parse().map_err(io::Error::other)?).await
+        }
         [path, cmd] if cmd == "capture" => {
             coord_intake::capture(path, &io::read_to_string(io::stdin().lock())?).await
         }
@@ -27,7 +39,7 @@ async fn main() -> io::Result<ExitCode> {
         }
         _ => {
             return Err(io::Error::other(
-                "usage: coord <db> capture|resolve|inbox|inspect <receipt>|review|track|waits <unix-seconds>",
+                "usage: coord <db> capture|resolve|inbox|inspect <receipt>|review|track|waits <unix-seconds>|tick <unix-seconds>|status|sync|mcp [--reporter ID]",
             ));
         }
     };

@@ -59,6 +59,18 @@ function checkTrace() {
   trace[2].state.cursor = 3
   writeFileSync(join(dir, 'trace.json'), JSON.stringify(trace))
   run(checker, args, 20)
+  const batch = join(dir, 'page.sqlite')
+  const messages = [2, 5].map(seq => ({ seq, text: 'First pass' }))
+  const page = { source: 'demo', state: 'idle', epoch: 'a', after: 0, through: 7, observed_at: 12, messages }
+  const { feed } = JSON.parse(run(coord, [batch, 'sync'], 0, JSON.stringify(page)))
+  assert.equal(feed.through, 7)
+  const { receipts } = JSON.parse(run(coord, [batch, 'inbox']))
+  const pageTrace = [trace[0], { action: 'CapturePage', params: [2], state: {
+    seen: receipts.map(r => r.position), pending: receipts.filter(r => r.is_pending).map(r => r.position),
+    count: receipts.length, cursor: feed.position,
+  } }]
+  writeFileSync(join(dir, 'trace.json'), JSON.stringify(pageTrace))
+  console.log(run(checker, args))
   console.log('Rejected a trace that acknowledged event 3 before event 2')
 }
 
@@ -66,11 +78,12 @@ try {
   cpSync(new URL('./models/', import.meta.url), dir, { recursive: true })
   assert.equal(run(checker, ['--version']), 'everystate 0.4.12')
   check('Capture', 'Capture', 0)
+  check('Capture', 'CursorOnly', 12, 'NoSkippedReceipt')
   check('Dispatch', 'Dispatch', 0)
   check('Dispatch', 'BlindRetry', 12, 'NoDuplicate')
   check('Dispatch', 'EarlyRelease', 12, 'HoldCapacity')
   check('Dispatch', 'Silent', 13, 'VisibleOutcome')
-  if (reference) console.log('TLC confirmed all five verdicts')
+  if (reference) console.log('TLC confirmed all six verdicts')
   checkTrace()
 } finally {
   rmSync(dir, { recursive: true, force: true })

@@ -22,7 +22,9 @@ pub(crate) async fn open_writer(path: &str) -> Result<SqliteConnection, AppError
         .foreign_keys(true)
         .busy_timeout(BUSY_TIMEOUT);
     let mut connection = SqliteConnection::connect_with(&options).await?;
-    sqlx::migrate!("./migrations").run(&mut connection).await?;
+    sqlx::migrate!("./migrations")
+        .run_direct(&mut connection)
+        .await?;
     drop(guard);
     Ok(connection)
 }

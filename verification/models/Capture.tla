@@ -19,7 +19,20 @@ CaptureEvent(n) ==
     /\ cursor' = Prefix(seen')
     /\ count' = IF n \in seen THEN count ELSE count + 1
 
-Next == \E n \in Positions : CaptureEvent(n)
+\* One transaction for a contiguous page of messages. Non-message events have no receipt position.
+CapturePage(n) ==
+    /\ seen = 1..cursor
+    /\ n > cursor
+    /\ seen' = 1..n
+    /\ pending' = seen'
+    /\ cursor' = n
+    /\ count' = n
+
+Next == \E n \in Positions : CaptureEvent(n) \/ CapturePage(n)
+
+CursorOnly == Next \/ /\ cursor < Limit
+                      /\ cursor' = cursor + 1
+                      /\ UNCHANGED <<seen, pending, count>>
 
 TypeOK == /\ seen \subseteq Positions
           /\ pending \subseteq Positions

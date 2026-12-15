@@ -6,9 +6,9 @@ Run `scripts/test-models` from the repository root. It builds the local CLI and 
 
 ## Capture runs against the implementation
 
-[Capture](models/Capture.tla) models one source with three positions, one stable ID per position and identical wording. A step represents one committed [capture transaction](../crates/intake/src/requests/capture.rs). All eight subsets of received events are reachable. Repeats must preserve the receipt count. Every receipt remains pending because this model includes no resolutions. The cursor stops before the first missing event.
+[Capture](models/Capture.tla) models one source with three positions, one stable ID per position and identical wording. A step represents one committed [capture transaction](../crates/intake/src/requests/capture.rs) or a contiguous page of messages. All eight subsets of received events are reachable. Repeats must preserve the receipt count. Every receipt remains pending because this model includes no resolutions. The cursor stops before the first missing event.
 
-[The trace check](check.mjs) starts with an empty inbox. It starts a fresh CLI process for each delivery and read. Delivering `1, 3, 3, 2` must give cumulative acknowledgements `1, 1, 1, 3`. The check compares the replies with the persisted inbox and verifies the trace against the specification. Changing the second acknowledgement in the trace to 3 must fail. The observed behavior was checked against Coord commit `666b3ff`.
+[The trace check](check.mjs) starts with an empty inbox. It starts a fresh CLI process for each delivery and read. Delivering `1, 3, 3, 2` must give cumulative acknowledgements `1, 1, 1, 3`. The check compares the replies with the persisted inbox and verifies the trace against the specification. Changing the second acknowledgement in the trace to 3 must fail. A second trace commits a seven-event page with two messages. The model tracks the two receipt positions. The CLI separately checks timeline progress through event seven. [CursorOnly](models/CursorOnly.cfg) deliberately advances a cursor without saving a message and must violate `NoSkippedReceipt`.
 
 The finite trace covers one execution. [Tear and the recovery tests](../docs/architecture/current/invariants.md) still own overlapping processes, termination during a transaction, malformed inputs and resolution conflicts.
 

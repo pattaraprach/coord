@@ -7,6 +7,16 @@ use crate::messaging::{self, ReceiptRow};
 use coord_domain::unresolved_segments;
 use history::{load_requests, request_json, revision_json};
 use std::collections::BTreeSet;
+
+pub(crate) async fn pending_count(db: &mut sqlx::SqliteConnection) -> Result<i64, AppError> {
+    Ok(sqlx::query_scalar(
+        "SELECT COUNT(*) FROM intake_state i WHERE NOT EXISTS (SELECT 1 FROM changes c \
+        WHERE c.receipt_id=i.receipt_id AND json_extract(c.outcome_json,'$.fully_resolved')=1)",
+    )
+    .fetch_one(db)
+    .await?)
+}
+
 fn parse_json_or_null(raw: Option<&str>) -> Result<Value, AppError> {
     Ok(raw
         .map(serde_json::from_str)

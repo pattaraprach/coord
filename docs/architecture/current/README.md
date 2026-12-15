@@ -19,6 +19,12 @@ The [CLI](../../../src/main.rs) maps arguments and prints a reply. The [intake c
 
 The SQL check covers the literal query entry points in this implementation. New query APIs or generated SQL need an equivalent check. Requests, Messaging, Work, Evidence and Decisions are private Rust modules in the same crate. Extraction into independent crates would require a new dependency decision.
 
+## Local monitoring
+
+Saving the provider cursor in a separate script would let a crash skip a page. Instead, [Requests](../../../crates/intake/src/requests/capture/page.rs) runs the existing capture path and commits the [Messaging checkpoint](../../../crates/intake/src/messaging/checkpoints.rs) in the same transaction. Messaging owns source identity and progress. [Work](../../../crates/intake/src/work/checks.rs) owns the due snapshot and compares successive scans. Reads derive freshness from the clock.
+
+The [watch loop](../../../scripts/watch) schedules bounded reads. The [Paseo adapter](../../../adapters/paseo/read.mjs) maps one session to a source and checks history continuity. A replacement adapter must supply a stable source, history epoch, page boundaries and ordered message IDs. The [MCP host](../../../src/mcp.rs) controls access to status and reporting. Neither adapter can decide completion.
+
 ## Deployment target
 
 ```mermaid
