@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { resolveSessions, sessions, sessionOptions } from '../adapters/paseo/coordinator.mjs'
 import { saveBoard } from './board.mjs'
 import { spawnSync } from 'node:child_process'
 import { createRequire } from 'node:module'
@@ -11,7 +12,7 @@ process.umask(0o077)
 const { values: options, positionals } = parseArgs({
   allowPositionals: true,
   options: {
-    agent: { type: 'string', multiple: true, default: [] },
+    ...sessionOptions,
     workboard: { type: 'string' },
     board: { type: 'boolean' },
     once: { type: 'boolean' },
@@ -23,18 +24,14 @@ const interval = Number(options.interval)
 const port = Number(options.port)
 if ((options.workboard && !options.board) || positionals.length !== 1 || !Number.isInteger(interval) || interval < 10 || interval > 120 ||
     !Number.isInteger(port) || port < 1 || port > 65535) {
-  throw new Error('watch <db> [--agent serverId/agentId] [--once] [--board [--workboard <path>]] [--interval 10..120] [--port 6767]')
+  throw new Error('watch <db> [--agent serverId/agentId] [--coordinator-server id --coordinator-file path] [--once] [--board [--workboard <path>]] [--interval 10..120] [--port 6767]')
 }
-const targets = [...new Set(options.agent)].map(key => {
-  if (!/^srv_[\w-]+\/[\w-]+$/.test(key)) throw new Error('expected serverId/agentId')
-  const [server, agent] = key.split('/')
-  return { server, agent, source: 'paseo/' + key }
-})
+const config = sessions(options)
 const root = fileURLToPath(new URL('../', import.meta.url))
 const cli = process.env.COORD_BIN ?? resolve(root, 'target/debug/coord')
 const db = resolve(positionals[0])
 const bridge = resolve(root, 'adapters/paseo/read.mjs')
-if (targets.length) {
+if (config.path || config.pinned.length) {
   try {
     createRequire(bridge).resolve('@getpaseo/client')
   } catch {
@@ -55,6 +52,9 @@ function run(file, args, input, timeout = 20000) {
 
 function cycle() {
   const tick = run(cli, [db, 'tick', String(now())])
+  const selection = resolveSessions(config)
+  if (selection.missing) process.stderr.write('Coordinator pointer unavailable. Check the file and ID.\n')
+  const { targets } = selection
   const feeds = targets.length ? run(cli, [db, 'status']).feeds : []
   const results = []
   for (const target of targets) {
@@ -82,7 +82,7 @@ function cycle() {
   }
   if (options.board) {
     try {
-      const published = saveBoard(db, run(cli, [db, 'board']), options.workboard)
+      const published = saveBoard(db, run(cli, [db, 'board']), options.workboard, selection)
       if (published?.unavailable) {
         process.stderr.write('Workboard unavailable. Check the read-only source.\n')
         return false
@@ -93,7 +93,7 @@ function cycle() {
     }
   }
   process.stdout.write(JSON.stringify({ checked_at, due: due.length, opened, cleared, pending: status.pending, feeds: results }) + '\n')
-  return !results.some(r => ['gap', 'unavailable', 'sync_failed'].includes(r.state))
+  return !selection.missing && !results.some(r => ['gap', 'unavailable', 'sync_failed'].includes(r.state))
 }
 
 do {

@@ -72,3 +72,29 @@ test('read-only live links, one saved report per slot, catch-up and missing sour
   db.exec('DELETE FROM tasks')
   assert.equal(read('15T18:16').history[0].changed[0].state, 'missing from workboard')
 })
+
+test('workboard changes reach the owner independently of conversation labels', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'coord-worklist-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const file = join(dir, 'work.db')
+  const db = new DatabaseSync(file)
+  t.after(() => db.close())
+  db.exec(`CREATE TABLE tasks(id,title,state,who,"next",waits,eta,touched);
+    CREATE TABLE prs(n,state,draft,"merge",checks,base,live,pushed,task);
+    INSERT INTO tasks VALUES
+    ('W5','Old closed task','done',NULL,NULL,NULL,NULL,'2026-12-01T07:00:00Z'),
+    ('W6','Waiting for review','waiting',NULL,NULL,NULL,NULL,'2026-12-01T07:00:00Z'),
+    ('W7','An older match','merged',NULL,NULL,NULL,NULL,'2026-12-01T07:00:00Z'),
+    ('W8','Recent merge','merged',NULL,NULL,NULL,NULL,'2026-12-15T06:00:00Z');
+    INSERT INTO prs VALUES(88,'merged',0,NULL,NULL,'main',NULL,NULL,'W8');`)
+  const read = () => briefings(join(dir,'history.sqlite'),file,[{kind:'request',related:['W7']}],at('15T15:00'))
+  const first = read()
+  assert.deepEqual(first.tasks.map(t=>t.id),['W8','W6','W7'])
+  assert.deepEqual(first.latest.merged,[88])
+  db.exec("INSERT INTO tasks VALUES('W9','New item','untriaged',NULL,NULL,NULL,NULL,'2026-12-15T07:55:00Z')")
+  const next = read()
+  assert.equal(next.latest.nextSteps[0].id,'W9')
+  assert.deepEqual(next.latest.needsAttention,['W9'])
+  assert.equal(next.history[0].total,3)
+  assert.equal(next.latest.total,4)
+})

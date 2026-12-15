@@ -12,25 +12,26 @@ export function schedule(now) {
 
 function summarize(current, prior, requests) {
   const { tasks, missing, readAt, modified } = current
+  if (prior?.coverage !== current.coverage) prior = null
   const old = new Map(prior?.tasks.map(task => [task.id, task]))
   const changed = prior ? tasks.filter(task => JSON.stringify(task) !== JSON.stringify(old.get(task.id)))
-    .map(task => ({ id: task.id, before: old.get(task.id)?.state ?? 'new link', state: task.state })) : []
+    .map(task => ({ id: task.id, before: old.get(task.id)?.state ?? 'new to view', state: task.state })) : []
   const linked = new Set(tasks.map(task => task.id))
   for (const task of prior?.tasks ?? []) {
     if (!linked.has(task.id)) changed.push({ id: task.id, before: task.state,
-      state: missing.includes(task.id) ? 'missing from workboard' : 'link removed' })
+      state: missing.includes(task.id) ? 'missing from workboard' : 'left view' })
   }
   const prs = tasks.flatMap(task => task.prs)
   const byState = state => prs.filter(pr => pr.state === state).map(pr => pr.n)
-  const needsAttention = tasks.filter(task => task.quiet || task.state === 'waiting-owner'
+  const needsAttention = tasks.filter(task => task.quiet || ['waiting-owner','untriaged'].includes(task.state)
     || task.prs.some(p => ['failed checks','conflict'].includes(p.state))).map(task => task.id)
-  const nextSteps = tasks.filter(t => !['merged', 'live', 'dropped', 'done'].includes(t.state))
-    .sort((a, b) => Number(needsAttention.includes(b.id)) - Number(needsAttention.includes(a.id))
-      || Number(Boolean(b.waits)) - Number(Boolean(a.waits)) || a.id.localeCompare(b.id))
+  const nextSteps = tasks.filter(t => !['merged', 'live', 'dropped', 'done', 'parked'].includes(t.state))
+    .sort((a,b) => Number(b.state === 'untriaged') - Number(a.state === 'untriaged')
+      || (b.touched ?? '').localeCompare(a.touched ?? '') || a.id.localeCompare(b.id))
     .map(({ id, title, next, who, waits, state, quiet }) => ({ id, title, next, who, waits, state, quiet }))
   return {
     readAt, modified, missing, dropped: tasks.filter(t => t.state === 'dropped').map(({id, title, note}) => ({id, title, note})), comparedAt: prior?.readAt ?? null, changed, needsAttention, nextSteps,
-    total: tasks.length, counts: Object.fromEntries([...new Set(nextSteps.map(t => t.state))].sort()
+    coverage: current.coverage, total: tasks.length, counts: Object.fromEntries([...new Set(nextSteps.map(t => t.state))].sort()
       .map(state => [state, nextSteps.filter(t => t.state === state).length])),
     unmatched: requests.filter(s => s.kind === 'request' && !s.related.some(id => linked.has(id))).length,
     merged: byState('merged on main'), dependent: byState('merged on branch'),

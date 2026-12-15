@@ -26,6 +26,7 @@ export type Summary = {
   needsAttention: string[];
   drafts: number[];
   counts: Record<string, number>;
+  coverage?: "active";
   total: number;
   unmatched: number;
   merged: number[];
@@ -212,7 +213,9 @@ export function Briefing({
                 <div className="flex items-baseline gap-2">
                   <strong className="text-3xl font-semibold tracking-tight tabular">{steps.length}</strong>
                   <span className="font-medium">open tasks</span>
-                  <span className="ml-auto text-xs text-muted-foreground">{report.total} possible matches</span>
+                  <span className="ml-auto text-xs text-muted-foreground">
+                    {report.total} {report.coverage === "active" ? "tracked tasks" : "possible matches"}
+                  </span>
                 </div>
                 {!!steps.length && (
                   <div className="flex h-2 gap-0.5 overflow-hidden rounded-full" aria-hidden>
@@ -261,7 +264,7 @@ export function Briefing({
                   {steps.slice(0, current ? 7 : steps.length).map((row) => (
                     <TaskRow key={row.id} row={row} />
                   ))}
-                  {!steps.length && <p className="py-4 text-muted-foreground">No open tasks in these matches.</p>}
+                  {!steps.length && <p className="py-4 text-muted-foreground">No open tasks in this view.</p>}
                 </div>
               </section>
             </div>
@@ -284,15 +287,23 @@ export function Briefing({
                   ))}
                 {!!report.missing.length && <p>Missing IDs · {report.missing.join(", ")}</p>}
                 {!!report.needsAttention.length && (
-                  <p className="text-attention-ink">Check progress · {report.needsAttention.join(", ")}</p>
-                )}
-                {report.dropped.map((task) => (
-                  <details key={task.id} className="mt-2 rounded-lg bg-attention-soft p-3 text-attention-ink">
-                    <summary className="cursor-pointer font-medium">Dropped · {task.id}</summary>
-                    <p className="mt-2">{task.title}</p>
-                    <p className="mt-1">{task.note || "No note recorded"}</p>
+                  <details className="text-attention-ink">
+                    <summary className="cursor-pointer">Needs attention · {report.needsAttention.length}</summary>
+                    <p className="mt-1">{report.needsAttention.join(", ")}</p>
                   </details>
-                ))}
+                )}
+                {!!report.dropped.length && (
+                  <details className="mt-2 text-attention-ink">
+                    <summary className="cursor-pointer">Dropped work · {report.dropped.length}</summary>
+                    {report.dropped.map((task) => (
+                      <details key={task.id} className="mt-2 rounded-lg bg-attention-soft p-3 text-attention-ink">
+                        <summary className="cursor-pointer font-medium">Dropped · {task.id}</summary>
+                        <p className="mt-2">{task.title}</p>
+                        <p className="mt-1">{task.note || "No note recorded"}</p>
+                      </details>
+                    ))}
+                  </details>
+                )}
               </section>
               <section className="space-y-3 border-t pt-5">
                 <h2 className="flex items-center gap-2 text-sm font-semibold">
@@ -352,8 +363,8 @@ export function Tracker({ data, releases, initial }: { data: Briefings; releases
       <h1 className="text-2xl font-semibold tracking-tight">{releases ? "Releases" : "Work"}</h1>
       <p className="text-muted-foreground">
         {releases
-          ? "Linked pull requests. A merge alone does not establish deployment."
-          : "Possible workboard matches. Open a task for its owner, dependencies and next step."}
+          ? "Workboard pull requests. A merge alone does not establish deployment."
+          : "Open work, tasks updated in the last 24 hours and earlier conversation matches. Most recent updates first."}
       </p>
       <div className="flex flex-wrap gap-2">
         <Input

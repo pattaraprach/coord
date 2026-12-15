@@ -1,3 +1,4 @@
+import { resolveSessions } from '../adapters/paseo/coordinator.mjs'
 import { createServer } from 'node:http'
 import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
@@ -64,7 +65,7 @@ function action(db, path, data) {
   throw Error('Unsupported action')
 }
 
-export function ownerServer(db, workboard, key) {
+export function ownerServer(db, workboard, key, config) {
   privateDirectory(db)
   if (!existsSync(db)) call(db, 'tick', undefined, Math.floor(Date.now() / 1000))
   const expected = Buffer.from('Bearer ' + key)
@@ -96,7 +97,7 @@ export function ownerServer(db, workboard, key) {
     if (auth.length !== expected.length || !timingSafeEqual(auth, expected)) return send(401, {})
     if (req.method === 'GET' && req.url === '/api/board') {
       try {
-        return send(200, ownerView(db, call(db, 'board'), workboard))
+        return send(200, ownerView(db, call(db, 'board'), workboard, resolveSessions(config)))
       } catch {
         return send(503, { error: 'Board unavailable. Check the monitor and database.' })
       }

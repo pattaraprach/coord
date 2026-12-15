@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { sessions, sessionOptions } from '../adapters/paseo/coordinator.mjs'
 import { parseArgs } from 'node:util'
 import { resolve } from 'node:path'
 import { execFile, spawn } from 'node:child_process'
@@ -14,7 +15,7 @@ const { values, positionals } = parseArgs({
     open: { type: 'boolean' },
     listen: { type: 'string', default: '7840' },
     workboard: { type: 'string' },
-    agent: { type: 'string', multiple: true, default: [] },
+    ...sessionOptions,
     port: { type: 'string', default: '6767' },
     interval: { type: 'string', default: '60' }
   }
@@ -25,7 +26,6 @@ if (
   !Number.isInteger(port) ||
   port < 1024 ||
   port > 65535 ||
-  values.agent.some((id) => !/^srv_[\w-]+\/[\w-]+$/.test(id)) ||
   !Number.isInteger(+values.interval) ||
   +values.interval < 10 ||
   +values.interval > 120 ||
@@ -34,12 +34,13 @@ if (
   +values.port > 65535
 ) {
   throw Error(
-    'start <private-db> [--agent server/agent] [--workboard file] [--listen port] [--port paseo-port] [--interval 10..120] [--open]'
+    'start <private-db> [--agent server/agent] [--coordinator-server id --coordinator-file path] [--workboard file] [--listen port] [--port paseo-port] [--interval 10..120] [--open]'
   )
 }
+const config = sessions(values)
 const db = resolve(positionals[0])
 const key = ownerKey(db)
-const server = ownerServer(db, values.workboard, key)
+const server = ownerServer(db, values.workboard, key, config)
 const args = [
   fileURLToPath(new URL('./watch', import.meta.url)),
   db,
@@ -49,7 +50,8 @@ const args = [
   '--port',
   values.port
 ]
-for (const agent of values.agent) args.push('--agent', agent)
+if (config.path) args.push('--coordinator-file', config.path, '--coordinator-server', config.server)
+for (const agent of config.pinned) args.push('--agent', agent)
 if (values.workboard) args.push('--workboard', values.workboard)
 let monitor
 let closing = false

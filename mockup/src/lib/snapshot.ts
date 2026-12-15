@@ -21,6 +21,7 @@ type Wait = {
 };
 type Message = { id: number; source: string; text: string };
 export type Snapshot = {
+  monitor?: { coordinator: string | null; missing: boolean; watching: string[] };
   history: {
     receipt: number;
     quote: string;

@@ -24,6 +24,8 @@ Use a fresh destination. For an upgrade, stop the service and keep the old relea
 
 Paseo must be reachable through the server's own loopback endpoint. Register worker hosts there independently of the Mac. Use the server and agent IDs shown by that daemon. If the runtime has a different timeline identity, add it as a new source. Check for a gap before trusting continuity. A disconnected source stays visible. The monitor reads pages and never sends a prompt.
 
+To follow handoffs use `--coordinator-server srv_example --coordinator-file /var/lib/coord/coord-id` instead of a fixed coordinator agent. The handoff process must maintain this file on the server. Store a single agent UUID and restrict writes to trusted operators. The monitor reads it every cycle.
+
 For workboard reconciliation, supply a current local SQLite copy from the existing tracker. Keep its producer independent of the Mac. Use SQLite online backup on the producing host and atomically replace the exported copy. Copying only the main file of a live WAL database can lose recent updates. Give coord read access. Use a separate directory from the checkout.
 
 Set `/etc/coord.env` to the arguments required on that host. Repeat `--agent` as needed. Omit unconfigured integrations. Without sources the app still accepts owner messages and local MCP reports.

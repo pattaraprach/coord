@@ -68,6 +68,10 @@ Omit `--once` to keep checking until stopped. The loop waits 60 seconds between 
 - `gap` or `unavailable` preserves the last good cursor. Check daemon connectivity and history before resuming. A one-shot scan exits unsuccessfully on a failed feed. Ongoing scans retry and print opened and cleared wait IDs. There is no outbound notification.
 - The database contains plaintext user-message text. A relay can also produce these events. Treat them as untrusted. `inbox` shows the text locally. Attachments are not archived. Keep the directory private and protect the logs, which include session and work IDs.
 
+## Follow coordinator handoffs
+
+When a trusted handoff process maintains a file with the current agent UUID, pass `--coordinator-server srv_example --coordinator-file /private/coord-id` to `scripts/start` or `scripts/watch`. Use these options in place of the original coordinator's `--agent` entry. Keep `--agent` for independent sessions you always want to monitor. Each poll reads the file again. Session history and cursors stay separate. A missing or invalid UUID pauses that source and displays a warning. An ID change does not copy decisions across sessions.
+
 ## Open the private board
 
 Build the UI once. Use a private directory owned by your account (mode `0700`) outside the repository. With the same `db` as above, run the following from the repository root.
@@ -95,7 +99,7 @@ scripts/watch "$db" --once --board --workboard "$HOME/.rsh-coord/work.db"
 
 Omit `--once` for continuous checks. Each pass refreshes the latest view and compares it with the previous scheduled briefing. At 09:00, 12:00, 15:00 and 18:00 Bangkok time, the first successful read saves a snapshot. On restart only the most recent due slot is filled. The actual read time appears separately. The board offers eight saved briefings and the private `.briefings.sqlite` file retains two weeks. Check timestamps after interruptions. An unreadable tracker leaves a warning and the previous history.
 
-Only suggested W-number links are checked. The board shows next steps, work quiet for over 12 hours, dropped entries and their latest notes. A merge into main needs separate deployment evidence. A tracker deployment marker records what the tracker observed. No release date is inferred. The board flags file writes older than 30 minutes as potentially stale. A recent write alone cannot prove a successful upstream sync.
+The board includes open tracker tasks, changes from the last 24 hours and explicitly referenced older items. Parked work appears with recent changes or existing matches. It stays outside the open count. New work appears without any model or message labels. The board shows next steps, work quiet for over 12 hours, dropped entries and their latest notes. A merge into main needs separate deployment evidence. A tracker deployment marker records what the tracker observed. No release date is inferred. The board flags file writes older than 30 minutes as potentially stale. A recent write alone cannot prove a successful upstream sync.
 
 ## Extract suggestions from a session
 

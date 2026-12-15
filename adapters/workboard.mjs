@@ -25,28 +25,27 @@ function readTask(task, prs, now) {
 }
 
 export function reconcile(path, items, now) {
-  const ids = [...new Set(items.flatMap(item => item.related))].sort()
+  const ids = new Set(items.flatMap(item => item.related))
   const db = new DatabaseSync(path, { readOnly: true, timeout: 3000 })
   try {
     db.exec('PRAGMA query_only=ON; BEGIN')
-    const getTask = db.prepare('SELECT id,title,state,who,"next",waits,eta,touched FROM tasks WHERE id=?')
+    const rows = db.prepare('SELECT id,title,state,who,"next",waits,eta,touched FROM tasks ORDER BY touched DESC,id').all()
     const droppedNote = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='notes'").get()
       ? db.prepare('SELECT text FROM notes WHERE task=? ORDER BY at DESC LIMIT 1') : null
     const getPrs = db.prepare('SELECT n,state,draft,"merge",checks,base,live,pushed FROM prs WHERE task=? ORDER BY n')
     const tasks = []
-    const missing = []
-    for (const id of ids) {
-      const task = getTask.get(id)
-      if (!task) {
-        missing.push(id)
-        continue
-      }
+    const remaining = new Set(ids)
+    for (const task of rows) {
+      const referenced = remaining.delete(task.id)
+      const closed = ['merged','live','done','dropped','parked'].includes(task.state)
+      if (!referenced && closed && !(Date.parse(task.touched) >= now - 86400000)) continue
+      const id = task.id
       if (task.state === 'dropped') task.note = droppedNote?.get(id)?.text ?? null
       tasks.push(readTask(task, getPrs.all(id), now))
     }
     db.exec('COMMIT')
     const modified = Math.max(...[path, path + '-wal'].map(file => statSync(file, { throwIfNoEntry: false })?.mtimeMs ?? 0))
-    return { tasks, missing, modified, readAt: now }
+    return { tasks, missing: [...remaining].sort(), modified, readAt: now, coverage: 'active' }
   } finally {
     db.close()
   }

@@ -24,7 +24,7 @@ import "@/index.css";
 
 const current = () => Math.floor(Date.now() / 1000);
 const stale = (at: number | null, now: number) => at === null || at > now || now - at > 180;
-function Session({ feed, now }: { feed: Feed; now: number }) {
+function Session({ feed, now, main }: { feed: Feed; now: number; main: boolean }) {
   const signal = stale(feed.observed_at, now) ? "stale" : feed.signal;
   const active = signal === "running" || signal === "idle";
   return (
@@ -39,7 +39,7 @@ function Session({ feed, now }: { feed: Feed; now: number }) {
       <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-center gap-2">
           <span className="truncate text-xs font-medium" title={feed.source}>
-            {sourceName(feed.source)}
+            {main ? "Coordinator" : sourceName(feed.source)}
           </span>
           <Badge
             size="sm"
@@ -49,6 +49,7 @@ function Session({ feed, now }: { feed: Feed; now: number }) {
           </Badge>
         </div>
         <p className="mt-1 text-xs text-muted-foreground tabular">
+          {main && <span className="block">{sourceName(feed.source)}</span>}
           {feed.position.toLocaleString()} captured
           {feed.backlog
             ? " · Import incomplete"
@@ -121,24 +122,28 @@ function Board() {
   }, [key]);
   useEffect(() => {
     const tick = window.setInterval(() => setNow(current()), 5000);
-    const refresh = window.setInterval(() => {
-      if (
-        document.hidden ||
-        edit ||
-        window.scrollY ||
-        document.querySelector("details[open]") ||
-        document.querySelector("select")?.selectedIndex ||
-        document.querySelector("input:focus") ||
-        Array.from(document.querySelectorAll("input")).some((input) => input.value) ||
-        window.getSelection()?.isCollapsed === false
-      )
+    const refreshVisible = () => {
+      if (document.hidden || edit) return;
+      if (key) {
+        if (!document.querySelector("select[aria-label='Briefing time'] option:checked:not(:first-child)"))
+          void load(key);
         return;
-      if (key) void load(key);
-      else if (!online && view.page === "overview") location.reload();
-    }, 60000);
+      }
+      if (
+        view.page === "overview" &&
+        !window.scrollY &&
+        !document.querySelector("details[open]") &&
+        !document.querySelector("select")?.selectedIndex &&
+        window.getSelection()?.isCollapsed !== false
+      )
+        location.reload();
+    };
+    const refresh = window.setInterval(refreshVisible, 60000);
+    if (key) document.addEventListener("visibilitychange", refreshVisible);
     return () => {
       window.clearInterval(tick);
       window.clearInterval(refresh);
+      document.removeEventListener("visibilitychange", refreshVisible);
     };
   }, [key, edit, view.page]);
   if (typeof snapshot === "string") return <p>Build a private snapshot with scripts/watch and the --board option.</p>;
@@ -197,12 +202,34 @@ function Board() {
     messages: pending,
   };
   const overdue = work.filter((w) => w.due).length;
+  const monitor = data.monitor;
+  const watching = monitor?.watching ?? feeds.map((f) => f.source);
+  const previous = feeds.filter((f) => !watching.includes(f.source));
   const sessions = (
-    <ul aria-label="Sessions">
-      {feeds.map((feed) => (
-        <Session key={feed.source} feed={feed} now={now} />
-      ))}
-    </ul>
+    <>
+      <ul aria-label="Sessions">
+        {watching.map((source) => {
+          const feed = feeds.find((f) => f.source === source);
+          return feed ? (
+            <Session key={source} feed={feed} now={now} main={source === monitor?.coordinator} />
+          ) : (
+            <li key={source} className="py-2 text-xs text-attention-ink">
+              {sourceName(source)} · Awaiting first check
+            </li>
+          );
+        })}
+      </ul>
+      {!!previous.length && (
+        <details className="mt-2 text-xs text-muted-foreground">
+          <summary className="cursor-pointer">Earlier sessions · {previous.length}</summary>
+          {previous.map((f) => (
+            <p key={f.source} className="mt-2">
+              {sourceName(f.source)} · {f.position} saved
+            </p>
+          ))}
+        </details>
+      )}
+    </>
   );
   return (
     <OwnerContext.Provider value={key ? { open } : null}>
@@ -272,6 +299,11 @@ function Board() {
             </div>
           </header>
           <div className="mx-auto max-w-[1240px] space-y-6 px-5 py-6 md:px-8 md:py-8 xl:px-12">
+            {monitor?.missing && (
+              <p role="alert" className="text-exception-ink">
+                Coordinator ID unavailable. Conversation capture is paused for this source. Check the handoff file.
+              </p>
+            )}
             {error && (
               <p role="alert" className="text-exception-ink">
                 {error}

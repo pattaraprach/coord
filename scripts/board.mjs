@@ -11,14 +11,19 @@ const root = realpathSync(fileURLToPath(new URL('../', import.meta.url)))
 const marker = '"COORD_BOARD_DATA"'
 const tag = '<script id="snapshot" type="application/json">'
 
-export function ownerView(db, snapshot, workboard) {
+export function ownerView(db, snapshot, workboard, selection) {
   const relays = snapshot.messages.filter(looksRelayed).map((row) => row.id)
   const retained = snapshot.history.filter((h) => h.related?.length)
   const briefing = workboard
     ? briefings(db + '.briefings.sqlite', workboard, [...snapshot.suggestions, ...retained])
     : null
   const links = followUps(snapshot, briefing?.tasks)
-  return { ...snapshot, relays, briefing, links, related: relatedTopics(snapshot) }
+  const monitor = selection && {
+    coordinator: selection.coordinator,
+    missing: selection.missing,
+    watching: selection.targets.map(t => t.source)
+  }
+  return { ...snapshot, monitor, relays, briefing, links, related: relatedTopics(snapshot) }
 }
 
 export function privateDirectory(db) {
@@ -30,7 +35,7 @@ export function privateDirectory(db) {
   return dir
 }
 
-export function saveBoard(db, snapshot, workboard) {
+export function saveBoard(db, snapshot, workboard, selection) {
   const dir = privateDirectory(db)
   const output = join(dir, 'Coord.html')
   if (realpathSync(db) === output || (existsSync(output) && !readFileSync(output, 'utf8').includes(tag))) {
@@ -38,7 +43,7 @@ export function saveBoard(db, snapshot, workboard) {
   }
   const template = readFileSync(join(root, 'mockup/dist-board/board.html'), 'utf8')
   if (!template.includes(tag + marker + '</script>')) throw new Error('Build the board template first')
-  const view = ownerView(db, snapshot, workboard)
+  const view = ownerView(db, snapshot, workboard, selection)
   const data = JSON.stringify(view).replaceAll('<', '\\u003c')
   const temp = join(dir, '.coord-' + randomUUID())
   try {
