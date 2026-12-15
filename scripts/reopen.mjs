@@ -3,7 +3,19 @@ import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto'
 const lifetime = 10000
 
 export function reopen(key, port, args) {
-  const scope = JSON.stringify(['coord-reopen-v1', port, args, process.env.COORD_BIN ?? null])
+  const scope = JSON.stringify([
+    'coord-reopen-v1',
+    port,
+    args,
+    process.env.COORD_BIN ?? null,
+    process.env.COORD_CI_BUDGET,
+    process.env.COORD_CI_JOURNAL,
+    process.env.COORD_TRAIN_DIR,
+    process.env.COORD_TRAIN_HOST,
+    process.env.COORD_REPORTS,
+    process.env.COORD_HANDOFF,
+    process.env.COORD_BRIEFS
+  ])
   const sign = (direction, nonce) =>
     createHmac('sha256', key).update(scope).update(direction).update(nonce).digest('hex')
   const matches = (given, expected) =>

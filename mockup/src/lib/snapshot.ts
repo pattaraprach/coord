@@ -20,7 +20,20 @@ type Wait = {
   check_at: number;
 };
 type Message = { id: number; source: string; text: string };
+export type Reading = {
+  end: string;
+  minutes: number;
+  merged: number;
+  perMerge: number | null;
+  cancelled: number;
+  queue: number;
+};
+export type Journey = {
+  budget?: { days: Reading[]; other: Reading[]; invalid: number } | null;
+  journal?: string | null;
+};
 export type Snapshot = {
+  ciJourney?: Journey;
   rotation?: {
     active: {
       session: string;

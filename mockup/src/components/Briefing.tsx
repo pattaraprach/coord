@@ -152,7 +152,7 @@ function releaseGroups(report: Summary): [string, number[]][] {
   ];
 }
 
-type Page = "work" | "releases" | "requests" | "messages" | "overview";
+type Page = "files" | "work" | "releases" | "requests" | "messages" | "overview";
 export type Navigate = (page: Page, filter?: string) => void;
 
 export function Briefing({

@@ -1,3 +1,4 @@
+import { ciJourney } from '../adapters/ci-journey.mjs'
 import { relatedTopics } from './related.mjs'
 import { followUps, handoffLeads } from './follow-ups.mjs'
 import { briefings } from './briefings.mjs'
@@ -21,10 +22,18 @@ export function ownerView(db, snapshot, workboard, selection) {
   const monitor = selection && {
     coordinator: selection.coordinator,
     missing: selection.missing,
-    watching: selection.targets.map(t => t.source)
+    watching: selection.targets.map((t) => t.source)
   }
   const leads = handoffLeads(snapshot, monitor, links, relays)
-  return { ...snapshot, monitor, relays, briefing, links: [...links, ...leads], related: relatedTopics(snapshot) }
+  return {
+    ...snapshot,
+    monitor,
+    relays,
+    briefing,
+    ciJourney: ciJourney(),
+    links: [...links, ...leads],
+    related: relatedTopics(snapshot)
+  }
 }
 
 export function privateDirectory(db) {

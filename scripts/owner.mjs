@@ -1,3 +1,6 @@
+import { fileReferences } from '../adapters/workboard.mjs'
+import { trainReader } from '../adapters/merge-train.mjs'
+import { artifacts, readArtifact } from '../adapters/artifacts.mjs'
 import { resolveSessions } from '../adapters/paseo/coordinator.mjs'
 import { createServer } from 'node:http'
 import { randomBytes, timingSafeEqual } from 'node:crypto'
@@ -71,9 +74,11 @@ function action(db, path, data) {
 export function ownerServer(db, workboard, key, config, reopen) {
   privateDirectory(db)
   if (!existsSync(db)) call(db, 'tick', undefined, Math.floor(Date.now() / 1000))
+  const train = trainReader()
   const expected = Buffer.from('Bearer ' + key)
   const shell = readFileSync(template, 'utf8')
-    .replace("default-src 'none';", "default-src 'none'; connect-src 'self';")
+    .replace("default-src 'none';", "default-src 'none'; connect-src 'self'; frame-src blob:;")
+    .replace('img-src data:;', 'img-src data: blob:;')
     .replace(
       '<script id="snapshot" type="application/json">"COORD_BOARD_DATA"</script>',
       '<script id="snapshot" type="application/json">null</script>'
@@ -108,6 +113,37 @@ export function ownerServer(db, workboard, key, config, reopen) {
     }
     const auth = Buffer.from(req.headers.authorization ?? '')
     if (auth.length !== expected.length || !timingSafeEqual(auth, expected)) return send(401, {})
+    if (req.method === 'GET' && req.url === '/api/train') return send(200, await train())
+    if (req.method === 'GET' && req.url.startsWith('/api/files')) {
+      try {
+        if (req.url === '/api/files') {
+          const catalog = artifacts()
+          const roots = { reports: process.env.COORD_REPORTS, handoff: process.env.COORD_HANDOFF }
+          if (!catalog) return send(200, null)
+          try {
+            return send(200, { ...catalog, roots, references: fileReferences(workboard) })
+          } catch {
+            return send(200, {
+              ...catalog,
+              roots,
+              references: {},
+              warnings: [...catalog.warnings, 'Task note links unavailable.']
+            })
+          }
+        }
+        const id = /^\/api\/files\/([a-zA-Z0-9_-]+)$/.exec(req.url)?.[1]
+        const file = id && readArtifact(id)
+        if (!file) return send(404, {})
+        res.writeHead(200, {
+          'Content-Type': file.type,
+          'Content-Security-Policy': "default-src 'none'; sandbox; frame-ancestors 'none'",
+          'Content-Disposition': 'attachment'
+        })
+        return res.end(file.data)
+      } catch {
+        return send(503, { error: 'Feature files unavailable.' })
+      }
+    }
     if (req.method === 'GET' && req.url === '/api/board') {
       try {
         return send(200, ownerView(db, call(db, 'board'), workboard, resolveSessions(config)))

@@ -93,3 +93,25 @@ export function reconcile(path, items, now) {
     db.close()
   }
 }
+
+export function fileReferences(path) {
+  if (!path) return {}
+  const db = new DatabaseSync(path, { readOnly: true, timeout: 500 })
+  try {
+    if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='notes'").get()) return {}
+    const refs = new Map()
+    const query = db.prepare(
+      "SELECT task, substr(text,1,8192) AS body FROM notes WHERE text GLOB '*T[0-9][0-9][0-9][0-9].*' ORDER BY at DESC LIMIT 10000"
+    )
+    for (const { task, body } of query.iterate()) {
+      if (!/^W\d+$/.test(task)) continue
+      for (const ref of body.match(/\bT\d{4}\.\d+\b/g) ?? []) {
+        if (!refs.has(task)) refs.set(task, new Set())
+        if (refs.get(task).size < 64) refs.get(task).add(ref)
+      }
+    }
+    return Object.fromEntries([...refs].map(([task, ids]) => [task, [...ids]]))
+  } finally {
+    db.close()
+  }
+}

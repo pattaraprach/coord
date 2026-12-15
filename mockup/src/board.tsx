@@ -1,3 +1,4 @@
+import { FeatureFiles } from "./components/FeatureFiles";
 import { type Feed, type Snapshot, time, sourceName, words } from "./lib/snapshot";
 import { Releases } from "./components/Releases";
 import { Rotation } from "./components/Rotation";
@@ -15,6 +16,7 @@ import {
   GitPullRequest,
   MessageSquareText,
   Files,
+  Images,
   Plus,
   Radio,
   RefreshCw,
@@ -74,6 +76,7 @@ const pages = [
   ["overview", "Overview", LayoutDashboard],
   ["work", "Work", ListChecks],
   ["releases", "Releases", GitPullRequest],
+  ["files", "Files", Images],
   ["requests", "Requests", Files],
   ["messages", "Messages", MessageSquareText],
 ] as const;
@@ -198,6 +201,7 @@ function Board() {
   const pending = messages.filter((m) => !seen.has(m.id)).length;
   const counts = {
     overview: 0,
+    files: 0,
     work: briefing?.latest?.nextSteps.length,
     releases: briefing?.tasks.flatMap((t) => t.prs).filter((pr) => pr.rawState === "open").length,
     requests: requests.filter((r) => !["fulfilled", "cancelled"].includes(r.status)).length,
@@ -261,7 +265,7 @@ function Board() {
               <button
                 key={id}
                 aria-current={page === id ? "page" : undefined}
-                className="flex min-w-0 flex-1 cursor-pointer flex-col items-center justify-center gap-1 rounded-lg px-1 py-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-muted aria-[current=page]:bg-accent aria-[current=page]:text-foreground md:flex-row md:justify-start md:gap-3 md:px-3 md:text-[13px]"
+                className="flex min-w-0 flex-1 cursor-pointer flex-col items-center justify-center gap-1 rounded-lg px-1 py-2 text-[10px] sm:text-xs font-medium text-muted-foreground transition-colors hover:bg-muted aria-[current=page]:bg-accent aria-[current=page]:text-foreground md:flex-row md:justify-start md:gap-3 md:px-3 md:text-[13px]"
                 onClick={() => go(id)}
               >
                 <Icon className="size-[17px]" strokeWidth={1.75} />
@@ -348,16 +352,14 @@ function Board() {
                 <div className="md:hidden">{sessions}</div>
               </>
             )}
-            {(page === "work" || page === "releases") &&
+            {page === "releases" && <Releases data={briefing} journey={data.ciJourney} token={key} go={go} />}
+            {page === "work" &&
               (briefing ? (
-                page === "releases" ? (
-                  <Releases data={briefing} />
-                ) : (
-                  <Tracker key={page + filter} data={briefing} initial={filter} />
-                )
+                <Tracker key={page + filter} data={briefing} initial={filter} />
               ) : (
                 <p>Connect a workboard to see tasks and release evidence.</p>
               ))}
+            {page === "files" && <FeatureFiles key={filter} token={key} filter={filter} />}
             {page === "requests" && (
               <>
                 <Requests {...data} />

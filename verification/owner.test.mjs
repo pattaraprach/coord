@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { once } from 'node:events'
@@ -57,6 +57,33 @@ test('private shell excludes data and key, actions reject foreign origins and ar
   assert.equal((await api('track', { kind: 'approve' })).status, 409)
   assert.equal((await api('capture', { text: 'x'.repeat(135000) })).status, 413)
   assert.equal(cli('status').pending, 1)
+})
+
+test('only authenticated owners can list and retrieve private previews or poll the train', async (t) => {
+  const { path } = fixture(t)
+  const before = process.env.COORD_HANDOFF
+  process.env.COORD_HANDOFF = join(path, '..')
+  t.after(() => {
+    if (before === undefined) delete process.env.COORD_HANDOFF
+    else process.env.COORD_HANDOFF = before
+  })
+  const html = '<script>privatePreview()</script>'
+  writeFileSync(join(path, '..', 'work-plan.html'), html)
+  const { api, origin } = await connect(t, path)
+  const catalog = await (await api('files')).json()
+  const item = catalog.items.find((item) => item.path === 'handoff/work-plan.html')
+  const url = 'files/' + item.id
+  for (const endpoint of ['files', url, 'train']) {
+    assert.equal((await fetch(origin + '/api/' + endpoint)).status, 401)
+    assert.equal((await api(endpoint, null, { Origin: 'https://example.org' })).status, 403)
+  }
+  assert.equal((await api('files/unknown')).status, 404)
+  assert.equal((await api('files/%2e%2e%2fwork-plan.html')).status, 404)
+  const preview = await api(url)
+  assert.equal(preview.headers.get('content-disposition'), 'attachment')
+  assert.match(preview.headers.get('content-security-policy'), /sandbox/)
+  assert.equal(await preview.text(), html)
+  assert.ok(!(await (await api('board')).text()).includes('work-plan.html'))
 })
 
 test('linking a follow-up twice leaves every receipt pending, stale links and cross-source IDs fail', async (t) => {

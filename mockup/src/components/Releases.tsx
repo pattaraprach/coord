@@ -1,9 +1,23 @@
+import { MergeQueue } from "./MergeQueue";
+import { CiJourney } from "./CiJourney";
+import type { Journey } from "@/lib/snapshot";
 import { useMemo, useState } from "react";
-import { ArrowRight, Bug, ChevronRight, CircleAlert, Hammer, Layers3, Shapes, Sparkles, Workflow } from "lucide-react";
+import {
+  ArrowRight,
+  Bug,
+  ChevronRight,
+  CircleAlert,
+  GitPullRequest,
+  Hammer,
+  Layers3,
+  Shapes,
+  Sparkles,
+  Workflow,
+} from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { TrainRow } from "./TrainRow";
 import { Input } from "@/components/ui/input";
-import type { Briefings } from "./Briefing";
+import type { Briefings, Navigate } from "./Briefing";
 import { ReleaseGrid } from "./ReleaseGrid";
 import {
   blocked,
@@ -24,10 +38,30 @@ import {
 const icons = { Bug, Feature: Sparkles, CI: Workflow, Maintenance: Hammer, Other: Shapes };
 const selectStyle = "h-8 min-w-0 max-w-full rounded-lg border bg-background px-2 text-[13px]";
 
-export function Releases({ data }: { data: Briefings }) {
-  const rows = useMemo(() => releaseRows(data), [data]);
-  const trains = data.releasePlan?.trains ?? [];
-  const [view, setView] = useState("Trains");
+function trainReferences(train: Train) {
+  const refs = new Set([train.id]);
+  for (const stage of train.stages) {
+    if (stage.task) refs.add(stage.task);
+    if (stage.issue) refs.add(stage.issue);
+    for (const n of stage.prs) refs.add("#" + n);
+  }
+  return [...refs].join(" ");
+}
+
+export function Releases({
+  data,
+  journey,
+  token,
+  go,
+}: {
+  data: Briefings | null;
+  journey?: Journey;
+  token: string;
+  go: Navigate;
+}) {
+  const rows = useMemo(() => (data ? releaseRows(data) : []), [data]);
+  const trains = data?.releasePlan?.trains ?? [];
+  const [view, setView] = useState(data && !data.unavailable ? "Trains" : "CI journey");
   const [status, setStatus] = useState<Filter>("All PRs");
   const [kind, setKind] = useState<string>("");
   const [scope, setScope] = useState("");
@@ -37,7 +71,7 @@ export function Releases({ data }: { data: Briefings }) {
     setKind(type);
     setScope(train);
     setTerm("");
-    setView("CI journey");
+    setView("PRs");
   }
   const query = term.trim().toLowerCase();
   const shown = useMemo(
@@ -62,11 +96,45 @@ export function Releases({ data }: { data: Briefings }) {
       ),
     [rows, status, kind, scope, query],
   );
-  if (data.unavailable)
+  const header = (
+    <div className="flex flex-wrap items-center justify-between gap-3">
+      <h1 className="text-2xl font-semibold tracking-tight">Releases</h1>
+      <div className="flex gap-1 rounded-lg bg-muted p-1" role="group" aria-label="Release view">
+        {(["Trains", "Work type", "PRs", "CI journey"] as const).map((label) => {
+          const active = view === label;
+          const Icon = { Trains: Layers3, "Work type": Shapes, PRs: GitPullRequest, "CI journey": Workflow }[label];
+          return (
+            <Button
+              key={label}
+              variant={active ? "outline" : "ghost"}
+              size="sm"
+              className="max-sm:px-2 max-sm:text-xs"
+              aria-pressed={active}
+              onClick={() => setView(label)}
+            >
+              <Icon className="hidden sm:block" aria-hidden />
+              {label}
+            </Button>
+          );
+        })}
+      </div>
+    </div>
+  );
+  if (view === "CI journey")
     return (
-      <p role="alert" className="text-exception-ink">
-        Workboard unavailable. Release status is unknown.
-      </p>
+      <section className="space-y-6">
+        {header}
+        <CiJourney journey={journey} />
+      </section>
+    );
+  if (!data || data.unavailable)
+    return (
+      <section className="space-y-6">
+        {header}
+        <p role="alert" className="text-muted-foreground">
+          {data ? "Workboard unavailable. Release status is unknown." : "Connect a workboard to see release evidence."}
+        </p>
+      </section>
     );
   const openCount = rows.filter(open).length;
   const failures = rows.filter(failed).length;
@@ -84,32 +152,18 @@ export function Releases({ data }: { data: Briefings }) {
           Number(b.members.some(open)) - Number(a.members.some(open)),
       )
       .map(({ train, members }) => (
-        <TrainRow key={train.id} train={train} rows={members} onInspect={() => showGrid("All PRs", "", train.id)} />
+        <TrainRow
+          key={train.id}
+          train={train}
+          rows={members}
+          onInspect={() => showGrid("All PRs", "", train.id)}
+          onFiles={token ? () => go("files", trainReferences(train)) : undefined}
+        />
       ));
   }
   return (
     <section className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-2xl font-semibold tracking-tight">Releases</h1>
-        <div className="flex gap-1 rounded-lg bg-muted p-1" role="group" aria-label="Release view">
-          {(["Trains", "Work type", "CI journey"] as const).map((label) => {
-            const active = view === label;
-            const Icon = label === "CI journey" ? Workflow : label === "Work type" ? Shapes : Layers3;
-            return (
-              <Button
-                key={label}
-                variant={active ? "outline" : "ghost"}
-                size="sm"
-                aria-pressed={active}
-                onClick={() => setView(label)}
-              >
-                <Icon className="hidden sm:block" aria-hidden />
-                {label}
-              </Button>
-            );
-          })}
-        </div>
-      </div>
+      {header}
       {data.releasePlan?.invalid && (
         <p role="alert" className="text-attention-ink">
           Could not read work-features.json. Only branch and task groups are available.
@@ -175,7 +229,7 @@ export function Releases({ data }: { data: Briefings }) {
           </div>
         )}
       </div>
-      {view === "CI journey" ? (
+      {view === "PRs" ? (
         <div className="min-w-0 space-y-3">
           <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:items-center">
             <Input
@@ -280,6 +334,7 @@ export function Releases({ data }: { data: Briefings }) {
         </section>
       ) : (
         <>
+          {token && <MergeQueue token={token} rows={rows} />}
           {pinned.length > 0 && (
             <section>
               <h2 className="mb-2 text-sm font-semibold">
@@ -298,7 +353,7 @@ export function Releases({ data }: { data: Briefings }) {
           )}
           {!trains.length && (
             <p className="text-sm text-muted-foreground">
-              No linked trains in this workboard. Browse changes by work type or open the CI journey.
+              No linked trains in this workboard. Browse changes by work type or open the PR grid.
             </p>
           )}
           {!!independent.length && (

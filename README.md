@@ -72,11 +72,19 @@ Omit `--once` to keep checking until stopped. The loop waits 60 seconds between 
 
 ## Read Releases
 
-Open **Releases → Trains** for the next action on each feature. Expand a train for stage order, dependencies and PRs. Inspect its PRs to open the filtered **CI journey** grid. **Work type** groups bugs, features, CI and maintenance across trains. Standalone PRs stay available. A PR with both a conflict and a failed check counts once in the blocked total.
+Open **Releases → Trains** for the next action on each feature. Expand a train for stage order, dependencies and PRs. Inspect its PRs to open the filtered **PRs** grid. **Work type** groups bugs, features, CI and maintenance across trains. Standalone PRs stay available. A PR with both a conflict and a failed check counts once in the blocked total.
 
 The [workboard adapter](adapters/workboard.mjs) reads the optional `work-features.json` beside the tracker database. It reuses `pins` and `stacks` with ordered `task`, `label`, `issue`, `state` and `after` fields. Plan membership takes precedence over inferred groups. Remaining changes group by an unambiguous target branch or a shared task. Optional `"kinds": {"W42": "Bug"}` overrides the work type for one task. Valid values are `Bug`, `Feature`, `CI`, `Maintenance` and `Other`. Inferred types are display hints only.
 
 Open a grid row to see the last 12 changed observations from the last 14 days. Each successful workboard read records changes in the private briefing database. The grid shows the required check reported by the tracker, including unknown or skipped checks. Runs between reads can be absent. Deployment needs a recorded live commit.
+
+### Optional release sources
+
+Set the paths in the environment of `scripts/start`. The app reads the existing files in place. No worker or model is involved.
+
+- **CI journey** reads `COORD_CI_BUDGET`, a six-column `ci-budget.tsv` or the corresponding `waiting.tsv` alert log. Only 24-hour windows ending at 07:30 Bangkok appear in the main grid. Other cutoffs stay separate. A repeated window uses its last valid reading. Missing days stay absent. `COORD_CI_JOURNAL` adds the searchable Markdown record. These measurements and notes also appear in the private snapshot when set for `scripts/watch --board`.
+- **Trains** shows merge order, holds and migration dependencies separately. Set `COORD_TRAIN_DIR` to a folder with `merge-train.txt`, `merge-held.txt` and `migration-line.txt`. Alternatively set `COORD_TRAIN_HOST` to an existing trusted SSH alias with these files in `~/coord-run`. The live view reads them at most once per minute while visible. It cannot admit or merge a PR.
+- **Files** indexes HTML previews, plans and images in `COORD_REPORTS` and `COORD_HANDOFF`. Set `COORD_BRIEFS` to the corresponding briefs folder for recorded approvals. The index reads owner question references and linked documents. A matching SHA-256 in an explicit owner approval applies only to that file. Nearby images and answered questions do not inherit approval. Use **Feature files** inside a train to filter by its references. HTML previews are static and sandboxed. The live app requires owner authentication for file and queue access. Files stay out of snapshots and agent tools.
 
 ## Follow coordinator handoffs
 
