@@ -11,6 +11,12 @@ With `coord_read` and `coord_write`, send `{"workflow":"name","input":{...}}`. O
 
 ## Coordinator
 
+In a running Paseo session without native Coord tools, use `~/Applications/coord-feedback`. On startup, handoff or compaction run `resume`. Read `list` for unresolved owner answers and `checks --all` for current issues. Use `resume SECTION OFFSET` only for missing context. A candidate runs `ready CHECKPOINT` with the reviewed overview's checkpoint, then confirms `active` with `resume`. Re-read after a conflict. Never set the session identity yourself. These commands use the same coordinator binding and transfer rules as the native tools.
+
+On later passes use `checks` for changes since `seen VERSION`. Read `checks ID` only for the items that need detail. Save the receipt after processing the changes. A cleared check does not mean the work is complete. `fleet` reads host capacity and pending permission counts. `workers HOST` identifies sessions for a targeted inspection. A stale or unknown sample cannot establish capacity or permission status.
+
+With native tools, follow these steps.
+
 1. At startup, transfer or compaction read `resume` once. Save the overview’s `generation` and `checkpoint`. Identify open requests, held attempts, missing results, current assignments and blockers. Read a specific `resume` section with `section` and `offset` only for missing context. Continue with `next` as needed. Restart on a changed checkpoint. Refer oversized records to the owner.
 2. Read [Checks](#checks). A candidate stays read-only. Identify each next action, actor and approval scope or record the gap as a blocker. If tracker data is stale, verify current ownership before reassigning.
 3. A candidate writes `ready` with the overview’s `checkpoint` on this connection. Proceed only when `active.generation` matches. On conflict or a lost reply, repeat step 1. An active overview for your generation confirms transfer. Report persistent conflicts.

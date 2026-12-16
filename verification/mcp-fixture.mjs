@@ -3,7 +3,7 @@ import { spawn, spawnSync } from 'node:child_process'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { createInterface } from 'node:readline'
+import { connectTools } from '../scripts/mcp-client.mjs'
 
 const cli = resolve(process.env.COORD_BIN ?? 'target/debug/coord')
 function database(t) {
@@ -28,27 +28,7 @@ async function connectWith(t, db, env, ...flags) {
 
 export async function client(t, child) {
   t.after(() => child.kill())
-  const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]()
-  let id = 0
-  const send = (data) => child.stdin.write(JSON.stringify({ jsonrpc: '2.0', ...data }) + '\n')
-  async function rpc(method, params) {
-    send({ id: ++id, method, params })
-    const line = await lines.next()
-    assert.equal(line.done, false)
-    const response = JSON.parse(line.value)
-    assert.equal(response.id, id)
-    return response
-  }
-  const init = await rpc('initialize', {
-    protocolVersion: '2025-06-18',
-    capabilities: {},
-    clientInfo: { name: 'fixture', version: '1' }
-  })
-  assert.ok(init.result.capabilities.tools)
-  send({ method: 'notifications/initialized' })
-  const tools = (await rpc('tools/list', {})).result.tools
-  const names = tools.map((tool) => tool.name).sort()
-  return { child, tools, names, call: (name, args = {}) => rpc('tools/call', { name, arguments: args }) }
+  return connectTools(child)
 }
 
 const refused = (r) => assert.ok(r.error || r.result.isError)

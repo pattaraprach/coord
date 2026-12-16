@@ -1,3 +1,4 @@
+import { hostChecks } from './host-health.mjs'
 import { roster } from './worker-roster.mjs'
 import { intakeReview } from './intake-review.mjs'
 import { readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
@@ -59,6 +60,10 @@ export function operations(db, snapshot, briefing, links) {
       add('coordinator check', check.id, 'coordinator', check.action, check.reason)
   } else if (briefing?.latest) {
     add('timing unavailable', 'tracker', 'operator', 'Retry the tracker scan before assessing waits.')
+  }
+  const workers = roster(health)
+  for (const check of hostChecks(workers)) {
+    if (!health.observers.failed?.includes(check.id.slice(5))) add('host check',check.id,'coordinator',check.action,check.reason)
   }
   for (const host of health.observers?.failed ?? []) {
     add(
@@ -175,7 +180,7 @@ export function operations(db, snapshot, briefing, links) {
   return {
     handoff: health.handoff,
     checkDelivery: health.checkDelivery,
-    workers: roster(health),
+    workers,
     alerts,
     intake: { pending, relays, unresolved: review.length - relays }
   }

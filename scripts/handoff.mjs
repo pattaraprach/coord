@@ -117,3 +117,13 @@ export function binding(db, config, values) {
   stateOf(bin, db, session, generation)
   return { bin, session, generation }
 }
+
+export function boundCoordinator(db) {
+  privateDirectory(db)
+  const contents = current(db)
+  if (!contents) throw Error('Start the Coord monitor with automatic handoff enabled')
+  const args = JSON.parse(contents).mcpServers.coord.args
+  const config = { server: args[3], path: args[5], pinned: [] }
+  const binary = resolve(fileURLToPath(new URL('../target/debug/coord', import.meta.url)))
+  return binding(db, config, { session: args[7], generation: args[9], binary })
+}

@@ -337,3 +337,54 @@ test('coordinator sees late checks beyond page one, time alone cannot invalidate
   assert.equal((await resume(candidate)).coordinator_checks, undefined)
   assert.equal(body(await candidate.call('coord_read', { workflow: 'status' })).coordinator_checks_due, undefined)
 })
+
+test('feedback requires the selected Paseo session and an unchanged briefing before accepting handoff', async (t) => {
+  const { prepareHandoff } = await import('../scripts/handoff.mjs')
+  const db = database(t)
+  const path = db + '.id'
+  const first = '10000000-0000-0000-0000-000000000001'
+  const next = '10000000-0000-0000-0000-000000000002'
+  const feedback = (id, ...args) =>
+    spawnSync(process.execPath, ['scripts/answer-feedback.mjs', db + '.answers.sqlite', ...args], {
+      env: { ...process.env, PASEO_AGENT_ID: id },
+      encoding: 'utf8',
+      timeout: 13000
+    })
+  const read = (id, ...args) => {
+    const r = feedback(id, ...args)
+    assert.equal(r.status, 0, r.stderr)
+    return JSON.parse(r.stdout)
+  }
+  const select = (id) => {
+    writeFileSync(path, id, { mode: 0o600 })
+    assert.equal(prepareHandoff(db, { path, server: 'srv_test', pinned: [] }, cli).state, 'candidate')
+  }
+  select(first)
+  assert.equal(feedback(next, 'resume').status, 1)
+  const overview = read(first, 'resume')
+  assert.equal(overview.state, 'candidate')
+  assert.equal(overview.counts.pending, 0)
+  const { publishChecks } = await import('../scripts/check-digest.mjs')
+  const tasks = ['Review', 'Draft #1', 'Draft #2', 'Draft #3', 'CI failed #9'].map((reason, i) => ({
+    id: 'W' + i, reason, dueAt: i
+  }))
+  publishChecks(db + '.briefings.sqlite', first, {
+    latest: { readAt: Date.now(), coordinatorChecks: tasks },
+    tasks
+  })
+  const short = read(first, 'resume', 'focus')
+  assert.equal(short.overdueOrFlagged, 5)
+  assert.deepEqual(short.first[0], ['CI failed #9', ['W4']])
+  assert.equal(short.first.length, 4)
+  assert.equal(feedback(next, 'resume', 'focus').status, 1)
+  assert.equal(feedback(first, 'ready', 'a'.repeat(64)).status, 1)
+  assert.equal(read(first, 'resume').state, 'candidate')
+  assert.deepEqual(read(first, 'ready', overview.checkpoint), { state: 'active', generation: 1 })
+  assert.equal(read(first, 'resume', 'pending', '0').sections.pending.total, 0)
+  select(next)
+  assert.equal(feedback(first, 'resume').status, 1)
+  assert.equal(feedback(next, 'ready', overview.checkpoint).status, 1)
+  const current = read(next, 'resume')
+  assert.deepEqual(read(next, 'ready', current.checkpoint), { state: 'active', generation: 2 })
+  assert.equal(read(next, 'resume').state, 'active')
+})

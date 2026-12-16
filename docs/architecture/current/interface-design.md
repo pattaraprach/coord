@@ -109,3 +109,9 @@ A prompt per overdue task repeats context and wakes a coordinator on every scan.
 ## A provider rebuilds its timeline
 
 Resuming at the old event number could skip new requests. Replaying every message as new could repeat decisions. The monitor instead requests a full ordered prefix from the same session after an explicit reset to a different epoch. Messaging checks the prior epoch, timeline position, receipt count and ordered content in the existing write transaction. It preserves each saved receipt and its decisions. The next page starts after the last matched message. An unproven boundary stays visible as a gap.
+
+## A running coordinator lacks the configured tools
+
+Editing the role table directly would skip the briefing and allow an old process to accept the wrong generation. The local helper opens the same bound tools as a new session. It reads the briefing again on the accepting connection and rejects an outdated checkpoint. The [rotation tests](../../../verification/rotation.test.mjs) switch sessions and replay an earlier acceptance.
+
+A new receipt for each host measurement would repeatedly wake the coordinator. The monitor publishes only changed warning conditions to the digest. The [digest tests](../../../verification/check-digest.test.mjs) vary memory and disk readings while a permission stays pending.

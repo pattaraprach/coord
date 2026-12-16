@@ -171,3 +171,90 @@ test('worker fallback uses only configured routes on transport failure and never
   )
   assert.equal(attempts, 1)
 })
+
+test('host warnings use measured floors and are no longer actionable after expiry', async () => {
+  const { hostChecks, hostHealth, diskLimits, fleetSummary } = await import('../scripts/host-health.mjs')
+  const { roster } = await import('../scripts/worker-roster.mjs')
+  assert.throws(() => diskLimits('{"other":1}', ['dev']))
+  assert.throws(() => diskLimits('{"dev":-1}', ['dev']))
+  const floor = diskLimits('{"dev":40}', ['dev']).dev
+  const row = { host: 'dev', status: 'ok', at: 7, agents: [], health: hostHealth('[40960,0]', 5120, 40, floor) }
+  assert.deepEqual(hostChecks([row]), [])
+  row.health = hostHealth('[40959,1]', 5120, 40, floor)
+  assert.deepEqual(fleetSummary([row]).dev, {
+    status: 'ok',
+    diskGiB: 39.9,
+    memoryGiB: 5,
+    cpuIdle: 40,
+    lowDisk: true,
+    running: 0,
+    permits: 1
+  })
+  assert.equal(hostChecks([row])[0].reason, 'Low disk · Permission pending')
+  const stale = roster({ observers: { workers: [row] } }, 127)
+  assert.deepEqual(fleetSummary(stale), { dev: { status: 'stale' } })
+  for (const raw of ['invalid', '[null,-1]', '{}', '[12,0,"private"]']) {
+    const health = hostHealth(raw, 100, 8, 3)
+    assert.equal(hostChecks([{ ...row, health }])[0].reason, 'Disk unknown · Permissions unknown')
+  }
+})
+test('one compact notification on handoff or newly pending permission, never on sample drift', async (t) => {
+  const { hostChecks, hostHealth } = await import('../scripts/host-health.mjs')
+  const path = database(t)
+  const alerts = []
+  const send = async (_, s) => alerts.push(s)
+  const handoff = { state: 'candidate', generation: 3, session: 'paseo/srv_demo/new' }
+  const row = { host: 'dev', status: 'ok', agents: [], health: hostHealth('[43010,1]', 5120, 40, 40) }
+  publishChecks(path, 'new', scan(now, []), hostChecks([row]), handoff)
+  await notifyChecks(path, 'new', send, now)
+  assert.match(alerts[0], /ready CHECKPOINT/)
+  assert.deepEqual(checkList(path, { now }).groups, {
+    'Permission pending': ['host/dev'],
+    'Handoff pending': ['handoff/3']
+  })
+  row.health = hostHealth('[42984,1]', 4020, 30, 40)
+  publishChecks(path, 'new', scan(now + 1800000, []), hostChecks([row]), { state: 'active' })
+  await notifyChecks(path, 'new', send, now + 1800000)
+  assert.equal(alerts.length, 1)
+  publishChecks(path, 'new', scan(now + 1801000, []), [])
+  assert.equal(checkList(path, { now: now + 1801000 }).total, 0)
+})
+
+test('Main sees changes since its receipt, not other lanes or the same acknowledged list', (t) => {
+  const path = database(t)
+  function save(time, ids, who, target = 'main') {
+    const feed = scan(time, ids)
+    for (const task of feed.tasks) {
+      task.lane = { W1: 'main', W2: 'acct', W3: 'pp', W4: '-' }[task.id]
+      if (task.id === 'W1') task.who = who
+    }
+    publishChecks(path, target, feed, [], undefined, ['acct', 'pp'])
+  }
+  save(now, ['W1', 'W2', 'W3', 'W4', 'W5'], 'Alice')
+  const first = checkList(path, { now })
+  assert.deepEqual(first.groups, { Triage: ['W1', 'W4', 'W5'] })
+  assert.throws(() => checkList(path, { now, task: 'W3' }))
+  checkList(path, { now, seen: first.version })
+  save(now + 1, ['W1', 'W4', 'W5'], 'Alice')
+  assert.deepEqual(checkList(path, { now: now + 1 }).groups, {})
+  assert.equal(checkList(path, { now: now + 1 }).version, first.version)
+  save(now + 2, ['W1', 'W2', 'W5', 'W6'], 'Bob')
+  const next = checkList(path, { now: now + 2 })
+  assert.deepEqual(next.groups, { Triage: ['W1', 'W6'] })
+  assert.deepEqual(next.cleared, ['W4'])
+  assert.equal(next.total, 3)
+  assert.equal(next.changed, 2)
+  assert.deepEqual(checkList(path, { now: now + 2, all: true }).groups, { Triage: ['W1', 'W5', 'W6'] })
+  save(now + 3, ['W1', 'W5', 'W6'], 'Bob', 'replacement')
+  assert.equal(checkList(path, { now: now + 3 }).changed, 3)
+})
+
+test('a check that cleared and returned before the next receipt is visible again', (t) => {
+  const path = database(t)
+  publishChecks(path, 'main', scan(now, ['W1', 'W2']))
+  checkList(path, { now, seen: checkList(path, { now }).version })
+  publishChecks(path, 'main', scan(now + 1, ['W2']))
+  assert.deepEqual(checkList(path, { now: now + 1 }).cleared, ['W1'])
+  publishChecks(path, 'main', scan(now + 2, ['W1', 'W2']))
+  assert.deepEqual(checkList(path, { now: now + 2 }).groups, { Triage: ['W1'] })
+})

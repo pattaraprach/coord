@@ -2,6 +2,7 @@
 import { resolveSessions, sessions, sessionOptions } from '../adapters/paseo/coordinator.mjs'
 import { saveBoard, privateDirectory } from './board.mjs'
 import { publishChecks, checkStatus } from './check-digest.mjs'
+import { hostChecks } from './host-health.mjs'
 import { observeHosts } from './host-observer.mjs'
 import { intakeCycle } from './intake-cycle.mjs'
 import { prepareHandoff } from './handoff.mjs'
@@ -158,7 +159,10 @@ async function cycle() {
             selection.coordinator?.split('/').at(-1),
             published.unavailable || staleTracker(published.modified)
               ? { latest: { readAt: Date.now() } }
-              : published
+              : published,
+            hostChecks(observers?.workers ?? []),
+            handoff,
+            (process.env.COORD_OTHER_LANES ?? '').split(',').map(lane=>lane.trim()).filter(Boolean)
           )
           health.checkDelivery = checkStatus(db + '.briefings.sqlite', selection.coordinator?.split('/').at(-1))
           publishHealth(db, health)
@@ -178,6 +182,7 @@ async function cycle() {
   process.stdout.write(
     JSON.stringify({
       ...health,
+      observers: observers && { configured: observers.configured, failed: observers.failed },
       checked_at,
       due: due.length,
       opened,

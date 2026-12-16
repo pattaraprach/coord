@@ -59,6 +59,12 @@ export type Snapshot = {
       host: string;
       at: number;
       status: string;
+      health?: {
+        diskMiB: number | null;
+        lowDisk: boolean;
+        floorGiB?: number;
+        permits: number | null;
+      };
       agents?: { id: string; label: string | null; status: string; provider: string }[];
     }[];
     handoff?: { state: string };

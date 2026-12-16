@@ -1,3 +1,4 @@
+import { diskLimits, healthProbe, hostHealth } from './host-health.mjs'
 import { listing, parseRoster } from './worker-roster.mjs'
 import { execFile } from 'node:child_process'
 import { setTimeout as pause } from 'node:timers/promises'
@@ -23,7 +24,7 @@ async function readHost(host, jump) {
       'ConnectTimeout=4',
       ...route,
       host,
-      command + ' || exit 1\n' + listing
+      command + ' || exit 1\n' + listing + healthProbe
     ],
     { timeout: 12500, maxBuffer: 256 * 1024 }
   )
@@ -62,12 +63,13 @@ export async function observeHosts(aliases, record, read) {
   const collect = read ?? ((host) => sample(host, routes))
   const hosts = [...new Set(aliases.split(',').map((x) => x.trim()))]
   if (hosts.length > 12 || hosts.some((h) => !alias.test(h))) throw Error('Invalid worker aliases')
+  const limits = diskLimits(process.env.COORD_DISK_MIN_GIB, hosts)
   const failed = []
   const workers = []
   await Promise.all(
     hosts.map(async (host) => {
       try {
-        const [first, second, mem, sessions, ...extra] = (await collect(host)).trim().split('\n')
+        const [first, second, mem, sessions, health, ...extra] = (await collect(host)).trim().split('\n')
         const before = cpu(first),
           after = cpu(second)
         const memory = /^MemAvailable:\s+(\d+)\s+kB$/.exec(mem)
@@ -77,15 +79,18 @@ export async function observeHosts(aliases, record, read) {
         if (extra.length || !Number.isSafeInteger(free_mb) || total <= 0 || idle < 0 || idle > total)
           throw Error('Invalid capacity reading')
         const observed_at = Math.floor(Date.now() / 1000)
+        const cpuIdle = Math.floor((100 * idle) / total)
         record({
           kind: 'host',
           host: 'observed-' + host,
           observed_at,
           slots: 0,
           free_mb,
-          cpu_idle: Math.floor((100 * idle) / total)
+          cpu_idle: cpuIdle
         })
-        workers.push(parseRoster(host, sessions, observed_at))
+        const row = parseRoster(host, sessions, observed_at)
+        row.health = hostHealth(health, free_mb, cpuIdle, Object.hasOwn(limits, host) ? limits[host] : undefined)
+        workers.push(row)
       } catch {
         workers.push({ host, at: Math.floor(Date.now() / 1000), status: 'unknown' })
         failed.push(host)

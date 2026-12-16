@@ -27,6 +27,10 @@ The launcher checks the selected identity, published configuration and live gene
 | `candidate` | Load the current configuration and follow the [coordinator steps](../skills/coord/SKILL.md#coordinator). |
 | `active` | Continue from the persisted briefing. A repeated selection keeps the same generation. |
 
+### Existing Paseo sessions
+
+When a selected session is already running without the generated MCP configuration, the [coordinator steps](../skills/coord/SKILL.md#coordinator) give the local commands for reviewing and accepting a handoff. The helper uses the current published profile and bundled executable. It requires the actual selected Paseo identity. It repeats the overview read on the accepting connection and submits the reviewed checkpoint only if the session, generation and checkpoint still match. A candidate notification uses the existing check delivery channel when enabled. The monitor never accepts a handoff for the agent.
+
 ### Manual connections
 
 **Paseo.** With automatic handoff disabled, capture alone grants no authority. A trusted runtime can opt into attaching at MCP startup with this command.

@@ -46,10 +46,20 @@ export function ProjectSwitcher({ workspace, interactive }: { workspace: Workspa
 
 type Roster = NonNullable<NonNullable<Snapshot["operations"]>["workers"]>[number];
 function WorkerList({ row, now }: { row: Roster; now: number }) {
-  if (now - row.at >= 120 || row.status !== "ok") {
+  const fresh = now >= row.at && now - row.at < 120;
+  const reading = fresh ? row.health : undefined;
+  const disk = reading && (
+    <span className={reading.lowDisk ? "font-semibold text-attention-ink" : undefined}>
+      {reading.diskMiB == null ? "Disk unknown" : (reading.diskMiB / 1024).toFixed(1) + " GiB disk free"}
+      {reading.lowDisk && " · Below " + reading.floorGiB + " GiB"}
+    </span>
+  );
+  if (!fresh || row.status !== "ok") {
     return (
       <p className="w-full text-xs text-muted-foreground">
-        {row.status === "no-cli" ? "Capacity only · Paseo unavailable" : "Worker status unknown"}
+        {disk}
+        {disk && " · "}
+        {fresh && row.status === "no-cli" ? "Capacity only · Paseo unavailable" : "Worker status unknown"}
       </p>
     );
   }
@@ -59,7 +69,15 @@ function WorkerList({ row, now }: { row: Roster; now: number }) {
   return (
     <div className="w-full space-y-1.5 pt-1 text-xs">
       <p className="text-muted-foreground">
+        {disk}
+        {disk && " · "}
         {agents.filter((a) => a.status === "running").length} running · {idle} idle
+        {reading &&
+          (reading.permits === null
+            ? " · Permissions unknown"
+            : reading.permits > 0 && (
+                <span className="font-semibold text-attention-ink"> · {reading.permits} awaiting permission</span>
+              ))}
       </p>
       {visible.map((a) => (
         <div key={a.id} className="flex items-center gap-2">
@@ -97,6 +115,11 @@ export function Fleet({
   const running = workers
     .filter((w) => w.status === "ok" && now - w.at < 120)
     .reduce((n, w) => n + (w.agents?.filter((a) => a.status === "running").length ?? 0), 0);
+  const pressure = workers.filter((w) => now >= w.at && now - w.at < 120 && w.health?.lowDisk).length;
+  const permits = workers.reduce(
+    (sum, w) => sum + (now >= w.at && now - w.at < 120 ? (w.health?.permits ?? 0) : 0),
+    0,
+  );
   const unknown = workers.some((w) => now - w.at >= 120 || w.status === "unknown");
   const hosts = dispatch.hosts.map((host) => ({
     ...host,
@@ -125,6 +148,8 @@ export function Fleet({
                   : hosts.length + " reporting · monitoring only"
                 : `${reserved} of ${slots} reserved`}
           </span>
+          {pressure > 0 && <span className="text-attention-ink"> · {pressure} low on disk</span>}
+          {permits > 0 && <span className="text-attention-ink"> · {permits} awaiting permission</span>}
           <Maximize2 className="ml-1 size-3.5" aria-hidden />
         </button>
       }
