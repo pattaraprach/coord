@@ -13,6 +13,8 @@ With `coord_read` and `coord_write`, send `{"workflow":"name","input":{...}}`. O
 
 In a running Paseo session without native Coord tools, use `~/Applications/coord-feedback`. On startup, handoff or compaction run `resume`. Read `list` for unresolved owner answers and `checks --all` for current issues. Use `resume SECTION OFFSET` only for missing context. A candidate runs `ready CHECKPOINT` with the reviewed overview's checkpoint, then confirms `active` with `resume`. Re-read after a conflict. Never set the session identity yourself. These commands use the same coordinator binding and transfer rules as the native tools.
 
+If refused, run `handoff`. Wait for trusted selection and the candidate notice. Never route work, retry orders or start a timer before activation. After `ready`, run `handoff` again. Check the timer target and first run if configured. A busy timer needs a coverage check. Avoid duplicate timers. [Recovery](../../docs/handoff.md#transfer-a-running-project)
+
 When a native Coord notice lists changes and a version, use that list directly. Inspect `checks ID` where needed and acknowledge with `seen VERSION` after review. If the version changed, read `checks` again. Never reply to the notification identity.
 
 For `ci/review`, open `~/Applications/coord-feedback audit` and `audit RUN_ID`. Check actual inputs before calling work redundant. Ask what defect an expensive passing test detects. Keep required verification intact. [Review criteria](../../docs/operations.md#ci-cost-review)

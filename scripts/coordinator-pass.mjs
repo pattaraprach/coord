@@ -1,3 +1,4 @@
+import { heartbeat } from '../adapters/paseo/heartbeat.mjs'
 import { recordReport } from './topic-reports.mjs'
 import { sanitize } from '../adapters/interpret/input.mjs'
 import { looksRelayed } from '../adapters/paseo/relay.mjs'
@@ -48,6 +49,7 @@ function summary(view, db) {
     generation,
     checkpoint,
     tracker_available,
+    heartbeat: state === 'active' ? heartbeat(db, view.rotation.active.session, view.rotation.active.since) : undefined,
     guidance,
     focus: focus(db),
     counts,

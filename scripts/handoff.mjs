@@ -1,3 +1,4 @@
+import { heartbeat } from '../adapters/paseo/heartbeat.mjs'
 import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { lstatSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
@@ -102,7 +103,12 @@ export function binding(db, config, values) {
   privateDirectory(db)
   const session = selected(config)
   if (!session || session !== 'paseo/' + config.server + '/' + process.env.PASEO_AGENT_ID) {
-    throw Error('This session is not the selected coordinator')
+    throw Object.assign(
+      Error(
+        'This session is not the selected coordinator. Wait for trusted selection. Do not route work or create a heartbeat. Run coord-feedback handoff to check.'
+      ),
+      { code: 'NOT_SELECTED' }
+    )
   }
   if (values.session === undefined && values.generation === undefined && values.binary === undefined) {
     const bin = resolve(process.env.COORD_BIN ?? fileURLToPath(new URL('../target/debug/coord', import.meta.url)))
@@ -126,4 +132,24 @@ export function boundCoordinator(db) {
   const config = { server: args[3], path: args[5], pinned: [] }
   const binary = resolve(fileURLToPath(new URL('../target/debug/coord', import.meta.url)))
   return binding(db, config, { session: args[7], generation: args[9], binary })
+}
+
+export function handoffStatus(db, caller) {
+  privateDirectory(db)
+  const contents = current(db)
+  if (!contents) return { state: 'unconfigured' }
+  const args = JSON.parse(contents).mcpServers.coord.args
+  const session = selected({ server: args[3], path: args[5], pinned: [] })
+  if (!session) return { state: 'missing' }
+  if (session !== args[7]) return { state: 'awaiting-monitor' }
+  const bin = resolve(fileURLToPath(new URL('../target/debug/coord', import.meta.url)))
+  const { active, candidate } = command(bin, db, 'rotation')
+  const generation = Number(args[9])
+  const selectedHere = caller ? session === 'paseo/' + args[3] + '/' + caller : undefined
+  if (selectedHere === false) return { state: 'not-selected', selectedHere }
+  if (candidate?.session === session && candidate.generation === generation && !candidate.expired)
+    return { state: 'candidate', generation, selectedHere }
+  if (active?.session !== session || active.generation !== generation || active.reason === 'expired' || candidate)
+    return { state: 'check-selection', selectedHere }
+  return { state: 'active', generation, selectedHere, heartbeat: heartbeat(db, session, active.since) }
 }

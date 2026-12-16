@@ -160,7 +160,7 @@ function checkNotice(row, db) {
     /^(W[0-9]+|(attempt|handoff|message)\/[0-9]+|(host|ci|capacity|gate)\/[a-zA-Z0-9_.-]+)$/.test(id) &&
     /^[a-zA-Z0-9 .#·_-]{1,96}$/.test(reason)
   ) && cleared.every((id) => /^[a-zA-Z0-9_./-]{1,80}$/.test(id))
-  if (handoff) return intro + ' ' + command + ' resume, list, checks, then ready CHECKPOINT after review. No new authority.'
+  if (handoff) return intro + ' ' + command + ' resume, list, checks, then ready CHECKPOINT after review. Confirm active and check the pass timer with handoff. No new authority.'
   if (!safe || summary.length > 420)
     return intro + ' ' + command + ' checks. Inspect checks ID, then seen VERSION. No new authority.'
   return [

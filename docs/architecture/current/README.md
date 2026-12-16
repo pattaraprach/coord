@@ -44,6 +44,8 @@ The [monitor](../../../scripts/watch) reads the private workboard. The [observat
 
 [Execution](../../../crates/intake/src/execution/handoffs.rs) owns `coordinator_terms` and `coordinator_notes`. Its [tracker adapter](../../../crates/intake/src/execution/tracker.rs) stores the monitor’s last observation in `tracker_view`. The [resume projection](../../../crates/intake/src/execution/resume.rs) consumes published views from Requests and Work. Only a trusted launcher can nominate. The candidate can read private context. Only the active session and generation can add notes. [Protocol tests](../../../verification/rotation.test.mjs) check transfers and crashes.
 
+The [operator transfer](../../../scripts/transfer.py) updates trusted selection and its optional relay mirror. The [Paseo heartbeat reader](../../../adapters/paseo/heartbeat.mjs) supplies pass evidence to operations. Neither can accept a briefing. [Transfer tests](../../../verification/transfer.test.mjs) cover interrupted updates, stale selection and missed timers.
+
 ## Interpreting messages
 
 Treating an extraction as an owner resolution would let a misread answer silently change scope. [Requests](../../../crates/intake/src/requests/suggestions.rs) stores suggestions in a separate revision history. The CLI exposes them through the private board. They have no effect on timing, permissions, release, acceptance or completion. A [Paseo envelope check](../../../adapters/paseo/relay.mjs) groups likely reports for display and [extraction](../../../scripts/review-pack). It cannot establish who wrote a message.

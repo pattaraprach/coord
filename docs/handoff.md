@@ -27,6 +27,29 @@ The launcher checks the selected identity, published configuration and live gene
 | `candidate` | Load the current configuration and follow the [coordinator steps](../skills/coord/SKILL.md#coordinator). |
 | `active` | Continue from the persisted briefing. A repeated selection keeps the same generation. |
 
+### Transfer a running project
+
+The trusted launcher selects the exact successor returned by Paseo. A handoff document, a title match or an idle predecessor cannot transfer the role. Pause new orders from the outgoing session during the change. Keep its history until the successor confirms the briefing and the first scheduled pass.
+
+For a project with a published profile, run the [operator command](../scripts/transfer.py) on the monitor host. Supply the current generation and both full IDs. Preview first. Use `--apply` with the same inputs to change the selection.
+
+```sh
+python3 scripts/transfer.py "$db" "$generation" "$previous" "$successor" \
+  --workspace "$workspace" --mirror "$ssh_alias"
+```
+
+Omit `--mirror` for projects without a remote `~/coord-run/coord-id`. The mirror requires SSH and flock. The operator command validates the host, workspace, fresh session and generation. It serializes transfers and replaces each pointer separately. Two machines can disagree after connection loss. Retry the same command to reconcile the mirror. A conflicting selection requires inspection. The monitor still owns nomination and the candidate still accepts its own checkpoint. Keep this command outside the agent tools.
+
+Use `coord-feedback handoff` to distinguish waiting for the monitor, a candidate, activation and evidence of a pass. The command does not read the remote mirror. Use the operator preview to check both routes. Only the session that sees `selectedHere: true` and `active` may begin coordinating. The old session must remain quiet even if a previous timer fires.
+
+For local Paseo 0.18.1, place a private `<db>.heartbeat.json` next to the database to enable timer checks. Use a project-specific schedule name, optionally followed in Paseo by a parenthesized session label.
+
+```json
+{"name":"Example main pass","cron":"5,25,45 * * * *","timezone":"UTC"}
+```
+
+The [adapter](../adapters/paseo/heartbeat.mjs) reads local schedule records without changing them. A scheduled pass still needs a run. A successful run must belong to this session and term. A busy result means the scheduled run failed while the agent had work in progress. Check coverage before retrying. A successful timer run alone cannot prove every task was addressed. Missing, duplicate, misdirected or failed timers appear in operations. No replacement timer or model run starts automatically.
+
 ### Existing Paseo sessions
 
 When a selected session is already running without the generated MCP configuration, the [coordinator steps](../skills/coord/SKILL.md#coordinator) give the local commands for reviewing and accepting a handoff. The helper uses the current published profile and bundled executable. It requires the actual selected Paseo identity. It repeats the overview read on the accepting connection and submits the reviewed checkpoint only if the session, generation and checkpoint still match. A candidate notification uses the existing check delivery channel when enabled. The monitor never accepts a handoff for the agent.

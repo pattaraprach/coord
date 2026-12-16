@@ -8,13 +8,14 @@ import { observePlacement, pickSession, capacityWaits, placementChecks } from '.
 import { roster } from './worker-roster.mjs'
 import { observeHosts } from './host-observer.mjs'
 import { intakeCycle } from './intake-cycle.mjs'
-import { prepareHandoff } from './handoff.mjs'
+import { handoffStatus, prepareHandoff } from './handoff.mjs'
 import { observeAudit, auditChecks } from './ci-audit.mjs'
 import { ciState, ciChecks } from './ci-pressure.mjs'
 import { readHealth, publishHealth, staleTracker } from './operations.mjs'
 import { refreshEvidence } from './observations.mjs'
 import { repositories } from '../adapters/identifiers.mjs'
 import { spawnSync } from 'node:child_process'
+import { existsSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import { resolve } from 'node:path'
@@ -140,6 +141,15 @@ async function cycle() {
       ? await observeHosts(process.env.COORD_OBSERVE_HOSTS, (reading) => run(cli, [db, 'dispatch'], reading))
       : undefined
   const health = { intake, observers, observations, handoff: { state: handoff.state }, at: now() }
+  if (handoff.state === 'active' && existsSync(db + '.heartbeat.json')) {
+    try {
+      const status = handoffStatus(db)
+      health.handoff.heartbeat = status.generation === handoff.generation && status.heartbeat
+        ? status.heartbeat : { state: 'unconfirmed' }
+    } catch {
+      health.handoff.heartbeat = { state: 'unavailable' }
+    }
+  }
   if (observers?.ci) {
     health.ci = ciState(observers.ci, readHealth(db).ci, health.at)
     delete observers.ci
