@@ -2,7 +2,14 @@
   "name": "coord-paseo",
   "private": true,
   "type": "module",
-  "dependencies": { "@getpaseo/client": "0.18.1" },
-  "scripts": { "test": "node --test" },
-  "engines": { "node": ">=22" }
+  "dependencies": {
+    "@agentclientprotocol/sdk": "2.15.0",
+    "@getpaseo/client": "0.18.1"
+  },
+  "scripts": {
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=22"
+  }
 }

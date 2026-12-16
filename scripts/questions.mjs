@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs'
+import { nativeSender } from '../adapters/paseo/signal.mjs'
 import { notifyChecks } from './check-digest.mjs'
 import { reviewReports } from './github-review.mjs'
 import { answersAt, uuid } from './answer-store.mjs'
@@ -123,14 +124,20 @@ export function configuredQuestions(db, config) {
   const host = process.env.COORD_QUESTIONS_HOST
   if (!host || !config?.path || process.env.COORD_INTERNAL === '1') return null
   const until = Number(process.env.COORD_QUESTIONS_UNTIL)
+  const recipient = () => readFileSync(config.path, 'utf8').trim()
+  const expired = () => !!until && Date.now() >= until
+  const sender = process.env.COORD_PASEO_SENDER
+  const send = sender
+    ? nativeSender({ db, sender, server: config.server, port: config.port ?? 6767, recipient, expired })
+    : steer
   return questionService(db + '.answers.sqlite', {
     source: questionSource(host),
-    recipient: () => readFileSync(config.path, 'utf8').trim(),
-    send: steer,
+    recipient,
+    send,
     review: reviewReports,
     checks: process.env.COORD_CHECKS_PUSH === '1' ? db + '.briefings.sqlite' : undefined,
     feedback: '~/Applications/coord-feedback',
-    expired: () => !!until && Date.now() >= until,
+    expired,
     generate: process.env.COORD_QUESTIONS_LOCAL_AI === '1' ? withLocalModel : null
   })
 }

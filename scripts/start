@@ -39,7 +39,7 @@ if (
     'start <private-db> [--agent server/agent] [--coordinator-server id --coordinator-file path] [--workboard file] [--listen port] [--port paseo-port] [--interval 10..120] [--open]'
   )
 }
-const config = sessions(values)
+const config = { ...sessions(values), port: Number(values.port) }
 const db = resolve(positionals[0])
 const key = ownerKey(db)
 const args = [

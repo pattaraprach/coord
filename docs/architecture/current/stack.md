@@ -16,6 +16,8 @@ For worker protection, test the fleet’s existing resource controls before addi
 
 ## Local integrations
 
+The [notification adapter](../../../adapters/paseo/signal.mjs) reuses Paseo's SDK for native agent messages. The CLI sender cannot attach a dedicated service identity and stable event ID together. The official `@agentclientprotocol/sdk` 2.15.0 owns protocol negotiation, framing and request validation for the [model-free identity](../../../adapters/paseo/signal-provider.mjs). It provides no shell, file, model or tool operations.
+
 The [Paseo client](../../../adapters/paseo/package.json) pins `@getpaseo/client` 0.18.1 for host discovery and cursor-based timeline reads. The log CLI lacks the resume information needed for crash recovery. The bridge isolates the SDK in a short-lived Node process with a 12-second timeout. A tool call can span projected pages. [Adapter tests](../../../adapters/paseo/page.test.mjs) distinguish that overlap from an ambiguous message.
 
 The [Rust MCP SDK](https://github.com/modelcontextprotocol/rust-sdk) `rmcp` 3.14.0 owns stdio framing, negotiation and tool discovery. Coord selects tools per process and reuses the same intake operations as the CLI. [Protocol tests](../../../verification/monitor.test.mjs) exercise two actual clients against one database.

@@ -171,6 +171,8 @@ export function answersAt(path, clock = Date.now) {
     pending: () => sql("SELECT * FROM batches WHERE state IN ('recording','recorded') ORDER BY created").all(),
     claim: (id, token) =>
       !!sql("INSERT OR IGNORE INTO notices VALUES(?,?,?,'sending')").run(id, token, clock()).changes,
+    unclaim: (id, token) =>
+      sql("DELETE FROM notices WHERE batch=? AND token=? AND state='sending'").run(id, token),
     notify: (id, token) => sql("UPDATE notices SET state='sent' WHERE batch=? AND token=?").run(id, token),
     notices: (id) => sql('SELECT token,state,at FROM notices WHERE batch=?').all(id),
     generated: (rev) => {

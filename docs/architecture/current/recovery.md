@@ -78,3 +78,7 @@ Without saved clocks, seed only from available fresh observations in that projec
 ## Lost workflow reply
 
 Retry a read with the previous completed version. Keep the prior set while a source is unavailable. If a page conflicts or the comparison version is gone, fetch the current set from the start. Replace the local set only after all pages arrive. No checkpoint, approval or launch changes during these reads.
+
+## Native wake across a restart
+
+Reuse the same local notification identity and project database location. A changed target gets a separate message identity. Registration uses a stable project key. A failed check before transmission permits another attempt. Once a send has started, a timeout or lost reply stays uncertain. Check the coordinator timeline before intervention. An accepted queue entry, a read receipt and proof of the work are separate facts. See [setup](../../operations.md#native-paseo-notifications) and [rejection cases](../../../verification/signal.test.mjs).

@@ -127,3 +127,23 @@ The check list includes held attempts as `attempt/NUMBER`. After Main acknowledg
 - `coord-feedback seen VERSION` acknowledges that list. It leaves the task, its deadline and its permissions intact.
 
 A list older than three minutes is unavailable. Keep the prior checks during outages. Use [coordinator handoff](handoff.md) for nomination and activation. Reading or acknowledging the list cannot transfer authority.
+
+
+## Native Paseo notifications
+
+For a single local project with the owner connection, Coord can send check changes, decision batches and follow-ups as native agent messages. Paseo 0.18.1 was tested. A background identity uses the bundled [ACP provider](../adapters/paseo/signal-provider.mjs) with no model. It refuses incoming prompts. Main still spends tokens when it reads a notice. Keep the regular heartbeat for recovery. External ledger relays remain separate.
+
+1. Install the locked dependencies with `npm ci --prefix adapters/paseo --ignore-scripts`. In the private daemon config, add only this entry inside `agents.providers`. Use the absolute paths of Node 24+ and the installed module. Keep other providers intact. Reload the daemon configuration with `paseo daemon reload`.
+   ```json
+   "coord-signal": {
+     "extends": "acp",
+     "label": "Coord notifications",
+     "command": ["/absolute/path/to/node", "/absolute/path/to/adapters/paseo/signal-provider.mjs"],
+     "models": [{"id": "signal", "label": "Notification only"}]
+   }
+   ```
+2. Make an empty private directory for the sender. Run `node adapters/paseo/signal.mjs register "$db" "$server" 6767 "$directory"` against the project's own local daemon. Match the app's server ID and Paseo port. Retain the returned ID in `COORD_PASEO_SENDER` for this project's launcher. Restart the app. Never supply an operator or coordinator agent as sender.
+3. Confirm the next check is an `agent_message` in the intended coordinator's timeline. Check its version with `coord-feedback checks`. An inline change list replaces the summary read for normal notices. A large list, handoff or unknown identifier asks for a fresh read. A version mismatch also requires a fresh read.
+4. If setup fails before send, the next pass can retry. If delivery is uncertain, inspect the recipient timeline and the existing ledger first. Never send a second copy via the CLI on a missing reply. To return future sends to the legacy path, remove the sender setting and restart Coord. Retire the background identity and remove only its provider entry after resolving pending delivery.
+
+This adapter queues notifications behind an active turn. Sender acceptance does not prove that Main received or acted on the event. No new heartbeat or recurring model call is required.

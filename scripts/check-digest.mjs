@@ -133,6 +133,41 @@ export function checkStatus(path, target, now = Date.now()) {
   })
 }
 
+function changes(row, db, items, all = false) {
+  const last = db.prepare('SELECT body FROM check_receipt WHERE id=1 AND target=?').get(row.target)
+  const baseline = new Map((last ? JSON.parse(last.body) : []).map((item) => [item.id, JSON.stringify(item)]))
+  const changed = items.filter((item) => baseline.get(item.id) !== JSON.stringify(item))
+  const groups = {}
+  for (const { reason, id } of all ? items : changed) (groups[reason] ??= []).push(id)
+  const open = new Set(items.map((item) => item.id))
+  const cleared = [...baseline.keys()].filter((id) => !open.has(id))
+  return { changed, groups, cleared }
+}
+
+function checkNotice(row, db) {
+  const items = JSON.parse(row.body)
+  const handoff = items.some((item) => item.id.startsWith('handoff/'))
+  const { changed, groups, cleared } = changes(row, db, items)
+  if (!changed.length && !handoff) return null
+  const lines = Object.entries(groups).map(([reason, ids]) => reason + '  ' + ids.join(' '))
+  if (cleared.length) lines.push('Cleared  ' + cleared.join(' '))
+  const summary = lines.join('\n')
+  const command = '~/Applications/coord-feedback'
+  const intro = '[Coord alpha] ' + items.length + ' work and host checks.'
+  const safe = changed.every(({ id, reason }) =>
+    /^(W[0-9]+|(attempt|handoff|message)\/[0-9]+|host\/[a-zA-Z0-9_.-]+)$/.test(id) &&
+    /^[a-zA-Z0-9 .#·_-]{1,96}$/.test(reason)
+  ) && cleared.every((id) => /^[a-zA-Z0-9_./-]{1,80}$/.test(id))
+  if (handoff) return intro + ' ' + command + ' resume, list, checks, then ready CHECKPOINT after review. No new authority.'
+  if (!safe || summary.length > 420)
+    return intro + ' ' + command + ' checks. Inspect checks ID, then seen VERSION. No new authority.'
+  return [
+    intro + ' Changes only. No new authority.',
+    summary,
+    command + ' checks ID for detail. After review run seen ' + row.version
+  ].join('\n')
+}
+
 export function checkList(path, { seen, task, all = false, now = Date.now() } = {}) {
   return withDigest(path, (row, db) => {
     if (!fresh(row, now)) throw Error('Checks unavailable or stale. Keep prior checks until the next fresh scan.')
@@ -149,13 +184,7 @@ export function checkList(path, { seen, task, all = false, now = Date.now() } = 
       if (!item) throw Error('No current check for this task.')
       return item
     }
-    const last = db.prepare('SELECT body FROM check_receipt WHERE id=1 AND target=?').get(row.target)
-    const baseline = new Map((last ? JSON.parse(last.body) : []).map((item) => [item.id, JSON.stringify(item)]))
-    const changed = items.filter((item) => baseline.get(item.id) !== JSON.stringify(item))
-    const groups = {}
-    for (const { reason, id } of all ? items : changed) (groups[reason] ??= []).push(id)
-    const open = new Set(items.map((item) => item.id))
-    const cleared = [...baseline.keys()].filter((id) => !open.has(id))
+    const { changed, groups, cleared } = changes(row, db, items, all)
     return {
       version: row.version,
       observed: row.observed,
@@ -173,24 +202,20 @@ export async function notifyChecks(path, target, send, now = Date.now()) {
   const claim = withDigest(path, (row, db) => {
     if (!fresh(row, now) || row.target !== target || row.seen || row.delivery !== 'pending') return
     if (row.attempted && now - row.attempted < 30 * minute) return
+    const message = checkNotice(row, db)
+    if (!message) {
+      db.prepare("UPDATE check_digest SET delivery='clear'").run()
+      return
+    }
     db.prepare("UPDATE check_digest SET delivery='uncertain',attempted=?").run(now)
-    return row
+    return { version: row.version, message }
   })
   if (!claim) return
-  const items = JSON.parse(claim.body)
-  const stalled = items.filter((item) => item.reason?.startsWith('Still blocked · ') || item.id.startsWith('attempt/'))
-  const message = [
-    '[Coord alpha] ' + items.length + ' work and host checks. Read ~/Applications/coord-feedback checks.',
-    ...(stalled.length ? [stalled.length + ' unresolved after pickup or review. Check existing work before retrying.'] : []),
-    items.some((item) => item.id.startsWith('handoff/'))
-      ? 'New coordinator: run resume, list and checks, then ready CHECKPOINT after reviewing the handoff. No new authority.'
-      : 'Use checks TASK for details and seen VERSION for receipt. No new authority.'
-  ].join(' ')
   let delivery = 'sent'
   try {
-    await send(target, message)
+    await send(target, claim.message, ['checks', claim.version])
   } catch (error) {
-    if (!['ENOENT', 'EACCES'].includes(error.code)) throw error
+    if (!['ENOENT', 'EACCES', 'COORD_NOT_SENT'].includes(error.code)) throw error
     delivery = 'pending'
   }
   withDigest(path, (_row, db) => {

@@ -486,3 +486,38 @@ test('review receipts stay in history without asking for a second approval', asy
   f.store.report(f.id, items[1].ref, 'verified', 'Test reviewed')
   assert.equal(list().openBatches, 0)
 })
+
+test('a preflight failure retries the same decision and reminder, an uncertain receipt stays held', async (t) => {
+  const f = fixture(t)
+  const { items, payload } = await f.batch()
+  f.store.enqueue(payload, items, f.target)
+  const events = []
+  let fail = true
+  const io = {
+    ...f.io,
+    send: async (_, text, key) => {
+      events.push(key)
+      if (fail) throw Object.assign(Error('no binding'), { code: 'COORD_NOT_SENT' })
+    }
+  }
+  await assert.rejects(deliver(f.store, io, f.target), /no binding/)
+  fail = false
+  await deliver(f.store, io, f.target)
+  assert.deepEqual(events, [['decisions', f.id], ['decisions', f.id]])
+  f.now.ms += 900000
+  fail = true
+  await assert.rejects(follow(f.store, io, f.target), /no binding/)
+  fail = false
+  await follow(f.store, io, f.target)
+  await follow(f.store, io, f.target)
+  assert.equal(events.length, 4)
+  assert.equal(events[2][0], 'notice')
+  assert.deepEqual(events[3], events[2])
+  f.now.ms += 5000
+  const next = randomUUID()
+  io.recipient = () => next
+  io.send = async () => { throw Error('lost receipt') }
+  await assert.rejects(follow(f.store, io, next), /lost receipt/)
+  await follow(f.store, io, next)
+  assert.equal(f.store.notices(f.id).find((n) => n.token === 'handoff-' + next).state, 'sending')
+})

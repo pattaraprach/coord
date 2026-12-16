@@ -94,9 +94,9 @@ export async function deliver(store, { source, recipient, send, feedback, review
     if (b.target !== recipient()) continue
     if (!store.move(b.id, 'recorded', 'sending', 'Waiting for the Paseo receipt. Do not resend.')) continue
     try {
-      await send(b.target, instruction(b.id, rows, 'owner decisions', feedback))
+      await send(b.target, instruction(b.id, rows, 'owner decisions', feedback), ['decisions', b.id])
     } catch (e) {
-      if (e.code === 'ENOENT' || e.code === 'EACCES') {
+      if (['ENOENT', 'EACCES', 'COORD_NOT_SENT'].includes(e.code)) {
         store.move(b.id, 'sending', 'recorded', 'Sender could not start. Automatic retry pending.')
       }
       throw e
@@ -120,10 +120,16 @@ export async function follow(store, { recipient, send, feedback }, observed) {
           .sort()
           .join(',')
     if (!store.claim(id, token)) continue
-    await send(
-      observed,
-      instruction(id, changed ? rows : due, changed ? 'unresolved handoff' : 'follow-up', feedback)
-    )
+    try {
+      await send(
+        observed,
+        instruction(id, changed ? rows : due, changed ? 'unresolved handoff' : 'follow-up', feedback),
+        ['notice', id, token]
+      )
+    } catch (error) {
+      if (error.code === 'COORD_NOT_SENT') store.unclaim(id, token)
+      throw error
+    }
     store.notify(id, token)
     if (changed) store.retarget(id, prior, observed)
   }
