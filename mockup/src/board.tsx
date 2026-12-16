@@ -34,6 +34,7 @@ import {
 } from "lucide-react";
 import { Badge } from "@/components/reui/badge";
 import { Button } from "@/components/ui/button";
+import { CoordinatorIcon } from "./components/OrcSprite";
 import { WorkerIcon } from "@/components/WorkerIcon";
 import "@/index.css";
 import { Appearance, restoreTheme } from "@/appearance/Appearance";
@@ -47,7 +48,9 @@ function Session({ feed, now, main }: { feed: Feed; now: number; main: boolean }
   const active = signal === "running" || signal === "idle";
   return (
     <li className="flex min-w-0 items-center gap-2 border-b py-3">
-      {active ? (
+      {active && main ? (
+        <CoordinatorIcon signal={signal} />
+      ) : active ? (
         <WorkerIcon state={signal === "running" ? "running" : "held"} label={words(signal)} />
       ) : (
         <span className="grid h-12 w-14 shrink-0 place-items-center text-muted-foreground">
@@ -355,7 +358,7 @@ function Board() {
               return (
                 <button key={feed.source} onClick={() => go("operations")} className="flex w-full items-center gap-2 border-b py-3 text-left">
                   {signal === "running" || signal === "idle"
-                    ? <WorkerIcon state={signal === "running" ? "running" : "held"} label={words(signal)} />
+                    ? <CoordinatorIcon signal={signal} />
                     : <Radio size={18}/>}
                   <span className="text-xs font-medium">Coordinator<span className="block capitalize text-muted-foreground">{words(signal)}</span></span>
                 </button>

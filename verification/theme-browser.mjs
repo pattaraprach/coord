@@ -55,6 +55,7 @@ function populatedOverview() {
   }))
   return {
     checked_at: at, history: [], related: {}, links: [], suggestions: [], relays: [], work: [], messages: [],
+    monitor: { coordinator: 'Fixture', watching: ['Fixture'] },
     requests: [], feeds: [{ source: 'Fixture', signal: 'running', observed_at: at, position: 142, activity_at: at }],
     operations: { workers, alerts: [], intake: { pending: 0, relays: 0, unresolved: 0 } },
     briefing: {
@@ -124,6 +125,36 @@ async function checkPins(page) {
   await page.getByRole('group',{name:'Overview sections'}).getByRole('button',{name:/Blockers/}).click({timeout:2500})
   await page.getByText('1h ago',{exact:false}).first().waitFor({timeout:2500})
 }
+async function checkCoordinator(page) {
+  await page.setViewportSize({ width: 1280, height: 800 })
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  const url = page.url().split('?')[0]
+  const button = page.getByRole('button', { name: /Coordinator/ }).filter({ has: page.locator('canvas') })
+  const canvas = button.locator('canvas')
+  const pixels = () => canvas.evaluate(c => c.toDataURL())
+  const drawn = async () => {
+    await canvas.waitFor({ state: 'visible', timeout: 3000 })
+    await page.waitForFunction(c => c.getContext('2d').getImageData(0,0,c.width,c.height).data.some(v=>v),
+      await canvas.elementHandle(), {timeout: 3000})
+  }
+  await page.goto(url)
+  await drawn()
+  const running = await pixels()
+  await page.mouse.move(500, 250)
+  await page.goto(url + '?idle')
+  await drawn()
+  const sleeping = await pixels()
+  await button.hover()
+  const awake = await pixels()
+  if (new Set([running, sleeping, awake]).size !== 3) throw Error('Coordinator poses must differ')
+  await button.focus()
+  await page.mouse.move(500, 250)
+  if (await pixels() !== awake) throw Error('Focus should keep the coordinator awake')
+  await button.blur()
+  if (await pixels() !== sleeping) throw Error('Coordinator did not go back to sleep')
+  await page.goto(url)
+}
+
 async function checkWorkers(page) {
   await page.emulateMedia({ reducedMotion: 'no-preference' })
   await page.reload()
@@ -206,10 +237,14 @@ async function checkScope(page) {
   if (await page.getByRole('region',{name:'Release outlook'}).count()) throw Error('Duplicate scope in trains')
 }
 
-const html = draft => board.replace(marker, () => JSON.stringify(draft ? draftSnapshot() : populatedOverview()).replaceAll('<', '\\u003c'))
+const html = url => {
+  const snapshot = url === '/?draft' ? draftSnapshot() : populatedOverview()
+  if (url === '/?idle') snapshot.feeds[0].signal = 'idle'
+  return board.replace(marker, () => JSON.stringify(snapshot).replaceAll('<', '\\u003c'))
+}
 const server = createServer((req, res) => {
-  if (!['/','/?draft'].includes(req.url)) return res.writeHead(404).end()
-  res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(html(req.url === '/?draft'))
+  if (!['/','/?draft','/?idle'].includes(req.url)) return res.writeHead(404).end()
+  res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(html(req.url))
 })
 const dir = await mkdtemp(join(tmpdir(), 'coord-themes-'))
 const cli = async (...args) => {
@@ -237,6 +272,8 @@ try {
       }
     }
     await cli('run-code', checkPins.toString())
+    await cli('run-code', checkCoordinator.toString())
+    console.log('Coordinator running, idle, hover and focus passed')
     await cli('run-code', checkWorkers.toString())
     await cli('run-code', checkScope.toString())
     console.log('Release filters, search, revision grouping and tabs passed')

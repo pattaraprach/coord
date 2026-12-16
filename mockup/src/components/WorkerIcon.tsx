@@ -4,7 +4,7 @@ import workingStill from "@/assets/workers/working-still.webp";
 import type { Reservation } from "@/data/fixtures";
 import { useMediaQuery } from "@/lib/use-media-query";
 import { useWorkerArt } from "./worker-art";
-import { SleepingWorker } from "./SleepingWorker";
+import { OrcSprite } from "./OrcSprite";
 
 const labels = { held: "Waiting", running: "Working", silent: "Stalled" };
 
@@ -30,7 +30,7 @@ export function WorkerIcon({ state, compact = false, label = labels[state] }: Wo
       {art ? (
         <img className="size-full object-contain" src={reduced ? art.still : art.image} alt={label} />
       ) : state === "held" ? (
-        <SleepingWorker label={label} />
+        <OrcSprite animation="sleeping-worker" label={label} />
       ) : (
         <HammeringWorker compact={compact} label={label} reduced={reduced} />
       )}

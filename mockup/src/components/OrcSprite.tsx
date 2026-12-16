@@ -1,8 +1,21 @@
 import { useEffect, useRef } from "react";
-import spriteUrl from "@/assets/workers/orc-hover-sprite.png";
-import { columns, createOrcHoverPlayer, frameHeight, frameWidth } from "@/assets/workers/orc-hover-player.mjs";
+import workerSheet from "@/assets/workers/orc-hover-sprite.png";
+import * as worker from "@/assets/workers/orc-hover-player.mjs";
+import coordinatorSheet from "@/assets/coordinator/orc-overlord-sprite-sheet-v3.png";
+import * as coordinator from "@/assets/coordinator/orc-overlord-player.mjs";
 
-export function SleepingWorker({ label }: { label: string }) {
+type Animation = "sleeping-worker" | "idle" | "working";
+
+export function CoordinatorIcon({ signal }: { signal: "running" | "idle" }) {
+  return (
+    <span className="relative block h-12 w-14 shrink-0">
+      <OrcSprite animation={signal === "running" ? "working" : "idle"} label={signal === "running" ? "Running" : "Idle"} />
+    </span>
+  );
+}
+
+export function OrcSprite({ label, animation }: { label: string; animation: Animation }) {
+  const { columns, frameWidth, frameHeight } = animation === "sleeping-worker" ? worker : coordinator;
   const ref = useRef<HTMLCanvasElement>(null);
   useEffect(() => {
     const canvas = ref.current;
@@ -29,9 +42,12 @@ export function SleepingWorker({ label }: { label: string }) {
         frameHeight,
       );
     };
-    const player = createOrcHoverPlayer(draw, motion.matches);
+    const player = animation === "sleeping-worker"
+      ? worker.createOrcHoverPlayer(draw, motion.matches)
+      : coordinator.createOverlordPlayer(draw, motion.matches);
+    if ("setState" in player && animation !== "sleeping-worker") player.setState(animation);
     sprite.onload = () => draw(player.getFrame());
-    sprite.src = spriteUrl;
+    sprite.src = animation === "sleeping-worker" ? workerSheet : coordinatorSheet;
 
     let hovered = window.matchMedia("(hover: hover)").matches && target.matches(":hover");
     const update = () => player.setActive(hovered || document.activeElement === target);
@@ -82,7 +98,7 @@ export function SleepingWorker({ label }: { label: string }) {
       target.removeEventListener("focus", update);
       target.removeEventListener("blur", update);
     };
-  }, []);
+  }, [animation, columns, frameHeight, frameWidth]);
 
   return (
     <canvas
