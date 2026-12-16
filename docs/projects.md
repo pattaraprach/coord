@@ -41,6 +41,8 @@ The owner key grants access to every project. Keep the listener on loopback and 
 - Follow [worker setup](operations.md) with `$root/coord/project.coord.sqlite` in place of the example database. Set `"project": "coord"` in that worker's private configuration. Give each project separate restricted SSH aliases, fixed database paths and proof directories. Keep the same host ID and slot limit for the same machine across projects. Reuse the same worker ID only for a worker that must run one job at a time.
 - The launcher starts one monitor and owner process per project. Test memory and process limits before adding projects. If a child exits, the workspace exits so the service manager can restart the group. The workspace does not launch paid sessions.
 
+For project-scoped issue lookup, configure the [verified It’s a Plan catalog](issue-links.md). For a future staff view, see the [sharing plan](plans/0002-shared-workboard.md).
+
 ## Upgrade and recover
 
 1. Pause new grants, stop the old monitors and worker polling, and account for active remote jobs. Keep the original data. Use `node scripts/backup /private/old.sqlite "$root/erp"` with a new destination **before** the first workspace start. Backup freezes the copy. Rename `coord.sqlite` to `project.coord.sqlite` inside that directory. Rename its optional `.briefings.sqlite` and `.interpret.sqlite` copies with the same new prefix. Keep this workspace separate from the old installation.

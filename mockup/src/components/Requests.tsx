@@ -1,3 +1,6 @@
+import { DetailDialog, DetailOwnerButton } from "./DetailDialog";
+import { History } from "lucide-react";
+import { Button } from "./ui/button";
 import { OwnerButton } from "./Owner";
 import { Badge } from "./reui/badge";
 import { type Snapshot, time, words } from "@/lib/snapshot";
@@ -54,13 +57,20 @@ export function Requests({ requests, work, history, messages, links, dispatch }:
                     )
                   );
                 })}
-                <details>
-                  <summary className="cursor-pointer text-[13px]">Results and source history</summary>
+                <DetailDialog
+                  title={"#" + request.id + " · " + request.title}
+                  trigger={
+                    <Button variant="outline" size="sm">
+                      <History aria-hidden />
+                      Results and source history
+                    </Button>
+                  }
+                >
                   <div className="mt-2 flex flex-wrap gap-2">
                     {request.receipts.map((id) => (
-                      <OwnerButton key={id} action={{ kind: "history", id }}>
+                      <DetailOwnerButton key={id} action={{ kind: "history", id }}>
                         Source #{id}
-                      </OwnerButton>
+                      </DetailOwnerButton>
                     ))}
                   </div>
                   {history
@@ -81,7 +91,9 @@ export function Requests({ requests, work, history, messages, links, dispatch }:
                           {result.name} · {words(result.status)}
                         </span>
                         {request.status !== "cancelled" && !proofs.some((p) => p.deliverable === result.name) && (
-                          <OwnerButton action={{ kind: "review", request, result }}>Review result</OwnerButton>
+                          <DetailOwnerButton action={{ kind: "review", request, result }}>
+                            Review result
+                          </DetailOwnerButton>
                         )}
                       </div>
                       {result.criteria.map((c) => (
@@ -95,7 +107,7 @@ export function Requests({ requests, work, history, messages, links, dispatch }:
                     </div>
                   ))}
                   {request.cancellation && <p>{request.cancellation}</p>}
-                </details>
+                </DetailDialog>
                 {request.next_action &&
                   !proofs.length &&
                   !work.some((row) => row.request === request.id && row.due) && (

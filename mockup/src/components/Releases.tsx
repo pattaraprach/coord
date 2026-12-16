@@ -1,3 +1,4 @@
+import { ChoiceDialog } from "./ChoiceDialog";
 import { MergeQueue } from "./MergeQueue";
 import { CiJourney } from "./CiJourney";
 import type { Journey } from "@/lib/snapshot";
@@ -36,7 +37,6 @@ import {
 } from "@/lib/releases";
 
 const icons = { Bug, Feature: Sparkles, CI: Workflow, Maintenance: Hammer, Other: Shapes };
-const selectStyle = "h-8 min-w-0 max-w-full rounded-lg border bg-background px-2 text-[13px]";
 
 function trainReferences(train: Train) {
   const refs = new Set([train.id]);
@@ -49,11 +49,13 @@ function trainReferences(train: Train) {
 }
 
 export function Releases({
+  initial = "",
   data,
   journey,
   token,
   go,
 }: {
+  initial?: string;
   data: Briefings | null;
   journey?: Journey;
   token: string;
@@ -61,10 +63,11 @@ export function Releases({
 }) {
   const rows = useMemo(() => (data ? releaseRows(data) : []), [data]);
   const trains = data?.releasePlan?.trains ?? [];
-  const [view, setView] = useState(data && !data.unavailable ? "Trains" : "CI journey");
-  const [status, setStatus] = useState<Filter>("All PRs");
+  const first = (Object.keys(filters) as Filter[]).find((key) => key === initial);
+  const [view, setView] = useState(data && !data.unavailable ? (first || initial ? "PRs" : "Trains") : "CI journey");
+  const [status, setStatus] = useState<Filter>(first ?? "All PRs");
   const [kind, setKind] = useState<string>("");
-  const [scope, setScope] = useState("");
+  const [scope, setScope] = useState(first ? "" : initial);
   const [term, setTerm] = useState("");
   function showGrid(filter: Filter = "All PRs", type: Kind | "" = "", train = "") {
     setStatus(filter);
@@ -240,46 +243,29 @@ export function Releases({
               value={term}
               onChange={(e) => setTerm(e.target.value)}
             />
-            <select
-              aria-label="Release status"
-              className={selectStyle}
+            <ChoiceDialog
+              title="Release status"
               value={status}
-              onChange={(e) => setStatus(e.target.value as Filter)}
-            >
-              {Object.keys(filters).map((f) => (
-                <option key={f}>{f}</option>
-              ))}
-            </select>
-            <select
-              aria-label="Work type"
-              className={selectStyle}
+              choices={(Object.keys(filters) as Filter[]).map((f) => [f, f] as const)}
+              onChange={setStatus}
+            />
+            <ChoiceDialog
+              title="Work type"
               value={kind}
-              onChange={(e) => setKind(e.target.value)}
-            >
-              <option value="">All types</option>
-              {kinds.map((k) => (
-                <option key={k} value={k}>
-                  {kindNames[k]}
-                </option>
-              ))}
-            </select>
-            <select
-              aria-label="Feature train"
-              className={selectStyle + " col-span-2 sm:max-w-52"}
+              choices={[["", "All types"], ...kinds.map((k) => [k, kindNames[k]] as const)]}
+              onChange={setKind}
+            />
+            <ChoiceDialog
+              title="Feature train"
+              className="col-span-2 sm:max-w-52"
               value={scope}
-              onChange={(e) => setScope(e.target.value)}
-            >
-              <option value="">All trains & standalone</option>
-              <option value="single">Standalone</option>
-              {trains.map((t) => (
-                <option key={t.id} value={t.id}>
-                  {t.id} · {t.title}
-                </option>
-              ))}
-              {scope && scope !== "single" && !trains.some((t) => t.id === scope) && (
-                <option value={scope}>No longer listed · {scope}</option>
-              )}
-            </select>
+              choices={[
+                ["", "All trains & standalone"],
+                ["single", "Standalone"],
+                ...trains.map((t) => [t.id, t.id + " · " + t.title] as const),
+              ]}
+              onChange={setScope}
+            />
             {(term || scope || kind || status !== "All PRs") && (
               <Button variant="ghost" size="sm" onClick={() => showGrid()}>
                 Clear filters
@@ -287,7 +273,7 @@ export function Releases({
             )}
           </div>
           <p role="status" className="text-xs text-muted-foreground">
-            {shown.length} of {rows.length} PRs · Expand a change to see its recorded history.
+            {shown.length} of {rows.length} PRs · Open a change to see its recorded history.
           </p>
           {shown.length ? (
             <ReleaseGrid rows={shown} />

@@ -18,14 +18,16 @@ mkdir "$stage/scripts" "$stage/skills" "$stage/docs"
 cp -R skills/coord "$stage/skills/"
 cp scripts/*.mjs scripts/workspace scripts/start scripts/backup scripts/watch scripts/interpret scripts/review-pack "$stage/scripts/"
 cp deploy/coord.service deploy/coord-worker.service deploy/README.md "$stage/deploy/"
-cp docs/operations.md docs/projects.md "$stage/docs/"
+mkdir "$stage/docs/plans"
+cp docs/plans/0002-shared-workboard.md "$stage/docs/plans/"
+cp docs/issue-links.md docs/work-titles.md docs/operations.md docs/projects.md "$stage/docs/"
 for name in paseo interpret; do
   dir="$stage/adapters/$name"
   mkdir "$dir"
   cp adapters/"$name"/*.mjs adapters/"$name"/package*.json "$dir/"
   npm ci --prefix "$dir" --omit=dev --ignore-scripts --no-audit --no-fund
 done
-cp adapters/identifiers.mjs adapters/artifacts.mjs adapters/merge-train.mjs adapters/ci-journey.mjs adapters/workboard.mjs adapters/release-plan.mjs "$stage/adapters/"
+cp adapters/issue-links.mjs adapters/work-title.mjs adapters/identifiers.mjs adapters/artifacts.mjs adapters/merge-train.mjs adapters/ci-journey.mjs adapters/workboard.mjs adapters/release-plan.mjs "$stage/adapters/"
 cp -R mockup/src mockup/tsconfig.json mockup/package*.json mockup/*.html mockup/vite.config.ts "$stage/mockup/"
 npm ci --prefix "$stage/mockup" --ignore-scripts --no-audit --no-fund
 npm run build --prefix "$stage/mockup"

@@ -14,13 +14,15 @@ import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
 
 const idPattern = /^[a-z][a-z0-9-]{0,47}$/
-const optionalPaths = ['coordinatorFile', 'reports', 'handoff', 'briefs', 'ciBudget', 'ciJournal', 'trainDir']
+const optionalPaths = ['issueCatalog', 'coordinatorFile', 'reports', 'handoff', 'briefs', 'ciBudget', 'ciJournal', 'trainDir']
 const allowedProjectKeys = new Set([
   'id',
   'name',
   'repositories',
   'taskPrefix',
   'issuePrefix',
+  'issueCatalog',
+  'issueOrigin',
   'agents',
   'coordinatorFile',
   'coordinatorServer',
@@ -91,6 +93,9 @@ function projectConfig(value) {
     if (value[key] !== undefined && (typeof value[key] !== 'string' || !value[key].trim()))
       fail(`Invalid ${key} in ${value.id}`)
   }
+  if (value.issueOrigin !== undefined && (typeof value.issueOrigin !== 'string' ||
+      !value.issueOrigin.startsWith('https://') || new URL(value.issueOrigin).origin !== value.issueOrigin))
+    fail('Invalid issue origin')
   for (const key of optionalPaths) if (value[key] !== undefined) absolutePath(value[key], key)
   if (
     value.agents !== undefined &&
@@ -225,6 +230,8 @@ export function projectEnvironment(project, workspaceInfo, original = process.en
   const env = Object.fromEntries(Object.entries(original).filter(([key]) => !key.startsWith('COORD_')))
   if (original.COORD_BIN) env.COORD_BIN = original.COORD_BIN
   const mappings = {
+    issueCatalog: 'COORD_ISSUE_CATALOG',
+    issueOrigin: 'COORD_ISSUE_ORIGIN',
     reports: 'COORD_REPORTS',
     handoff: 'COORD_HANDOFF',
     briefs: 'COORD_BRIEFS',

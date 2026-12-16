@@ -6,7 +6,10 @@ import { Operations } from "./components/Operations";
 import { Rotation } from "./components/Rotation";
 import { Requests } from "./components/Requests";
 import { Messages } from "./components/Messages";
-import { Briefing, Tracker, type Navigate } from "@/components/Briefing";
+import { Briefing } from "./components/Overview";
+import { Tracker } from "./components/WorkViews";
+import { DetailDialog } from "./components/DetailDialog";
+import { type Navigate } from "@/components/Briefing";
 import { Suggestions } from "@/components/Suggestions";
 import { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
@@ -132,16 +135,15 @@ function Board() {
   useEffect(() => {
     const tick = window.setInterval(() => setNow(current()), 5000);
     const refreshVisible = () => {
-      if (document.hidden || edit) return;
+      if (document.hidden || edit || document.querySelector('[role="dialog"]')) return;
       if (key) {
-        if (!document.querySelector("select[aria-label='Briefing time'] option:checked:not(:first-child)"))
-          void load(key);
+        void load(key);
         return;
       }
       if (
         view.page === "overview" &&
         !window.scrollY &&
-        !document.querySelector("details[open]") &&
+        !document.querySelector("input:focus, button:focus, a:focus") &&
         !document.querySelector("select")?.selectedIndex &&
         window.getSelection()?.isCollapsed !== false
       )
@@ -235,14 +237,20 @@ function Board() {
         })}
       </ul>
       {!!previous.length && (
-        <details className="mt-2 text-xs text-muted-foreground">
-          <summary className="cursor-pointer">Earlier sessions · {previous.length}</summary>
+        <DetailDialog
+          title="Earlier sessions"
+          trigger={
+            <button className="mt-2 text-xs text-muted-foreground hover:underline">
+              Earlier sessions · {previous.length}
+            </button>
+          }
+        >
           {previous.map((f) => (
             <p key={f.source} className="mt-2">
               {sourceName(f.source)} · {f.position} saved
             </p>
           ))}
-        </details>
+        </DetailDialog>
       )}
     </>
   );
@@ -250,7 +258,7 @@ function Board() {
     <OwnerContext.Provider value={key ? { open } : null}>
       <div className="min-h-dvh md:grid md:grid-cols-[220px_minmax(0,1fr)]">
         <aside className="border-b bg-sidebar md:sticky md:top-0 md:flex md:h-dvh md:flex-col md:overflow-auto md:border-r md:border-b-0">
-          <div className="flex h-16 items-center justify-between px-5">
+          <div className="flex h-14 items-center justify-between px-5 md:h-16">
             <div className="flex items-center gap-2.5 text-lg font-semibold tracking-tight">
               <svg width="28" height="24" viewBox="0 0 28 24" fill="none" strokeWidth="2.4" aria-hidden>
                 <circle cx="10" cy="12" r="8" stroke="currentColor" />
@@ -271,19 +279,22 @@ function Board() {
             )}
           </div>
           {workspace && <ProjectSwitcher workspace={workspace} interactive={!!key && !edit} />}
-          <nav aria-label="Workspace" className="flex px-2 pb-2 md:mt-3 md:flex-col md:gap-1 md:px-3">
+          <nav
+            aria-label="Workspace"
+            className="fixed inset-x-0 bottom-0 z-20 flex border-t bg-background px-2 pt-1 pb-[max(0.25rem,env(safe-area-inset-bottom))] md:static md:mt-3 md:flex-col md:gap-1 md:border-0 md:bg-transparent md:px-3 md:pb-2"
+          >
             {pages.map(([id, label, Icon]) => (
               <button
                 key={id}
                 aria-current={page === id ? "page" : undefined}
-                className="relative flex min-w-0 flex-1 cursor-pointer flex-col items-center justify-center gap-1 rounded-lg px-1 py-2 text-[10px] sm:text-xs font-medium text-muted-foreground transition-colors hover:bg-muted aria-[current=page]:bg-accent aria-[current=page]:text-foreground md:flex-row md:justify-start md:gap-3 md:px-3 md:text-[13px]"
+                className="relative flex min-w-0 flex-1 cursor-pointer flex-col items-center justify-center gap-1 rounded-lg px-1 py-2 text-[11px] sm:text-xs font-medium text-muted-foreground transition-colors hover:bg-muted aria-[current=page]:bg-accent aria-[current=page]:text-foreground md:flex-row md:justify-start md:gap-3 md:px-3 md:text-[13px]"
                 onClick={() => go(id)}
               >
                 <Icon className="size-[17px]" strokeWidth={1.75} />
                 {label}
                 {!!counts[id] && (
                   <span className="absolute right-0 top-0 rounded bg-background px-1 text-[10px] font-medium text-foreground tabular md:static md:ml-auto md:bg-transparent md:text-xs md:font-normal md:text-muted-foreground">
-                    {Number(counts[id]) > 99 ? "99+" : counts[id]}
+                    {Number(counts[id]) > 999 ? "999+" : counts[id]}
                   </span>
                 )}
               </button>
@@ -295,7 +306,7 @@ function Board() {
             <p className="mt-4 text-xs text-muted-foreground">{key ? "Private workspace" : "Read-only snapshot"}</p>
           </div>
         </aside>
-        <main className="min-w-0">
+        <main className="min-w-0 pb-20 md:pb-0">
           <header className="flex h-14 items-center justify-between gap-3 border-b px-5 text-xs text-muted-foreground md:px-8">
             <span className="font-medium text-foreground">{pages.find(([id]) => id === page)?.[1]}</span>
             <div className="flex items-center gap-2">
@@ -316,22 +327,6 @@ function Board() {
             </div>
           </header>
           <div className="mx-auto max-w-[1240px] space-y-6 px-5 py-6 md:px-8 md:py-8 xl:px-12">
-            {page === "overview" && data.operations && (
-              <Operations data={data.operations} rotation={data.rotation} go={go} />
-            )}
-            {data.rotation && page === "overview" && (
-              <Rotation
-                rotation={data.rotation}
-                onRotate={
-                  key
-                    ? async (generation) => {
-                        await api(key, "rotate", { generation });
-                        await load(key);
-                      }
-                    : undefined
-                }
-              />
-            )}
             {monitor?.missing && (
               <p role="alert" className="text-exception-ink">
                 Coordinator ID unavailable. Conversation capture is paused for this source. Check the handoff file.
@@ -360,6 +355,22 @@ function Board() {
                 {briefing && (
                   <Briefing data={briefing} now={now * 1000} go={go} links={links.length} pending={pending} />
                 )}
+                {page === "overview" && data.operations && (
+                  <Operations data={data.operations} rotation={data.rotation} go={go} />
+                )}
+                {data.rotation && page === "overview" && (
+                  <Rotation
+                    rotation={data.rotation}
+                    onRotate={
+                      key
+                        ? async (generation) => {
+                            await api(key, "rotate", { generation });
+                            await load(key);
+                          }
+                        : undefined
+                    }
+                  />
+                )}
                 {(!briefing || !!requests.length) && <Requests {...data} />}
                 {!briefing && messages.length > 0 && (
                   <Button variant="outline" onClick={() => go("messages")}>
@@ -370,7 +381,9 @@ function Board() {
                 <div className="md:hidden">{sessions}</div>
               </>
             )}
-            {page === "releases" && <Releases data={briefing} journey={data.ciJourney} token={key} go={go} />}
+            {page === "releases" && (
+              <Releases initial={filter} data={briefing} journey={data.ciJourney} token={key} go={go} />
+            )}
             {page === "work" &&
               (briefing ? (
                 <Tracker key={page + filter} data={briefing} initial={filter} />
@@ -382,8 +395,10 @@ function Board() {
               <>
                 <Requests {...data} />
                 {data.history.some((h) => h.reason) && (
-                  <details>
-                    <summary className="cursor-pointer text-[13px]">Messages reviewed as no work</summary>
+                  <DetailDialog
+                    title="Messages reviewed as no work"
+                    trigger={<Button variant="outline">Messages reviewed as no work</Button>}
+                  >
                     {data.history
                       .filter((h) => h.reason)
                       .map((h, i) => (
@@ -391,7 +406,7 @@ function Board() {
                           #{h.receipt} · {h.quote} · {h.reason}
                         </p>
                       ))}
-                  </details>
+                  </DetailDialog>
                 )}
                 <Suggestions
                   key={filter}

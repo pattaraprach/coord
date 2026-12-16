@@ -29,7 +29,15 @@ export type Pull = Omit<Change, "at"> & {
   kind: Kind;
   kindSource: string;
 };
-export type Stage = { task?: string; label: string; state: string; after?: string; issue?: string; prs: number[] };
+export type Stage = {
+  task?: string;
+  label: string;
+  state: string;
+  after?: string;
+  issue?: string;
+  issueUrl?: string;
+  prs: number[];
+};
 export type Train = { id: string; title: string; source: "plan" | "branch" | "task"; stages: Stage[] };
 export type ReleasePlan = { trains: Train[]; invalid: boolean; overlap: boolean };
 export type Release = Pull & { task: Task; train?: Train; history: Change[] };

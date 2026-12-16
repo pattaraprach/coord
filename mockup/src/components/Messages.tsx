@@ -1,10 +1,18 @@
+import { DetailDialog, DetailOwnerButton } from "./DetailDialog";
 import { useState } from "react";
-import { Search } from "lucide-react";
+import { Maximize2, Search } from "lucide-react";
 import { Button } from "./ui/button";
-import { OwnerButton } from "./Owner";
 import { type Snapshot, sourceName } from "@/lib/snapshot";
 
-export function Messages({ messages, relays, suggestions, links, related, requests, initial }: Snapshot & { initial: string }) {
+export function Messages({
+  messages,
+  relays,
+  suggestions,
+  links,
+  related,
+  requests,
+  initial,
+}: Snapshot & { initial: string }) {
   const [mode, setMode] = useState(initial === "unlinked" ? "unlinked" : "all");
   const linked = new Set(suggestions.flatMap((item) => item.evidence.map((e) => e.receipt)));
   const forwarded = new Set(relays);
@@ -68,17 +76,26 @@ export function Messages({ messages, relays, suggestions, links, related, reques
       ) : (
         <div className="divide-y overflow-hidden rounded-lg border">
           {rows.slice(0, limit).map((row) => (
-            <details key={row.id} className="group">
-              <summary className="flex cursor-pointer items-center gap-3 px-3 py-3 text-[13px] hover:bg-muted/60 focus-visible:outline-offset-[-2px]">
-                <span className="w-11 shrink-0 text-xs text-muted-foreground tabular">#{row.id}</span>
-                <span className="min-w-0 flex-1 truncate group-open:font-medium">{row.text}</span>
-                <span className="hidden max-w-40 truncate text-xs text-muted-foreground sm:block">
-                  {sourceName(row.source)}
-                </span>
-              </summary>
-              <div className="space-y-3 bg-muted/40 p-4 [overflow-wrap:anywhere]">
+            <DetailDialog
+              key={row.id}
+              title={"Message #" + row.id}
+              trigger={
+                <button
+                  type="button"
+                  className="w-full text-left flex cursor-pointer items-center gap-3 px-3 py-3 text-[13px] hover:bg-muted/60 focus-visible:outline-offset-[-2px]"
+                >
+                  <span className="w-11 shrink-0 text-xs text-muted-foreground tabular">#{row.id}</span>
+                  <span className="min-w-0 flex-1 truncate">{row.text}</span>
+                  <span className="hidden max-w-40 truncate text-xs text-muted-foreground sm:block">
+                    {sourceName(row.source)}
+                  </span>
+                  <Maximize2 aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+                </button>
+              }
+            >
+              <div className="space-y-3 [overflow-wrap:anywhere]">
                 <p className="text-xs text-muted-foreground">{row.source}</p>
-                <p className="whitespace-pre-wrap" dir="auto">
+                <p className="rounded-xl rounded-tl-sm bg-muted px-4 py-3 whitespace-pre-wrap" dir="auto">
                   {row.text}
                 </p>
                 {links
@@ -106,23 +123,23 @@ export function Messages({ messages, relays, suggestions, links, related, reques
                         >
                           <span>{suggestion?.title ?? request?.title}</span>
                           {suggestion && (
-                            <OwnerButton action={{ kind: "link", id: row.id, suggestion }}>
+                            <DetailOwnerButton action={{ kind: "link", id: row.id, suggestion }}>
                               Link as follow-up
-                            </OwnerButton>
+                            </DetailOwnerButton>
                           )}
                           {request && request.status !== "cancelled" && (
-                            <OwnerButton action={{ kind: "resolve", id: row.id, attach: request.id }}>
+                            <DetailOwnerButton action={{ kind: "resolve", id: row.id, attach: request.id }}>
                               Review amendment
-                            </OwnerButton>
+                            </DetailOwnerButton>
                           )}
                         </div>
                       );
                     })}
                   </div>
                 )}
-                <OwnerButton action={{ kind: "resolve", id: row.id }}>Review message</OwnerButton>
+                <DetailOwnerButton action={{ kind: "resolve", id: row.id }}>Review message</DetailOwnerButton>
               </div>
-            </details>
+            </DetailDialog>
           ))}
         </div>
       )}

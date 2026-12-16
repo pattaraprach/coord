@@ -1,5 +1,7 @@
-import { useEffect, useRef, useState } from "react";
-import { BadgeCheck, ChevronRight, FileCode, Image, X } from "lucide-react";
+import { ChoiceDialog } from "./ChoiceDialog";
+import { DetailDialog } from "./DetailDialog";
+import { useEffect, useState } from "react";
+import { BadgeCheck, Maximize2, FileCode, Image, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { api } from "./Owner";
@@ -42,12 +44,10 @@ function locationOf(item: Item, roots: Catalog["roots"]) {
   return [roots[prefix] ?? prefix, ...rest].join("/");
 }
 
-function Preview({ file, token, path, close }: { file: Item; token: string; path: string; close: () => void }) {
-  const dialog = useRef<HTMLDialogElement>(null);
+function Preview({ file, token, path }: { file: Item; token: string; path: string }) {
   const [url, setUrl] = useState<string>();
   const [failed, setFailed] = useState(false);
   useEffect(() => {
-    dialog.current?.showModal();
     const controller = new AbortController();
     let src: string | undefined;
     async function load() {
@@ -76,28 +76,13 @@ function Preview({ file, token, path, close }: { file: Item; token: string; path
     };
   }, [file.id, file.kind, token]);
   return (
-    <dialog
-      ref={dialog}
-      aria-label={label(file)}
-      onClose={close}
-      className="fixed inset-0 m-auto w-[94vw] max-w-[1500px] rounded-xl border bg-background text-foreground shadow-xl backdrop:bg-black/40"
-    >
-      <div className="flex items-start justify-between gap-3 border-b p-4">
-        <div className="min-w-0 [overflow-wrap:anywhere]">
-          <h2 className="text-sm font-semibold">
-            {label(file)} {file.approved && "· Approved"}
-          </h2>
-          <p className="mt-1 select-all text-xs text-muted-foreground">{path}</p>
-          {file.kind === "html" && (
-            <p className="mt-1 text-xs text-muted-foreground">
-              Static preview · Scripts and external resources are disabled.
-            </p>
-          )}
-        </div>
-        <Button aria-label="Close preview" size="icon-sm" variant="ghost" onClick={close}>
-          <X />
-        </Button>
-      </div>
+    <>
+      <p className="mt-1 select-all text-xs text-muted-foreground">{path}</p>
+      {file.kind === "html" && (
+        <p className="mt-1 text-xs text-muted-foreground">
+          Static preview · Scripts and external resources are disabled.
+        </p>
+      )}
       <div className="max-h-[75dvh] overflow-auto bg-muted">
         {failed ? (
           <p role="alert" className="p-6">
@@ -117,7 +102,7 @@ function Preview({ file, token, path, close }: { file: Item; token: string; path
           <img src={url} alt={label(file)} onError={() => setFailed(true)} className="mx-auto max-w-full" />
         )}
       </div>
-    </dialog>
+    </>
   );
 }
 
@@ -129,7 +114,6 @@ export function FeatureFiles({ token, filter }: { token: string; filter: string 
   const [scope, setScope] = useState(filter);
   const [type, setType] = useState<keyof typeof types>("All");
   const [limit, setLimit] = useState(20);
-  const [selected, setSelected] = useState<Item>();
   useEffect(() => {
     if (!token) return;
     let active = true;
@@ -187,21 +171,17 @@ export function FeatureFiles({ token, filter }: { token: string; filter: string 
             setLimit(20);
           }}
         />
-        <select
-          className="h-8 rounded-lg border bg-background px-2 text-[13px]"
-          aria-label="File type"
+        <ChoiceDialog
+          title="File type"
           value={type}
-          onChange={(e) => {
-            setType(e.target.value as keyof typeof types);
+          choices={(Object.keys(types) as (keyof typeof types)[]).map(
+            (n) => [n, n === "All" ? "All files" : n] as const,
+          )}
+          onChange={(t) => {
+            setType(t);
             setLimit(20);
           }}
-        >
-          {Object.keys(types).map((name) => (
-            <option key={name} value={name}>
-              {name === "All" ? "All files" : name}
-            </option>
-          ))}
-        </select>
+        />
         {scope && (
           <Button size="sm" variant="outline" onClick={() => setScope("")}>
             Train {scope.split(" ")[0]} <X />
@@ -228,55 +208,68 @@ export function FeatureFiles({ token, filter }: { token: string; filter: string 
           const approved = files.some((f) => f.approved);
           const refs = [...new Set(files.flatMap((f) => f.refs))];
           return (
-            <details key={group} className="group">
-              <summary className="flex cursor-pointer list-none items-center gap-3 py-3 hover:bg-muted/40 [&::-webkit-details-marker]:hidden">
-                <ChevronRight className="size-4 shrink-0 text-muted-foreground group-open:rotate-90" />
-                <div className="min-w-0 flex-1">
-                  <h2
-                    className="truncate text-sm font-medium group-open:whitespace-normal group-open:[overflow-wrap:anywhere]"
-                    title={group}
-                  >
-                    {group}
-                  </h2>
-                  <p className="mt-1 truncate text-xs text-muted-foreground">
-                    {[...refs.slice(0, 4), ...new Set(files.map((f) => (f.kind === "html" ? "HTML" : "Images")))].join(
-                      " · ",
-                    )}
-                  </p>
-                </div>
-                {approved && (
-                  <span className="inline-flex items-center gap-1 text-xs text-progress-ink">
-                    <BadgeCheck className="size-4" />
-                    Approved file
+            <DetailDialog
+              key={group}
+              title={group}
+              trigger={
+                <button
+                  type="button"
+                  className="w-full text-left flex cursor-pointer items-center gap-3 py-3 hover:bg-muted/40"
+                >
+                  <Maximize2 className="size-4 shrink-0 text-muted-foreground" />
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-sm font-medium [overflow-wrap:anywhere]" title={group}>
+                      {group}
+                    </span>
+                    <span className="mt-1 block truncate text-xs text-muted-foreground">
+                      {[
+                        ...refs.slice(0, 4),
+                        ...new Set(files.map((f) => (f.kind === "html" ? "HTML" : "Images"))),
+                      ].join(" · ")}
+                    </span>
                   </span>
-                )}
-                <span className="text-xs text-muted-foreground">
-                  {files.length} {files.length === 1 ? "file" : "files"}
-                </span>
-              </summary>
-              <div className="mb-3 ml-3 divide-y border-l pl-4 sm:ml-6">
+                  {approved && (
+                    <span className="inline-flex items-center gap-1 text-xs text-progress-ink">
+                      <BadgeCheck className="size-4" />
+                      Approved file
+                    </span>
+                  )}
+                  <span className="text-xs text-muted-foreground">
+                    {files.length} {files.length === 1 ? "file" : "files"}
+                  </span>
+                </button>
+              }
+            >
+              <div className="divide-y">
                 {files.map((f) => {
                   const Icon = f.kind === "image" ? Image : FileCode;
                   return (
                     <div key={f.id} className="py-3 [overflow-wrap:anywhere]">
-                      <button
-                        type="button"
-                        className="inline-flex cursor-pointer items-center gap-2 text-left text-[13px] font-medium hover:underline disabled:cursor-default disabled:no-underline"
+                      <DetailDialog
+                        title={label(f) + (f.approved ? " · Approved" : "")}
+                        className="sm:max-w-[min(94vw,1500px)]"
                         disabled={f.missing}
-                        onClick={() => setSelected(f)}
+                        trigger={
+                          <button
+                            type="button"
+                            className="inline-flex cursor-pointer items-center gap-2 text-left text-[13px] font-medium hover:underline disabled:cursor-default disabled:no-underline"
+                          >
+                            <Icon className="size-4 shrink-0" />
+                            {label(f)}
+                            {f.approved && <span className="text-xs text-progress-ink">Approved</span>}
+                            {f.missing && <span className="text-xs text-attention-ink">Missing</span>}
+                          </button>
+                        }
                       >
-                        <Icon className="size-4 shrink-0" />
-                        {label(f)}
-                        {f.approved && <span className="text-xs text-progress-ink">Approved</span>}
-                        {f.missing && <span className="text-xs text-attention-ink">Missing</span>}
-                      </button>
+                        <Preview file={f} token={token} path={locationOf(f, catalog.roots)} />
+                      </DetailDialog>
                       <p className="mt-1 select-all text-xs text-muted-foreground">{locationOf(f, catalog.roots)}</p>
                       {f.answer && <p className="mt-1 text-xs">Recorded answer · {f.answer}</p>}
                     </div>
                   );
                 })}
               </div>
-            </details>
+            </DetailDialog>
           );
         })}
       </div>
@@ -284,14 +277,6 @@ export function FeatureFiles({ token, filter }: { token: string; filter: string 
         <Button size="sm" variant="outline" onClick={() => setLimit(limit + 20)}>
           Show more
         </Button>
-      )}
-      {selected && (
-        <Preview
-          file={selected}
-          token={token}
-          path={locationOf(selected, catalog.roots)}
-          close={() => setSelected(undefined)}
-        />
       )}
     </section>
   );

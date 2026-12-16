@@ -1,3 +1,5 @@
+import { issueLinks } from '../adapters/issue-links.mjs'
+import { displayWork } from '../adapters/work-title.mjs'
 import { DatabaseSync } from 'node:sqlite'
 import { reconcile } from '../adapters/workboard.mjs'
 import { releaseJourneys } from './release-history.mjs'
@@ -15,7 +17,8 @@ function summarize(current, prior, requests) {
   const { tasks, missing, readAt, modified } = current
   if (prior?.coverage !== current.coverage) prior = null
   const old = new Map(prior?.tasks.map(task => [task.id, task]))
-  const changed = prior ? tasks.filter(task => JSON.stringify(task) !== JSON.stringify(old.get(task.id)))
+  const comparable = task => JSON.stringify(task, (k, v) => k === 'created' ? undefined : v)
+  const changed = prior ? tasks.filter(task => comparable(task) !== comparable(old.get(task.id)))
     .map(task => ({ id: task.id, before: old.get(task.id)?.state ?? 'new to view', state: task.state })) : []
   const linked = new Set(tasks.map(task => task.id))
   for (const task of prior?.tasks ?? []) {
@@ -68,9 +71,19 @@ export function briefings(dbPath, workboard, suggestions, now = Date.now()) {
     }
     const history = db.prepare('SELECT slot,summary FROM briefings ORDER BY slot DESC LIMIT 8').all()
       .map(row => ({ slot: row.slot, ...JSON.parse(row.summary) }))
+    const lookup = issueLinks()
+    const tasks = (current?.tasks ?? []).map(task => ({ ...task, display: displayWork(task), issues: lookup(task) }))
+    const releasePlan = current?.releasePlan
+    for (const train of releasePlan?.trains ?? []) {
+      for (const stage of train.stages) {
+        if (!stage.issue) continue
+        const match = lookup({ title: stage.issue }).find(i => i.identifier === stage.issue)
+        if (match) stage.issueUrl = match.url
+      }
+    }
     return {
-      next, latest, unavailable: !current, history, journeys, releasePlan: current?.releasePlan,
-      tasks: current?.tasks ?? [], modified: current?.modified ?? null
+      next, latest, unavailable: !current, history, journeys, releasePlan,
+      tasks, modified: current?.modified ?? null
     }
   } finally {
     db.close()

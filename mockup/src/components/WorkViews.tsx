@@ -1,0 +1,166 @@
+import { useState } from "react";
+import { ChartGantt, Columns3, List, Search } from "lucide-react";
+import type { Briefings, Task } from "./Briefing";
+import { blocker, WorkItem, stateLabel } from "./WorkItem";
+import { WorkGantt } from "./WorkGantt";
+import { Input } from "./ui/input";
+import { Button } from "./ui/button";
+import { Kanban, KanbanBoard, KanbanColumn, KanbanColumnContent, KanbanItem } from "./reui/kanban";
+
+const views = { Board: Columns3, Gantt: ChartGantt, List };
+const lanes: Record<string, string> = {
+  "waiting-owner": "Needs you",
+  building: "Building",
+  review: "In review",
+  waiting: "Waiting",
+  planned: "Planned",
+  untriaged: "Triage",
+  merged: "Merged",
+  done: "Done",
+  live: "Live",
+  parked: "Parked",
+  dropped: "Dropped",
+};
+function Board({ rows, data }: { rows: Task[]; data: Briefings }) {
+  const columns: Record<string, Task[]> = Object.create(null);
+  const states = new Set(rows.map((t) => t.state));
+  for (const state of new Set([...Object.keys(lanes), ...states]))
+    if (states.has(state)) columns[state] = rows.filter((t) => t.state === state);
+  return (
+    <Kanban value={columns} onValueChange={() => undefined} getItemValue={(t) => t.id}>
+      <KanbanBoard className="flex snap-x items-start gap-3 overflow-x-auto pb-4 sm:flex">
+        {Object.entries(columns).map(([id, items]) => (
+          <KanbanColumn
+            value={id}
+            key={id}
+            disabled
+            className="max-h-[66dvh] w-[min(16rem,80vw)] snap-start xl:w-[calc((100%-2.25rem)/4)] shrink-0 rounded-xl bg-muted/60 px-2 pb-2 opacity-100"
+          >
+            <h2 className="flex items-center gap-2 px-1 py-3 text-[13px] font-medium">
+              <span
+                className={
+                  "size-2 rounded-full " +
+                  (id === "waiting-owner"
+                    ? "bg-attention"
+                    : id === "building"
+                      ? "bg-progress"
+                      : id === "review"
+                        ? "bg-blocked"
+                        : "bg-muted-foreground")
+                }
+              />
+              {lanes[id] ?? stateLabel(id)} <span className="ml-auto text-muted-foreground">{items.length}</span>
+            </h2>
+            <KanbanColumnContent value={id} className="min-h-0 overflow-y-auto">
+              {items.map((task) => (
+                <KanbanItem key={task.id} value={task.id} disabled className="opacity-100">
+                  <WorkItem compact task={task} data={data} />
+                </KanbanItem>
+              ))}
+            </KanbanColumnContent>
+          </KanbanColumn>
+        ))}
+      </KanbanBoard>
+    </Kanban>
+  );
+}
+
+export function Tracker({ data, initial }: { data: Briefings; initial: string }) {
+  const [view, setView] = useState<keyof typeof views>(
+    initial === "Gantt" ? "Gantt" : initial && initial !== "Board" ? "List" : "Board",
+  );
+  const [filter, setFilter] = useState(initial && !Object.hasOwn(views, initial) ? initial : "open");
+  const [term, setTerm] = useState("");
+  const open = new Set(data.latest?.nextSteps.map((s) => s.id));
+  const groups = new Set([
+    "open",
+    "all",
+    "waiting-owner",
+    "blocked",
+    "building",
+    "review",
+    "waiting",
+    ...data.tasks.map((t) => t.state),
+  ]);
+  const needle = term.trim().toLowerCase();
+  const rows = data.tasks
+    .filter(
+      (t) =>
+        filter === "all" ||
+        (filter === "open" ? open.has(t.id) : filter === "blocked" ? !!blocker(t) : filter === t.state),
+    )
+    .filter((t) =>
+      [
+        t.id,
+        t.title,
+        t.who,
+        t.next,
+        t.waits,
+        t.display?.kind,
+        ...(t.issues ?? []).map((i) => i.identifier),
+        ...t.prs.flatMap((p) => ["#" + p.n, p.branch, p.title]),
+      ].some((x) => x?.toLowerCase().includes(needle)),
+    );
+  return (
+    <section className="min-w-0 space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h1 className="text-xl font-semibold tracking-tight">
+          Work <span className="text-muted-foreground">{rows.length}</span>
+        </h1>
+        <div className="flex rounded-lg bg-muted p-1">
+          {(Object.keys(views) as (keyof typeof views)[]).map((name) => {
+            const Icon = views[name];
+            return (
+              <Button
+                key={name}
+                size="sm"
+                variant={view === name ? "outline" : "ghost"}
+                aria-pressed={view === name}
+                onClick={() => setView(name)}
+              >
+                <Icon />
+                {name}
+              </Button>
+            );
+          })}
+        </div>
+      </div>
+      <div className="relative">
+        <Search className="absolute top-2.5 left-3 size-4 text-muted-foreground" />
+        <Input
+          aria-label="Search work"
+          className="pl-9"
+          type="search"
+          value={term}
+          onChange={(e) => setTerm(e.target.value)}
+          placeholder="Search tasks, issues, branches or PRs"
+        />
+      </div>
+      <div className="flex flex-wrap items-center gap-1">
+        {Array.from(groups).map((g) => (
+          <button
+            key={g}
+            className="cursor-pointer rounded-md px-2.5 py-1.5 text-xs font-medium text-muted-foreground capitalize hover:bg-muted aria-pressed:bg-foreground aria-pressed:text-background"
+            aria-pressed={filter === g}
+            onClick={() => setFilter(g)}
+          >
+            {stateLabel(g)}
+          </button>
+        ))}
+      </div>
+      {!rows.length ? (
+        <p>{data.unavailable ? "Workboard unavailable." : "No matching work."}</p>
+      ) : view === "Board" ? (
+        <Board rows={rows} data={data} />
+      ) : view === "Gantt" ? (
+        <WorkGantt rows={rows} data={data} />
+      ) : (
+        <div className="divide-y border-y">
+          {rows.map((task) => (
+            <WorkItem key={task.id} task={task} data={data} />
+          ))}
+        </div>
+      )}
+    </section>
+  );
+}

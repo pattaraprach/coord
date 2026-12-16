@@ -1,8 +1,9 @@
+import { DetailDialog, DetailOwnerButton } from "./DetailDialog";
 import { sourceName } from "@/lib/snapshot";
-import { OwnerButton } from "./Owner";
 import { Evidence, type Task } from "@/components/Briefing";
 import { useState } from "react";
-import { ChevronRight, Search } from "lucide-react";
+import { Maximize2, MessageSquareText, Search } from "lucide-react";
+import { Button } from "./ui/button";
 import { Badge } from "@/components/reui/badge";
 
 export type FollowUp = { receipt: number; topic: string | number; topicSource?: string; reason: string };
@@ -41,14 +42,21 @@ function Source({ link, text }: { link: Link; text?: string }) {
       </>
     );
   return (
-    <details>
-      <summary className="cursor-pointer text-xs text-muted-foreground">{heading} · Show full message</summary>
+    <DetailDialog
+      title={heading}
+      trigger={
+        <Button size="sm" variant="outline" className="h-auto py-1.5 text-left whitespace-normal">
+          <MessageSquareText aria-hidden />
+          {heading} · Show full message
+        </Button>
+      }
+    >
       <p className="mt-1 whitespace-pre-wrap" dir="auto">
         {text.slice(0, start)}
         <mark className="bg-attention-soft text-foreground">{link.quote}</mark>
         {text.slice(start + link.quote.length)}
       </p>
-    </details>
+    </DetailDialog>
   );
 }
 
@@ -136,20 +144,28 @@ export function Suggestions({
       ) : (
         <div className="divide-y rounded-lg border">
           {rows.map((item) => (
-            <details key={item.source + "/" + item.key} className="group">
-              <summary className="flex cursor-pointer items-center gap-2 rounded-lg px-3 py-3 hover:bg-muted/50">
-                <ChevronRight className="size-4 shrink-0 text-muted-foreground group-open:rotate-90" aria-hidden />
-                <span className="min-w-0 flex-1 text-[13px] font-medium [overflow-wrap:anywhere]">{item.title}</span>
-                {(term || filter === "unmatched") && (
-                  <Badge size="sm" variant="secondary">
-                    {names[item.kind]}
-                  </Badge>
-                )}
-                <span className="shrink-0 text-xs text-muted-foreground tabular">
-                  {item.evidence.length} {item.evidence.length === 1 ? "source" : "sources"}
-                </span>
-              </summary>
-              <div className="space-y-3 px-5 pb-4 text-[13px] [overflow-wrap:anywhere] sm:pl-9">
+            <DetailDialog
+              key={item.source + "/" + item.key}
+              title={item.title}
+              trigger={
+                <button
+                  type="button"
+                  className="w-full text-left flex cursor-pointer items-center gap-2 rounded-lg px-3 py-3 hover:bg-muted/50"
+                >
+                  <Maximize2 className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+                  <span className="min-w-0 flex-1 text-[13px] font-medium [overflow-wrap:anywhere]">{item.title}</span>
+                  {(term || filter === "unmatched") && (
+                    <Badge size="sm" variant="secondary">
+                      {names[item.kind]}
+                    </Badge>
+                  )}
+                  <span className="shrink-0 text-xs text-muted-foreground tabular">
+                    {item.evidence.length} {item.evidence.length === 1 ? "source" : "sources"}
+                  </span>
+                </button>
+              }
+            >
+              <div className="space-y-3 text-[13px] [overflow-wrap:anywhere]">
                 <ul className="list-disc space-y-1 pl-4">
                   {item.outcomes.map((outcome, i) => (
                     <li key={i}>{outcome}</li>
@@ -176,26 +192,28 @@ export function Suggestions({
                       {originals.get(link.receipt)?.text}
                     </p>
                     {link.topicSource ? (
-                      <OwnerButton action={{ kind: "resolve", id: link.receipt }}>Review message</OwnerButton>
+                      <DetailOwnerButton action={{ kind: "resolve", id: link.receipt }}>
+                        Review message
+                      </DetailOwnerButton>
                     ) : (
-                      <OwnerButton action={{ kind: "link", id: link.receipt, suggestion: item }}>
+                      <DetailOwnerButton action={{ kind: "link", id: link.receipt, suggestion: item }}>
                         Link as follow-up
-                      </OwnerButton>
+                      </DetailOwnerButton>
                     )}
                   </div>
                 ))}
                 {item.evidence.map((e, i) => (
-                  <blockquote key={i} className="border-l-2 pl-3">
+                  <blockquote key={i} className="rounded-xl rounded-tl-sm bg-muted px-4 py-3">
                     <Source link={e} text={originals.get(e.receipt)?.text} />
                     <div className="mt-2">
-                      <OwnerButton action={{ kind: "resolve", id: e.receipt, suggestion: item }}>
+                      <DetailOwnerButton action={{ kind: "resolve", id: e.receipt, suggestion: item }}>
                         Review passage
-                      </OwnerButton>
+                      </DetailOwnerButton>
                     </div>
                   </blockquote>
                 ))}
               </div>
-            </details>
+            </DetailDialog>
           ))}
         </div>
       )}

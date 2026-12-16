@@ -54,10 +54,16 @@ The monitor clock advances without changing the work. Comparing scan times would
 
 The workboard supplies a current PR snapshot. It cannot reconstruct past observations. The [briefing history](../../../scripts/release-history.mjs) retains changes in the existing private SQLite store and skips writes on identical polls. The [release plan](../../../adapters/release-plan.mjs) reads the tracker’s ordered stages and branch references. Neither projection changes eligibility or accepts evidence.
 
-Use [ReUI Data Grid](https://reui.io/components/data-grid) with TanStack Table 9.3.1 for sortable, expandable rows. The earlier task list had a single status per PR and hid concurrent check and merge failures. The [grid](../../../mockup/src/components/ReleaseGrid.tsx) keeps those facts in separate columns. Registry sources use the existing local `cn` helper and omit unused bindings for strict TypeScript.
+Use [ReUI Data Grid](https://reui.io/components/data-grid) with TanStack Table 9.3.1 for sortable rows with a history dialog. The earlier task list had a single status per PR and hid concurrent check and merge failures. The [grid](../../../mockup/src/components/ReleaseGrid.tsx) keeps those facts in separate columns. Registry sources use the existing local `cn` helper and omit unused bindings for strict TypeScript.
 
 ## Worker and monitor dependencies
 
 Reuse SQLite write transactions and unique indexes for claims and action replay. A separate broker cannot atomically validate current owner approval and reserve a slot in this database. The existing Tokio runtime now runs the blocking first-open file lock away from the executor. A synchronous waiter could otherwise block the task releasing the lock on a single-thread runtime. The [race test](../../../crates/intake/tests/dispatch.rs) exercises competing writers.
 
 Node provides OS readings, hashing and bounded file access. OpenSSH supplies transport and pinned commands. The [service unit](../../../deploy/coord-worker.service) limits the worker process. External sessions require their own OS budgets. Host admission controls only participating workers.
+
+## Work views
+
+Reuse ReUI [Kanban](https://reui.io/components/kanban), [Gantt](https://reui.io/components/gantt) and [Timeline](https://reui.io/components/timeline) with the existing Base UI dialogs. The registry components use dnd-kit for the board and date-fns with time zone support for the chart. The tracker owns state and dates. Disable scheduling and item moves in the reader. Both a chart with no dated events and a task without issues must remain usable. An owner-authenticated command still owns every change.
+
+[Work names](../../../adapters/work-title.mjs) and [verified issue references](../../../adapters/issue-links.mjs) are added to the read model after comparing saved snapshots. Changing a title convention or refreshing the catalog cannot simulate a task transition. The chart shows elapsed time between recorded events. No component estimates active labor or fills in missing dates.

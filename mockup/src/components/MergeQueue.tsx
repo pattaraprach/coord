@@ -1,5 +1,6 @@
+import { DetailDialog } from "./DetailDialog";
 import { useEffect, useState } from "react";
-import { ArrowRight, ChevronRight } from "lucide-react";
+import { ArrowRight, Maximize2 } from "lucide-react";
 import { api } from "./Owner";
 import type { Release } from "@/lib/releases";
 
@@ -56,38 +57,45 @@ export function MergeQueue({ token, rows }: { token: string; rows: Release[] }) 
       </section>
     );
   return (
-    <details className="group border-b pb-4 text-sm tabular">
-      <summary className="flex flex-wrap cursor-pointer list-none items-center gap-2 [&::-webkit-details-marker]:hidden">
-        <ChevronRight className="size-4 text-muted-foreground group-open:rotate-90" aria-hidden />
-        <h2 className="font-semibold">Merge train</h2>
-        <span className="text-xs text-muted-foreground">
-          {queue.length} queued · {held.length} held · {migrations.length} in migration order
-        </span>
-        <span className="ml-auto text-xs text-muted-foreground">
-          Checked {new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
-        </span>
-        {!!queue.length && (
-          <span className="flex w-full flex-wrap items-center gap-2 pl-6 text-[13px]">
-            {queue.slice(0, 6).map(({ n }, i) => (
-              <span className="inline-flex items-center gap-2" key={i} title={labels.get(n)}>
-                {i ? (
-                  <ArrowRight className="size-3 text-muted-foreground" />
-                ) : (
-                  <span className="text-muted-foreground">Next</span>
-                )}
-                #{n}
-              </span>
-            ))}
-            {queue.length > 6 && <span>+{queue.length - 6}</span>}
+    <DetailDialog
+      title="Merge train"
+      trigger={
+        <button
+          type="button"
+          className="w-full border-b pb-4 text-left text-sm tabular flex flex-wrap cursor-pointer items-center gap-2"
+        >
+          <Maximize2 className="size-4 text-muted-foreground" aria-hidden />
+          <span className="font-semibold">Merge train</span>
+          <span className="text-xs text-muted-foreground">
+            {queue.length} queued · {held.length} held · {migrations.length} in migration order
           </span>
-        )}
-      </summary>
-      <div className="pl-6">
+          <span className="ml-auto text-xs text-muted-foreground">
+            Checked {new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
+          </span>
+          {!!queue.length && (
+            <span className="flex w-full flex-wrap items-center gap-2 pl-6 text-[13px]">
+              {queue.slice(0, 6).map(({ n }, i) => (
+                <span className="inline-flex items-center gap-2" key={i} title={labels.get(n)}>
+                  {i ? (
+                    <ArrowRight className="size-3 text-muted-foreground" />
+                  ) : (
+                    <span className="text-muted-foreground">Next</span>
+                  )}
+                  #{n}
+                </span>
+              ))}
+              {queue.length > 6 && <span>+{queue.length - 6}</span>}
+            </span>
+          )}
+        </button>
+      }
+    >
+      <div className="tabular">
         {!queue.length && <p className="mt-3 text-[13px]">No PRs queued for merge.</p>}
         {lane("Queue order", queue)}
         {lane("Held for review", held)}
         {lane("Migration order · separate from the merge queue", migrations)}
       </div>
-    </details>
+    </DetailDialog>
   );
 }

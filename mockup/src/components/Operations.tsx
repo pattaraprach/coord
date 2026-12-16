@@ -1,4 +1,5 @@
-import { ChevronRight } from "lucide-react";
+import { DetailDialog } from "./DetailDialog";
+import { Maximize2 } from "lucide-react";
 import { type Snapshot, words } from "@/lib/snapshot";
 import { Badge } from "@/components/reui/badge";
 import { Button } from "@/components/ui/button";
@@ -48,16 +49,24 @@ export function Operations({ data: { alerts, intake, handoff }, rotation, go }: 
       {!!alerts.length && (
         <div className="divide-y border-y">
           {Array.from(groups, ([kind, items]) => (
-            <details key={kind} className="group">
-              <summary className="flex cursor-pointer list-none items-center gap-2 py-2 text-[13px] [&::-webkit-details-marker]:hidden">
-                <ChevronRight aria-hidden className="size-4 shrink-0 text-muted-foreground group-open:rotate-90" />
-                <span className="font-medium first-letter:uppercase">
-                  {kind === "submitted evidence" ? "Ready for review" : words(kind)}
-                </span>
-                <Badge variant="warning-light">{items.length}</Badge>
-                <span className="min-w-0 whitespace-normal text-muted-foreground">{items[0].action}</span>
-              </summary>
-              <ul className="max-h-72 divide-y overflow-y-auto pl-6 text-[13px] [overflow-wrap:anywhere]">
+            <DetailDialog
+              key={kind}
+              title={kind === "submitted evidence" ? "Ready for review" : words(kind)}
+              trigger={
+                <button
+                  type="button"
+                  className="w-full text-left flex cursor-pointer items-center gap-2 py-2 text-[13px]"
+                >
+                  <Maximize2 aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+                  <span className="font-medium first-letter:uppercase">
+                    {kind === "submitted evidence" ? "Ready for review" : words(kind)}
+                  </span>
+                  <Badge variant="warning-light">{items.length}</Badge>
+                  <span className="min-w-0 whitespace-normal text-muted-foreground">{items[0].action}</span>
+                </button>
+              }
+            >
+              <ul className="divide-y text-[13px] [overflow-wrap:anywhere]">
                 {items.map((item) => (
                   <li key={item.id} className="space-y-1 py-2">
                     <p>
@@ -77,7 +86,7 @@ export function Operations({ data: { alerts, intake, handoff }, rotation, go }: 
                   </li>
                 ))}
               </ul>
-            </details>
+            </DetailDialog>
           ))}
         </div>
       )}

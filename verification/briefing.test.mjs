@@ -37,6 +37,7 @@ test('read-only live links, one saved report per slot, catch-up and missing sour
     (7,'open',1,NULL,'success','main',NULL,NULL,'W42'),
     (8,'open',0,NULL,NULL,'main',NULL,NULL,'W42'),
     (9,'merged',0,NULL,NULL,'main',NULL,NULL,'W99');`)
+  db.exec("ALTER TABLE tasks ADD COLUMN created; UPDATE tasks SET created='2026-12-11T01:00:00Z'")
   const before = readFileSync(file)
   const read = (time, path = file) => briefings(join(dir, 'history.sqlite'), path,
     [['W42'], ['W42'], ['W43'], []].map(related => ({ kind: 'request', related })), at(time))
@@ -58,6 +59,8 @@ test('read-only live links, one saved report per slot, catch-up and missing sour
   assert.deepEqual(same.history, [first])
   assert.deepEqual(same.latest.counts, { review: 1 })
   assert.equal(same.tasks[0].state, 'review')
+  assert.equal(same.tasks[0].created, '2026-12-11T01:00:00Z')
+  assert.equal(same.tasks[0].display.title, 'Compare previews')
   const missed = read('15T17:00')
   assert.deepEqual(missed.history.map(h => h.slot), [at('15T15:00'), at('15T09:00')])
   assert.deepEqual(missed.history[0].changed, [{ id: 'W42', before: 'building', state: 'review' }])

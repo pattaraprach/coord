@@ -1,5 +1,7 @@
+import { DetailDialog } from "./DetailDialog";
+import { Issues, WorkIcon } from "./WorkItem";
 import { useState, useEffect, useRef, useMemo } from "react";
-import { ArrowDown, ArrowUp, ArrowUpDown, ChevronRight, CircleCheck, CircleX, Clock3 } from "lucide-react";
+import { ArrowDown, ArrowUp, ArrowUpDown, CircleCheck, CircleX, Clock3 } from "lucide-react";
 import { useTable, type ColumnDef, type SortingState } from "@tanstack/react-table";
 import {
   DataGrid,
@@ -127,35 +129,34 @@ const columns: Column[] = [
     cell: ({ row }) => {
       const pr = row.original;
       return (
-        <button
-          type="button"
-          className="flex w-full cursor-pointer items-center gap-2 text-left"
-          onClick={row.getToggleExpandedHandler()}
-          aria-expanded={row.getIsExpanded()}
-        >
-          <ChevronRight
-            aria-hidden
-            className={"size-4 shrink-0 text-muted-foreground " + (row.getIsExpanded() ? "rotate-90" : "")}
-          />
-          <span className="min-w-0">
-            <span className="block truncate font-medium" title={pr.title || pr.task.title}>
-              {pr.title || pr.task.title}
-            </span>
-            <span className="block truncate text-xs text-muted-foreground tabular">
-              #{pr.n} · {pr.kind}
-              {pr.train && pr.train.id !== "#" + pr.n && " · " + pr.train.id}
-            </span>
-            {!row.getVisibleCells().some((cell) => cell.column.id === "merge") && (
-              <span className="block truncate text-xs text-muted-foreground">
-                {open(pr) ? (pr.draft ? "Draft" : "Open") : pr.rawState} · {mergeLabel(pr)}
-                {deployLabel(pr) !== "—" && " · " + deployLabel(pr)}
+        <DetailDialog
+          title={`#${pr.n} · ${pr.title || pr.task.title}`}
+          trigger={
+            <button type="button" className="flex w-full cursor-pointer items-center gap-2 text-left hover:underline">
+              <WorkIcon task={pr.task} />
+              <span className="min-w-0">
+                <span className="block truncate font-medium" title={pr.title || pr.task.title}>
+                  {pr.title || pr.task.title}
+                </span>
+                <span className="block truncate text-xs text-muted-foreground tabular">
+                  #{pr.n} · {pr.kind}
+                  {pr.train && pr.train.id !== "#" + pr.n && " · " + pr.train.id}
+                </span>
+                {!row.getVisibleCells().some((cell) => cell.column.id === "merge") && (
+                  <span className="block truncate text-xs text-muted-foreground">
+                    {open(pr) ? (pr.draft ? "Draft" : "Open") : pr.rawState} · {mergeLabel(pr)}
+                    {deployLabel(pr) !== "—" && " · " + deployLabel(pr)}
+                  </span>
+                )}
               </span>
-            )}
-          </span>
-        </button>
+            </button>
+          }
+        >
+          <Issues task={pr.task} />
+          <Observations pr={pr} />
+        </DetailDialog>
       );
     },
-    meta: { expandedContent: (pr) => <Observations pr={pr} /> },
   },
   {
     id: "pr",
@@ -259,9 +260,7 @@ export function ReleaseGrid({ rows }: { rows: Release[] }) {
     data: rows,
     columns: visible,
     getRowId: (row) => String(row.n),
-    getRowCanExpand: () => true,
     manualPagination: true,
-    autoResetExpanded: false,
     state: { sorting },
     onSortingChange: setSorting,
   });

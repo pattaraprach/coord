@@ -52,8 +52,9 @@ export function reconcile(path, items, now) {
   const db = new DatabaseSync(path, { readOnly: true, timeout: 3000 })
   try {
     db.exec('PRAGMA query_only=ON; BEGIN')
+    const hasCreated = db.prepare("SELECT 1 FROM pragma_table_info('tasks') WHERE name='created'").get()
     const rows = db
-      .prepare('SELECT id,title,state,who,"next",waits,eta,touched FROM tasks ORDER BY touched DESC,id')
+      .prepare(`SELECT id,title,state,who,"next",waits,eta,touched${hasCreated ? ',created' : ''} FROM tasks ORDER BY touched DESC,id`)
       .all()
     const droppedNote = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='notes'").get()
       ? db.prepare('SELECT text FROM notes WHERE task=? ORDER BY at DESC LIMIT 1')

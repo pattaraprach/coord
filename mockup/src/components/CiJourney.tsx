@@ -1,3 +1,4 @@
+import { DetailDialog } from "./DetailDialog";
 import { useState } from "react";
 import { useTable, type ColumnDef } from "@tanstack/react-table";
 import {
@@ -44,7 +45,10 @@ function metric(id: keyof Reading, label: string, value: (r: Reading) => string)
     ),
     meta:
       id === "end"
-        ? { headerClassName: "h-13 sticky left-0 z-10 bg-muted", cellClassName: "sticky left-0 z-10 bg-background whitespace-nowrap" }
+        ? {
+            headerClassName: "h-13 sticky left-0 z-10 bg-muted",
+            cellClassName: "sticky left-0 z-10 bg-background whitespace-nowrap",
+          }
         : { headerClassName: "h-13", cellClassName: align },
     cell: ({ row, table }) => (
       <span className={row.index === table.options.data.length - 1 ? "font-bold" : ""}>{value(row.original)}</span>
@@ -98,11 +102,18 @@ function Journal({ text }: { text: string }) {
     })
     .filter((s) => s.body && (s.title + " " + s.body).toLowerCase().includes(term.trim().toLowerCase()));
   return (
-    <details className="border-t pt-4 text-sm">
-      <summary className="cursor-pointer font-medium">
-        CI journey notes{" "}
-        <span className="ml-1 text-xs font-normal text-muted-foreground">Benchmarks, changes and decisions</span>
-      </summary>
+    <DetailDialog
+      title="CI journey notes"
+      className="sm:max-w-3xl"
+      trigger={
+        <Button variant="outline" className="h-auto flex-wrap py-2">
+          CI journey notes
+          <span className="text-xs font-normal text-muted-foreground whitespace-normal">
+            Benchmarks, changes and decisions
+          </span>
+        </Button>
+      }
+    >
       <Input
         aria-label="Search CI notes"
         className="my-3 max-w-sm"
@@ -113,12 +124,12 @@ function Journal({ text }: { text: string }) {
       />
       {!sections.length && <p>No matching notes.</p>}
       {sections.map(({ title, body, i }) => (
-        <details key={i} className="border-t py-2 text-[13px] [overflow-wrap:anywhere]">
-          <summary className="cursor-pointer">{title}</summary>
+        <article key={i} className="border-t py-2 text-[13px] [overflow-wrap:anywhere]">
+          <h3 className="font-medium">{title}</h3>
           <div className="my-2 whitespace-pre-wrap text-muted-foreground">{body}</div>
-        </details>
+        </article>
       ))}
-    </details>
+    </DetailDialog>
   );
 }
 
@@ -169,13 +180,20 @@ export function CiJourney({ journey }: { journey?: Journey }) {
         </p>
       )}
       {!!budget?.other.length && (
-        <details className="text-sm">
-          <summary className="cursor-pointer text-muted-foreground">Other cutoffs ({budget.other.length})</summary>
+        <DetailDialog
+          title="Other cutoffs"
+          className="sm:max-w-5xl"
+          trigger={
+            <Button variant="outline" size="sm">
+              Other cutoffs ({budget.other.length})
+            </Button>
+          }
+        >
           <p className="my-3 text-xs text-muted-foreground">
             Original readings from different windows. Older meters could count cancelled queue time as runner use.
           </p>
           <Readings rows={budget.other} columns={extra} />
-        </details>
+        </DetailDialog>
       )}
       {journal && <Journal text={journal} />}
       {journal === null && (

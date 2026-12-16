@@ -1,3 +1,4 @@
+import { ChoiceDialog } from "./ChoiceDialog";
 import { createContext, useContext, useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -186,16 +187,16 @@ export function OwnerDialog({
             )}
             {action.kind === "resolve" && (
               <>
-                <select
-                  aria-label="Disposition"
-                  className={field}
+                <ChoiceDialog
+                  title="Disposition"
                   value={choice}
-                  onChange={(e) => setChoice(e.target.value)}
-                >
-                  <option value="new">Create a request</option>
-                  <option value="amend">Amend a request</option>
-                  <option value="no_work">No work needed</option>
-                </select>
+                  choices={[
+                    ["new", "Create a request"],
+                    ["amend", "Amend a request"],
+                    ["no_work", "No work needed"],
+                  ]}
+                  onChange={setChoice}
+                />
                 <label>
                   Passage
                   <textarea
@@ -215,24 +216,14 @@ export function OwnerDialog({
                   </label>
                 )}
                 {choice === "amend" && (
-                  <label>
-                    Request
-                    <select
-                      className={field}
-                      required
-                      value={requestId || ""}
-                      onChange={(e) => setRequestId(+e.target.value)}
-                    >
-                      <option value="">Choose a request</option>
-                      {requests
-                        .filter((r) => r.status !== "cancelled")
-                        .map((r) => (
-                          <option key={r.id} value={r.id}>
-                            #{r.id} {r.title} · v{r.revision}
-                          </option>
-                        ))}
-                    </select>
-                  </label>
+                  <ChoiceDialog
+                    title="Choose a request"
+                    value={String(requestId)}
+                    choices={requests
+                      .filter((r) => r.status !== "cancelled")
+                      .map((r) => [String(r.id), `#${r.id} ${r.title} · v${r.revision}`] as const)}
+                    onChange={(id) => setRequestId(+id)}
+                  />
                 )}
                 {choice !== "no_work" && (
                   <label>
@@ -254,17 +245,17 @@ export function OwnerDialog({
             )}
             {action.kind === "review" && (
               <>
-                <select
-                  aria-label="Review action"
-                  className={field}
+                <ChoiceDialog
+                  title="Review action"
                   value={choice}
-                  onChange={(e) => setChoice(e.target.value)}
-                >
-                  <option value="accept">Accept evidence</option>
-                  <option value="waive">Waive this result</option>
-                  <option value="withdraw">Withdraw waiver</option>
-                  <option value="cancel">Cancel entire request</option>
-                </select>
+                  choices={[
+                    ["accept", "Accept evidence"],
+                    ["waive", "Waive this result"],
+                    ["withdraw", "Withdraw waiver"],
+                    ["cancel", "Cancel entire request"],
+                  ]}
+                  onChange={setChoice}
+                />
                 {choice === "accept" && (
                   <>
                     {action.proof && (
@@ -313,7 +304,7 @@ export function OwnerDialog({
                 {error}
               </p>
             )}
-            <Button type="submit" disabled={busy}>
+            <Button type="submit" disabled={busy || (choice === "amend" && !request)}>
               {busy
                 ? "Saving…"
                 : action.kind === "capture"

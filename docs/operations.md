@@ -13,6 +13,8 @@ For [multiple projects](projects.md), point each gateway at its project database
 
 ## Authorize one job
 
+Use the [work title and branch checks](work-titles.md) to name new assignments. Configure [It’s a Plan](issue-links.md) to link verified references in imported work.
+
 Work from the installation root. Use a private directory outside the installation. Replace the sample with the exact request, revision, deliverable, immutable subject and host. Use Unix seconds for `check_at`. List every prerequisite PR in the note and confirm its number in `prs`. An empty list means no prerequisites. The final `approve` is an owner decision.
 
 ```sh
