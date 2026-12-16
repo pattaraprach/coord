@@ -109,6 +109,7 @@ try {
   check('Handoff', 'Unfenced', 12, 'CurrentWriter')
   check('Handoff', 'Unchecked', 12, 'CurrentBriefing')
   check('Successor', 'Successor', 0)
+  check('Successor', 'Unapproved', 12, 'OwnerConsent')
   check('Successor', 'Overlap', 12, 'OneClock')
   check('Successor', 'Forget', 12, 'OneWake')
   check('Successor', 'SkipMode', 12, 'RequestedMode')

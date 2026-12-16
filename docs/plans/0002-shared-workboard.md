@@ -1,6 +1,26 @@
 # Staff workboard
 
-**Proposed.** Give staff a bookmark for their project that answers “What is changing, can I use it, and when should I check again?” Keep owner decisions, worker access and customer information private. Nobody needs to ask the coordinator to refresh it.
+**Private synthetic preview.** The goal is a bookmark that answers “What is changing, can I use it, and when should I check again?” Keep owner decisions, worker access and customer information private.
+
+## Try the preview
+
+From the repository root with Node 24.11 or newer, run `node scripts/staff.mjs`. Open the printed loopback URL in a private window and use the printed username and temporary password. Switch between Board, List and Gantt, filter to Plots and open Details on Swap requests. Close the window and press Ctrl+C in the terminal to stop the preview. Run `node --test verification/staff*.test.mjs` for the [rejection cases](../../verification/staff.test.mjs).
+
+The [server](../../scripts/staff.mjs) starts independently and accepts only authenticated reads for the synthetic garden project. It checks membership on each read. The temporary login is for local demonstration only. Keep the listener private and never forward the port.
+
+The [projection](../../scripts/staff-projection.mjs) owns publication. Filtering an owner response in the browser would still send private fields over the network. Instead, the [page](../../scripts/staff-page.mjs) receives only approved values. The [fixture](../../fixtures/staff.mjs) defines the allowed titles per work ID and the available public updates. A matching deployment in the staff environment establishes availability unless the evidence is disputed. A merge alone leaves the item awaiting rollout.
+
+The preview loads two synthetic snapshots at startup. A successful refresh replaces the complete in-memory selection at once. Omitted work disappears without a completion claim. A source outage preserves the previous selection with a warning. Reads flag data at least 30 minutes old as stale. Invalid publication data suspends reads until a valid refresh. History resets on restart.
+
+## Optional project publication
+
+The [publisher](../../scripts/staff-publication.mjs) is separate from the demo. Leave `COORD_STAFF_POLICY` unset by default. After owner approval, one monitor writer per project can call `publishStaff(path, published?.tasks ?? [], { source: workboard, failed: !published || published.unavailable || staleTracker(published.modified) })`. Use the monitor's resolved workboard path. No owner snapshot or credentials belong in this call.
+
+The absolute policy path points to owner-only JSON (0600) in an owner-only directory (0700). Required fields are a lowercase project slug `project`, public `name`, absolute workboard path `source` and an `items` array. Every entry must have a unique private task `id`, `staff: true`, approved `title`, `area` and `type`. An optional `update` must be safe across all stages. Review every label for privacy before approval. An optional `staffDeployment` attests a numeric `pr`, full lowercase hexadecimal `build` and UTC `date` (YYYY-MM-DD). Only a matching single deployed main PR qualifies. Multiple PRs remain unconfirmed.
+
+A successful refresh atomically replaces a private snapshot beside the policy. It retains the previous successful UTC day's final sample and today's transitions. Gantt shows the retained observation window. Policy edits invalidate history and require fresh publication. A failed source retains the last selection and flags failure. Check the return value for `disabled`, `published`, `failed` or `unavailable`. Storage errors may leave the prior snapshot visible until it ages into a stale warning.
+
+The independent server entry is `serveStaff({ policy, project, member })` from `scripts/staff.mjs`. Supply the policy path, expected project and a trusted function that authenticates the request and checks current project membership. Only literal true from `await member(request, project)` grants access. No sign-in adapter ships with this module. Close the returned server to stop it. See [restart and isolation tests](../../verification/staff-publication.test.mjs). Staff rollout still requires sign-in integration, successor handling and verified tracker links. There is no export route.
 
 ## The first screen
 

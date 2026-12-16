@@ -238,6 +238,10 @@ test('only an authenticated owner can request one replacement from a private pol
   const details=await view()
   assert.equal(details.workspace,undefined)
   const input={generation:1,policy:details.policy}
+  const auto={...input,enabled:true}
+  assert.equal((await api('automatic',auto,{Authorization:'Bearer invalid'})).status,401)
+  assert.equal((await api('automatic',auto,{Origin:'https://example.org'})).status,403)
+  assert.equal((await api('automatic',auto)).status,409)
   assert.equal((await api('replace',input,{Authorization:'Bearer bad'})).status,401)
   assert.equal((await api('replace',{...input,session:'runtime/not-approved'})).status,409)
   assert.equal((await api('replace',{...input,generation:3})).status,409)
@@ -247,4 +251,37 @@ test('only an authenticated owner can request one replacement from a private pol
     assert.deepEqual(await result.json(),{queued:true,generation:1})
   assert.equal((await view()).phase,'queued')
   assert.equal(cli('rotation').candidate,null)
+})
+
+test('only the owner can turn on and revoke recurring handoff for a confirmed transfer', async t => {
+  const { path, cli } = fixture(t)
+  const { api } = await connect(t, path)
+  const { connect: coordinator, body } = await import('./mcp-fixture.mjs')
+  const { runContinuity } = await import('../scripts/continuity.mjs')
+  async function accept(name, generation) {
+    const agent = await coordinator(t, path, '--coordinator', name, String(generation))
+    const {checkpoint} = body(await agent.call('coord_read',{workflow:'resume'}))
+    body(await agent.call('coord_write',{workflow:'ready',input:{checkpoint}}))
+  }
+  cli('admin', {kind:'nominate',session:'runtime/one',expected:0})
+  await accept('runtime/one', 1)
+  writeFileSync(path+'.continuity.json',JSON.stringify({label:'Demo',minutes:20,offset:5}),{mode:0o600})
+  const view = async () => (await (await api('board')).json()).operations.continuity
+  const {policy} = await view()
+  assert.equal((await api('replace',{generation:1,policy})).status,200)
+  const run = () => runContinuity(path, () => cli('rotation'), {
+    idle:async()=>true,
+    create:async()=> 'runtime/two',
+    select:async()=>cli('admin',{kind:'nominate',session:'runtime/two',expected:1}),
+    wake:async()=>{}, retire:async()=>{},exclusive:async()=>true
+  })
+  await run()
+  await accept('runtime/two', 2)
+  await run()
+  assert.equal((await view()).automatic,false)
+  for(const enabled of [true,false]){
+    const response=await api('automatic',{generation:2,policy,enabled})
+    assert.equal(response.status,200)
+    assert.equal((await view()).automatic,enabled)
+  }
 })

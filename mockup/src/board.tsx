@@ -344,6 +344,15 @@ function Board() {
           </header>
           {enabled&&<Island/>}
           <div className="mx-auto max-w-[1240px] space-y-6 px-5 py-6 md:px-8 md:py-8 xl:px-12">
+            {enabled && data.questionsUntil && (page==="questions" || page==="overview") &&
+              data.questionsUntil <= (now + 3*3600)*1000 && (
+              <p role="status" className="text-sm text-attention-ink">
+                {data.questionsUntil <= now*1000
+                  ? "Decision sync, sending and reminders paused at "
+                  : "Decision sync, sending and reminders pause at "}
+                {time(data.questionsUntil/1000)} · Mac trial
+              </p>
+            )}
             {monitor?.missing && (
               <p role="alert" className="text-exception-ink">
                 Coordinator ID unavailable. Conversation capture is paused for this source. Check the handoff file.
@@ -385,8 +394,9 @@ function Board() {
                     operations={data.operations}
                     onRotate={
                       key
-                        ? async (generation, policy) => {
-                            if (policy) await api(key, "replace", { generation, policy });
+                        ? async (generation, policy, automatic) => {
+                            if (automatic !== undefined) await api(key, "automatic", { generation, policy, enabled:automatic });
+                            else if (policy) await api(key, "replace", { generation, policy });
                             else await api(key, "rotate", { generation });
                             await load(key);
                           }

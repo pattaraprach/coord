@@ -180,3 +180,12 @@ test('a parallel capacity clause preserves other blockers and rejects ambiguous 
     assert.deepEqual(capacityWaits([{ ...task, waits }], []), [])
   }
 })
+
+test('pressure after initial placement prevents even a reserved launch attempt', async t => {
+  const {check,health,pickup,status,log}=setup(t)
+  await check()
+  health.ci.hosts.alpha.state='defer-heavy'
+  assert.equal((await pickup()).state,'waiting')
+  assert.equal(status().queue[0].attempt,null)
+  assert.ok(!existsSync(log))
+})

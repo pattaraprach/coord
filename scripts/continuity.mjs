@@ -41,6 +41,9 @@ function transaction(db, fn) {
       generation INTEGER NOT NULL, slot INTEGER NOT NULL, ticket TEXT UNIQUE NOT NULL, state TEXT NOT NULL,
       sent INTEGER NOT NULL, confirmed INTEGER, PRIMARY KEY(generation,slot)
     ) STRICT;
+    CREATE TABLE IF NOT EXISTS recurring (
+      id INTEGER PRIMARY KEY CHECK(id=1), policy TEXT NOT NULL, generation INTEGER NOT NULL, session TEXT NOT NULL
+    ) STRICT;
     BEGIN IMMEDIATE`)
     const current = sql.prepare('SELECT * FROM transfers ORDER BY generation DESC LIMIT 1').get()
     const value = fn(sql, current)
@@ -80,12 +83,84 @@ export function requestReplacement(db, rotation, input, now = Date.now()) {
     }
     if (current?.expires > now) throw Error('Coordinator busy')
     if (current && (current.generation >= latest || current.phase !== 'active')) throw Error('Unresolved transfer')
-    sql
-      .prepare(
-        "INSERT INTO transfers(generation,previous,policy,operation,phase,requested,changed) VALUES(?,?,?,?,'queued',?,?)"
+    return enqueue(sql, active, policy, now)
+  })
+}
+
+function enqueue(sql, active, policy, now) {
+  sql
+    .prepare(
+      "INSERT INTO transfers(generation,previous,policy,operation,phase,requested,changed) VALUES(?,?,?,?,'queued',?,?)"
+    )
+    .run(active.generation, active.session, policy.fingerprint, randomUUID(), now, now)
+  return { queued: true, generation: active.generation }
+}
+
+export function setAutomatic(db, rotation, input) {
+  const policy = policyFor(db)
+  const { active, candidate, latest } = rotation
+  if (
+    !policy ||
+    !active ||
+    candidate ||
+    latest !== active.generation ||
+    input.generation !== latest ||
+    input.policy !== policy.fingerprint ||
+    typeof input.enabled !== 'boolean' ||
+    Object.keys(input).length !== 3
+  )
+    throw Error('Refresh the current coordinator')
+  return transaction(db, (sql, row) => {
+    if (input.enabled) {
+      if (
+        active.reason === 'expired' ||
+        row?.phase !== 'active' ||
+        row.successor !== active.session ||
+        row.generation + 1 !== latest ||
+        row.policy !== policy.fingerprint
       )
-      .run(latest, active.session, policy.fingerprint, randomUUID(), now, now)
-    return { queued: true, generation: latest }
+        throw Error('Handoff unavailable')
+      sql.prepare('INSERT OR REPLACE INTO recurring VALUES(1,?,?,?)').run(row.policy, latest, active.session)
+    } else sql.exec('DELETE FROM recurring')
+    return { enabled: input.enabled }
+  })
+}
+
+export function rotationDue(active, now) {
+  const at = now / 1000
+  if (!(active?.expires_at > at && at >= active.since + 1800)) return false
+  return (active.reason === 'age' && at >= active.rotate_at) || active.reason === 'compaction'
+}
+
+function permitted(sql, row) {
+  return !!sql
+    .prepare('SELECT 1 FROM recurring WHERE policy=? AND generation=? AND session=?')
+    .get(row.policy, row.generation + 1, row.successor)
+}
+
+async function scheduleDue(db, rotation, policy, runtime, now) {
+  const { active, latest, candidate } = rotation()
+  if (!policy || !rotationDue(active, now) || candidate || latest !== active.generation) return
+  const allowed = (sql, row) =>
+    row?.phase === 'active' &&
+    !(row.expires > now) &&
+    row.policy === policy.fingerprint &&
+    row.successor === active.session &&
+    row.generation + 1 === latest &&
+    permitted(sql, row) &&
+    passFor(sql, latest)?.state === 'confirmed'
+  if (!transaction(db, allowed) || !(await runtime.idle(active.session))) return
+  const current = rotation()
+  if (
+    current.latest !== latest ||
+    current.candidate ||
+    current.active?.session !== active.session ||
+    !rotationDue(current.active, now) ||
+    policyFor(db)?.fingerprint !== policy.fingerprint
+  )
+    return
+  transaction(db, (sql, row) => {
+    if (allowed(sql, row)) enqueue(sql, active, policy, now)
   })
 }
 
@@ -114,6 +189,7 @@ export function continuityView(db, now = Date.now()) {
               : undefined)
     return {
       ...view,
+      automatic: row.phase === 'active' && row.policy === policy.fingerprint && permitted(sql, row),
       phase: row.phase,
       generation: row.generation + 1,
       problem,
@@ -149,6 +225,7 @@ export function transitionPending(db) {
 export async function runContinuity(db, rotation, runtime, now = Date.now()) {
   if (!existsSync(file(db))) return
   const policy = policyFor(db)
+  await scheduleDue(db, rotation, policy, runtime, now)
   const lease = randomUUID()
   const row = transaction(db, (sql, current) => {
     if (!current || current.expires > now) return
@@ -164,11 +241,16 @@ export async function runContinuity(db, rotation, runtime, now = Date.now()) {
       return fn(sql)
     })
   function save(phase, successor = row.successor) {
-    owned((sql) =>
+    owned((sql) => {
       sql
         .prepare('UPDATE transfers SET phase=?, successor=?, changed=? WHERE lease=?')
         .run(phase, successor, now, lease)
-    )
+      if (phase === 'active') {
+        sql
+          .prepare('UPDATE recurring SET generation=?,session=? WHERE generation=? AND session=? AND policy=?')
+          .run(generation, successor, row.generation, row.previous, row.policy)
+      }
+    })
     Object.assign(row, { phase, successor })
   }
   const generation = row.generation + 1

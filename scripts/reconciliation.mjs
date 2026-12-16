@@ -1,6 +1,18 @@
 import { createHash } from 'node:crypto'
 import { intakeReview } from './intake-review.mjs'
 
+const hasGap = ({ stage }) => ['unmatched', 'missing', 'dropped'].includes(stage)
+
+const labels = {
+  approval: 'Possible approval',
+  steering: 'Possible change of scope',
+  multiple: 'Multiple outcomes',
+  missing_evidence: 'Check evidence',
+  follow_up: 'Possible follow-up',
+  review: 'Review wording',
+  matched: 'Possible match'
+}
+
 function stage(item, tasks, report) {
   if (!item.related.length && report) return 'reported'
   if (!item.related.length) return 'unmatched'
@@ -9,14 +21,16 @@ function stage(item, tasks, report) {
   if (states.includes('dropped')) return 'dropped'
   if (states.some((state) => !state || state === 'missing')) return 'missing'
   if (states.every((state) => ['done', 'merged', 'live'].includes(state))) return 'proof'
-  if (states.includes('dropped')) return 'dropped'
   if (states.some((state) => ['waiting', 'waiting-owner', 'parked', 'blocked'].includes(state))) return 'waiting'
   return 'tracked'
 }
 
 export function reconciliation(snapshot, briefing, links, stale) {
   const review = intakeReview(snapshot, briefing?.tasks, links)
-  const remaining = review.filter((row) => row.reason !== 'relay')
+  const context = review.filter((row) => row.reason === 'context')
+  const remaining = review
+    .filter((row) => row.reason !== 'relay' && row.reason !== 'context')
+    .map((row) => ({ ...row, label: labels[row.reason] ?? 'Unclassified message' }))
   const tasks =
     !briefing || briefing.unavailable || stale ? null : new Map(briefing.tasks.map((t) => [t.id, t.state]))
   const topics = snapshot.suggestions
@@ -43,20 +57,22 @@ export function reconciliation(snapshot, briefing, links, stale) {
     })
   return {
     pending: snapshot.messages.length,
-    relays: review.length - remaining.length,
+    relays: review.length - remaining.length - context.length,
+    context,
     unresolved: remaining.length,
     remaining,
+    gapCount: topics.filter(hasGap).length,
     topics
   }
 }
 
-export function intakeChecks(intake) {
+export function gapChecks(intake) {
   const rows = new Map()
   const revisions = new Map()
   const gaps = new Map()
   for (const topic of intake.topics) {
     const { stage, receipt } = topic
-    if (!['unmatched', 'missing', 'dropped'].includes(stage)) continue
+    if (!hasGap(topic)) continue
     if (!gaps.has(receipt)) gaps.set(receipt, new Set())
     for (const gap of topic.gaps ?? []) gaps.get(receipt).add(gap)
     if (!revisions.has(receipt)) revisions.set(receipt, [])
@@ -71,14 +87,21 @@ export function intakeChecks(intake) {
           : 'Compare the original ask with existing tasks and proof. A suggestion grants no authority.'
     })
   }
-  for (const { receipt, action } of intake.remaining) {
-    rows.set(receipt, { id: 'message/' + receipt, reason: 'Unclassified message', action })
-  }
   for (const [receipt, versions] of revisions) {
     const row = rows.get(receipt)
     const names = [...gaps.get(receipt)].sort()
     if (names.length) row.action = names.join(', ') + '. ' + row.action
     row.revision = createHash('sha256').update(JSON.stringify(versions.sort())).digest('hex')
+  }
+  return rows
+}
+
+export function intakeChecks(intake) {
+  const rows = gapChecks(intake)
+  for (const { receipt, action, label } of intake.remaining) {
+    const gap = rows.get(receipt)
+    if (gap) gap.action += ' ' + action
+    else rows.set(receipt, { id: 'message/' + receipt, reason: label, action })
   }
   return [...rows.values()].sort((a, b) => a.id.localeCompare(b.id))
 }

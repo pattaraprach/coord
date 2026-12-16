@@ -18,6 +18,12 @@ A fresh coordinator can recover ongoing work even when its predecessor dies befo
 3. For every open exception, identify the actor and next check or record the missing information as a blocker. Accept only the reviewed checkpoint. Reconcile again if it changes.
 4. Treat activation and pass completion separately. On the first pass, record what moved and what remains blocked. Confirm that pass only after its ledger entry exists.
 
+## Recurring replacements
+
+After a board-managed transfer, choose **Auto handoff** on Overview to authorize repeated sessions under the displayed policy. It starts off. Turn it off to stop future automatic requests. A transfer already requested keeps its reserved identity. This setting grants no authority over worker launches, approvals or deployments.
+
+The regular monitor checks the active generation for its refresh time or an explicit compaction signal from a trusted host. It requires a confirmed latest pass, an idle session at least 30 minutes old and no pending successor. No compaction signal is inferred from chat. The selected provider, model, permission mode and cadence stay fixed. Consent follows only a confirmed transfer in that chain. An unrelated session or a changed policy requires fresh consent.
+
 ## Account availability
 
 Coord uses the configured provider. It has no automatic quota failover. An enabled provider can still be out of capacity. Check [Paseo account usage](https://paseo.sh/docs/cli) on the agent's host with `paseo usage ls --agent FULL_ID --refresh --json`. A report needs a verified account match, a recent successful reading and the relevant window. Treat absent, stale or ambiguous data as **unknown**. A default account report cannot establish an alias's capacity.
@@ -130,7 +136,7 @@ Use `rotate_after` and `expires_after` in the nomination to change the default 8
 
 ## What runs automatically
 
-- The app shows the active generation, the pending candidate, an age reminder and expiry. **Request handoff** flags the current generation. A trusted host with reliable events can also submit a generation-specific signal, for example `{"kind":"signal","generation":1,"reason":"compaction"}` to `admin`. Other reasons are `milestone`, `review`, `unresponsive` and `owner`. Signals and reminders only flag a need for rotation. The monitor checks the clock without a model. Only a confirmed **Start fresh coordinator** request authorizes creation.
+- The app shows the active generation, the pending candidate, an age reminder and expiry. **Request handoff** flags the current generation. A trusted host with reliable events can also submit a generation-specific signal, for example `{"kind":"signal","generation":1,"reason":"compaction"}` to `admin`. Other reasons are `milestone`, `review`, `unresponsive` and `owner`. A signal by itself grants no authority. The monitor checks the clock without a model. Creation requires a confirmed one-time request or [recurring permission](#recurring-replacements).
 - The existing watch cycle with `--board --workboard` updates the tracker snapshot. If a read fails or the snapshot is older than three minutes, the last known rows remain marked unavailable. Each overview reports the last successful read in milliseconds. Reconcile missing or stale sources before treating a worker as free.
 - The [startup skill](../skills/coord/SKILL.md) tells the candidate how to read and accept. The prior holder retains access up to acceptance or expiry. A failed candidate can be replaced without waiting for the old agent. If an acceptance reply is lost, query `rotation` before retrying. No worker is reassigned.
 - After transfer, old connections cannot read private briefings or append notes. A coordinator note supplies context only. The owner still resolves and reviews work. Existing independent tools, shell access and external runtime sessions remain outside this fence.
@@ -151,7 +157,7 @@ The connection caches three versions of task fingerprints. Missing history produ
 
 ## Record release intent once
 
-The private Overview and Releases pages read `work-release.json` beside the workboard. The [release view](../mockup/src/lib/landing.ts) checks the plan and combines it with observed work on refresh. Keep the candidate scope, explicitly deferred work, owner gates and time estimates here when they change. A missing date stays unscheduled. Use ISO timestamps with an offset. Only the workboard can establish merge and deployment status. The board warns about plans older than three hours and tracker data older than 30 minutes.
+The private Overview and Releases pages read `work-release.json` beside the workboard. The [release view](../mockup/src/lib/landing.ts) checks the plan and combines it with observed work on refresh. Record scope, exclusions, gates and estimates when intent changes. [Current status and proof gaps](release-outlook.md) follow the tracker automatically. Stage and next-step notes are optional. A missing date stays unscheduled. Use ISO timestamps with an offset. Only the workboard can establish merge and deployment status. The board warns about plans older than three hours and tracker data older than 30 minutes.
 
 ```json
 {

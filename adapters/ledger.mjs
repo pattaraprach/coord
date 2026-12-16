@@ -31,10 +31,11 @@ export function ledgerRow(line, agent) {
   const label = /^STALLED [^\s]/.test(kind) ? 'STALLED' : kind || embedded
   const valid = Number.isFinite(time) && (address === route || !kind) && to && sender && /^[A-Z][A-Z0-9_-]*$/.test(label)
   let action = 'immediate'
-  if (valid && address === route && sender === 'main' && to === 'main') action = 'echo'
-  if (valid && action !== 'echo' && address === route && routineStatus(kind, body, line.split('\t').slice(4)))
+  const direct = valid && /^[\w.-]+->[\w.-]+(?:,[\w.-]+)*$/.test(route)
+  if (direct && route === 'main->main') action = 'echo'
+  if (direct && action !== 'echo' && routineStatus(kind, body, line.split('\t').slice(4)))
     action = 'digest'
-  if (valid && sender === 'ready-wpr' && kind === 'WATCH' && line.split('\t').length === 4 &&
+  if (direct && sender === 'ready-wpr' && kind === 'WATCH' && line.split('\t').length === 4 &&
       /^PR CI watcher started for #\d+ at [a-f0-9]+ \(READY [0-9TZ:-]+ from [A-Za-z0-9_-]+->main\); RED\/GREEN line follows from watch->main$/.test(body))
     action = 'digest'
   return { time: Number.isFinite(time) ? time : null, kind: valid ? label : 'UNKNOWN', expected, action }

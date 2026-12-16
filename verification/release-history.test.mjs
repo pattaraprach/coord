@@ -137,3 +137,35 @@ test('history survives reopening, stays out of scheduled snapshots and is hidden
   assert.deepEqual(next.latest.changed, [{ id: 'W5', before: 'building', state: 'building' }])
   assert.deepEqual(read(6 * 3600000).latest.changed, [])
 })
+
+test('the current release keeps old tasks and gate PRs in view until the plan changes', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'coord-release-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const file = join(dir, 'tracker.db')
+  const db = database(t, file)
+  db.exec(`CREATE TABLE tasks(id,title,state,who,"next",waits,eta,touched);
+    CREATE TABLE prs(n,state,draft,"merge",checks,base,live,pushed,task);
+    INSERT INTO tasks VALUES
+      ('A','First','live',NULL,NULL,NULL,NULL,'2020-01-01'),
+      ('B','Gate','merged',NULL,NULL,NULL,NULL,'2020-01-01'),
+      ('C','Unrelated','merged',NULL,NULL,NULL,NULL,'2020-01-01');
+    INSERT INTO prs VALUES
+      (1,'merged',0,NULL,NULL,'main','abc1234',NULL,'A'),
+      (2,'merged',0,NULL,NULL,'main',NULL,NULL,'B');`)
+  const before = readFileSync(file)
+  const read = (items, gates) => {
+    writeFileSync(join(dir, 'work-release.json'), JSON.stringify({
+      name: 'Search', source: 'Team', reason: 'Release check', updated: new Date(start).toISOString(), items, gates
+    }))
+    return briefings(join(dir, 'history.db'), file, [], start)
+  }
+  const first = read([{id:'A', title:'First', scope:'candidate'}], [{label:'Merge', pr:2, done:false}])
+  assert.deepEqual(first.tasks.map(t => t.id), ['A','B'])
+  assert.deepEqual(first.latest.deployed, [1])
+  assert.deepEqual(first.latest.merged, [2])
+  assert.deepEqual(first.latest.missing, [])
+  const second = read([{id:'C', title:'Unrelated', scope:'later'}], [{label:'Approval', done:false}])
+  assert.deepEqual(second.tasks.map(t => t.id), ['C'])
+  assert.deepEqual(second.latest.deployed, [])
+  assert.deepEqual(readFileSync(file), before)
+})

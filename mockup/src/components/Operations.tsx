@@ -29,6 +29,7 @@ export function Operations({ data: { alerts, intake, handoff, checkDelivery }, r
     else groups.set(item.kind, [item]);
   }
   const hint = handoffAction(handoff?.state, rotation);
+  const unavailable = intake.topics?.filter((topic) => topic.stage === "unavailable").length;
   if (!hint && !alerts.length && !intake.pending) return null;
 
   return (
@@ -36,9 +37,22 @@ export function Operations({ data: { alerts, intake, handoff, checkDelivery }, r
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="text-sm font-semibold">Needs attention</h2>
         {!!intake.pending && (
-          <Button variant="ghost" size="sm" onClick={() => go("messages", intake.unresolved ? "unlinked" : "")}>
-            {intake.pending - intake.relays} direct · {intake.unresolved} need sorting
-          </Button>
+          <div className="flex flex-wrap items-center gap-1">
+            {intake.gapCount !== undefined && (
+              <Button variant="ghost" size="sm" onClick={() => go("requests", "request")}>
+                {intake.topics?.length} request topics · {intake.gapCount} known work gaps
+                {!!unavailable && " · " + unavailable + " unchecked"}
+              </Button>
+            )}
+            <Button variant="ghost" size="sm" onClick={() => go("messages", intake.unresolved ? "unlinked" : "")}>
+              {intake.unresolved} unclassified messages
+            </Button>
+            {!!intake.context?.length && (
+              <Button variant="ghost" size="sm" onClick={() => go("messages", "context")}>
+                {intake.context.length} likely context
+              </Button>
+            )}
+          </div>
         )}
       </div>
       {hint && (

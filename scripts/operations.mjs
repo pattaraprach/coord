@@ -5,7 +5,7 @@ import { auditChecks } from './ci-audit.mjs'
 import { ciChecks } from './ci-pressure.mjs'
 import { hostChecks } from './host-health.mjs'
 import { roster } from './worker-roster.mjs'
-import { intakeChecks, reconciliation } from './reconciliation.mjs'
+import { gapChecks, reconciliation } from './reconciliation.mjs'
 import { readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 
@@ -177,12 +177,10 @@ export function operations(db, snapshot, briefing, links) {
     }
   }
   const intake = reconciliation(snapshot, briefing, links, briefing && staleTracker(briefing.modified))
-  const remaining = new Map(intake.remaining.map(row => [row.receipt, row]))
-  for (const check of intakeChecks(intake)) {
-    const receipt = Number(check.id.split('/')[1])
-    const row = remaining.get(receipt)
-    add(row ? 'message review' : 'suggested requests', '#' + receipt, 'coordinator', check.action, row?.related.join(' · '))
-  }
+  for (const row of intake.remaining)
+    add('message review', '#' + row.receipt, 'coordinator', row.action, [row.label, ...row.related].join(' · '))
+  for (const [receipt, check] of gapChecks(intake))
+    add('suggested requests', '#' + receipt, 'coordinator', check.action, check.reason)
   for (const task of briefing?.tasks ?? []) {
     if (briefing.latest?.coordinatorChecks?.some((check) => check.id === task.id)) continue
     if (

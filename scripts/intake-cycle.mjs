@@ -66,7 +66,7 @@ function batches(snapshot, queue, available, findLinks) {
 }
 
 export function intakeCycle({ db, cli, workboard, selection, now = Date.now() }) {
-  const counts = { pending: 0, covered: 0, saved: 0, unresolved: 0, relays: 0, deferred: 0, failed: false }
+  const counts = { pending: 0, covered: 0, saved: 0, unresolved: 0, relays: 0, context: 0, deferred: 0, failed: false }
   let snapshot, bytes
   try {
     const output = call(cli, db, 'board')
@@ -90,7 +90,8 @@ export function intakeCycle({ db, cli, workboard, selection, now = Date.now() })
   const queue = reviewQueue(snapshot, tasks, findLinks())
   counts.covered = counts.pending - queue.length
   counts.relays = relays.length
-  counts.unresolved = queue.length - counts.relays
+  counts.context = queue.filter((entry) => entry.reason === 'context').length
+  counts.unresolved = queue.length - counts.relays - counts.context
   counts.deferred = queue.filter((entry) => entry.draft).length
   for (const [source, items] of batches(snapshot, queue, maxBytes - bytes, findLinks)) {
     try {

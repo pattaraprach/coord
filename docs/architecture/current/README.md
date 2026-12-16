@@ -176,3 +176,7 @@ The [GitHub reader](../../../scripts/ci_evidence.py) normalizes job attempts and
 ## Host placement
 
 [Execution](../../../crates/intake/src/execution/dispatch/mod.rs) owns admission. The [monitor](../../../scripts/placement.mjs) offers measured hosts to the existing [worker](../../../scripts/worker.mjs). The [launcher adapter](../../../adapters/paseo/placement.mjs) binds a private brief to a grant, waits for pickup and records the session receipt. External workboard rows can request a signal only. See [rejection tests](../../../verification/placement.test.mjs) and the [operating contract](../../operations.md#placement-and-capacity-waits).
+
+### Recurring coordinator replacements
+
+[Continuity](../../../scripts/continuity.mjs) owns the project-local grant and the reserved replacement identity. The authenticated owner route can enable or revoke the grant for a current term. The monitor evaluates the trigger against that grant and uses the existing transfer. Letting an adapter decide to launch from a timer would bypass consent after configuration changes. [Replacement tests](../../../verification/successor.test.mjs) cover wrong policies, disabled schedules, overdue sessions and overlapping polls.

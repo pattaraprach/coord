@@ -45,6 +45,7 @@ test('exact references produce private replayable suggestions and preserve every
     saved: 5,
     unresolved: 0,
     relays: 0,
+    context: 0,
     deferred: 0,
     failed: false
   })
@@ -95,13 +96,13 @@ test('separate relays, ambiguous replies, multiple asks, unknown tasks and follo
     rows.map((r) => r.reason),
     [
       'relay',
-      'ambiguous',
+      'approval',
       'multiple',
       'missing_evidence',
       'missing_evidence',
       'follow_up',
       'follow_up',
-      'ambiguous',
+      'approval',
       'ambiguous',
       'multiple'
     ]
@@ -423,4 +424,78 @@ test('message alerts name the dropped task before its live siblings and retain e
   assert.equal(intakeChecks(reconciliation(snapshot, briefing, [], false))[0].reason, 'Missing work link')
   briefing.tasks.push({id:'W5',state:'building'})
   assert.deepEqual(intakeChecks(reconciliation(snapshot, briefing, [], false)), [])
+})
+
+test('review separates incidental context from approvals, steering and substantive asks without resolving text', async (t) => {
+  const { reconciliation, intakeChecks } = await import('../scripts/reconciliation.mjs')
+  const { add, cycle, board } = fixture(t)
+  const link = 'https://example.invalid/Mockup?token=private'
+  const error = '[genui] Your last reply has ```ui blocks the user sees as errors:\nBlock 1: The block does not compile.'
+  const texts = [
+    link, link, '/ce-handoff', error, 'Go ahead.', 'Please pause W42', 'Could you fix the hotel card?',
+    '/ce-handoff then fix the report', error + '\nReview W42', link + ' Fix W42', 'yes, but only after review',
+    'Can you do it?', link.toLowerCase(), '[genui] Fix the render failure'
+  ]
+  add(texts)
+  add([link], 'owner/b')
+  const result = cycle()
+  assert.equal(result.context, 3)
+  assert.equal(result.unresolved, 11)
+  assert.equal(result.saved, 1)
+  const snapshot = board()
+  assert.deepEqual(snapshot.messages.map(m => m.text).reverse(), [...texts, link])
+  assert.deepEqual(snapshot.suggestions.map(s => s.evidence), [[{ receipt: 7, role: 'ask', quote: texts[6] }]])
+  const view = reconciliation(snapshot, { tasks: [{ id: 'W42', state: 'building' }] }, [], false)
+  const checks = intakeChecks(view)
+  assert.equal(view.unresolved, 11)
+  assert.equal(view.gapCount, 1)
+  assert.deepEqual(view.context.map(r => r.receipt).sort(), [2, 3, 4])
+  assert.match(view.context.find(r => r.receipt === 2).action, /#1\b/)
+  assert.equal(view.remaining.find(r => r.receipt === 5).reason, 'approval')
+  assert.equal(view.remaining.find(r => r.receipt === 6).reason, 'steering')
+  assert.deepEqual(view.remaining.find(r => r.receipt === 6).related, ['W42'])
+  assert.deepEqual(checks.map(r => Number(r.id.slice(8))).sort((a, b) => a - b), [
+    1, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15
+  ])
+  assert.doesNotMatch(JSON.stringify([result, checks, view.context]), /private|example.invalid/)
+  assert.equal(cycle().saved, 0)
+  assert.deepEqual(board().requests, [])
+  assert.deepEqual(board().work, [])
+})
+
+test('context cues cannot suppress an instruction or an explicit pending decision', () => {
+  const error = '[genui] Your last reply has ```ui blocks the user sees as errors: Block 1: The block does not compile'
+  const messages = [
+    { id: 1, source, text: error + ', please investigate' },
+    { id: 2, source, text: '/ce-handoff', reviewed: true },
+    { id: 3, source, text: 'OK, stop the rollout' }
+  ]
+  const rows = intakeReview({ messages, history: [], suggestions: [] }, [])
+  assert.deepEqual(rows.map(row => row.reason), ['multiple', 'review', 'steering'])
+})
+
+test('partial coverage keeps a tracker gap and the remaining message visible together', async (t) => {
+  const { reconciliation, intakeChecks } = await import('../scripts/reconciliation.mjs')
+  const { operations } = await import('../scripts/operations.mjs')
+  const snapshot = {
+    history: [], messages: [{ id: 1, source, text: 'Check W42. Go ahead.' }],
+    suggestions: [{ source, kind: 'request', key: 'test', revision: 1, related: ['W42'],
+      evidence: [{ receipt: 1, quote: 'Check W42.' }] }]
+  }
+  const briefing = { tasks: [{ id: 'W42', state: 'dropped' }] }
+  const view = reconciliation(snapshot, briefing, [], false)
+  assert.equal(view.unresolved, 1)
+  assert.equal(view.gapCount, 1)
+  const [alert] = intakeChecks(view)
+  assert.equal(alert.reason, 'Dropped match')
+  assert.match(alert.action, /W42 dropped/)
+  assert.match(alert.action, /outside the quoted passage/)
+  const owner = operations(database(t), snapshot, { ...briefing, modified: Date.now() }, [])
+  assert.deepEqual(owner.alerts.filter(row => row.id === '#1').map(row => row.kind), [
+    'message review', 'suggested requests'
+  ])
+  const stale = reconciliation(snapshot, briefing, [], true)
+  assert.equal(stale.unresolved, 1)
+  assert.equal(stale.gapCount, 0)
+  assert.equal(stale.topics[0].stage, 'unavailable')
 })

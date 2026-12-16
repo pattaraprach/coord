@@ -14,14 +14,18 @@ export function Messages({
   requests,
   initial,
 }: Snapshot & { initial: string }) {
-  const [mode, setMode] = useState(initial === "unlinked" ? "unlinked" : "all");
+  const [mode, setMode] = useState(["unlinked", "context", "reports"].includes(initial) ? initial : "all");
   const linked = new Set(suggestions.flatMap((item) => item.evidence.map((e) => e.receipt)));
   const forwarded = new Set(relays);
   const pending = operations?.intake.remaining;
-  const gaps = new Map(pending?.map(row => [row.receipt, row.action]));
-  const unlinked = messages.filter(row => pending ? gaps.has(row.id) : !linked.has(row.id) && !forwarded.has(row.id));
-  const selected =
-    mode === "unlinked" ? unlinked : mode === "reports" ? messages.filter((row) => forwarded.has(row.id)) : messages;
+  const review = new Map(pending?.map(row => [row.receipt, row]));
+  const context = new Map(operations?.intake.context?.map(row => [row.receipt, row.action]));
+  const groups: Record<string, Snapshot["messages"]> = {
+    unlinked: messages.filter(row => pending ? review.has(row.id) : !linked.has(row.id) && !forwarded.has(row.id)),
+    context: messages.filter(row => context.has(row.id)),
+    reports: messages.filter(row => forwarded.has(row.id)),
+    all: messages,
+  };
   const [query, setQuery] = useState(initial.startsWith("#") ? initial : "");
   const [limit, setLimit] = useState(30);
   const search = query.trim().toLowerCase();
@@ -33,7 +37,7 @@ export function Messages({
           row.source.toLowerCase().includes(search) ||
           "#" + row.id === search,
       )
-    : selected;
+    : groups[mode];
   return (
     <section aria-labelledby="messages">
       <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
@@ -57,7 +61,8 @@ export function Messages({
       </div>
       <div className="mb-3 flex flex-wrap gap-4 text-xs text-muted-foreground">
         {Object.entries({
-          unlinked: "Needs sorting · " + unlinked.length,
+          unlinked: "Needs sorting · " + groups.unlinked.length,
+          context: "Likely context · " + context.size,
           reports: "Likely relays · " + relays.length,
           all: "All captured · " + messages.length,
         }).map(([key, label]) => (
@@ -89,6 +94,11 @@ export function Messages({
                   className="w-full text-left flex cursor-pointer items-center gap-3 px-3 py-3 text-[13px] hover:bg-muted/60 focus-visible:outline-offset-[-2px]"
                 >
                   <span className="w-11 shrink-0 text-xs text-muted-foreground tabular">#{row.id}</span>
+                  {(review.has(row.id) || context.has(row.id)) && (
+                    <span className="max-w-36 truncate text-xs text-muted-foreground">
+                      {context.has(row.id) ? "Likely context" : review.get(row.id)?.label ?? "Needs sorting"}
+                    </span>
+                  )}
                   <span className="min-w-0 flex-1 truncate">{row.text}</span>
                   <span className="hidden max-w-40 truncate text-xs text-muted-foreground sm:block">
                     {sourceName(row.source)}
@@ -102,7 +112,8 @@ export function Messages({
                 <p className="rounded-xl rounded-tl-sm bg-muted px-4 py-3 whitespace-pre-wrap" dir="auto">
                   {row.text}
                 </p>
-                {gaps.has(row.id) && <p className="text-attention-ink">{gaps.get(row.id)}</p>}
+                {review.has(row.id) && <p className="text-attention-ink">{review.get(row.id)?.action}</p>}
+                {context.has(row.id) && <p className="text-muted-foreground">{context.get(row.id)}</p>}
                 {links
                   .filter((link) => link.receipt === row.id)
                   .map((l) => (

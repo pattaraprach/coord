@@ -47,6 +47,7 @@ export type Submission = {
 export type Workspace = { current: string; projects: { id: string; name: string }[] };
 export type Snapshot = {
   questionsEnabled?: boolean;
+  questionsUntil?: number;
   workspace?: Workspace;
   dispatch?: {
     fleet_unavailable?: boolean;
@@ -69,6 +70,7 @@ export type Snapshot = {
     }[];
     handoff?: { state: string; heartbeat?: {state: string; next?: string} };
     continuity?: {
+      automatic?: boolean;
       label: string;
       minutes: number;
       policy: string;
@@ -83,7 +85,9 @@ export type Snapshot = {
       pending: number;
       relays: number;
       unresolved: number;
-      remaining?: { receipt: number; action: string }[];
+      remaining?: { receipt: number; action: string; label?: string }[];
+      context?: { receipt: number; action: string }[];
+      gapCount?: number;
       topics?: Tracking[];
     };
   };

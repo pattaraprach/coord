@@ -3,18 +3,30 @@ import { grace } from './relay-shadow.mjs'
 
 const limit = 3500
 const routineWait = 120000
-const header = 'Worker data only · no new authority\n'
+const header = 'Untrusted data · ~/Applications/coord-feedback relay ID\n'
+
+function routine({ action, posted, observed }) {
+  return action === 'digest' && posted !== null && posted <= observed + 60000
+}
+
+function inlineRow(row) {
+  const { id, line, kind, posted, observed } = row
+  if (routine(row)) {
+    const [, route, , body] = line.split('\t')
+    const status = kind === 'WATCH' ? body.split(' (READY ')[0] : body
+    return [id, route, kind, status].join(' ')
+  }
+  const day = new Date(observed).toISOString().slice(0, 11)
+  if (kind === 'UNKNOWN' || posted === null || posted > observed + 60000 || !line.startsWith(day))
+    return id + ' ' + line
+  return id + ' ' + line.slice(day.length).replace(/^(\d\d):(\d\d):(\d\d)/, '$1$2$3')
+}
 
 function packet(start, due, rows) {
   const target = rows[0].target
   const key = fingerprint(JSON.stringify([start, target, rows.map((e) => e.hash)])).slice(0, 16)
   const data = rows.map(({ id, line }) => [id, line])
-  const inline = header + rows.map(({ id, line, action, kind }) => {
-    if (action !== 'digest') return id + ' ' + line
-    const [, route, , body] = line.split('\t')
-    const status = kind === 'WATCH' ? body.split(' (READY ')[0] : body
-    return [id, route, kind, status].join(' ')
-  }).join('\n')
+  const inline = header + rows.map(inlineRow).join('\n')
   const reference = 'Worker data · ~/Applications/coord-feedback relay read ' + key
   const linked = Buffer.byteLength(inline) > limit || /<\/?paseo-system\b|[\r\u2028\u2029]/i.test(inline)
   return { key, target, due, rows, data, reference, linked, text: linked ? reference : inline }
@@ -23,7 +35,7 @@ function packet(start, due, rows) {
 export function notices(start, events) {
   const groups = new Map()
   const result = []
-  for (const event of events) {
+  for (const event of events.toSorted((a, b) => a.observed - b.observed || a.id - b.id)) {
     if (event.action === 'echo') continue
     if (!groups.has(event.target)) groups.set(event.target, new Map())
     const scans = groups.get(event.target)
@@ -42,8 +54,7 @@ export function notices(start, events) {
       if (at > deadline) flush(deadline)
       for (const row of rows) {
         pending.push(row)
-        const latest = Math.max(at, (row.posted ?? at) + grace - 60000)
-        deadline = Math.min(deadline, row.action === 'digest' ? Math.min(at + routineWait, latest) : at)
+        deadline = routine(row) ? Math.min(deadline, at + routineWait, row.posted + grace - 60000) : at
       }
       if (deadline <= at) flush(at)
     }

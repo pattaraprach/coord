@@ -216,6 +216,18 @@ async function cycle() {
       publishHealth(db, health)
       const snapshot = run(cli, [db, 'board'])
       const published = saveBoard(db, snapshot, workboard, selection)
+      if (process.env.COORD_STAFF_POLICY && workboard) {
+        try {
+          const { publishStaff } = await import('./staff-publication.mjs')
+          const failed = !published || published.unavailable || staleTracker(published.modified)
+          const result = publishStaff(process.env.COORD_STAFF_POLICY, published?.tasks ?? [], {
+            source: workboard, failed: !!failed
+          })
+          if (result !== 'published') process.stderr.write('Staff snapshot refresh ' + result + '.\n')
+        } catch {
+          process.stderr.write('Staff snapshot unavailable. Check the private publication settings.\n')
+        }
+      }
       if (!options.once && process.env.COORD_RELAY_START && !comparison) {
         const target = selection.coordinator
         const feed = results.find((result) => result.source === target)

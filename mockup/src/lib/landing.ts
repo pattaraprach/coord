@@ -1,14 +1,15 @@
 import { z } from "zod";
+import type { Pull } from "@/lib/releases";
 import type { Briefings, Task } from "@/components/Briefing";
 
 const short = z.string().trim().min(1).max(180);
 const timestamp = z.iso.datetime({ offset: true });
-const item = z.object({
+const itemSchema = z.object({
   id: short,
   title: short,
   scope: z.enum(["candidate", "later", "unassigned"]),
-  stage: short,
-  next: short,
+  stage: short.optional(),
+  next: short.optional(),
   pr: z.number().int().positive().optional(),
   eta: timestamp.optional(),
   target: z.enum(["merge", "staging", "production"]).optional(),
@@ -24,7 +25,7 @@ const schema = z.object({
     .min(1)
     .max(10),
   items: z
-    .array(item)
+    .array(itemSchema)
     .max(40)
     .refine((items) => new Set(items.map((i) => i.id)).size === items.length),
   scope: z.array(short).max(15).default([]),
@@ -44,96 +45,162 @@ export function timing(value: string | undefined, now: number, stale: boolean) {
   return { text: (missed ? "Past target · " : stale ? "Last target · " : "") + time, missed };
 }
 
-function recorded(task: Task, now: number) {
+const hour = 3600000;
+const clockSkew = 60000;
+const live = (pr: Pull) => pr.state === "deployed";
+const merged = (pr: Pull) => pr.state === "merged on main" || live(pr);
+
+function recorded(task: Task, now: number, stale: boolean) {
   const eta = task.eta?.trim();
   if (!eta) return "No ETA";
-  if (!/\d{1,2}:\d{2}/.test(eta)) return eta;
   const touched = Date.parse(task.touched);
-  const day = (ms: number) => Math.floor((ms + 7 * 3600000) / 86400000);
-  if (Number.isFinite(touched) && day(touched) === day(now) && !/tomorrow|\d{1,2}[-/]\d{1,2}/i.test(eta)) {
-    const found = eta.match(/(?:^|\D)([01]?\d|2[0-3]):([0-5]\d)\b/);
-    if (found && (day(now) * 1440 + Number(found[1]) * 60 + Number(found[2]) - 420) * 60000 < now)
-      return "Past target · " + eta;
+  const day = (ms: number) => Math.floor((ms + 7 * hour) / 86400000);
+  const clock = eta.match(/^([01]?\d|2[0-3]):([0-5]\d)$/);
+  if (
+    stale ||
+    !Number.isFinite(touched) ||
+    touched > now + clockSkew ||
+    now - touched > 3 * hour ||
+    (clock && day(touched) !== day(now))
+  )
+    return "Last report · " + eta;
+  if (clock && (day(now) * 1440 + Number(clock[1]) * 60 + Number(clock[2]) - 420) * 60000 < now)
+    return "Past target · " + eta;
+  if (timestamp.safeParse(eta).success) return "Task · " + timing(eta, now, false).text;
+  return "Task · " + eta;
+}
+
+function progress(prs: Pull[], task?: Task) {
+  const failed = prs.find(
+    (p) =>
+      p.state === "failed checks" ||
+      (p.rawState === "open" &&
+        ["failure", "timed_out", "action_required", "startup_failure"].includes(p.checks ?? "")),
+  );
+  const conflict = prs.find((p) => p.state === "conflict");
+  if (failed || conflict)
+    return {
+      status: [failed && "CI failed", conflict && "Merge conflict"].filter(Boolean).join(" · "),
+      next: [failed && "Fix CI on #" + failed.n, conflict && "Resolve conflict on #" + conflict.n]
+        .filter(Boolean)
+        .join(" · "),
+      blocked: true,
+    };
+  if (prs.length && prs.every(live)) return { status: "Live", next: "Deployment recorded" };
+  if (prs.length && prs.every(merged)) return { status: "Merged", next: "Verify deployment" };
+  if (task && ["dropped", "parked"].includes(task.state))
+    return { status: task.state, next: "Recheck release scope", blocked: true };
+  const active = prs.find((p) => p.rawState === "open" && p.merge === "BLOCKED" && !p.draft);
+  if (active) return { status: "Blocked", next: "Check merge gate on #" + active.n, blocked: true };
+  if (task?.state === "waiting-owner")
+    return { status: "Owner needed", next: task.waits || task.next || "Review decision" };
+  const open = prs.find((p) => p.rawState === "open" || p.state === "checks passed");
+  if (open) {
+    const next = open.draft
+      ? "Finish draft"
+      : open.parent
+        ? "Wait for #" + open.parent + " before"
+        : open.state === "checks passed"
+          ? "Review"
+          : "Check CI on";
+    return { status: open.state, next: next + " #" + open.n };
   }
-  return "Reported · " + eta;
+  const branch = prs.find((p) => p.state === "merged on branch");
+  if (branch) return { status: "Merged on branch", next: "Follow " + branch.base + " to main" };
+  if (prs.length) return { status: "Merge unverified", next: "Check PR link and base", blocked: true };
+  if (!task) return { status: "Missing task", next: "Check task link", blocked: true };
+  const unverified = ["merged", "done", "live"].includes(task.state);
+  return {
+    status: unverified ? "No PR evidence" : task.state,
+    next: unverified ? "Verify delivery" : task.waits || task.next || "Check task progress",
+    blocked: unverified,
+  };
 }
 
 export function landing(data: Briefings, now: number) {
   const parsed = schema.safeParse(data.releaseWindow);
-  const plan = parsed.success && Date.parse(parsed.data.updated) <= now + 60000 ? parsed.data : null;
-  const stale = !data.modified || data.unavailable || now - data.modified > 1800000 || data.modified > now + 60000;
-  const outdated = stale || (!!plan && now - Date.parse(plan.updated) > 3 * 3600000);
+  const plan = parsed.success && Date.parse(parsed.data.updated) <= now + clockSkew ? parsed.data : null;
+  const updated = plan ? Date.parse(plan.updated) : 0;
+  const stale = !data.modified || data.unavailable || now - data.modified > hour / 2 || data.modified > now + clockSkew;
+  const outdated = stale || (!!plan && now - updated > 3 * hour);
   const tasks = new Map(data.tasks.map((task) => [task.id, task]));
-  const pulls = new Map(data.tasks.flatMap((t) => t.prs.map((p) => [p.n, p] as const)));
-  const gates =
-    plan?.gates.map((g) => {
-      const pr = g.pr && pulls.get(g.pr);
-      const done = g.pr ? !!pr && (pr.state === "merged on main" || pr.state === "deployed") && !stale : g.done;
-      return { ...g, done };
-    }) ?? [];
-  const ids = new Set(plan?.items.map((i) => i.id));
-  const planned =
-    plan?.items.map((i) => {
-      const task = tasks.get(i.id);
-      const pull = i.pr ? pulls.get(i.pr) : undefined;
-      const landed = pull?.state === "merged on main" || pull?.state === "deployed";
-      const complete = !!landed && i.target === "merge";
-      const eta = timing(i.eta, now, outdated);
-      const status =
-        pull?.state === "deployed"
-          ? "Live"
-          : landed && i.stage !== "On staging"
-            ? "Merged"
-            : pull?.state === "failed checks"
-              ? "CI failed"
-              : pull?.state === "conflict"
-                ? "Merge conflict"
-                : i.stage;
-      return {
-        ...i,
-        task,
-        status: stale ? "Unverified" : status,
-        estimate: complete && !stale ? "Merged" : eta.text,
-        missed: !complete && eta.missed,
-        next: complete && !stale ? "Check staging" : i.next,
-      };
-    }) ?? [];
-  const others = data.tasks.filter(
-    (t) =>
-      t.eta &&
-      !["live", "merged", "done", "dropped", "parked"].includes(t.state) &&
-      (data.releasePlan?.trains.some((x) => x.source === "plan" && x.id === t.id) ||
-        t.prs.some((p) => p.rawState === "open")),
-  );
-  const pinned =
-    data.releasePlan?.trains
-      .filter((t) => t.source === "plan")
-      .map((t) => tasks.get(t.id))
-      .filter((t): t is Task => !!t) ?? [];
-  const unassigned = [...new Map([...pinned, ...others].map((t) => [t.id, t])).values()]
-    .filter((t) => !ids.has(t.id))
-    .map((task) => {
-      const estimate = recorded(task, now);
-      return {
-        id: task.id,
-        title: task.display?.title || task.title,
-        task,
-        scope: "unassigned" as const,
-        status: stale ? "Unverified" : task.state,
-        estimate,
-        missed: estimate.startsWith("Past target"),
-        next: task.waits || task.next || "No next step recorded",
-        pr: undefined,
-        target: undefined,
-        eta: undefined,
-      };
-    });
+  const owners = new Map(data.tasks.flatMap((t) => t.prs.map((p) => [p.n, t] as const)));
+  const claimed = new Set<number>();
+  const listed = new Set<string>();
+
+  function row(id: string, title: string, task: Task | undefined, prs: Pull[], item?: z.infer<typeof itemSchema>) {
+    const mismatch = item?.pr !== undefined && !prs.length;
+    const current = mismatch
+      ? { status: "PR link unverified", next: "Check #" + item.pr + " against " + id, blocked: true }
+      : progress(prs, task);
+    const status = stale ? "Unverified" : current.status;
+    const complete = status === "Live" || (status === "Merged" && item?.target === "merge");
+    const changed = !!item && prs.some((p) => Date.parse(p.pushed ?? "") > updated);
+    const old = outdated || changed || !!current.blocked;
+    const taskEstimate = task && status !== "Merged" && !mismatch ? recorded(task, now, stale) : "No ETA";
+    const usePlan = !!item?.eta && !(taskEstimate !== "No ETA" && task && Date.parse(task.touched) > updated);
+    const estimate = complete ? status : usePlan ? timing(item.eta, now, old).text : taskEstimate;
+    return {
+      id,
+      title,
+      task,
+      status,
+      estimate,
+      prs: mismatch ? [item.pr] : prs.map((pr) => pr.n),
+      scope: status === "Live" ? "live" : (item?.scope ?? "unassigned"),
+      next: stale ? "Refresh tracker" : current.next,
+      missed: estimate.includes("Past target · "),
+      target: !complete && usePlan ? item.target : undefined,
+      blocked: !!current.blocked,
+      changed,
+      item,
+    } as const;
+  }
+  const items = (plan?.items ?? []).map((i) => {
+    const task = i.pr && i.id === "#" + i.pr ? owners.get(i.pr) : tasks.get(i.id);
+    const prs = task?.prs.filter((p) => !i.pr || i.pr === p.n) ?? [];
+    listed.add(task?.id ?? i.id);
+    for (const pr of prs) claimed.add(pr.n);
+    return row(i.id, i.title, task, prs, i);
+  });
+  const pinned = new Set(data.releasePlan?.trains.filter((t) => t.source === "plan").map((t) => t.id));
+  for (const task of data.tasks) {
+    const prs = task.prs.filter((p) => !claimed.has(p.n) && (p.rawState === "open" || p.rawState === "merged"));
+    if (
+      !prs.length &&
+      (listed.has(task.id) ||
+        (!pinned.has(task.id) && (!task.eta || ["live", "merged", "done", "dropped", "parked"].includes(task.state))))
+    )
+      continue;
+    items.push(row(task.id, task.display?.title || task.title, task, prs));
+  }
+
+  const candidates = items.filter((i) => i.item?.scope === "candidate");
+  const delivered = !!candidates.length && candidates.every((i) => i.scope === "live");
+  const gates = (plan?.gates ?? []).map((gate) => {
+    const pr = gate.pr ? owners.get(gate.pr)?.prs.find((p) => p.n === gate.pr) : undefined;
+    return {
+      label: gate.label,
+      pr: gate.pr,
+      done: !stale && !!pr && merged(pr),
+      missing: !!gate.pr && !pr,
+      blocked: !!pr && !!progress([pr]).blocked,
+      reported: !gate.pr && gate.done,
+    };
+  });
+  const atRisk =
+    candidates.some((i) => i.scope !== "live" && (i.blocked || i.missed || i.changed)) ||
+    gates.some((g) => g.missing || g.blocked);
+  const production = timing(plan?.eta, now, outdated || atRisk);
   return {
     plan,
     stale,
     outdated,
     gates,
-    items: [...planned, ...unassigned],
-    invalid: !!data.releaseWindow && !plan,
+    items,
+    delivered,
+    atRisk,
+    production: delivered || !plan?.eta || !candidates.length ? "Not scheduled" : production.text,
+    invalid: data.releaseWindow !== undefined && !plan,
   };
 }

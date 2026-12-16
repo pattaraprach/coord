@@ -207,3 +207,5 @@ An earlier success from a distinct revision that satisfies the measurement-speci
 **Test review candidate**
 
 An expensive test method without a non-pass in the imported evidence. Demonstrating a defect that the method detects requires separate evidence.
+
+**Automatic handoff** — Standing owner permission for Coord to replace an idle coordinator when its refresh is due or a trusted compaction signal arrives. It follows the configured policy and the accepted line of successors. It does not confer worker or release authority.

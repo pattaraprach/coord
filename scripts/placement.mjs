@@ -1,6 +1,6 @@
 import { cycle } from './worker.mjs'
 import { roster } from './worker-roster.mjs'
-import { ciView } from './ci-pressure.mjs'
+import { ciConfig, ciView } from './ci-pressure.mjs'
 
 const now = () => Math.floor(Date.now() / 1000)
 
@@ -15,6 +15,8 @@ export async function observePlacement(health, launcher, aliases, at = now()) {
     throw Error('Invalid placement routes')
   const { placement } = await import('../adapters/paseo/placement.mjs')
   const report = await placement(launcher)
+  const groups = ciConfig(process.env.COORD_CI_HOSTS)
+  const jumps = JSON.parse(process.env.COORD_OBSERVER_JUMPS ?? '{}')
   const pressure = health.ci ? ciView(health.ci, undefined, at).hosts : {}
   for (const [host, name] of bindings) {
     const row = rows.find(r => r.host === host)
@@ -25,7 +27,8 @@ export async function observePlacement(health, launcher, aliases, at = now()) {
     if (pressure[host]?.state !== 'clear') reasons.add('CI pressure or unknown')
     if (sample.active >= sample.cap) reasons.add('worker cap')
     if (sample.heavy >= sample.slots) reasons.add('heavy slots busy')
-    row.placement = { ...sample, name, reasons: [...reasons] }
+    row.placement = { ...sample, name, ...(groups[host] && {group:groups[host]}),
+      ...(jumps[host] && {jump:jumps[host]}), reasons: [...reasons] }
   }
 }
 
@@ -46,6 +49,7 @@ export async function pickSession(db, health, queue, launcher, path) {
     for (const row of rows) {
       const { host, placement, at, health: sample } = row
       if (checked.has(host) || placement.reasons.length || (job.allowed_host && job.allowed_host !== host)) continue
+      if (!health.ci?.hosts?.[host] || ciView(health.ci,host,now()).hosts[host].state !== 'clear') continue
       checked.add(host)
       const config = { ...policy, jobs: allowed, db, host, worker: 'placement-' + host, slots: 1,
         start: (j, assignment, pickup) => startSession(launcher, placement.name, policy.proofs, j, assignment, pickup) }

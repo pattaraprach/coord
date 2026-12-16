@@ -8,7 +8,7 @@ Init == /\ modeMatches \in BOOLEAN
         /\ priorTimer = TRUE /\ claimed = FALSE /\ wakes = 0 /\ lost = FALSE
 Order == /\ ~approved /\ approved' = TRUE
          /\ UNCHANGED <<created, bound, active, priorTimer, claimed, wakes, lost, modeMatches>>
-Create == /\ approved /\ ~bound /\ created < 2
+Create == /\ (approved \/ Policy = "unapproved") /\ ~bound /\ created < 2
           /\ created' = IF Policy = "another" THEN created + 1 ELSE 1
           /\ UNCHANGED <<approved, bound, active, priorTimer, claimed, wakes, lost, modeMatches>>
 Bind == /\ (modeMatches \/ Policy = "skipMode")
@@ -25,6 +25,7 @@ Restart == /\ ~lost /\ lost' = TRUE /\ claimed' = IF Policy = "forget" THEN FALS
            /\ UNCHANGED <<approved, created, bound, active, priorTimer, wakes, modeMatches>>
 Next == Order \/ Create \/ Bind \/ Accept \/ Retire \/ Wake \/ Restart
 RequestedMode == bound => modeMatches
+OwnerConsent == created = 0 \/ approved
 OneReplacement == created <= 1
 OneWake == wakes <= 1
 OneClock == wakes = 0 \/ (active /\ ~priorTimer)

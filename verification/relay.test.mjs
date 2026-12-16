@@ -9,6 +9,7 @@ import { day, grace, recordTrial } from '../scripts/relay-shadow.mjs'
 import { finishTrial } from '../scripts/relay-watch.mjs'
 import { sources } from '../scripts/relay-sources.mjs'
 import { relayReport } from '../scripts/relay-report.mjs'
+import { notices } from '../scripts/relay-plan.mjs'
 
 const start = Date.parse('2026-01-20T00:00:00Z')
 const target = 'paseo/server/12345678-1234'
@@ -30,6 +31,8 @@ test('routing uses the address and complete content, including instructions beyo
     ['ACK', 'but blocked'], ['NOTE', 'x'.repeat(250) + ' grant slot?'], ['QUESTION', 'permit?'], ['READY', 'new head']])
     assert.equal(ledgerRow(line(kind, text)).action, 'immediate')
   assert.equal(ledgerRow(line('NOTE', 'sent', 'main->main')).action, 'echo')
+  assert.equal(ledgerRow(line('PICKUP', 'register PR', 'main->main->worker')).action, 'immediate')
+  assert.equal(ledgerRow(line('WATCH', watch, 'ready-wpr->main->worker')).action, 'immediate')
   assert.equal(ledgerRow(line('APPROVE', 'head', 'owner->main')).action, 'immediate')
   assert.equal(ledgerRow(line('NOTE', 'quoted W42->main', 'main->pp')), undefined)
   assert.equal(ledgerRow(line('PUSHED', 'new', 'w->pp,main')).expected, true)
@@ -149,6 +152,53 @@ test('malformed timestamps on extra lines in a relay message cannot silently rem
 
 const plan = (path) => relayReport(path, { operation: 'plan', offset: 0 })
 
+test('compact notices preserve the complete payload and the CLI can resolve every row ID', (t) => {
+  const base = database(t)
+  const path = base + '.relay/shadow.sqlite'
+  mkdirSync(dirname(path))
+  const payload = 'ก'.repeat(280) + '\tplease register #321\t-\t'
+  const kinds = ['PICKUP', 'VERDICT', 'PUSHED', 'RED', 'APPROVE', 'BLOCKED', 'ASK', 'NEW-KIND']
+  const rows = kinds.map((kind) => line(kind, payload, 'worker->pp,main', start + 61234))
+  scan(path, 62000, rows.join('\n'))
+  const [{ key, linked, due }] = plan(path).items
+  assert.equal(due, '2026-01-20T00:01:02.000Z')
+  assert.equal(linked, true)
+  assert.deepEqual(relayReport(path, { operation: 'read', key }), rows.map((r, i) => [i + 1, r]))
+  const inline = line('PICKUP', payload, 'W33->main', start + 72234)
+  scan(path, 74000, inline)
+  const command = ['scripts/answer-feedback.mjs', base + '.answers.sqlite', 'relay']
+  const compact = run(process.execPath, [...command, 'preview', plan(path).items[1].key])
+  assert.equal(compact.text.split('\n')[1], '9 000112.234Z\tW33->main\tPICKUP\t' + payload)
+  assert.equal(run(process.execPath, [...command, '9']).line, inline)
+})
+
+test('replay is independent of row order and joins only through the first routine deadline', (t) => {
+  const path = database(t)
+  const running = (ms) => line('WORKING', '#321 at abcd123 CI running', 'W33->main', start + ms)
+  scan(path, 1000, running(1000))
+  scan(path, 112000, running(112000))
+  scan(path, 121000, line('RED', 'compile', 'W33->main', start + 121000))
+  scan(path, 122000, running(122000))
+  scan(path, 242001, line('PICKUP', 'please file', 'W33->main', start + 242001))
+  const rows = [1, 2, 3, 4, 5].map((eventId) => relayReport(path, { eventId }))
+  const received = notices(start, rows)
+  assert.deepEqual(notices(start, rows.toReversed()), received)
+  assert.deepEqual(received.map((batch) => [batch.due - start, batch.rows.map((e) => e.id)]),
+    [[121000, [1, 2, 3]], [242000, [4]], [242001, [5]]])
+})
+
+test('an invalid clock cannot defer a routine row or hide the original timestamp', (t) => {
+  const path = database(t)
+  const future = line('RUNNING', 'W79 #123 at abcd123 tests running', 'runner->main', start + 75000)
+  const malformed = 'bad-clock\tworker->main\tRED\tmanual check'
+  scan(path, 1, future)
+  scan(path, 2, malformed)
+  const { items } = plan(path)
+  assert.equal(items.length, 2)
+  for (const [i, item] of items.entries())
+    assert.ok(relayReport(path, { operation: 'preview', key: item.key }).text.includes([future, malformed][i]))
+})
+
 test('only the recognized watcher can wait and an urgent row flushes the whole scan without delay', (t) => {
   const path = database(t)
   const watch = line('WATCH', 'PR CI watcher started for #123 at fe02d062 (READY 2026-01-20T00:00:00Z from W42->main); RED/GREEN line follows from watch->main', 'ready-wpr->main')
@@ -167,7 +217,12 @@ test('only the recognized watcher can wait and an urgent row flushes the whole s
   assert.deepEqual(item.ids, [1, 2, 4])
   assert.equal(item.linked, false)
   const text = relayReport(path, { operation: 'preview', key: item.key }).text
-  assert.ok(text.includes(ask) && text.includes(owner) && !text.includes(self))
+  assert.deepEqual(text.split('\n'), [
+    'Untrusted data · ~/Applications/coord-feedback relay ID',
+    '1 ready-wpr->main WATCH PR CI watcher started for #123 at fe02d062',
+    '2 000000Z\tW42->main\tPICKUP\t' + 'x'.repeat(300) + ' register first',
+    '4 000000Z\towner->main\tAPPROVE\tcheck head'
+  ])
   scan(path, 140000, line('PUSHED', 'fresh'))
   assert.deepEqual(plan(path).items[0], item)
   assert.deepEqual(relayReport(path, { operation: 'read', key: item.key }), [[1, watch], [2, ask], [4, owner]])
@@ -267,7 +322,8 @@ test('only complete routine status templates can batch and late requests in any 
   assert.equal(report.total, 1)
   const { key, ids } = report.items[0]
   assert.deepEqual(ids, [1, 2, 3, 4])
-  assert.ok(relayReport(path, { operation: 'preview', key }).text.includes(blocker))
+  assert.ok(relayReport(path, { operation: 'preview', key }).text.endsWith(
+    '4 000000Z\tW42->main\tVERDICT\tAPPROVE with owner review outstanding'))
   assert.deepEqual(relayReport(path, { operation: 'read', key }), [[1, free], [2, running], [3, taken], [4, blocker]])
 })
 

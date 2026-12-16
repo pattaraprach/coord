@@ -36,6 +36,12 @@ A workboard wait uses the existing tracker and the [coordinator instructions](..
 
 Configure `COORD_PLACEMENT` as the absolute path of a trusted launcher and `COORD_PLACEMENT_ROUTES` as a JSON object mapping each observed worker alias to its launcher alias. An example is `{"build-a":"host1"}`. Configure host disk floors and CI observations too. The read-only `--capacity-json` operation must return per-host measurements accepted by the [adapter](../adapters/paseo/placement.mjs). In interactive use the Mac launcher holds one local `flock` from before measuring to receipt, counts running and initializing agents including background sessions, and refuses a duplicate active title. All participating coordinators must use that same launcher on the same machine. Resuming an existing agent or starting one elsewhere bypasses this lock.
 
+### Last CI check before launch
+
+Use `coord-feedback admit` under the launcher's existing lock to list candidate launcher aliases. Intersect this list with the launcher's resource checks. Keep `--capacity-json` independent so the monitor can collect readings. Before preparing a workspace or accepting a pickup, run `coord-feedback admit HOST` with the chosen launcher alias. On failure, refuse before pickup. On success, continue with the existing approval, quota and duplicate checks.
+
+The second check probes only the selected worker. It blocks on an unknown or old inventory, CI pressure, a probe taking more than 15 seconds or less than 14 GiB of available RAM. Neither command starts a worker or cancels a CI job. A clear reading cannot approve work.
+
 ### Optional automatic pickup
 
 Keep `COORD_SESSION_BINDINGS` unset for observations only. Enable it only for approved work in the native queue, after checking the launcher contract below. Use an absolute path to an operator-owned mode 0600 JSON file. Set `proofs` to an absolute private directory, `project` to the bound project if present, and `jobs` to up to 64 explicit assignments. Each job needs the exact `id`, `request`, `revision`, `repo`, `deliverable`, `title`, `model`, `thinking`, `brief` and `subject`. The brief is a private regular file. Compute the subject with `sessionSubject(job, bytes)` in the adapter before approving that exact work. Use the same host aliases for dispatch budgets and observation routes. One session reservation per host is supported by this adapter. Keep the database and configuration private.

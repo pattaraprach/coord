@@ -23,6 +23,7 @@ if (!cmd || ['--help', '-h', 'help'].includes(cmd)) {
       'coord-feedback fleet',
       'coord-feedback queue',
       'coord-feedback ci [HOST]',
+      'coord-feedback admit [LAUNCHER_HOST]',
       'coord-feedback audit [RUN_ID [OFFSET]] | audit list [OFFSET]',
       'coord-feedback relay [diff [OFFSET]|rows [OFFSET]|EVENT_ID]',
       'coord-feedback relay plan [OFFSET] | preview KEY | read KEY',
@@ -104,6 +105,21 @@ if (cmd === 'audit') {
     process.stdout.write(JSON.stringify(result) + '\n', (error) => (error ? reject(error) : resolve()))
   )
   process.exit(0)
+}
+if (cmd === 'admit') {
+  if (!dashboard || dashboard === path || ref !== undefined) throw Error('Use admit [LAUNCHER_HOST]')
+  const { checkAdmission, ciCandidates } = await import('./ci-admission.mjs')
+  const health = readHealth(dashboard)
+  if (!id) {
+    console.log(JSON.stringify(ciCandidates(health)))
+    process.exit(0)
+  }
+  const result = await checkAdmission(health, id)
+  if (!result.allowed) {
+    console.error('Wait for capacity. ' + result.reason)
+    process.exitCode = 3
+  } else console.log(JSON.stringify(result))
+  process.exit(process.exitCode ?? 0)
 }
 if (cmd === 'ci') {
   if (!dashboard || dashboard === path || ref !== undefined) throw Error('Use ci [HOST]')

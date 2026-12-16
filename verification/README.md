@@ -57,7 +57,7 @@ Keep SQL ownership mandatory. Use Coherence when changing the capture path. The 
 
 [Handoff](models/Handoff.tla) explores three generations and up to two changes to the work. [Unfenced](models/Unfenced.cfg) allows a retired generation to write. [Unchecked](models/Unchecked.cfg) accepts an outdated briefing. Both controls must violate their respective invariants. The [MCP tests](rotation.test.mjs) check real SQLite transactions and process failure. Tear’s `handoff` test exercises colliding and repeated connections through the CLI.
 
-[Successor](models/Successor.tla) checks one approved replacement and one pass across a restart. [SkipMode](models/SkipMode.cfg) binds a session with the wrong permission mode. [Another](models/Another.cfg) permits two identities. [Overlap](models/Overlap.cfg) permits concurrent timers. [Forget](models/Forget.cfg) loses the pass claim. Each must violate its own invariant. [Runtime cases](successor.test.mjs) use a temporary SQLite database and local simulated connectors without a paid launch.
+[Successor](models/Successor.tla) checks one approved replacement and one pass across a restart. [Unapproved](models/Unapproved.cfg) starts a replacement without an owner grant. [SkipMode](models/SkipMode.cfg) binds a session with the wrong permission mode. [Another](models/Another.cfg) permits two identities. [Overlap](models/Overlap.cfg) permits concurrent timers. [Forget](models/Forget.cfg) loses the pass claim. Each must violate its own invariant. [Runtime cases](successor.test.mjs) use a temporary SQLite database and local simulated connectors without a paid launch.
 
 ## Worker relay token replay
 

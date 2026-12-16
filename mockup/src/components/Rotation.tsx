@@ -24,11 +24,11 @@ const stages: Record<string, string> = {
 type Props = {
   rotation: NonNullable<Snapshot["rotation"]>;
   operations?: Snapshot["operations"];
-  onRotate?: (generation: number, policy?: string) => Promise<void>;
+  onRotate?: (generation: number, policy?: string, automatic?: boolean) => Promise<void>;
 };
 
 export function Rotation({ rotation: { active, candidate }, operations, onRotate }: Props) {
-  const [confirm, setConfirm] = useState<{ generation: number; policy: string } | null>(null);
+  const [confirm, setConfirm] = useState<{ generation: number; policy: string; automatic?: boolean } | null>(null);
   const [busy, setBusy] = useState(false);
   const flow = operations?.continuity;
   const timer = operations?.handoff?.heartbeat;
@@ -89,7 +89,20 @@ export function Rotation({ rotation: { active, candidate }, operations, onRotate
         !expired &&
         !candidate &&
         (flow.phase === "available" || flow.phase === "active" || flow.problem === "Request expired") && (
-          <>
+          <div className="flex flex-wrap items-center gap-2">
+            {flow.phase === "active" && flow.generation === active.generation && (
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={busy}
+                onClick={() => {
+                  setError(false);
+                  setConfirm({ generation: active.generation, policy: flow.policy, automatic: !flow.automatic });
+                }}
+              >
+                Auto handoff · {flow.automatic ? "On" : "Off"}
+              </Button>
+            )}
             <Button
               variant="outline"
               size="sm"
@@ -110,11 +123,31 @@ export function Rotation({ rotation: { active, candidate }, operations, onRotate
             >
               <DialogContent>
                 <DialogHeader>
-                  <DialogTitle>Hand over to {flow.label}?</DialogTitle>
+                  <DialogTitle>
+                    {confirm?.automatic === undefined
+                      ? `Hand over to ${flow.label}?`
+                      : confirm.automatic
+                        ? "Turn on automatic handoff?"
+                        : "Turn off automatic handoff?"}
+                  </DialogTitle>
                   <DialogDescription>
-                    This starts one new model session and uses your account quota. Coord waits for the current pass
-                    to finish. The new coordinator must accept the latest briefing before taking over. Workers keep
-                    running. Coord schedules a pass every {flow.minutes} minutes.
+                    {confirm?.automatic === undefined ? (
+                      <>
+                        This starts one new model session and uses your account quota. Coord waits for the current
+                        pass to finish. The new coordinator must accept the latest briefing before taking over.
+                        Workers keep running. Coord schedules a pass every {flow.minutes} minutes.
+                      </>
+                    ) : confirm.automatic ? (
+                      <>
+                        Each time a refresh is due or a trusted compaction signal arrives, Coord can start a new{" "}
+                        {flow.label} session using your quota. The current session must be idle, at least 30
+                        minutes old and have a confirmed latest pass. The next refresh is due{" "}
+                        {time(active.rotate_at)}. This continues until you turn it off or change the policy.
+                        Workers keep running.
+                      </>
+                    ) : (
+                      "Future handoffs will require your confirmation. The current session and scheduled passes continue."
+                    )}
                   </DialogDescription>
                 </DialogHeader>
                 <DialogFooter>
@@ -128,7 +161,7 @@ export function Rotation({ rotation: { active, candidate }, operations, onRotate
                       setBusy(true);
                       setConfirm(null);
                       try {
-                        await onRotate(confirm.generation, confirm.policy);
+                        await onRotate(confirm.generation, confirm.policy, confirm.automatic);
                       } catch {
                         setError(true);
                       } finally {
@@ -136,12 +169,16 @@ export function Rotation({ rotation: { active, candidate }, operations, onRotate
                       }
                     }}
                   >
-                    Start handoff
+                    {confirm?.automatic === undefined
+                      ? "Start handoff"
+                      : confirm.automatic
+                        ? "Turn on"
+                        : "Turn off"}
                   </Button>
                 </DialogFooter>
               </DialogContent>
             </Dialog>
-          </>
+          </div>
         )}
       {onRotate && !flow && active && !candidate && !active.reason && (
         <Button

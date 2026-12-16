@@ -1,17 +1,17 @@
-import {
-  Check,
-  ChevronRight,
-  CircleDashed,
-  Clock3,
-  GitMerge,
-  MonitorCheck,
-  PackageOpen,
-  ArrowRight,
-} from "lucide-react";
-import { landing, timing } from "@/lib/landing";
+import { ArrowRight, Check, ChevronRight, CircleDashed, PackageOpen } from "lucide-react";
+import { landing } from "@/lib/landing";
 import { time, type Briefings, type Navigate } from "./Briefing";
 import { DetailDialog } from "./DetailDialog";
 import { Button } from "./ui/button";
+
+function gateStatus(gate: ReturnType<typeof landing>["gates"][number], stale: boolean) {
+  if (!gate.pr) return gate.reported ? "Unverified" : "Pending";
+  const id = "#" + gate.pr;
+  if (gate.done) return id + " merged";
+  if (gate.missing) return id + " missing";
+  if (stale) return id + " unverified";
+  return id + (gate.blocked ? " blocked" : " merge pending");
+}
 
 export function Landing({
   data,
@@ -24,28 +24,24 @@ export function Landing({
   go: Navigate;
   full?: boolean;
 }) {
-  const { plan, stale, outdated, items, gates, invalid } = landing(data, now);
-  const first = gates.findIndex((g) => !g.done);
-  const eta = timing(plan?.eta, now, outdated);
-  const blocker = items.find((i) => i.pr && i.pr === gates[first]?.pr);
+  if (!data.latest || data.unavailable) return <p role="alert">Release data unavailable. Waiting for the workboard.</p>;
+  const { plan, stale, outdated, items, gates, invalid, delivered, production, atRisk } = landing(data, now);
   const candidate = items.filter((i) => i.scope === "candidate");
-  if (!data.latest || data.unavailable)
-    return <p role="alert">Release data unavailable. Waiting for the workboard.</p>;
-  const detail = (
-    <div className="space-y-4 text-sm">
-      <p>
-        {plan?.source} {plan && " · " + time(Date.parse(plan.updated))}
-      </p>
-      {plan?.scope.map((s) => (
-        <p key={s}>{s}</p>
-      ))}
-      {gates.map((g) => (
-        <p key={g.label}>
-          {g.done ? "✓" : "○"} {g.label} {g.pr && " #" + g.pr}
-        </p>
-      ))}
-    </div>
-  );
+  const groups = {
+    candidate: outdated ? "Last planned scope" : "Planned for this release",
+    later: outdated || delivered ? "Previously deferred" : "Outside this release",
+    unassigned: "Release not assigned",
+    live: "Already live",
+  };
+  const warning = invalid
+    ? "Could not read the release plan."
+    : delivered
+      ? "All tracked changes for " + plan?.name + " are live. No next release recorded."
+      : outdated && plan
+        ? "Last plan · " + plan.name + ". Reconfirm dates and scope."
+        : atRisk
+          ? "Recheck the release target against the latest changes."
+          : "";
   return (
     <section aria-label="Release outlook" className="space-y-4">
       <div className="flex flex-wrap items-start justify-between gap-3">
@@ -53,136 +49,136 @@ export function Landing({
           <div className="flex items-center gap-2 text-xs font-medium text-muted-foreground">
             <PackageOpen className="size-4" /> Next production release · Bangkok time
           </div>
-          <h2 className="mt-1 text-2xl font-semibold tracking-tight">{plan?.name ?? "Scope not confirmed"}</h2>
+          <h2 className="mt-1 text-2xl font-semibold tracking-tight">
+            {plan && !outdated && candidate.length ? plan.name : "Scope not confirmed"}
+          </h2>
         </div>
         <div className="sm:text-right">
           <div className="text-xs text-muted-foreground">Production ETA</div>
-          <strong className="text-base tabular">{plan?.eta ? eta.text : "Not scheduled"}</strong>
+          <strong className="text-base tabular">{production}</strong>
         </div>
       </div>
-      {(stale || outdated || invalid) && (
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+        <span>Tracker · {data.modified ? time(data.modified) : "Unknown"}</span>
+        {plan && (
+          <DetailDialog
+            title="Release evidence"
+            trigger={
+              <Button size="sm" variant="ghost">
+                Plan · {time(Date.parse(plan.updated))} <ChevronRight />
+              </Button>
+            }
+          >
+            <div className="space-y-3 text-sm">
+              <p>
+                {plan.name} · {plan.source} · {time(Date.parse(plan.updated))}
+              </p>
+              <p>{plan.reason}</p>
+              {plan.eta && <p>Recorded production target · {time(Date.parse(plan.eta))}</p>}
+              {plan.scope.map((s, i) => (
+                <p key={i}>{s}</p>
+              ))}
+              {gates.map((g, i) => (
+                <p key={i}>
+                  {g.label} ·{" "}
+                  {g.pr
+                    ? "#" + g.pr + (g.done ? " merged" : " merge unverified")
+                    : g.reported
+                      ? "Reported complete in plan"
+                      : "Pending in plan"}
+                </p>
+              ))}
+              <p className="text-muted-foreground">Plan entries cannot verify approval or authorize deployment.</p>
+            </div>
+          </DetailDialog>
+        )}
+      </div>
+      {(stale || warning) && (
         <p role="alert" className="text-sm text-attention-ink">
-          {invalid
-            ? "Could not read the release plan."
-            : stale
-              ? "Tracker is stale. Showing last known work."
-              : "Plan needs an update. Dates and scope may have changed."}
+          {stale && "Tracker is stale. Showing last known work. "}
+          {warning}
         </p>
       )}
-      {plan && (
-        <div className="rounded-lg border bg-sidebar/50 px-4 py-3">
-          <div className="flex flex-wrap items-center gap-x-2 gap-y-2 text-sm">
-            {gates.map((g, i) => (
-              <span
-                key={g.label}
-                className={
-                  "inline-flex items-center gap-2 " +
-                  (g.done ? "text-success-ink" : i === first ? "font-semibold" : "text-muted-foreground")
-                }
-              >
-                {!!i && <ChevronRight className="size-3.5 text-muted-foreground" aria-hidden />}
-                {g.done ? (
-                  <Check className="size-4" />
-                ) : i === first ? (
-                  <GitMerge className="size-4" />
-                ) : (
-                  <CircleDashed className="size-3.5" />
-                )}
-                {g.label}
-                {g.pr && " #" + g.pr}
-                {i === first && blocker?.eta && <span className="text-attention-ink">{blocker.estimate}</span>}
-              </span>
-            ))}
-          </div>
-          <p className="mt-2 text-[13px] leading-5">{plan.reason}</p>
+      {plan && !delivered && (
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-lg border bg-sidebar/50 px-4 py-3 text-sm">
+          {gates.map((g, i) => (
+            <span key={i} className={"inline-flex items-center gap-2 " + (g.done ? "text-success-ink" : "")}>
+              {g.done ? <Check className="size-4" /> : <CircleDashed className="size-4" />}
+              {g.label} · {gateStatus(g, stale)}
+            </span>
+          ))}
         </div>
       )}
-      {(["candidate", "later", "unassigned"] as const).map((group) => {
+      {(["candidate", "later", "unassigned", "live"] as const).map((group) => {
         const list = items.filter((i) => i.scope === group);
         if (!list.length) return null;
         return (
           <div key={group}>
-            <div className="flex items-center justify-between border-b pb-2 text-[13px] font-semibold">
-              <span>
-                {group === "candidate"
-                  ? "Planned for this release"
-                  : group === "later"
-                    ? "Outside this release"
-                    : "Release not assigned"}{" "}
-                · {list.length}
-              </span>
-              {group === "candidate" && (
-                <DetailDialog
-                  title="Release evidence"
-                  trigger={
-                    <Button size="sm" variant="ghost">
-                      Plan · {plan && time(Date.parse(plan.updated))}
-                      <ChevronRight />
-                    </Button>
-                  }
-                >
-                  {detail}
-                </DetailDialog>
-              )}
+            <div className="border-b pb-2 text-[13px] font-semibold">
+              {groups[group]} · {list.length}
             </div>
             {list.slice(0, full ? list.length : 5).map((i) => {
-              const Icon = i.status === "On staging" ? MonitorCheck : i.pr ? GitMerge : Clock3;
+              const task = i.task;
+              const links = i.prs.map((n) => "#" + n).filter((id) => id !== i.id);
+              const estimate = i.target ? i.target + " · " + i.estimate : i.estimate;
               const content = (
                 <button
                   type="button"
-                  className="grid w-full cursor-pointer grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 border-b py-3 text-left text-sm hover:bg-muted/50 md:grid-cols-[auto_minmax(0,1.2fr)_minmax(0,1fr)_minmax(9rem,auto)_auto]"
+                  className="grid w-full cursor-pointer grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 border-b py-3 text-left text-sm hover:bg-muted/50 md:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)_minmax(9rem,0.85fr)_auto]"
                 >
-                  <Icon
-                    className={
-                      "size-4 " + (i.status === "On staging" ? "text-success-ink" : "text-muted-foreground")
-                    }
-                    aria-hidden
-                  />
                   <span className="min-w-0 break-words font-medium">
                     {i.title}
                     <span className="mt-0.5 block text-xs font-normal text-muted-foreground">
-                      {i.id}
-                      {i.pr && i.id !== "#" + i.pr ? " · #" + i.pr : ""} · {i.status}
+                      {[i.id, ...links, i.status].join(" · ")}
                     </span>
                   </span>
-                  <span className="col-start-2 text-[13px] text-muted-foreground md:col-start-auto">{i.next}</span>
+                  <span className="col-start-1 min-w-0 break-words text-[13px] text-muted-foreground md:col-start-auto">
+                    {i.next}
+                  </span>
                   <span
                     className={
-                      "col-start-2 text-[13px] tabular md:col-start-auto md:text-right " +
+                      "col-start-1 break-words text-[13px] tabular md:col-start-auto md:text-right " +
                       (i.missed ? "text-attention-ink" : "")
                     }
                   >
-                    {i.scope === "candidate" && !i.eta
-                      ? "With release"
-                      : i.missed
-                        ? i.estimate
-                        : i.eta && i.target && i.estimate !== "Merged"
-                          ? i.target + " · " + i.estimate
-                          : i.estimate}
+                    {estimate}
                   </span>
-                  <ChevronRight className="col-start-3 row-start-1 size-4 text-muted-foreground md:col-start-auto md:row-start-auto" />
+                  <ChevronRight className="col-start-2 row-start-1 size-4 text-muted-foreground md:col-start-auto md:row-start-auto" />
                 </button>
               );
-              const task = i.task;
               return (
-                <DetailDialog key={i.id} title={i.title} trigger={content}>
+                <DetailDialog key={JSON.stringify([i.id, i.prs, !!i.item])} title={i.title} trigger={content}>
                   <div className="space-y-3 text-sm">
                     <p>
-                      {i.id} · {i.status} · {i.estimate}
+                      {i.id} · {i.status} · {estimate}
                     </p>
                     <p>{i.next}</p>
+                    {i.item && plan && (
+                      <p className="text-muted-foreground">
+                        Plan note · {time(Date.parse(plan.updated))} · {i.item.scope}
+                        {i.item.stage && " · " + i.item.stage}
+                        {i.item.next && " · " + i.item.next}
+                      </p>
+                    )}
                     {task && (
                       <>
                         <p className="text-xs text-muted-foreground">Tracker · {time(Date.parse(task.touched))}</p>
+                        {task.prs
+                          .filter((p) => i.prs.includes(p.n))
+                          .map((p) => (
+                            <p key={p.n}>
+                              #{p.n} · {p.state}
+                              {p.live && p.state === "deployed" && " · " + p.live}
+                            </p>
+                          ))}
                         <p>{task.next}</p>
                         {task.waits && <p>Waiting on {task.waits}</p>}
                         {task.eta && <p>Recorded estimate · {task.eta}</p>}
-                        <Button variant="outline" size="sm" onClick={() => go("work", i.id)}>
+                        <Button variant="outline" size="sm" onClick={() => go("work", task.id)}>
                           Open work item <ArrowRight />
                         </Button>
                       </>
                     )}
-                    {plan && <p className="text-xs text-muted-foreground">{plan.source}</p>}
                   </div>
                 </DetailDialog>
               );
@@ -190,10 +186,8 @@ export function Landing({
           </div>
         );
       })}
-      {!candidate.length && (
-        <p className="text-sm text-muted-foreground">
-          No confirmed production scope. Merged changes are tracked separately.
-        </p>
+      {!candidate.length && !delivered && (
+        <p className="text-sm text-muted-foreground">No confirmed production scope.</p>
       )}
       {!full && (
         <Button variant="outline" size="sm" onClick={() => go("releases")}>

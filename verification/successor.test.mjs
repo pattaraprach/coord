@@ -376,3 +376,60 @@ test('the outgoing feed drains across restart, then leaves the monitor without c
   assert.equal(previous(now + 31 * minute), undefined)
   assert.equal(h.rotation.active.session, h.successor)
 })
+
+test('recurring rotation needs owner consent, a confirmed pass, a due signal and an idle coordinator', async (t) => {
+  const h = harness(t)
+  const { setAutomatic } = await import('../scripts/continuity.mjs')
+  h.request()
+  await h.poll()
+  h.accept()
+  h.next.since = now / 1000
+  h.next.rotate_at = now / 1000 + 8 * 3600
+  h.next.expires_at = now / 1000 + 86400
+  const later = now + 8 * 3600000
+  await h.poll()
+  const prefs = { generation: 2, policy: h.input.policy, enabled: true }
+  assert.throws(() => setAutomatic(h.db, h.rotation, { ...prefs, policy: 'mismatch' }))
+  assert.throws(() => setAutomatic(h.db, h.rotation, { ...prefs, provider: 'other' }))
+  const iterations = []
+  h.runtime.create = async (id) => {
+    iterations.push(id)
+    return 'local/third'
+  }
+  h.runtime.select = async (row) =>
+    Object.assign(h.rotation, { latest: 3, candidate: { session: row.successor, generation: 3 } })
+  h.next.reason = 'age'
+  await h.poll(later)
+  assert.equal(iterations.length, 0)
+  setAutomatic(h.db, h.rotation, prefs)
+  await h.poll(later)
+  assert.equal(iterations.length, 0)
+  confirmPass(h.db, h.next, h.notices.at(-1).key, later)
+  h.runtime.idle = async () => false
+  await h.poll(later)
+  assert.equal(iterations.length, 0)
+  h.runtime.idle = async () => true
+  setAutomatic(h.db, h.rotation, { ...prefs, enabled: false })
+  await h.poll(later)
+  assert.equal(iterations.length, 0)
+  setAutomatic(h.db, h.rotation, prefs)
+  await Promise.all([h.poll(later), h.poll(later)])
+  assert.equal(iterations.length, 1)
+  assert.equal(h.rotation.candidate.session, 'local/third')
+  assert.equal(h.notices.at(-1).kind, 'resume')
+  Object.assign(h.rotation, { active: h.rotation.candidate, candidate: null })
+  await h.poll(later + minute)
+  assert.equal(continuityView(h.db, later + minute).automatic, true)
+  assert.throws(() => setAutomatic(h.db, h.rotation, prefs))
+})
+
+test('only a verified compaction signal or due age may trigger a standing replacement', async (t) => {
+  const { rotationDue } = await import('../scripts/continuity.mjs')
+  const a = { since: 1, rotate_at: 28801, expires_at: 86401 }
+  for (const reason of ['unresponsive', 'review', 'milestone', 'owner', 'expired', null, 'age'])
+    assert.equal(rotationDue({ ...a, reason }, 3600000), false)
+  assert.equal(rotationDue({ ...a, reason: 'age' }, 28801000), true)
+  assert.equal(rotationDue({ ...a, reason: 'compaction' }, 1000), false)
+  assert.equal(rotationDue({ ...a, reason: 'compaction' }, 3600000), true)
+  assert.equal(rotationDue({ ...a, reason: 'compaction' }, 86401000), false)
+})

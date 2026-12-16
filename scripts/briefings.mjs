@@ -56,9 +56,10 @@ export function briefings(dbPath, workboard, suggestions, now = Date.now(), work
     const reports = topicReports(db, suggestions)
     const pending = suggestions.filter(s => !reports.some(r =>
       r.source === s.source && r.key === s.key && r.revision === s.revision))
+    const window = releaseWindow(workboard)
     let current
     try {
-      current = reconcile(workboard, suggestions, now)
+      current = reconcile(workboard, suggestions, now, window)
       for(const task of current.tasks) {
         if(['building','waiting-worker','review'].includes(task.state)) task.agent=assignedAgent(task.who, workers)
       }
@@ -100,7 +101,7 @@ export function briefings(dbPath, workboard, suggestions, now = Date.now(), work
       }
     }
     return {
-      next, latest, unavailable: !current, history, journeys, releasePlan, reports, releaseWindow: current ? releaseWindow(workboard) : undefined,
+      next, latest, unavailable: !current, history, journeys, releasePlan, reports, releaseWindow: current ? window : undefined,
       tasks, modified: current?.modified ?? null
     }
   } finally {

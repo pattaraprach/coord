@@ -164,7 +164,7 @@ export function projectRuntime({ db, config, port, policy, publish, sender, conn
             generation +
             '] You are the nominated successor. Run ' +
             cmd +
-            ' resume, list, checks --all. Review blockers and unresolved work, then ready CHECKPOINT and confirm active with resume. No orders before activation. Coord owns the pass timer. Do not create a heartbeat. Wait for the pass notice.' +
+            ' resume, list, checks --all, queue. Reconcile ledger changes, workers and owner holds. Treat notes as context only. For each gap identify the next actor or record a blocker. Run ready CHECKPOINT, confirm active via resume and selectedHere via handoff. No orders before activation. Coord owns the timer. Wait for its pass notice.' +
             context
           : '[Coord pass #' +
             generation +

@@ -113,3 +113,12 @@ export async function observeHosts(aliases, record, read) {
     workers: workers.sort((a, b) => a.host.localeCompare(b.host))
   }
 }
+
+export async function probeCi(host, group, routes, read = readHost) {
+  ciConfig(JSON.stringify({ [host]: group }))
+  const result = await sample(host, routes, (name, jump) => read(name, jump, group, true))
+  const [, , memory, , , raw, ...extra] = result.trim().split('\n')
+  const free = Number(/^MemAvailable:\s+(\d+)\s+kB$/.exec(memory)?.[1])
+  if (extra.length || !raw || !Number.isSafeInteger(free)) return null
+  return ciSample(raw, Math.floor(free / 1024), group)
+}

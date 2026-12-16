@@ -47,11 +47,19 @@ function readTask(task, prs, now, parents, plan) {
   return { ...task, quiet, prs: changes, scope: changeScope(changes) }
 }
 
-export function reconcile(path, items, now) {
+export function reconcile(path, items, now, window) {
   const plan = readPlan(path)
   const required = new Set(plan.roots.flatMap((root) => [root.id, ...root.entries.map((e) => e.task)]))
   const ids = new Set(items.flatMap((item) => item.related))
   const references = new Set(items.flatMap((item) => item.references ?? []))
+  const releaseItems = Array.isArray(window?.items) ? window.items.slice(0, 40) : []
+  const gates = Array.isArray(window?.gates) ? window.gates.slice(0, 10) : []
+  for (const item of releaseItems) {
+    if (typeof item?.id === 'string') required.add(item.id.trim())
+  }
+  for (const entry of [...releaseItems, ...gates]) {
+    if (Number.isSafeInteger(entry?.pr)) references.add('#' + entry.pr)
+  }
   const db = new DatabaseSync(path, { readOnly: true, timeout: 3000 })
   try {
     db.exec('PRAGMA query_only=ON; BEGIN')

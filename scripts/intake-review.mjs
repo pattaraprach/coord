@@ -80,11 +80,12 @@ function simpleKind(text) {
     return
   if (/^(?:who|what|when|where|why|how|which|is|are|has|have|does|did)\s+\S[^?]+\?$/i.test(text))
     return 'question'
+  const imperative = text.replace(/^(?:can|could|would) you (.+)\?$/i, '$1')
   if (
     /^(?:please\s+)?(?:add|build|check|compare|create|design|evaluate|explain|fix|implement|investigate|measure|prepare|review|run|show|summarize|test|update|write)\s+\S[^?]+$/i.test(
-      text
+      imperative
     ) &&
-    !/^(?:please\s+)?\w+\s+(?:this|it|that|again|these|those|more)[.!]?$/i.test(text)
+    !/^(?:please\s+)?\w+\s+(?:this|it|that|again|these|those|more)[.!]?$/i.test(imperative)
   )
     return 'request'
 }
@@ -106,7 +107,7 @@ function covers(text, quotes) {
   return end > 0 && !text.slice(end).trim()
 }
 
-function classify(message, quotes, touched, link, index) {
+function classify(message, quotes, touched, link, index, firstLink) {
   const receipt = message.id
   const related = []
   const row = (reason, action) => ({ receipt, reason, action, related })
@@ -125,6 +126,23 @@ function classify(message, quotes, touched, link, index) {
     else for (const id of matches) if (!related.includes(id)) related.push(id)
   }
   if (quotes) return row('review', 'Check the words outside the quoted passage for another ask.')
+  if (!link && !refs.length) {
+    if (firstLink !== undefined && firstLink < receipt)
+      return row('context', 'Repeated link from #' + firstLink + '. Check the earlier message for context.')
+    if (text === '/ce-handoff')
+      return row('context', 'Handoff command. Check the session before inferring any work.')
+    if (
+      /^\[genui\] Your last reply has ```ui blocks the user sees as errors:\s*Block \d+: The block does not [^.!?,;\r\n]+\.?$/.test(text) &&
+      !/\b(?:and|also|then|please|fix|check|review)\b/i.test(text)
+    )
+      return row('context', 'GenUI rendering error. Check the original response for the affected content.')
+  }
+  if (
+    /^(?:(?:yes|ok(?:ay)?)[, ]+)?(?:please\s+)?(?:stop|pause|hold|cancel|undo|revoke|instead|do not|don[’']t|continue|keep going|use|switch to|change)\b/i.test(text)
+  )
+    return row('steering', 'Check which earlier request this changes before acting.')
+  if (/^(?:please\s+)?(?:yes|ok(?:ay)?|go ahead|proceed|approved?|i approve|looks good|do it)\b/i.test(text))
+    return row('approval', 'Confirm the intended action, scope and version. This reply grants no authority.')
   if (
     related.length > 1 ||
     (refs.length > 1 && missing.length) ||
@@ -195,9 +213,17 @@ export function reviewQueue(snapshot, tasks, links = []) {
     }
   }
   const rows = []
+  const firstLinks = new Map()
+  for (const { id, source, text } of snapshot.messages) {
+    const url = text.trim()
+    if (url.length > 8192 || !/^https?:\/\/\S+$/i.test(url)) continue
+    const name = key(source, url)
+    firstLinks.set(name, Math.min(id, firstLinks.get(name) ?? id))
+  }
   for (const message of snapshot.messages) {
     const id = message.id
-    const row = classify(message, quotes.get(id), touched.has(id), follow.get(id), index)
+    const firstLink = firstLinks.get(key(message.source, message.text.trim()))
+    const row = classify(message, quotes.get(id), touched.has(id), follow.get(id), index, firstLink)
     if (!row) continue
     if (
       row.draft &&

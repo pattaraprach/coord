@@ -1,4 +1,4 @@
-import { requestReplacement } from './continuity.mjs'
+import { requestReplacement, setAutomatic } from './continuity.mjs'
 import { configuredQuestions } from './questions.mjs'
 import { fileReferences } from '../adapters/workboard.mjs'
 import { trainReader } from '../adapters/merge-train.mjs'
@@ -43,6 +43,7 @@ function call(db, command, input, id) {
 }
 
 function action(db, path, data) {
+  if (path === '/api/automatic') return setAutomatic(db, call(db, 'rotation'), data)
   if (path === '/api/replace') return requestReplacement(db, call(db, 'rotation'), data)
   if (path === '/api/rotate' && Number.isSafeInteger(data.generation) && data.generation > 0) {
     return call(db, 'admin', { kind: 'signal', generation: data.generation, reason: 'owner' })
@@ -160,7 +161,9 @@ export function ownerServer(db, workboard, key, config, reopen, questions = conf
     if (req.method === 'GET' && req.url === '/api/board') {
       try {
         const view = ownerView(db, call(db,'board'), workboard, resolveSessions(config))
-        return send(200, questions ? {...view,questionsEnabled:true} : view)
+        const cutoff = Number(process.env.COORD_QUESTIONS_UNTIL)
+        return send(200, questions ? {...view, questionsEnabled:true,
+          questionsUntil: Number.isSafeInteger(cutoff) && cutoff > 0 ? cutoff : undefined } : view)
       } catch {
         return send(503, { error: 'Board unavailable. Check the monitor and database.' })
       }
