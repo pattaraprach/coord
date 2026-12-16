@@ -46,8 +46,11 @@ try {
     )
   dispatch('freeze')
   if (dispatch('status').paused !== true) throw Error('Backup must have dispatch paused')
-  const verified = new DatabaseSync(copy, { readOnly: true })
+  const verified = new DatabaseSync(copy, { timeout: 5000 })
   try {
+    const checkpoint = verified.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get()
+    if (checkpoint.busy || checkpoint.log > 0)
+      throw Error('Cannot publish a backup that still depends on its write log')
     if (verified.prepare('PRAGMA integrity_check').get().integrity_check !== 'ok')
       throw Error('Frozen backup failed verification')
   } finally {

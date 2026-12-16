@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync, spawn } from 'node:child_process'
-import { existsSync, mkdirSync, renameSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { once } from 'node:events'
 import { body, cli, client, connect, database, run, refused } from './mcp-fixture.mjs'
@@ -163,6 +163,11 @@ test('a paused backup imports existing messages and remains frozen after workspa
   const config = join(root, 'workspace.json')
   run(cli, [source, 'capture'], { source: 'owner/legacy', id: 'first', position: 1, text: 'Keep this request.' })
   execFileSync(process.execPath, ['scripts/backup', source, dir], { stdio: 'pipe' })
+  const wal = statSync(join(dir, 'coord.sqlite-wal'), { throwIfNoEntry: false })
+  assert.equal(wal?.size ?? 0, 0)
+  const standalone = join(root, 'standalone.sqlite')
+  copyFileSync(join(dir, 'coord.sqlite'), standalone)
+  assert.equal(run(cli, [standalone, 'dispatch'], { kind: 'status' }).paused, true)
   renameSync(join(dir, 'coord.sqlite'), db)
   writeFileSync(
     config,
