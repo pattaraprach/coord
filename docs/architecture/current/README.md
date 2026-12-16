@@ -180,3 +180,7 @@ The [GitHub reader](../../../scripts/ci_evidence.py) normalizes job attempts and
 ### Recurring coordinator replacements
 
 [Continuity](../../../scripts/continuity.mjs) owns the project-local grant and the reserved replacement identity. The authenticated owner route can enable or revoke the grant for a current term. The monitor evaluates the trigger against that grant and uses the existing transfer. Letting an adapter decide to launch from a timer would bypass consent after configuration changes. [Replacement tests](../../../verification/successor.test.mjs) cover wrong policies, disabled schedules, overdue sessions and overlapping polls.
+
+### Reconciliation evidence
+
+[Reconciliation](../../../scripts/reconciliation.mjs) owns the reversible request-to-task projection. The [decision reader](../../../scripts/decision-reconciliation.mjs) compares tracker holds with observed references from the project answer store. The [Git reader](../../../adapters/merge-evidence.mjs) fills missing branch evidence in memory. [Check policy](../../../scripts/check-policy.mjs) decides which discrepancies need follow-up. None of these paths can write to the tracker, resolve a request, grant work or attest to production.

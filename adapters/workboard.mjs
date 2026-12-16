@@ -1,3 +1,4 @@
+import { recoverBases } from './merge-evidence.mjs'
 import { changeScope, evidence } from './change-scope.mjs'
 import { branchParents, readPlan, releasePlan, workKind } from './release-plan.mjs'
 import { DatabaseSync } from 'node:sqlite'
@@ -22,6 +23,7 @@ function readTask(task, prs, now, parents, plan) {
   const changes = prs.map((pr) => ({
     n: pr.n,
     base: pr.base,
+    recoveredMerge: pr.recoveredMerge,
     live: pr.live,
     state: prState(pr),
     rawState: pr.state ?? 'unknown',
@@ -82,6 +84,7 @@ export function reconcile(path, items, now, window) {
       ? db.prepare('SELECT text FROM notes WHERE task=? ORDER BY at DESC LIMIT 1')
       : null
     const prs = db.prepare('SELECT * FROM prs ORDER BY n').all()
+    recoverBases(prs, process.env.COORD_RELEASE_CHECKOUT, process.env.COORD_TRACKER_REPO)
     const parents = branchParents(prs)
     const ancestors = new Set(parents.values())
     const perTask = new Map()
@@ -99,7 +102,15 @@ export function reconcile(path, items, now, window) {
         continue
       const id = task.id
       if (task.state === 'dropped') task.note = droppedNote?.get(id)?.text ?? null
-      tasks.push(readTask(task, perTask.get(id) ?? [], now, parents, plan))
+      const row = readTask(task, perTask.get(id) ?? [], now, parents, plan)
+      if (row.state === 'waiting-owner') {
+        const sha = /^MERGED ([a-f0-9]{8,64})\. Waits owner release answer\b/i.exec(row.next ?? '')?.[1].toLowerCase()
+        if (sha) {
+          const matches = prs.filter(p => p.state === 'merged' && p.base === 'main' && p.merged_sha?.startsWith(sha))
+          if (matches.length === 1) row.releasePr = matches[0].n
+        }
+      }
+      tasks.push(row)
     }
     db.exec('COMMIT')
     const modified = Math.max(

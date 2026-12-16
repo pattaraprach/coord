@@ -129,3 +129,7 @@ Launching from a waiting tracker row would turn stale text into spending authori
 ## Coordinator replacement
 
 A send can fail after the runtime accepts it. With a session-owned timer, each successor must recreate the schedule and find out if the previous one still exists. With the [project clock](../../../scripts/continuity.mjs), one durable claim identifies each pass by generation and slot. Choose the project clock. A runtime change replaces the session connector. The claim, current role and work history remain with Coord. Ambiguous sends remain visible until confirmed. Only a proven failure before sending permits an automatic retry in that slot.
+
+### Late evidence
+
+Rewriting the saved suggestion on a match would lose the distinction between a human revision and a later observation. Derive the relationship again on every fresh scan. The tracking projection owns the result and retracts it when the evidence no longer agrees. Likewise, when a confirmed answer meets a pending owner hold, route the discrepancy to the coordinator. Releasing the hold in the source would assume that the answer permits the next step.

@@ -1,8 +1,11 @@
+import { tracking } from './reconciliation.mjs'
+import { staleTracker } from './operations.mjs'
 import { reportedWindow } from '../adapters/release-feed.mjs'
 import { releaseWindow } from '../adapters/release-window.mjs'
 import { topicReports } from './topic-reports.mjs'
 import { assignedAgent } from './worker-roster.mjs'
 import { statusClocks } from './status-age.mjs'
+import { reconcileDecisions } from './decision-reconciliation.mjs'
 import { issueLinks } from '../adapters/issue-links.mjs'
 import { displayWork } from '../adapters/work-title.mjs'
 import { DatabaseSync } from 'node:sqlite'
@@ -44,7 +47,8 @@ function summarize(current, prior, requests) {
   const nextSteps = tasks.filter(t => !['merged', 'live', 'dropped', 'done', 'parked'].includes(t.state))
     .sort((a,b) => Number(b.state === 'untriaged') - Number(a.state === 'untriaged')
       || (b.touched ?? '').localeCompare(a.touched ?? '') || a.id.localeCompare(b.id))
-    .map(({ id, title, next, who, waits, state, quiet }) => ({ id, title, next, who, waits, state, quiet }))
+    .map(({ id, title, next, who, waits, state, quiet, decisionReview }) =>
+      ({ id, title, next, who, waits, state, quiet, decisionReview }))
   return {
     readAt, modified, missing, dropped: tasks.filter(t => t.state === 'dropped').map(({id, title, note}) => ({id, title, note})), ...interval(current, prior), needsAttention, nextSteps,
     coverage: current.coverage, total: tasks.length, counts: Object.fromEntries([...new Set(nextSteps.map(t => t.state))].sort()
@@ -56,7 +60,7 @@ function summarize(current, prior, requests) {
   }
 }
 
-export function briefings(dbPath, workboard, suggestions, now = Date.now(), workers = []) {
+export function briefings(dbPath, workboard, suggestions, now = Date.now(), workers = [], snapshot) {
   const db = new DatabaseSync(dbPath, { timeout: 3000 })
   try {
     db.exec('CREATE TABLE IF NOT EXISTS briefings (slot INTEGER PRIMARY KEY, snapshot TEXT NOT NULL, summary TEXT NOT NULL)')
@@ -75,7 +79,9 @@ export function briefings(dbPath, workboard, suggestions, now = Date.now(), work
     } catch {
       current = null
     }
+    if (current) reconcileDecisions(dbPath, current, window?.reported ? window.decisionRef : undefined)
     const clocks = current && statusClocks(db, current)
+    if (current && !clocks) for (const task of current.tasks) delete task.decisionReview
     let latest = null
     let sinceSaved
     const journeys = current ? releaseJourneys(db, current) : {}
@@ -83,7 +89,11 @@ export function briefings(dbPath, workboard, suggestions, now = Date.now(), work
       delete current.presentIds
       const prior = db.prepare('SELECT slot FROM briefings ORDER BY slot DESC LIMIT 1').get()
       const baseline = db.prepare('SELECT snapshot FROM briefings WHERE slot < ? ORDER BY slot DESC LIMIT 1').get(slot)
-      latest = summarize(current, baseline && JSON.parse(baseline.snapshot), pending)
+      const linked = new Set(snapshot && !staleTracker(current.modified, now)
+        ? tracking(snapshot, current.tasks, reports).filter(t => t.automatic).map(t => JSON.stringify([t.source, t.key]))
+        : [])
+      latest = summarize(current, baseline && JSON.parse(baseline.snapshot),
+        pending.filter(item => !linked.has(JSON.stringify([item.source, item.key]))))
       if (clocks) latest.coordinatorChecks = [...clocks]
         .filter(([, clock]) => clock.check?.actor !== 'owner' && clock.check?.dueAt <= now)
         .sort((a, b) => a[1].check.dueAt - b[1].check.dueAt)

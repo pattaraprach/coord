@@ -238,3 +238,23 @@ test('matched idle session on a building task raises a pickup check without decl
   assert.equal(overdue.tasks[0].state, 'building')
   assert.deepEqual(read(2000 + hour / 2, 'running').latest.coordinatorChecks, [])
 })
+
+test('a review with no open PRs keeps distinct PR outcomes even when the original closed', t => {
+  const {source,scan}=setup(t)
+  source.exec("UPDATE prs SET state='closed'; INSERT INTO prs(n,state,base,task) VALUES(102,'merged','main','W1')")
+  assert.equal(scan(0).latest.coordinatorChecks[0].reason,'Review ended · merged #102 · closed #101')
+  source.exec("UPDATE prs SET state='open' WHERE n=101")
+  assert.deepEqual(scan(10).latest.coordinatorChecks,[])
+  source.exec("UPDATE prs SET state='closed'")
+  assert.equal(scan(20).latest.coordinatorChecks[0].reason,'Review ended · closed #101, #102')
+  source.exec("UPDATE tasks SET state='done'")
+  assert.deepEqual(scan(30).latest.coordinatorChecks,[])
+})
+test('a written merge wait can clear while the actual work PR remains open', t => {
+  const {source,scan}=setup(t)
+  source.exec("UPDATE tasks SET state='waiting', waits='', next='Work is #101; waits #122 merge (watch for success).'; INSERT INTO tasks(id,state) VALUES('W2','done'); INSERT INTO prs(n,state,base,task) VALUES(122,'merged','main','W2')")
+  scan(0)
+  assert.equal(scan(hour/4).latest.coordinatorChecks[0].reason,'#122 merged on main')
+  source.exec("UPDATE tasks SET next='Work is #101; waits #122 merge and #125 merge.'")
+  assert.equal(scan(hour/4+1).latest.coordinatorChecks[0].reason,'Draft #101 · no recorded hold')
+})

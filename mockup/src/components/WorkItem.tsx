@@ -175,7 +175,7 @@ export function WorkDetail({ task, data }: { task: Task; data: Briefings }) {
   return (
     <div className="space-y-4 pb-2">
       <p className="text-xs text-muted-foreground">
-        {task.id} · {stateLabel(task.state)} · {task.who || "Unassigned"}
+        {task.id} · {task.decisionReview ? "Answer recorded · " + task.decisionReview.ref : stateLabel(task.state)} · {task.who || "Unassigned"}
         {task.agent && " · " + task.agent.host + " · " + task.agent.status + " · " + task.agent.id}
         {task.eta && " · ETA " + task.eta}
       </p>
@@ -360,7 +360,7 @@ export function WorkItem({
               )}
               <span className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
                 <span>{task.id}</span>
-                {!decision && <span className="capitalize">{stateLabel(task.state)}</span>}
+                {!decision && <span className="capitalize">{task.decisionReview ? "Answer recorded · " + task.decisionReview.ref : stateLabel(task.state)}</span>}
                 {task.clock && now && (
                   <span
                     title={"First seen in this status " + time(task.clock.since) + " Bangkok"}

@@ -31,10 +31,11 @@ function Board({ rows, data }: { rows: Task[]; data: Briefings }) {
     if (!check || (data.latest?.readAt ?? 0) < (check.warnAt ?? check.dueAt)) return Infinity;
     return check.dueAt;
   };
-  const states = new Set(rows.map((t) => t.state));
+  const group = (t: Task) => t.decisionReview ? "Answer recorded" : t.state;
+  const states = new Set(rows.map(group));
   for (const state of new Set([...Object.keys(lanes), ...states]))
     if (states.has(state))
-      columns[state] = rows.filter((t) => t.state === state).sort((a, b) => priority(a) - priority(b));
+      columns[state] = rows.filter((t) => group(t) === state).sort((a, b) => priority(a) - priority(b));
   return (
     <Kanban value={columns} onValueChange={() => undefined} getItemValue={(t) => t.id}>
       <KanbanBoard className="flex snap-x items-start gap-3 overflow-x-auto pb-4 sm:flex">
@@ -100,7 +101,7 @@ export function Tracker({ data, initial }: { data: Briefings; initial: string })
         (filter === "coordinator" &&
           t.clock?.check?.actor !== "owner" &&
           (t.clock?.check?.dueAt ?? Infinity) <= (data.latest?.readAt ?? 0)) ||
-        (filter === "open" ? open.has(t.id) : filter === "blocked" ? !!blocker(t) : filter === t.state),
+        (filter === "open" ? open.has(t.id) : filter === "blocked" ? !!blocker(t) : filter === t.state && (filter !== "waiting-owner" || !t.decisionReview)),
     )
     .filter((t) =>
       [

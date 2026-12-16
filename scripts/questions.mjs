@@ -89,7 +89,10 @@ export function questionService(path, io) {
       if (io.expired?.()) throw Error('Session ended')
       const source = await io.source({})
       if (!uuid.test(source.target) || source.target !== io.recipient()) throw Error('Coordinator mismatch')
-      items = source.items.map(present)
+      const questions = source.items.map(present)
+      if (stopped || io.expired?.()) return
+      if (source.answered) store.observeQuestions(source.answered, questions.map(q => q.ref))
+      items = questions
       checked = Date.now()
       target = source.target
       error = ''

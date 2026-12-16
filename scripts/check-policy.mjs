@@ -50,12 +50,17 @@ export function check(task, clock, index, prior, now, limits) {
     const [warn, red] = limits[key] ?? [0, 0]
     const since = from ?? prior?.conditions?.find((c) => c.reason === reason)?.since ?? now
     const condition = { reason, action, actor, since, warnAt: since + warn * 60000, dueAt: since + red * 60000 }
+    if (key === 'resolved') condition.reconciled = true
     if (['pickup', 'progress', 'resolved', 'approved', 'failure'].includes(key) || reason.startsWith('Worker '))
       condition.recheck = true
     conditions.push(condition)
     if (priority.has(key) && condition.dueAt <= now) priorityDue.push(condition)
+    return condition
   }
-  if (state === 'waiting-owner') {
+  if (task.decisionReview && (state === 'waiting-owner' || ownerHold(task))) {
+    add('now', 'Answer recorded · ' + task.decisionReview.ref,
+      'Check the answer against this hold. Update the workboard or identify the remaining decision before asking again.').reconciled = true
+  } else if (state === 'waiting-owner') {
     add(
       'owner',
       'Owner decision',
@@ -88,14 +93,14 @@ export function check(task, clock, index, prior, now, limits) {
         'Verify the prerequisite and any deployment requirement before advancing.'
       )
     if (prerequisite?.rawState === 'closed')
-      add('now', reference + ' closed without merge', 'Check for a replacement PR or record the remaining blocker.')
+      add('now', reference + ' closed without merge', 'Check for a replacement PR or record the remaining blocker.').reconciled = true
     if (draft && dependency && ownerHold(dependency))
       add(
         'now',
         name + ' · decision on ' + dependency.id,
         'Check the linked hold and resolve the decision once for both tasks.'
       )
-    if (draft && state === 'waiting' && !waits?.trim())
+    if (draft && state === 'waiting' && !reference && !waits?.trim())
       add('now', name + ' · no recorded hold', 'Verify review and scope. Advance or record the exact hold.')
     if (draft)
       add(
@@ -104,7 +109,17 @@ export function check(task, clock, index, prior, now, limits) {
         'Verify review and hold. Advance within scope or name the blocker, next actor and recheck time.',
         draft.since
       )
-    if (state === 'review')
+    if (state === 'review' && task.prs?.length && task.prs.every(p =>
+      p.rawState === 'closed' || ['merged on main', 'deployed'].includes(p.state))) {
+      const landed = task.prs.filter(p => ['merged on main', 'deployed'].includes(p.state))
+      const closed = task.prs.filter(p => p.rawState === 'closed')
+      const refs = rows => rows.map(p => '#' + p.n).join(', ')
+      const outcomes = [landed.length && 'merged ' + refs(landed), closed.length && 'closed ' + refs(closed)].filter(Boolean)
+      add('now', 'Review ended · ' + outcomes.join(' · '),
+        landed.length && closed.length
+          ? 'Check whether these PRs belong to the same work. A sibling merge cannot resolve a closed PR.'
+          : 'Compare the PR outcome with the workboard before requesting another review.').reconciled = true
+    } else if (state === 'review')
       add('review', 'Review', 'Check the review outcome and assign the next action.', clock.since)
     if (state === 'untriaged') add('triage', 'Triage', 'Check scope and assign a responsible person.', clock.since)
     if (state === 'waiting-worker')

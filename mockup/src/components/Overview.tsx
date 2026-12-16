@@ -1,3 +1,4 @@
+import { Reconciliation } from "./overview/Reconciliation";
 import { PinnedWork } from "./overview/PinnedWork";
 import { useState } from "react";
 import {
@@ -218,7 +219,7 @@ function SummaryPanel({ data, now, go }: { data: Snapshot; now: number; go: Navi
   const briefing = data.briefing!;
   const report = { ...briefing.latest!, ...briefing.sinceSaved };
   const rows = releaseRows(briefing);
-  const owners = briefing.tasks.filter((t) => t.state === "waiting-owner");
+  const owners = briefing.tasks.filter((t) => t.state === "waiting-owner" && !t.decisionReview);
   const stuck = rows.filter(blocked);
   const changes = report.changed.filter((c) => c.before !== c.state);
   const stats = [
@@ -343,24 +344,7 @@ function SummaryPanel({ data, now, go }: { data: Snapshot; now: number; go: Navi
               ))}
             </DetailDialog>
           )}
-          {!!(report.needsAttention.length + report.missing.length) && (
-            <DetailDialog
-              title="Workboard checks"
-              trigger={
-                <Button variant="ghost" size="xs" className="text-attention-ink">
-                  <TriangleAlert />
-                  Check work
-                </Button>
-              }
-            >
-              {!!report.missing.length && <p>Missing references · {report.missing.join(", ")}</p>}
-              {briefing.tasks
-                .filter((t) => report.needsAttention.includes(t.id))
-                .map((task) => (
-                  <WorkItem task={task} key={task.id} data={briefing} />
-                ))}
-            </DetailDialog>
-          )}
+          <Reconciliation data={data} briefing={briefing} go={go} />
         </span>
       </div>
       <PinnedWork data={briefing} />
@@ -369,7 +353,7 @@ function SummaryPanel({ data, now, go }: { data: Snapshot; now: number; go: Navi
 }
 
 function NeedsYou({ data, go }: { data: Briefings; go: Navigate }) {
-  const owners = data.tasks.filter((t) => t.state === "waiting-owner");
+  const owners = data.tasks.filter((t) => t.state === "waiting-owner" && !t.decisionReview);
   return (
     <section aria-label="Needs you" className={panel + " h-full"}>
       <div className={head}>
@@ -531,7 +515,7 @@ export function Dashboard({ data, now, go }: { data: Snapshot; now: number; go: 
     );
   const rows = releaseRows(briefing);
   const tabs: [Tab, string, number | null][] = [
-    ["needs", "Needs you", briefing.tasks.filter((t) => t.state === "waiting-owner").length],
+    ["needs", "Needs you", briefing.tasks.filter((t) => t.state === "waiting-owner" && !t.decisionReview).length],
     ["blockers", "Blockers", rows.filter(blocked).length],
     ["release", "Release", null],
   ];

@@ -35,6 +35,7 @@ export type Tracking = {
   stage: keyof typeof stages;
   receipt: number;
   candidate?: string;
+  automatic?: string;
   report?: { reference: string; summary: string };
 };
 const names = {
@@ -93,10 +94,10 @@ export function Suggestions({
 }) {
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<string>(
-    (initial === "follow" && !links.some((l) => typeof l.topic === "string") ? "" : initial) ||
+    initial === "proof" ? "request" : (initial === "follow" && !links.some((l) => typeof l.topic === "string") ? "" : initial) ||
       (items.some((row) => row.kind === "request") ? "request" : (items[0]?.kind ?? "request")),
   );
-  const [stage, setStage] = useState("");
+  const [stage, setStage] = useState(initial === "proof" ? "proof" : "");
   if (!items.length) return null;
   const originals = new Map(messages.map((row) => [row.id, row]));
   const linked = (item: Suggestion) =>
@@ -111,7 +112,7 @@ export function Suggestions({
       ? linked(item).length > 0
       : key === "unmatched"
         ? item.kind === "request" &&
-          status(item) !== "reported" &&
+          status(item) !== "reported" && !topic(item)?.automatic &&
           !tasks.some((t) => t.state !== "missing" && item.related.includes(t.id))
         : item.kind === key;
   const term = query.trim().toLowerCase();
@@ -122,6 +123,7 @@ export function Suggestions({
             item.title,
             ...item.outcomes,
             ...item.related,
+            topic(item)?.automatic,
             item.depends,
             ...linked(item).flatMap((l) => [originals.get(l.receipt)?.text, l.reason, "#" + l.receipt]),
             ...item.evidence.flatMap((e) => [e.quote, "#" + e.receipt]),
@@ -202,6 +204,7 @@ export function Suggestions({
             const phase = status(item);
             const report = topic(item)?.report;
             const candidate = topic(item)?.candidate;
+            const automatic = topic(item)?.automatic;
             const sources = new Set(item.evidence.map((e) => e.receipt)).size;
             return (
               <DetailDialog
@@ -221,6 +224,7 @@ export function Suggestions({
                         {names[item.kind]}
                       </Badge>
                     )}
+                    {automatic && <span className="text-xs text-progress-ink">Auto · {automatic}</span>}
                     {candidate && <span className="text-xs text-attention-ink">Possible {candidate}</span>}
                     {phase ? (
                       <span className="flex shrink-0 items-center gap-2">
@@ -264,9 +268,9 @@ export function Suggestions({
                   <p className="text-xs text-muted-foreground">
                     {item.related.length
                       ? "Possible workboard matches · " + item.related.join(", ")
-                      : candidate ? "Possible match · " + candidate + " · Needs confirmation" : "No workboard match attached"}
+                      : automatic ? "Automatic match · " + automatic + " · Tracking only" : candidate ? "Possible match · " + candidate + " · Needs confirmation" : "No workboard match attached"}
                   </p>
-                  <Evidence tasks={tasks.filter((task) => item.related.includes(task.id) || task.id === candidate)} />
+                  <Evidence tasks={tasks.filter((task) => item.related.includes(task.id) || task.id === candidate || task.id === automatic)} />
                   {linked(item).map((link) => (
                     <div className="space-y-2 rounded-md bg-blocked-soft p-3" key={link.receipt}>
                       <p className="font-medium text-blocked-ink">

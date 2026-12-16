@@ -535,3 +535,68 @@ test('only exact handoff invocations are context, even with a conversation lead'
   assert.deepEqual(rows.filter(r=>r.reason==='context').map(r=>r.receipt),[1,2])
   assert.equal(rows.length,4)
 })
+
+test('an exact single ask follows active evidence without rewriting the receipt, even across restarts', async t => {
+  const { ownerView } = await import('../scripts/board.mjs')
+  const { intakeChecks } = await import('../scripts/reconciliation.mjs')
+  const { db, add, invoke, board } = fixture(t)
+  add(['Fix #215'])
+  const item = {key:'ask',revision:1,kind:'request',title:'Fix #215',outcomes:['Fix #215'],related:[],
+    evidence:[{receipt:1,role:'ask',quote:'Fix #215'}]}
+  invoke('suggest', {source,items:[item]})
+  const original = board()
+  const view = () => ownerView(db,board(),db+'.work')
+  const snapshot = view()
+  assert.equal(snapshot.operations.intake.topics[0].automatic,'W42')
+  assert.equal(snapshot.briefing.latest.unmatched,0)
+  assert.equal(snapshot.operations.intake.gapCount,0)
+  assert.deepEqual(intakeChecks(snapshot.operations.intake),[])
+  const tracker = new DatabaseSync(db+'.work')
+  try {
+    tracker.exec("UPDATE tasks SET state='waiting' WHERE id='W42'")
+    assert.equal(view().operations.intake.topics[0].stage,'waiting')
+    tracker.exec("INSERT INTO prs(n,state,task) VALUES(215,'open','W43')")
+    const collision = view()
+    assert.equal(collision.operations.intake.topics[0].automatic,undefined)
+    assert.equal(collision.briefing.latest.unmatched,1)
+    assert.deepEqual(intakeChecks(collision.operations.intake).map(c=>c.id),['message/1'])
+    tracker.exec("DELETE FROM prs WHERE task='W43'")
+    assert.equal(view().operations.intake.topics[0].automatic,'W42')
+    tracker.exec("UPDATE tasks SET state='done' WHERE id='W42'")
+    assert.equal(view().operations.intake.topics[0].stage,'unmatched')
+  } finally { tracker.close() }
+  assert.deepEqual(board().suggestions,original.suggestions)
+  assert.deepEqual(board().requests,[])
+  assert.deepEqual(board().work,[])
+})
+
+test('automatic tracking rejects a second obligation, a stale feed, an amendment and a reported revision', async () => {
+  const { reconciliation } = await import('../scripts/reconciliation.mjs')
+  const message = {id:7,source,text:'Fix W42'}
+  const item = {key:'ask',revision:1,source,kind:'request',title:'Fix W42',outcomes:['Fix W42'],related:[],
+    evidence:[{receipt:7,role:'ask',quote:message.text}]}
+  const reports = [{source,key:'ask',revision:1,summary:'Reported'}]
+  const view = (items,stale=false,overrides={}) => reconciliation(
+    {messages:[message],history:[],suggestions:items}, {tasks:[{id:'W42',state:'building'}],...overrides},[],stale).topics[0]
+  assert.equal(view([item]).automatic,'W42')
+  assert.equal(view([item],true).automatic,undefined)
+  assert.equal(view([item,{...item,key:'second'}]).automatic,undefined)
+  assert.equal(view([{...item,outcomes:['Fix W42','Check cost']}]).automatic,undefined)
+  assert.equal(view([{...item,evidence:[{...item.evidence[0],role:'amendment'}]}]).automatic,undefined)
+  assert.equal(view([item],false,{reports}).stage,'reported')
+  assert.equal(view([item],false,{reports}).automatic,undefined)
+})
+
+test('machine diagnostics stay separate from requests even with a wording match', () => {
+  const diagnostic = [
+    '[genui] Your last reply has ' + String.fromCharCode(96).repeat(3) + 'ui blocks the user sees as errors:',
+    'Block 1:', 'The block does not compile:',
+    '4:13 error: unexpected character ' + String.fromCharCode(96) + '|' + String.fromCharCode(96),
+    'Send the corrected blocks only, using components from the Inline UI reference. Do not explain the fix.'
+  ].join('\n')
+  const messages = [diagnostic, diagnostic+'\nCheck W42', diagnostic.replace('4:13 error:', 'Review this:')]
+    .map((text,i)=>({source,id:i+1,text}))
+  const rows = intakeReview({messages,history:[],suggestions:[]},[],[{receipt:1,topic:'render'}])
+  assert.deepEqual(rows.filter(r=>r.reason==='context').map(r=>r.receipt), [1])
+  assert.equal(rows.length,3)
+})

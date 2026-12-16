@@ -25,40 +25,40 @@ function stage(item, tasks, report) {
   return 'tracked'
 }
 
+const active = new Set(['planned', 'untriaged', 'building', 'waiting-worker', 'review', 'fix', 'waiting', 'waiting-owner', 'blocked'])
+
+export function tracking(snapshot, fresh, reports) {
+  const candidate = candidateFor(snapshot, fresh)
+  const tasks = fresh && new Map(fresh.map(t => [t.id, t.state]))
+  return snapshot.suggestions.filter(item => item.kind === 'request').map(item => {
+    const report = reports?.find(r => r.source === item.source && r.key === item.key && r.revision === item.revision)
+    const possible = report ? undefined : candidate(item)
+    const automatic = possible && active.has(tasks?.get(possible)) &&
+      item.outcomes?.length === 1 && item.outcomes[0].trim() === item.evidence[0].quote.trim() && !item.depends
+      ? possible : undefined
+    const related = automatic ? [automatic] : item.related
+    const gaps = tasks ? related.flatMap(id => {
+      const state = tasks.get(id) || 'missing'
+      return ['dropped', 'missing'].includes(state) ? [id + ' ' + state] : []
+    }) : []
+    return {
+      source: item.source, key: item.key, revision: item.revision,
+      stage: stage({ related }, tasks, report), automatic, candidate: automatic ? undefined : possible,
+      receipt: Math.min(...item.evidence.map(e => e.receipt)), gaps, report
+    }
+  })
+}
+
 export function reconciliation(snapshot, briefing, links, stale) {
   const fresh = briefing && !briefing.unavailable && !stale ? briefing.tasks : undefined
-  const candidate = candidateFor(snapshot, fresh)
   const review = intakeReview(snapshot, fresh, links)
   const context = review.filter((row) => row.reason === 'context')
   const remaining = review
     .filter((row) => row.reason !== 'relay' && row.reason !== 'context')
     .map((row) => ({ ...row, label: labels[row.reason] ?? 'Unclassified message' }))
-  const tasks =
-    !briefing || briefing.unavailable || stale ? null : new Map(briefing.tasks.map((t) => [t.id, t.state]))
-  const topics = snapshot.suggestions
-    .filter((item) => item.kind === 'request')
-    .map((item) => {
-      const report = briefing?.reports?.find(
-        (r) => r.source === item.source && r.key === item.key && r.revision === item.revision
-      )
-      const gaps = tasks
-        ? item.related.flatMap((id) => {
-            const state = tasks.get(id) || 'missing'
-            return ['dropped', 'missing'].includes(state) ? [id + ' ' + state] : []
-          })
-        : []
-      return {
-        source: item.source,
-        key: item.key,
-        revision: item.revision,
-        stage: stage(item, tasks, report),
-        candidate: report ? undefined : candidate(item),
-        receipt: Math.min(...item.evidence.map((e) => e.receipt)),
-        gaps,
-        report
-      }
-    })
+  const topics = tracking(snapshot, fresh, briefing?.reports)
   return {
+    compared: !!fresh,
     pending: snapshot.messages.length,
     relays: review.length - remaining.length - context.length,
     context,

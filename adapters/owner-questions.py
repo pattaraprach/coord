@@ -3,6 +3,7 @@ import datetime
 import hashlib
 import json
 import pathlib
+import re
 import sqlite3
 import subprocess
 import sys
@@ -33,6 +34,28 @@ def item(row, reports):
     return q
 
 
+def answered_refs(con):
+    rows = con.execute(
+        "SELECT ref, choices, answer FROM items WHERE status='answered' AND kind='q' "
+        "AND answer IS NOT NULL ORDER BY rowid DESC LIMIT 2048"
+    )
+    for ref, choices, answer in rows:
+        if not ref or len(ref) > 64 or not re.fullmatch(r"[\w-]+\.\d+", ref, re.ASCII):
+            continue
+        try:
+            options = json.loads(choices or "[]")
+            if not isinstance(options, list) or not all(
+                    isinstance(pair, list) and len(pair) >= 2 and
+                    isinstance(pair[0], str) and isinstance(pair[1], str) for pair in options):
+                continue
+            if any(re.search(r"\bapprove\b.*\bgithub\b", pair[1], re.I) for pair in options):
+                continue
+            if isinstance(answer, str) and answer.split() and answer.split()[0] in {pair[0] for pair in options}:
+                yield ref
+        except (TypeError, ValueError):
+            continue
+
+
 def main(data):
     home = pathlib.Path.home()
     folder = home / ".rsh-coord"
@@ -44,8 +67,9 @@ def main(data):
     con = sqlite3.connect((folder / "owner-questions.db").as_uri() + "?mode=" + mode, uri=True)
     con.row_factory = sqlite3.Row
     if not batch and not checks:
+        con.execute("begin")
         rows = con.execute("select * from items where status='open' and kind in ('q','look','later') order by rowid desc")
-        return dict(target=target, items=[item(r, reports) for r in rows])
+        return dict(target=target, items=[item(r, reports) for r in rows], answered=list(answered_refs(con)))
     if data["target"] != target:
         return dict(result="changed")
     with con:

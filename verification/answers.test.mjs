@@ -579,3 +579,30 @@ test('proof on one answer does not repeat a reminder for its sibling', async t =
   await follow(f.store, f.io, f.target)
   assert.equal(f.sent.length, 3)
 })
+
+test('the existing question refresh reconciles ordinary answer refs, removes reopened ones and never imports answer text', async t => {
+  const f = fixture(t)
+  const insert = f.db.prepare("insert into items(ref,kind,status,choices,answer) values(?,'q','answered',?,?)")
+  insert.run('Q4.1','[["ok","Continue"]]','ok private choice')
+  insert.run('Q4.2','[["ok","Approve on GitHub"]]','ok')
+  insert.run('Q4.3','[["ok","Continue"]]','other')
+  insert.run('Q4.4','malformed','ok')
+  const result = await f.source({})
+  assert.deepEqual(result.answered, ['Q4.1'])
+  assert.ok(!JSON.stringify(result).includes('private choice'))
+  const service = questionService(f.path, f.io)
+  const db = new DatabaseSync(f.path, { readOnly:true })
+  try {
+    await service.publication()
+    const refs = name => db.prepare('SELECT ref FROM '+name).all().map(r=>r.ref)
+    assert.deepEqual(refs('source_decisions'),['Q4.1'])
+    f.db.exec("UPDATE items SET status='open', title='Fresh',body='',imgs='[]' WHERE ref='Q4.1'")
+    await service.publication()
+    assert.deepEqual(refs('source_decisions'),[])
+    assert.deepEqual(refs('source_reopened'),['Q4.1'])
+    assert.equal(f.sent.length,0)
+  } finally {
+    db.close()
+    await service.close()
+  }
+})

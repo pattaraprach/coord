@@ -24,6 +24,8 @@ export function answersAt(path, clock = Date.now) {
  CREATE TABLE IF NOT EXISTS answers(batch TEXT REFERENCES batches,ref TEXT,revision TEXT,question TEXT NOT NULL,choice TEXT NOT NULL,note TEXT NOT NULL,stage TEXT NOT NULL,at INTEGER NOT NULL,PRIMARY KEY(batch,ref));
  CREATE UNIQUE INDEX IF NOT EXISTS answer_once ON answers(ref,revision) WHERE stage<>'conflict';
  CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY,batch TEXT,ref TEXT,stage TEXT,at INTEGER,detail TEXT,FOREIGN KEY(batch,ref) REFERENCES answers);
+ CREATE TABLE IF NOT EXISTS source_decisions(ref TEXT PRIMARY KEY, observed INTEGER NOT NULL) STRICT;
+ CREATE TABLE IF NOT EXISTS source_reopened(ref TEXT PRIMARY KEY, observed INTEGER NOT NULL) STRICT;
  CREATE TABLE IF NOT EXISTS notices(batch TEXT,token TEXT,at INTEGER,state TEXT,PRIMARY KEY(batch,token));
  CREATE TABLE IF NOT EXISTS comparisons(revision TEXT PRIMARY KEY,cards TEXT,source TEXT);`)
   const sql = (s) => db.prepare(s)
@@ -149,6 +151,19 @@ export function answersAt(path, clock = Date.now) {
     })
   }
   return {
+    observeQuestions(answered, open) {
+      const valid = ref => typeof ref === 'string' && ref.length <= 64 && /^[\w-]+\.\d+$/.test(ref)
+      if (!Array.isArray(answered) || answered.length > 2048 || !answered.every(valid)) throw Error('Invalid question receipts')
+      const reopened = new Set(open.filter(valid))
+      const at = clock()
+      tx(() => {
+        db.exec('DELETE FROM source_decisions; DELETE FROM source_reopened')
+        const record = sql('INSERT INTO source_decisions VALUES(?,?)')
+        const hold = sql('INSERT INTO source_reopened VALUES(?,?)')
+        for (const ref of reopened) hold.run(ref, at)
+        for (const ref of new Set(answered)) if (!reopened.has(ref)) record.run(ref, at)
+      })
+    },
     enqueue,
     move,
     get,

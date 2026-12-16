@@ -27,7 +27,8 @@ export function ownerView(db, snapshot, workboard, selection) {
         workboard,
         [...snapshot.suggestions, ...retained, requestedTasks(snapshot.messages)],
         Date.now(),
-        workers
+        workers,
+        snapshot
       )
     : null
   if (briefing) briefing.references = workReferences(snapshot, briefing.tasks)

@@ -278,3 +278,12 @@ Enable `COORD_GATE_REVIEW=1` with one trusted train host or directory and the as
 A `gate/PR` check means the gate recorded a failure for this exact open head and the train shows no matching queued or held entry. It does not establish whether someone has since supplied missing evidence. A new finding bypasses the routine notification cooldown. Confirm the original reason and latest result before taking action. The monitor has no permission to enqueue, waive checks or merge.
 
 Capacity signals also work during parallel review or implementation. A single explicit capacity clause can share the waits field with another prerequisite when separated by a semicolon. A capacity opening leaves that other prerequisite in place.
+
+### Automatic reconciliation
+
+Open **Overview → Reconciliation**. The monitor compares pending receipts, current suggestions, tracker tasks, question receipts and local merge evidence on each scan. Opening the dialog never acknowledges a check. Main gets changed exceptions through the existing digest. The counts cover different records. One message may contain two requests, and several messages may concern one task.
+
+- A unique, complete single ask can follow an active task even if its first scan found no match. A collision, closure or stale board takes that match out of the active list. Check the original message if it returns.
+- A recorded answer against an owner hold routes a recheck to the coordinator. The tracker stays untouched. The existing question refresh supplies at most 2,048 recent answered references without the answer text. Source-only evidence expires in three minutes. An open reference blocks reuse of a past answer.
+- A review with only closed or merged PRs returns for reconciliation. The local Git comparison uses the configured project checkout and matching GitHub repository and checks up to 1,024 first-parent commits on origin/main. Unknown history stays unknown. A merge never verifies deployment.
+- Work marked complete stays separate from unresolved messages. Open the request to check its result against the original ask.

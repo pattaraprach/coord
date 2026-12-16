@@ -41,6 +41,10 @@ A reading of one or more messages that someone can check against the original wo
 
 Comparing exact passages with suggested outcomes and possible workboard matches. A message is classified when the cited passages cover its wording. The owner can still change the interpretation. A tracked task can be waiting, dropped or missing proof.
 
+**Automatic match**
+
+A temporary link from an exact single ask to one active task. Coord checks the link against the current project at each refresh. The link can disappear without changing the original receipt, suggestion or task.
+
 **Reported outside the workboard**
 
 The coordinator supplied a reference and a result for one unlinked suggestion revision. The owner can inspect it under **Reported**. It gives no approval or fulfillment credit.

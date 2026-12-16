@@ -25,6 +25,7 @@ export type Pull = Omit<Change, "at"> & {
   rawState: string;
   branch?: string;
   mergedAt?: string;
+  recoveredMerge?: string;
   pushed?: string;
   parent?: number;
   kind: Kind;

@@ -1,5 +1,6 @@
 import type { Pull, ReleasePlan, Change } from "@/lib/releases";
 export type NextStep = {
+  decisionReview?: { ref: string };
   id: string;
   title: string;
   next: string;
@@ -9,8 +10,9 @@ export type NextStep = {
   quiet: boolean;
 };
 export type Issue = { identifier: string; url: string; startDate?: string; dueDate?: string };
-type CoordinatorCheck = { actor?: string; warnAt?: number; reason: string; action: string; dueAt: number };
+type CoordinatorCheck = { reconciled?: boolean; actor?: string; warnAt?: number; reason: string; action: string; dueAt: number };
 export type Task = NextStep & {
+  lane?: string;
   agent?: {id:string; host:string; label:string | null; status:string};
   scope?: { size: string; risk: string; selected?: number };
   clock?: {

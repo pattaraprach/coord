@@ -12,7 +12,7 @@ import { boundCoordinator } from './handoff.mjs'
 import { connectTools } from './mcp-client.mjs'
 
 function priority([reason, ids]) {
-  if (/^(Still blocked · |Pickup or progress interrupted|CI failed |Reviewed draft |Unrouted decision|Repeated check )/.test(reason)) return 0
+  if (/^(Answer recorded · |Review ended · |Still blocked · |Pickup or progress interrupted|CI failed |Reviewed draft |Unrouted decision|Repeated check )/.test(reason)) return 0
   return ids.some((id) => id.startsWith('host/') || id.startsWith('message/')) ? 1 : 2
 }
 

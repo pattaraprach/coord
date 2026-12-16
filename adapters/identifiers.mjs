@@ -24,6 +24,10 @@ export function issueIdPattern() {
 
 export function waitingPr(task) {
   if (task.state !== 'waiting') return
+  if (!task.waits?.trim()) {
+    const waits = [...(task.next ?? '').matchAll(/(?:^|[.;]\s+)waits (?:on |for )?(#[1-9]\d*) (?:merge|merges|lands)(?=$|[.;]|\s+\([^#()]*\)\.?$)/gi)]
+    return waits.length === 1 ? waits[0][1] : undefined
+  }
   return /^(#[1-9]\d*)(?:\s+(?:lands|merges)(?:;\s*then\s+.+)?)?$/i.exec(task.waits?.trim())?.[1]
 }
 

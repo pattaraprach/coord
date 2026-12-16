@@ -117,6 +117,15 @@ function covers(text, quotes) {
   return end > 0 && !text.slice(end).trim()
 }
 
+function renderDiagnostic(text) {
+  const lines = text.split(/\r?\n/).filter(Boolean)
+  if (lines.shift() !== '[genui] Your last reply has ```ui blocks the user sees as errors:' ||
+      lines.pop() !== 'Send the corrected blocks only, using components from the Inline UI reference. Do not explain the fix.') return false
+  if (lines.shift() !== 'Block 1:' || lines.shift() !== 'The block does not compile:') return false
+  return lines.length > 0 && lines.every(line =>
+    /^\d+:\d+ error: (?:unexpected character `.`|expected (?:a new line or `;` after the statement|`,` or `\]` to close `\[` from \d+:\d+), found `[^`\r\n]{1,60}`(?:; wrap multi-line expressions in brackets)?)$/.test(line))
+}
+
 function classify(message, quotes, touched, link, index, firstLink) {
   const receipt = message.id
   const related = []
@@ -130,6 +139,8 @@ function classify(message, quotes, touched, link, index, firstLink) {
     return row('review', 'Check the complete message in sections before grouping outcomes.')
   if (/^\/(?:compound-engineering:)?ce-handoff(?: resume \/tmp\/compound-engineering-\d+\/ce-handoff\/(?:[\w.-]+\/)*[\w.-]+\.md)?$/.test(text))
     return row('context', 'Handoff command. Check the session before inferring any work.')
+  if (!quotes && renderDiagnostic(text))
+    return row('context', 'Inline UI compilation diagnostic. The original response may need repair.')
   const refs = references(text)
   const missing = []
   for (const ref of refs) {
@@ -138,9 +149,9 @@ function classify(message, quotes, touched, link, index, firstLink) {
     else for (const id of matches) if (!related.includes(id)) related.push(id)
   }
   if (quotes) return row('review', 'Check the words outside the quoted passage for another ask.')
+  if (!link && firstLink !== undefined && firstLink < receipt)
+    return row('context', 'Repeated link from #' + firstLink + '. Check the earlier message for context.')
   if (!link && !refs.length) {
-    if (firstLink !== undefined && firstLink < receipt)
-      return row('context', 'Repeated link from #' + firstLink + '. Check the earlier message for context.')
     if (
       /^\[genui\] Your last reply has ```ui blocks the user sees as errors:\s*Block \d+: The block does not [^.!?,;\r\n]+\.?$/.test(text) &&
       !/\b(?:and|also|then|please|fix|check|review)\b/i.test(text)
@@ -205,11 +216,19 @@ export function candidateFor(snapshot, tasks) {
   const index = taskIndex(tasks)
   const dropped = new Set(tasks?.filter(t => t.state === 'dropped').map(t => t.id))
   const messages = new Map((snapshot.messages ?? []).map(m => [m.id, m]))
+  const used = new Set((snapshot.history ?? []).map(h => h.receipt))
+  const claims = new Set()
+  for (const item of snapshot.suggestions ?? []) {
+    for (const {receipt} of item.evidence ?? []) {
+      if (claims.has(receipt)) used.add(receipt)
+      claims.add(receipt)
+    }
+  }
   return item => {
     if (item.related.length || item.evidence.length !== 1) return
     const evidence = item.evidence[0]
     const message = messages.get(evidence.receipt)
-    if (!message || message.source !== item.source || message.text !== evidence.quote ||
+    if (!message || used.has(evidence.receipt) || message.source !== item.source || message.text !== evidence.quote ||
         (evidence.role && evidence.role !== 'ask')) return
     const proposal = classify(message, null, false, null, index)
     if (proposal?.draft?.kind === 'request' && proposal.related.length === 1 && !dropped.has(proposal.related[0]))

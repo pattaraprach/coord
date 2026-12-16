@@ -1,5 +1,5 @@
 import { closeSync, fstatSync, openSync, readSync } from 'node:fs'
-import { execFileSync } from 'node:child_process'
+import { localGit } from './merge-evidence.mjs'
 
 function tail(path) {
   const fd = openSync(path, 'r')
@@ -66,10 +66,7 @@ export function releaseReport(lines, now) {
 let cached
 function releaseNotes(checkout, version) {
   if (!checkout) return
-  const git = (...args) => execFileSync('git', ['-C', checkout, ...args], {
-    timeout: 1500, maxBuffer: 256 * 1024, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
-    env: { ...process.env, GIT_NO_LAZY_FETCH: '1', GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0' }
-  })
+  const git = localGit(checkout)
   const ref = 'refs/remotes/origin/coord/release-' + version
   const hash = git('rev-parse', '--verify', ref + '^{commit}').trim()
   let production

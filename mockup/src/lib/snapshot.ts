@@ -88,6 +88,7 @@ export type Snapshot = {
       unresolved: number;
       remaining?: { receipt: number; action: string; label?: string }[];
       context?: { receipt: number; action: string }[];
+      compared?: boolean;
       gapCount?: number;
       topics?: Tracking[];
     };
