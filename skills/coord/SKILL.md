@@ -1,6 +1,6 @@
 ---
 name: coord
-description: Coord MCP workflow for coordinator startup, compaction recovery, handoffs, successor notes, assignment pickup, evidence submission, worker reports and monitor checks.
+description: Use Coord for coordinator startup, compaction recovery, handoff or refusal, pass receipts, worker pickup and proof, reports and monitor checks.
 ---
 
 # Coord
@@ -11,11 +11,18 @@ With `coord_read` and `coord_write`, send `{"workflow":"name","input":{...}}`. O
 
 ## Coordinator
 
-In a running Paseo session without native Coord tools, use `~/Applications/coord-feedback`. On startup, handoff or compaction run `resume`. Read `list` for unresolved owner answers and `checks --all` for current issues. Use `resume SECTION OFFSET` only for missing context. A candidate runs `ready CHECKPOINT` with the reviewed overview's checkpoint, then confirms `active` with `resume`. Re-read after a conflict. Never set the session identity yourself. These commands use the same coordinator binding and transfer rules as the native tools.
+On transfer or stand-down, read [what crosses the handoff](../../docs/handoff.md#what-crosses-the-handoff). For `coord_read` and `coord_write`, use [native startup](#native-startup). For an existing Paseo session without those tools, use `~/Applications/coord-feedback` below.
 
-If refused, run `handoff`. Wait for trusted selection and the candidate notice. Never route work, retry orders or start a timer before activation. After `ready`, run `handoff` again. Check the timer target and first run if configured. A busy timer needs a coverage check. Avoid duplicate timers. [Recovery](../../docs/handoff.md#transfer-a-running-project)
+### Mac startup
 
-On a Coord pass notice, confirm the active generation and follow the project pass procedure. Record the outcome first. Run `pass TICKET` with the notice's ticket only for the completed pass. Report a blocker instead of confirming incomplete work. Coord owns the timer. [Handoff](../../docs/handoff.md#start-a-fresh-coordinator-from-the-board)
+1. On startup or compaction run `resume`. If refused, run `handoff` and wait for trusted selection. Leave the session identity unchanged.
+2. Read `list`, `checks --all` and `queue`. Use `resume SECTION OFFSET` for missing context. A candidate stays read-only until it accepts the checkpoint.
+3. If nominated, run `ready CHECKPOINT` with the reviewed checkpoint. On conflict or a lost reply, repeat `resume`. Reconcile changes before retrying. Proceed only when `resume` confirms the expected active generation and `handoff` shows `selectedHere: true`.
+4. For a Coord-managed handoff, wait for the pass notice. Coord owns the clock. For a legacy timer problem, use [recovery](../../docs/handoff.md#transfer-a-running-project).
+
+### Coordinator pass
+
+On a Coord pass notice, confirm the active generation and follow the project pass procedure once. Record the outcome first. Run `pass TICKET` with the notice's ticket only for the completed pass. Report a blocker if the pass is incomplete.
 
 When a native Coord notice lists changes and a version, use that list directly. Inspect `checks ID` where needed and acknowledge with `seen VERSION` after review. If the version changed, read `checks` again. Never reply to the notification identity.
 
@@ -25,13 +32,13 @@ For a `ci/HOST` alert, run `~/Applications/coord-feedback ci HOST`. Defer new he
 
 On later passes use `checks` for changes since `seen VERSION`. Read `checks ID` only for the items that need detail. For `message/ID` read `checks message/ID` after activation. Compare prior reports and work before acting. A proposed match, chat approval or reported result cannot authorize work or close it. Save the receipt after processing the changes. A cleared check does not mean the work is complete. `fleet` reads host capacity and pending permission counts. `workers HOST` identifies sessions for a targeted inspection. A stale or unknown sample cannot establish capacity or permission status.
 
-For a worker blocked only by capacity, keep `building` or `review` while other workers continue. Otherwise use `waiting`. Set `waits` to `capacity WT1` or `capacity WT1 on HOST` with the actual title and fleet alias. Separate a parallel capacity wait from other blockers with a semicolon. Check `queue` at handoff. When capacity opens, verify approval and existing sessions before one launch attempt. Record the returned ID. An uncertain reply requires reconciliation. Never start a retry loop.
+For a worker blocked only by capacity, keep `building` or `review` while other workers continue. Otherwise use `waiting`. Set `waits` to `capacity WT1` or `capacity WT1 on HOST` with the actual title and fleet alias. Separate a parallel capacity wait from other blockers with a semicolon. When capacity opens, verify approval and existing sessions before one launch attempt. Record the returned ID. An uncertain reply requires reconciliation. Never start a retry loop.
 
 For `gate/PR`, inspect the recorded failure and newer evidence at that head. Confirm admission from the train entry or merge. Watcher completion alone cannot prove admission.
 
 If an unlinked request already has a result outside the workboard, use [reported](../../docs/operations.md) with the exact topic revision, reference and short outcome. Leave a missing or dropped tracker row visible until the tracker changes. A reported result still needs verification.
 
-With native tools, follow these steps.
+### Native startup
 
 1. At startup, transfer or compaction read `resume` once. Save the overview’s `generation` and `checkpoint`. Identify open requests, held attempts, missing results, current assignments and blockers. Read a specific `resume` section with `section` and `offset` only for missing context. Continue with `next` as needed. Restart on a changed checkpoint. Refer oversized records to the owner.
 2. Read [Checks](#checks). A candidate stays read-only. Identify each next action, actor and approval scope or record the gap as a blocker. If tracker data is stale, verify current ownership before reassigning.

@@ -91,7 +91,7 @@ Set the paths in the environment of `scripts/start`. The app reads the existing 
 
 ## Follow coordinator handoffs
 
-For a fresh agent that can resume work, use the [coordinator connection](docs/handoff.md) and [startup skill](skills/coord/SKILL.md). The candidate reads a bounded briefing, checks for changes and accepts the role. The outgoing agent can disappear without preparing a summary. No paid sessions start.
+For a fresh agent that can resume work, use the [coordinator connection](docs/handoff.md) and [startup skill](skills/coord/SKILL.md). The candidate reads a bounded briefing, checks for changes and accepts the role. The outgoing agent can disappear without preparing a summary. A handoff flag alone starts no paid session. Confirm **Start fresh coordinator** to authorize one replacement and its recurring passes.
 
 When a trusted handoff process maintains a file with the current agent UUID, pass `--coordinator-server srv_example --coordinator-file /private/coord-id` to `scripts/start` or `scripts/watch`. Use these options in place of the original coordinator's `--agent` entry. Keep `--agent` for independent sessions you always want to monitor. Each poll reads the file again. Session history and cursors stay separate. A missing or invalid UUID pauses that source and displays a warning. An ID change does not copy decisions across sessions.
 
