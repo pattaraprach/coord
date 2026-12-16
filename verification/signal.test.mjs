@@ -2,7 +2,8 @@ import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import test from 'node:test'
-import { messageId, nativeSender } from '../adapters/paseo/signal.mjs'
+import { createHash } from 'node:crypto'
+import { messageId, nativeSender, resolveSender } from '../adapters/paseo/signal.mjs'
 import { normalize } from '../adapters/paseo/page.mjs'
 
 test('signal identity survives process loss and distinguishes recipients, projects and delivery stages', () => {
@@ -78,4 +79,33 @@ test('only fresh owner decisions steer a live foreground Claude turn without a p
     assert.equal(turnBehavior({ ...running, ...patch }, event), 'queue')
   for (const kind of ['notice', 'checks', 'pass', 'handoff'])
     assert.equal(turnBehavior(running, [kind, randomUUID()]), 'queue')
+})
+
+test('only an archived background sender bound to this project can rotate in the configured directory', async () => {
+  const dir = process.cwd()
+  const coord = createHash('sha256').update(JSON.stringify(['coord-signal', dir])).digest('hex')
+  const first = randomUUID(), next = randomUUID()
+  const sender = { provider: 'coord-signal', background: true, labels: { coord }, cwd: dir }
+  let old = { ...sender, archivedAt: 123 }
+  const requests = []
+  const agents = {
+    ref: id => ({ refresh: async () => ({agent: { ...(id === first ? old : sender), id }}) }),
+    create: async opts => { requests.push(opts); return { id: next } }
+  }
+  await assert.rejects(resolveSender(agents, dir, first), /Archived/)
+  await assert.rejects(resolveSender(agents, dir, first, 'verification'), /Archived/)
+  for (const bad of [{provider: 'claude'}, {background: false}, {labels: {coord: 'wrong'}}]) {
+    old = { ...sender, archivedAt: 123, ...bad }
+    await assert.rejects(resolveSender(agents, dir, first, dir), /Wrong/)
+  }
+  assert.equal(requests.length, 0)
+  old = { ...sender, archivedAt: 123 }
+  assert.equal(await resolveSender(agents, dir, first, dir), next)
+  assert.equal(await resolveSender(agents, dir, next, dir), next)
+  assert.equal(requests.length, 1)
+  assert.equal(await resolveSender(agents, dir, first, dir), next)
+  assert.equal(requests[0].idempotencyKey, requests[1].idempotencyKey)
+  assert.equal(requests[0].autoArchive, false)
+  assert.equal(requests[0].config.provider, 'coord-signal/signal')
+  assert.equal(requests[0].prompt, undefined)
 })

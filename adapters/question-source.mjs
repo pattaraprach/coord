@@ -36,7 +36,11 @@ export function reviewLink(q) {
     repo && /^[\w.-]+\/[\w.-]+$/.test(repo) && prs.length === 1
       ? 'https://github.com/' + repo + '/pull/' + prs[0]
       : null
-  const head = /\bhead\s+([a-f0-9]{7,40})\b/i.exec(q.body || '')?.[1] ?? null
+  const labels = q.choices.filter(([key]) => keys.includes(key)).map(([, label]) => label)
+  const text = [q.title, q.body, ...labels].join('\n')
+  const heads = [...new Set(Array.from(text.matchAll(/\b(?:head|github at)\s+([a-f0-9]{7,40})\b/gi), m => m[1].toLowerCase()))]
+  const conflicting = labels.some(label => Array.from(label.matchAll(/#(\d+)/g)).some(m => m[1] !== prs[0]))
+  const head = !conflicting && heads.length === 1 ? heads[0] : null
   let report = 'github-approval-reported'
   while (q.choices.some(([key]) => key === report)) report += '-'
   return { keys, url, prs, head, report }
@@ -56,7 +60,7 @@ export function present(q) {
     : choices
   return {
     ref,
-    title,
+    title: title || (external?.url ? 'GitHub review for #' + external.prs[0] : ref),
     body,
     choices: options,
     kind,

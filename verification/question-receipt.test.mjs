@@ -169,3 +169,17 @@ test('restart recovers a dead listener and preserves a different file at the sam
   await assert.rejects(feedback(db, 'T1'), /unconfirmed/)
   assert.ok(lstatSync(path).isFile())
 })
+
+test('an independently verified review is neither a fresh ask nor a sent owner batch', async t => {
+  const { db, activate } = setup(t)
+  await activate()
+  const ref = 'T1.2'
+  const close = startQuestionReceipts(db, {
+    publication: async () => ({
+      target: caller, checked: Date.now(), questions: [], history: [], approvals: [{ref, head: 'a'.repeat(40)}]
+    })
+  })
+  t.after(close)
+  const receipt = await feedback(db, ref)
+  assert.deepEqual(receipt, { ref, state: 'github-approved', checked: receipt.checked })
+})

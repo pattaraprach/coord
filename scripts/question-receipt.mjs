@@ -28,6 +28,7 @@ function activeGeneration(db, agent) {
 function receipt(view, ref) {
   const { checked } = view
   if (view.questions.some((q) => q.ref === ref)) return { ref, state: 'open', checked }
+  if (view.approvals?.some(a => a.ref === ref)) return { ref, state: 'github-approved', checked }
   const answer = view.history.find((row) => row.ref === ref)
   if (!answer) return { ref, state: 'not-found', checked }
   return { ref, state: 'batch', batch: answer.batch, stage: answer.stage, checked }
@@ -147,7 +148,7 @@ export async function questionReceipt(db, ref) {
           try {
             const { ref: returned, state, checked, batch, stage } = JSON.parse(raw)
             if (returned !== ref || !Number.isSafeInteger(checked)) return fail()
-            if (state === 'open' || state === 'not-found') return resolve({ ref, state, checked })
+            if (state === 'open' || state === 'github-approved' || state === 'not-found') return resolve({ ref, state, checked })
             if (state === 'batch' && uuid.test(batch) && stages.has(stage))
               return resolve({ ref, state, batch, stage, checked })
             fail()

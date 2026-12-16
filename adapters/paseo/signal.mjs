@@ -32,25 +32,39 @@ function binding(db) {
   return hash([provider, realpathSync(db)])
 }
 
-async function checkSender(client, sender, db) {
-  const { agent } = await client.agents.ref(sender).refresh()
-  if (agent.id !== sender || agent.provider !== provider || !agent.background || agent.archivedAt ||
-      agent.labels?.coord !== binding(db)) throw Error('Wrong Coord notification identity')
+export async function resolveSender(agents, db, sender, directory) {
+  const coord = binding(db)
+  const visited = new Set()
+  for (;;) {
+    if (!uuid.test(sender) || visited.has(sender) || visited.size >= 16) throw Error('Invalid Coord sender chain')
+    visited.add(sender)
+    const { agent } = await agents.ref(sender).refresh()
+    if (agent.id !== sender || agent.provider !== provider || !agent.background || agent.labels?.coord !== coord)
+      throw Error('Wrong Coord notification identity')
+    if (!agent.archivedAt) return sender
+    if (!directory || realpathSync(agent.cwd) !== realpathSync(directory)) throw Error('Archived Coord sender')
+    sender = await createSignal(agents, coord, directory, hash([coord, sender]))
+  }
 }
 
-export async function register(db, server, port, cwd) {
+async function createSignal(agents, coord, cwd, idempotencyKey) {
+  const agent = await agents.create({
+    config: { provider: provider + '/signal' },
+    background: true,
+    ...(coord === idempotencyKey ? {} : { autoArchive: false }),
+    title: 'Coord notifications',
+    labels: { coord },
+    idempotencyKey,
+    cwd: realpathSync(cwd)
+  })
+  return agent.id
+}
+
+export function register(db, server, port, cwd) {
   return local(server, port, async (client) => {
     const coord = binding(db)
-    const agent = await client.agents.create({
-      config: { provider: provider + '/signal' },
-      background: true,
-      title: 'Coord notifications',
-      labels: { coord },
-      idempotencyKey: coord,
-      cwd: realpathSync(cwd)
-    })
-    await checkSender(client, agent.id, db)
-    return agent.id
+    const id = await createSignal(client.agents, coord, cwd, coord)
+    return resolveSender(client.agents, db, id, cwd)
   })
 }
 
@@ -61,14 +75,17 @@ export function turnBehavior(agent, event) {
   return event[0] === 'decisions' && liveClaude ? 'steer' : 'queue'
 }
 
-export function nativeSender({ db, server, port, sender, recipient, expired }) {
+export function nativeSender({ db, server, port, sender, recipient, expired, directory }) {
   if (!uuid.test(sender)) throw Error('Invalid Coord sender')
   return async (target, text, event) => {
     let sending = false
     try {
       if (!uuid.test(target) || target === sender || !event || !text) throw Error('Invalid notice')
       return await local(server, port, async (client) => {
-        await checkSender(client, sender, db)
+        if (expired() || target !== recipient()) throw Error('No current recipient')
+        const active = await resolveSender(client.agents, db, sender, directory)
+        if (active === target) throw Error('Invalid recipient')
+        sender = active
         const agent = client.agents.ref(target)
         const { agent: current } = await agent.refresh()
         if (current.id !== target || current.archivedAt || target !== recipient() || expired())
@@ -76,10 +93,10 @@ export function nativeSender({ db, server, port, sender, recipient, expired }) {
         const behavior = turnBehavior(current, event)
         sending = true
         await agent.send(text, {
-          sourceAgentId: sender,
+          sourceAgentId: active,
           sourceAgentServerId: server,
           activeTurnBehavior: behavior,
-          messageId: messageId(server, sender, target, event)
+          messageId: messageId(server, active, target, event)
         })
         return { behavior, busy: !!current.activeTurn }
       })

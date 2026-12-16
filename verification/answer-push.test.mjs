@@ -194,3 +194,31 @@ test('reject a cached answer addressed to a coordinator that just stood down', a
   assert.deepEqual(f.writes, [])
   assert.deepEqual(f.sent, [])
 })
+
+test('a failed follow-up cannot block an independent digest or report a question source failure', async t => {
+  const f = fixture(t)
+  f.io.checks = f.path + '.checks'
+  const batch = f.batch('X')
+  await f.service.act(batch)
+  await nextTurn()
+  f.target = randomUUID()
+  publishChecks(f.io.checks, f.target, {
+    latest: { readAt: Date.now(), coordinatorChecks: [{ id: 'W1', reason: 'Late', dueAt: Date.now(), action: 'Check' }] },
+    tasks: [{ id: 'W1', title: 'Example', who: 'Main', next: 'Check', state: 'review' }]
+  })
+  const deliveries = []
+  f.io.send = async (_to, _text, [kind]) => {
+    deliveries.push(kind)
+    if (kind === 'notice' && deliveries.length === 1) throw Object.assign(Error(), {code:'COORD_NOT_SENT'})
+  }
+  await f.service.close()
+  f.service = questionService(f.path, f.io)
+  const result = await f.service.act({op:'refresh'})
+  assert.equal(result.error, '')
+  assert.match(result.warning, /reminder/)
+  assert.deepEqual(deliveries, ['notice', 'checks'])
+  assert.equal((await f.service.act({op:'refresh'})).warning, '')
+  await f.service.act({op:'refresh'})
+  assert.deepEqual(deliveries, ['notice', 'checks', 'notice'])
+  assert.deepEqual(f.writes, ['X'])
+})

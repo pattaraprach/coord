@@ -32,7 +32,15 @@ export type Tracked = {
   history: { at: number; stage: string; detail: string }[];
   notices: { token: string; state: string; at: number }[];
 };
-type Data = { target: string; checked: number; error: string; questions: Question[]; history: Tracked[] };
+type Data = {
+  target: string;
+  checked: number;
+  error: string;
+  warning?: string;
+  approvals?: { ref: string; pr: string; head: string; url: string }[];
+  questions: Question[];
+  history: Tracked[];
+};
 export type Draft = {
   key: string;
   note: string;
@@ -106,6 +114,7 @@ export function useAnswers(token: string, go: Navigate) {
           if (active) files(undefined);
         });
     const controller = new AbortController();
+    let retry: number | undefined;
     async function listen() {
       try {
         const response = await fetch("./api/question-events", {
@@ -125,7 +134,9 @@ export function useAnswers(token: string, go: Navigate) {
           if (events.some(event => event.startsWith("event: refresh")) && active && !document.hidden) await load();
         }
       } catch {
-        // The regular refresh below still runs if the stream drops.
+        if (active && !document.hidden) await load();
+      } finally {
+        if (active) retry = window.setTimeout(listen, 10000);
       }
     }
     const visible = () => { if (!document.hidden) void load(); };
@@ -138,6 +149,7 @@ export function useAnswers(token: string, go: Navigate) {
     return () => {
       active = false;
       controller.abort();
+      window.clearTimeout(retry);
       document.removeEventListener("visibilitychange", visible);
       clearInterval(timer);
       clearInterval(index);
@@ -256,6 +268,7 @@ export function useAnswers(token: string, go: Navigate) {
     error:
       error ||
       data.error ||
+      data.warning ||
       (offline
         ? "Cannot refresh questions. Sending paused."
         : !saved

@@ -12,7 +12,7 @@ import { ownerKey, ownerServer } from '../scripts/owner.mjs'
 import { questionService } from '../scripts/questions.mjs'
 import { deliver, follow } from '../scripts/answer-delivery.mjs'
 import { validateComparison } from '../adapters/interpret/decision.mjs'
-import { observation, reviewReports } from '../scripts/github-review.mjs'
+import { approvedQuestions, observation, reviewReports } from '../scripts/github-review.mjs'
 import { present } from '../adapters/question-source.mjs'
 
 function fixture(t) {
@@ -605,4 +605,39 @@ test('the existing question refresh reconciles ordinary answer refs, removes reo
     db.close()
     await service.close()
   }
+})
+
+test('a manual approval leaves the queue only while the owner approval matches the exact PR head', async t => {
+  const { f } = await reportBatch(t)
+  const ask = f.db.prepare("UPDATE items SET title='', body=?, choices=? WHERE ref='X'")
+  const label = JSON.stringify([['go', 'I approve #82 on GitHub at abc12345'], ['edit', 'Change it']])
+  ask.run('', label)
+  let pr = approved
+  f.io.approvals = questions => approvedQuestions(questions, async () => ({ pr82: pr }))
+  const service = questionService(f.path, f.io)
+  t.after(() => service.close())
+  const refresh = () => service.act({ op: 'refresh' })
+  const view = await refresh()
+  assert.deepEqual(view.questions.map(q => q.ref), ['Y'])
+  assert.deepEqual(view.approvals, [{ ref: 'X', pr: '82', head, url: 'https://github.com/sample/widgets/pull/82' }])
+  await assert.rejects(service.act({ op: 'send', id: randomUUID(), target: f.target,
+    answers: [{ref:'X', revision:'stale', updated:'today', key:'go', note:''}] }))
+  for (const state of ['DISMISSED', 'CHANGES_REQUESTED']) {
+    pr = structuredClone(approved)
+    pr.latestOpinionatedReviews.nodes[0].state = state
+    assert.ok((await refresh()).questions.some(q => q.ref === 'X'))
+  }
+  for (const change of [{headRefOid: 'c'.repeat(40)}, {state:'CLOSED'}, {latestOpinionatedReviews:{nodes:[]}}]) {
+    pr = { ...approved, ...change }
+    assert.ok((await refresh()).questions.some(q => q.ref === 'X'))
+  }
+  pr = { ...approved, state: 'MERGED' }
+  assert.equal((await refresh()).approvals.length, 1)
+  ask.run('Head eeeeeeee', label)
+  assert.equal((await refresh()).approvals.length, 0)
+  ask.run('', label.replace('#82', '#83'))
+  assert.equal((await refresh()).approvals.length, 0)
+  assert.equal(f.store.list().length, 0)
+  assert.equal(f.sent.length, 0)
+  assert.equal(f.db.prepare("SELECT status FROM items WHERE ref='X'").get().status, 'open')
 })

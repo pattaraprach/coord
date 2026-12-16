@@ -2,7 +2,7 @@ import { transitionPending } from './continuity.mjs'
 import { readFileSync } from 'node:fs'
 import { nativeSender } from '../adapters/paseo/signal.mjs'
 import { notifyChecks } from './check-digest.mjs'
-import { reviewReports } from './github-review.mjs'
+import { approvedQuestions, reviewReports } from './github-review.mjs'
 import { answersAt, uuid } from './answer-store.mjs'
 import { questionSource, present } from '../adapters/question-source.mjs'
 import { withLocalModel } from '../adapters/interpret/decision.mjs'
@@ -11,6 +11,8 @@ import { deliver, follow, steer } from './answer-delivery.mjs'
 export function questionService(path, io) {
   const store = answersAt(path)
   let items = [],
+    approvals = [],
+    warning = '',
     checked = 0,
     target = '',
     error = '',
@@ -52,7 +54,7 @@ export function questionService(path, io) {
   function unavailable() {
     error = io.expired?.()
       ? 'Mac trial ended. Sending is disabled.'
-      : 'Source or delivery unavailable. Check the coordinator and message status before sending.'
+      : 'Cannot refresh owner questions. Sending paused.'
   }
   const recipient = () => (stopped || io.expired?.() || io.holding?.() ? '' : io.recipient())
   const route = {
@@ -76,7 +78,7 @@ export function questionService(path, io) {
           try {
             if (target && target === recipient()) await deliver(store, route, target)
           } catch {
-            unavailable()
+            warning = 'Decision delivery interrupted. Check the timeline before retrying.'
           }
         }
       } finally {
@@ -90,9 +92,12 @@ export function questionService(path, io) {
       const source = await io.source({})
       if (!uuid.test(source.target) || source.target !== io.recipient()) throw Error('Coordinator mismatch')
       const questions = source.items.map(present)
+      const verified = await io.approvals?.(questions) ?? []
+      if (source.target !== io.recipient()) throw Error('Coordinator changed during refresh')
       if (stopped || io.expired?.()) return
       if (source.answered) store.observeQuestions(source.answered, questions.map(q => q.ref))
-      items = questions
+      approvals = verified
+      items = questions.filter(q => !verified.some(a => a.ref === q.ref))
       checked = Date.now()
       target = source.target
       error = ''
@@ -109,9 +114,14 @@ export function questionService(path, io) {
     try {
       await readSource()
       if (error || stopped) return
+      warning = ''
       await push()
-      if (error || target !== recipient()) return
-      await follow(store, route, target)
+      if (target !== recipient()) return
+      try {
+        await follow(store, route, target)
+      } catch {
+        warning = 'Follow-up reminder interrupted. Check the timeline for delivery.'
+      }
       if (io.checks && target === recipient()) {
         try {
           await notifyChecks(io.checks, target, route.send)
@@ -133,7 +143,7 @@ export function questionService(path, io) {
     const questions = items
       .filter((q) => !hidden.has(q.ref + '/' + q.revision))
       .map((q) => ({ ...q, comparison: q.external ? undefined : store.generated(q.revision) }))
-    return { target, checked, error, questions, history }
+    return { target, checked, error, warning, questions, approvals, history }
   }
   return {
     start() {
@@ -188,7 +198,7 @@ export function configuredQuestions(db, config) {
   const sender = process.env.COORD_PASEO_SENDER
   const send = sender
     ? nativeSender({
-        db, sender, server: config.server, port: config.port ?? 6767, recipient,
+        db, sender, directory: process.env.COORD_SIGNAL_DIRECTORY, server: config.server, port: config.port ?? 6767, recipient,
         expired: () => expired() || holding()
       })
     : steer
@@ -198,6 +208,7 @@ export function configuredQuestions(db, config) {
     recipient,
     send,
     review: reviewReports,
+    approvals: approvedQuestions,
     checks: process.env.COORD_CHECKS_PUSH === '1' ? db + '.briefings.sqlite' : undefined,
     feedback: '~/Applications/coord-feedback',
     expired,

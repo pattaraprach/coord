@@ -168,6 +168,7 @@ For a single local project with the owner connection, Coord can send check chang
    }
    ```
 2. Make an empty private directory for the sender. Run `node adapters/paseo/signal.mjs register "$db" "$server" 6767 "$directory"` against the project's own local daemon. Match the app's server ID and Paseo port. Retain the returned ID in `COORD_PASEO_SENDER` for this project's launcher. Restart the app. Never supply an operator or coordinator agent as sender.
+   Set `COORD_SIGNAL_DIRECTORY` to that private directory to enable sender recovery. If Paseo archives the sender, the next delivery can replace only an archived background `coord-signal` identity bound to this database and directory. Retries use the same replacement key. Stop the service or remove this setting before intentionally retiring the sender.
 3. Confirm the next check is an `agent_message` in the intended coordinator's timeline. Check its version with `coord-feedback checks`. An inline change list replaces the summary read for normal notices. A large list, handoff or unknown identifier asks for a fresh read. A version mismatch also requires a fresh read.
 4. If setup fails before send, the next pass can retry. If delivery is uncertain, inspect the recipient timeline and the existing ledger first. Never send a second copy via the CLI on a missing reply. To return future sends to the legacy path, remove the sender setting and restart Coord. Retire the background identity and remove only its provider entry after resolving pending delivery.
 
@@ -175,7 +176,7 @@ Only new owner decisions request steering for an active foreground Claude sessio
 
 ### Publishing an owner question
 
-After adding or editing an oq question, active Main runs `~/Applications/coord-feedback question REF` once. The private local socket checks the selected session and generation before and after a source refresh. Only `open` confirms publication. A prior answer returns its batch and stage. A missing question or failed refresh requires reconciliation before asking again. The command sends no decisions and grants no owner access.
+After adding or editing an oq question, active Main runs `~/Applications/coord-feedback question REF` once. The private local socket checks the selected session and generation before and after a source refresh. Only `open` confirms publication. A `github-approved` receipt means the configured owner has already approved the requested commit. The Questions page shows that receipt separately. It requires one PR in the configured repository and a matching current revision and review. A new head, dismissed approval or unavailable review restores the prompt on the next refresh. Coord never answers oq or sends a decision from this evidence. A prior answer returns its batch and stage. A missing question or failed refresh requires reconciliation before asking again. The command sends no decisions and grants no owner access.
 
 An owner decision enters the durable outbox immediately. The source still checks the target and selected revisions before delivery. The browser listens for authenticated refresh events and falls back to its regular refresh. Main receives the decision directly. No recurring model call is required.
 

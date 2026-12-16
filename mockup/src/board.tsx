@@ -17,7 +17,7 @@ import { Dashboard } from "./components/Overview";
 import { Tracker } from "./components/WorkViews";
 import { DetailDialog } from "./components/DetailDialog";
 import { Suggestions } from "@/components/Suggestions";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { OwnerContext, OwnerDialog, api, editor, type Action, type Editor } from "@/components/Owner";
 import { Input } from "@/components/ui/input";
@@ -126,15 +126,19 @@ function Board() {
   const enabled=!!key&&!!data?.questionsEnabled
   const desk=useAnswers(enabled?key:"",go)
   const queued = enabled && desk.queue.length > 0;
+  const latest = useRef(0);
   const load = async (token: string) => {
+    const request = ++latest.current;
     try {
       const fresh = await api<Snapshot>(token, "board");
+      if (request !== latest.current) return;
       const route = location.pathname.match(/^\/p\/([a-z][a-z0-9-]*)\/$/);
       if (route && fresh.workspace?.current !== route[1]) throw new Error("Project mismatch. Reopen the workspace.");
       sessionStorage.setItem("owner", token);
       setData(fresh);
       setError("");
     } catch (e) {
+      if (request !== latest.current) return;
       if (e instanceof Error && e.message === "Owner key required") {
         sessionStorage.removeItem("owner");
         setKey("");
@@ -146,6 +150,7 @@ function Board() {
   useEffect(() => {
     if (key) void load(key);
   }, [key]);
+  const staticOverview = !online && view.page === "overview";
   useEffect(() => {
     const tick = window.setInterval(() => setNow(current()), 5000);
     const refreshVisible = () => {
@@ -155,7 +160,7 @@ function Board() {
         return;
       }
       if (
-        view.page === "overview" &&
+        staticOverview &&
         !window.scrollY &&
         !document.querySelector("input:focus, button:focus, a:focus") &&
         !document.querySelector("select")?.selectedIndex &&
@@ -164,13 +169,17 @@ function Board() {
         location.reload();
     };
     const refresh = window.setInterval(refreshVisible, 60000);
-    if (key) document.addEventListener("visibilitychange", refreshVisible);
+    if (key) {
+      document.addEventListener("visibilitychange", refreshVisible);
+      window.addEventListener("online", refreshVisible);
+    }
     return () => {
       window.clearInterval(tick);
       window.clearInterval(refresh);
       document.removeEventListener("visibilitychange", refreshVisible);
+      window.removeEventListener("online", refreshVisible);
     };
-  }, [key, edit, view.page]);
+  }, [key, edit, staticOverview]);
   const workspace = data?.workspace;
   const project = workspace?.projects.find((item) => item.id === workspace.current);
   useEffect(() => {

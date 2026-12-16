@@ -242,6 +242,19 @@ export function Questions() {
           {error}
         </p>
       )}
+      {!!data.approvals?.length && (
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm">
+          <span className="inline-flex items-center gap-1.5 text-success-ink">
+            <Check className="size-4" /> Approved on GitHub
+          </span>
+          {data.approvals.map(({ ref, url, pr, head }) => (
+            <a key={ref} href={url} target="_blank" rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 hover:underline" title={head}>
+              #{pr} · {ref} <ExternalLink className="size-3" />
+            </a>
+          ))}
+        </div>
+      )}
       {!!data.checked &&
         stale.map((ref) => (
           <div className="rounded-lg border p-3" key={ref}>
