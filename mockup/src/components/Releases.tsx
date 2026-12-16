@@ -6,14 +6,10 @@ import type { Journey } from "@/lib/snapshot";
 import { useMemo, useState } from "react";
 import {
   ArrowRight,
-  Bug,
-  ChevronRight,
   CircleAlert,
   GitPullRequest,
-  Hammer,
   Layers3,
   Shapes,
-  Sparkles,
   Workflow,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -21,6 +17,7 @@ import { TrainRow } from "./TrainRow";
 import { Input } from "@/components/ui/input";
 import type { Briefings, Navigate } from "./Briefing";
 import { ReleaseGrid } from "./ReleaseGrid";
+import { ReleaseWorkTypes } from "./ReleaseWorkTypes";
 import {
   blocked,
   conflict,
@@ -33,11 +30,9 @@ import {
   open,
   releaseRows,
   type Filter,
-  type Kind,
   type Train,
 } from "@/lib/releases";
 
-const icons = { Bug, Feature: Sparkles, CI: Workflow, Maintenance: Hammer, Other: Shapes };
 
 function trainReferences(train: Train) {
   const refs = new Set([train.id]);
@@ -70,9 +65,9 @@ export function Releases({
   const [kind, setKind] = useState<string>("");
   const [scope, setScope] = useState(first ? "" : initial);
   const [term, setTerm] = useState("");
-  function showGrid(filter: Filter = "All PRs", type: Kind | "" = "", train = "") {
+  function showGrid(filter: Filter = "All PRs", train = "") {
     setStatus(filter);
-    setKind(type);
+    setKind("");
     setScope(train);
     setTerm("");
     setView("PRs");
@@ -140,6 +135,13 @@ export function Releases({
         </p>
       </section>
     );
+  if (view === "Work type")
+    return (
+      <section className="min-w-0 space-y-5">
+        {header}
+        <ReleaseWorkTypes rows={rows} data={data} />
+      </section>
+    );
   const openCount = rows.filter(open).length;
   const failures = rows.filter(failed).length;
   const conflicts = rows.filter(conflict).length;
@@ -160,7 +162,7 @@ export function Releases({
           key={train.id}
           train={train}
           rows={members}
-          onInspect={() => showGrid("All PRs", "", train.id)}
+          onInspect={() => showGrid("All PRs", train.id)}
           onFiles={token ? () => go("files", trainReferences(train)) : undefined}
         />
       ));
@@ -283,43 +285,6 @@ export function Releases({
             <p className="py-6 text-sm text-muted-foreground">No matching pull requests.</p>
           )}
         </div>
-      ) : view === "Work type" ? (
-        <section className="space-y-3">
-          <h2 className="text-sm font-semibold">
-            Work type <span className="ml-1 font-normal text-muted-foreground">{rows.length} PRs</span>
-          </h2>
-          <div className="divide-y border-y">
-            {kinds.map((k) => {
-              const Icon = icons[k];
-              const items = rows.filter((pr) => pr.kind === k);
-              const issues = items.filter(blocked).length;
-              return (
-                <button
-                  key={k}
-                  type="button"
-                  className="flex w-full items-center gap-3 py-4 text-left enabled:cursor-pointer enabled:hover:bg-muted/50 disabled:opacity-50"
-                  disabled={!items.length}
-                  onClick={() => showGrid("All PRs", k)}
-                >
-                  <Icon className="size-4 text-muted-foreground" aria-hidden />
-                  <span className="flex-1">
-                    <span className="font-medium">{kindNames[k]}</span>
-                    <span className="mt-1 block text-xs text-muted-foreground">
-                      {items.filter(open).length} open · {items.filter(deployed).length} live
-                    </span>
-                  </span>
-                  {!!issues && <span className="text-xs text-exception-ink">{issues} blocked</span>}
-                  <span className="w-14 text-right text-[13px] tabular">{items.length} PRs</span>
-                  <ChevronRight className="size-4 text-muted-foreground" aria-hidden />
-                </button>
-              );
-            })}
-          </div>
-          <p className="text-xs text-muted-foreground">
-            Types use plan labels, then title and branch hints. Unclassified train stages count as features. Other
-            includes the remaining PRs.
-          </p>
-        </section>
       ) : (
         <>
           {token && <MergeQueue token={token} rows={rows} />}
@@ -345,7 +310,7 @@ export function Releases({
             </p>
           )}
           {!!independent.length && (
-            <Button variant="outline" size="sm" onClick={() => showGrid("All PRs", "", "single")}>
+            <Button variant="outline" size="sm" onClick={() => showGrid("All PRs", "single")}>
               {independent.length} standalone PRs <ArrowRight />
             </Button>
           )}

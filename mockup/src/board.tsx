@@ -1,20 +1,20 @@
-import { Landing } from "@/components/Landing";
+import { WorkerStrip } from "@/components/WorkerStrip";
+import { DialogClose } from "@/components/ui/dialog";
 import { Answers, useAnswers } from "@/questions/state";
 import { Questions, Summary } from "@/questions/Questions";
 import { Island } from "@/questions/Island";
-import { CircleHelp } from "lucide-react";
+import { CircleHelp, Activity, Ellipsis } from "lucide-react";
 import { ProjectSwitcher, Fleet } from "./components/ProjectSwitcher";
 import { FeatureFiles } from "./components/FeatureFiles";
 import { type Feed, type Snapshot, time, sourceName, words } from "./lib/snapshot";
 import { Releases } from "./components/Releases";
-import { Operations } from "./components/Operations";
+import { Operations, handoffAction } from "./components/Operations";
 import { Rotation } from "./components/Rotation";
 import { Requests } from "./components/Requests";
 import { Messages } from "./components/Messages";
-import { Briefing } from "./components/Overview";
+import { Dashboard } from "./components/Overview";
 import { Tracker } from "./components/WorkViews";
 import { DetailDialog } from "./components/DetailDialog";
-import { type Navigate } from "@/components/Briefing";
 import { Suggestions } from "@/components/Suggestions";
 import { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
@@ -35,6 +35,9 @@ import { Badge } from "@/components/reui/badge";
 import { Button } from "@/components/ui/button";
 import { WorkerIcon } from "@/components/WorkerIcon";
 import "@/index.css";
+import { Appearance, restoreTheme } from "@/appearance/Appearance";
+
+restoreTheme();
 
 const current = () => Math.floor(Date.now() / 1000);
 const stale = (at: number | null, now: number) => at === null || at > now || now - at > 180;
@@ -90,6 +93,7 @@ const pages = [
   ["files", "Files", Images],
   ["requests", "Requests", Files],
   ["messages", "Messages", MessageSquareText],
+  ["operations", "Operations", Activity],
 ] as const;
 type Page = (typeof pages)[number][0];
 const snapshot: Snapshot | string | null = JSON.parse(document.getElementById("snapshot")!.textContent!);
@@ -114,7 +118,7 @@ function Board() {
   const [edit, setEdit] = useState<Editor>();
   const [now, setNow] = useState(current);
   const [view, setView] = useState<{ page: Page; filter: string }>({ page: "overview", filter: "" });
-  const go: Navigate = (page, filter = "") => {
+  const go = (page: Page, filter = "") => {
     setView({ page, filter });
     window.scrollTo(0, 0);
   };
@@ -224,6 +228,7 @@ function Board() {
   const seen = new Set([...relays, ...suggestions.flatMap((t) => t.evidence.map((e) => e.receipt))]);
   const intake = data.operations?.intake;
   const pending = intake?.unresolved ?? messages.filter((m) => !seen.has(m.id)).length;
+  const handoff = handoffAction(data.operations?.handoff?.state, data.rotation) || data.operations?.continuity?.problem;
   const counts = {
     overview: 0,
     questions: desk.questions.filter(q=>q.kind==="q").length,
@@ -232,8 +237,10 @@ function Board() {
     releases: briefing?.tasks.flatMap((t) => t.prs).filter((pr) => pr.rawState === "open").length,
     requests: (intake?.topics?.length ?? 0) + requests.filter((r) => !["fulfilled", "cancelled"].includes(r.status)).length,
     messages: pending,
+    operations: handoff ? 1 : 0,
   };
   const overdue = work.filter((w) => w.due).length;
+  const navigation = pages.filter(([id]) => id !== "questions" || enabled);
   const monitor = data.monitor;
   const watching = monitor?.watching ?? feeds.map((f) => f.source);
   const previous = feeds.filter((f) => !watching.includes(f.source));
@@ -272,13 +279,13 @@ function Board() {
   return (
     <Answers.Provider value={enabled?desk:null}>
     <OwnerContext.Provider value={key ? { open, files: (id) => go("files", id), message: (id) => go("messages", "#" + id) } : null}>
-      <div className="min-h-dvh md:grid md:grid-cols-[220px_minmax(0,1fr)]">
-        <aside className="border-b bg-sidebar md:sticky md:top-0 md:flex md:h-dvh md:flex-col md:overflow-auto md:border-r md:border-b-0">
+      <div className="coord-shell min-h-dvh md:grid md:grid-cols-[200px_minmax(0,1fr)]">
+        <aside className="coord-sidebar border-b bg-sidebar md:sticky md:top-0 md:flex md:h-dvh md:flex-col md:overflow-auto md:border-r md:border-b-0">
           <div className="flex h-14 items-center justify-between px-5 md:h-16">
-            <div className="flex items-center gap-2.5 text-lg font-semibold tracking-tight">
+            <div className="wordmark flex items-center gap-2.5 text-lg font-semibold tracking-tight">
               <svg width="28" height="24" viewBox="0 0 28 24" fill="none" strokeWidth="2.4" aria-hidden>
                 <circle cx="10" cy="12" r="8" stroke="currentColor" />
-                <circle cx="18" cy="12" r="8" stroke="var(--attention)" />
+                <circle cx="18" cy="12" r="8" stroke="var(--brand)" />
               </svg>
               <span className={queued ? "max-[480px]:invisible" : undefined}>Coord</span>
             </div>
@@ -297,13 +304,13 @@ function Board() {
           {workspace && <ProjectSwitcher workspace={workspace} interactive={!!key && !edit} />}
           <nav
             aria-label="Workspace"
-            className="fixed inset-x-0 bottom-0 z-20 flex border-t bg-background px-2 pt-1 pb-[max(0.25rem,env(safe-area-inset-bottom))] md:static md:mt-3 md:flex-col md:gap-1 md:border-0 md:bg-transparent md:px-3 md:pb-2"
+            className="coord-nav fixed inset-x-0 bottom-0 z-20 flex border-t bg-background px-2 pt-1 pb-[max(0.25rem,env(safe-area-inset-bottom))] md:static md:mt-3 md:flex-col md:gap-1 md:border-0 md:bg-transparent md:px-3 md:pb-2"
           >
-            {pages.filter(([id])=>id!=="questions"||enabled).map(([id, label, Icon]) => (
+            {navigation.map(([id, label, Icon], index) => (
               <button
                 key={id}
                 aria-current={page === id ? "page" : undefined}
-                className="relative flex min-w-0 flex-1 cursor-pointer flex-col items-center justify-center gap-1 rounded-lg px-1 py-2 text-[10px] sm:text-xs font-medium text-muted-foreground transition-colors hover:bg-muted aria-[current=page]:bg-accent aria-[current=page]:text-foreground md:flex-row md:justify-start md:gap-3 md:px-3 md:text-[13px]"
+                className={ (index >= 4 ? "hidden md:flex " : "flex ") + "relative min-w-0 flex-1 cursor-pointer flex-col items-center justify-center gap-1 rounded-lg px-1 py-2 text-[10px] sm:text-xs font-medium text-muted-foreground transition-colors hover:bg-muted aria-[current=page]:bg-accent aria-[current=page]:text-foreground md:flex-row md:justify-start md:gap-3 md:px-3 md:text-[13px]"}
                 onClick={() => go(id)}
               >
                 <Icon className="size-[17px]" strokeWidth={1.75} />
@@ -315,23 +322,45 @@ function Board() {
                 )}
               </button>
             ))}
+            <DetailDialog
+              title="More"
+              trigger={<button aria-current={navigation.slice(4).some(([id]) => id === page) ? "page" : undefined}
+                className="flex flex-1 flex-col items-center justify-center gap-1 rounded-lg text-[10px] font-medium md:hidden">
+                <Ellipsis size={18} />More
+              </button>}
+            >
+              {navigation.slice(4).map(([id, label, Icon]) => (
+                <DialogClose key={id} onClick={() => go(id)} className="flex w-full items-center gap-3 border-b py-4 text-left">
+                  <Icon size={18}/>{label}<span className="ml-auto tabular">{counts[id] || ""}</span>
+                </DialogClose>
+              ))}
+            </DetailDialog>
           </nav>
           <div className="mt-auto hidden px-4 pb-5 md:block">
-            {!!feeds.length && <h2 className="text-xs font-medium text-muted-foreground">Sessions</h2>}
-            {sessions}
+            {feeds.filter(feed => feed.source === monitor?.coordinator).map(feed => {
+              const signal = stale(feed.observed_at, now) ? "stale" : feed.signal;
+              return (
+                <button key={feed.source} onClick={() => go("operations")} className="flex w-full items-center gap-2 border-b py-3 text-left">
+                  {signal === "running" || signal === "idle"
+                    ? <WorkerIcon state={signal === "running" ? "running" : "held"} label={words(signal)} />
+                    : <Radio size={18}/>}
+                  <span className="text-xs font-medium">Coordinator<span className="block capitalize text-muted-foreground">{words(signal)}</span></span>
+                </button>
+              );
+            })}
             <p className="mt-4 text-xs text-muted-foreground">{key ? "Private workspace" : "Read-only snapshot"}</p>
           </div>
         </aside>
-        <main className="min-w-0 pb-20 md:pb-0">
-          <header className="flex h-14 items-center justify-between gap-3 border-b px-5 text-xs text-muted-foreground md:px-8">
-            <span className="font-medium text-foreground">{pages.find(([id]) => id === page)?.[1]}</span>
+        <main className="min-w-0 pb-16 md:pb-0">
+          <header className="coord-top flex h-14 items-center justify-between gap-3 border-b px-5 text-xs text-muted-foreground md:px-8">
+            <span className="text-sm font-semibold text-foreground">{pages.find(([id]) => id === page)?.[1]}</span>
             <div className="flex items-center gap-2">
               {stale(data.checked_at, now) && (
                 <Badge size="sm" variant="warning-light">
                   Stale
                 </Badge>
               )}
-              <span className={queued ? "tabular md:max-xl:sr-only" : "tabular"}>{data.checked_at ? "Checked " + time(data.checked_at) : "No checks yet"}</span>
+              <span className={queued ? "tabular max-xl:sr-only" : "tabular max-sm:sr-only"}>{data.checked_at ? "Checked " + time(data.checked_at) : "No checks yet"}</span>
               <Button
                 size="icon-sm"
                 variant="ghost"
@@ -340,10 +369,11 @@ function Board() {
               >
                 <RefreshCw />
               </Button>
+              <Appearance />
             </div>
           </header>
           {enabled&&<Island/>}
-          <div className="mx-auto max-w-[1240px] space-y-6 px-5 py-6 md:px-8 md:py-8 xl:px-12">
+          <div className={"coord-page " + page}>
             {enabled && data.questionsUntil && (page==="questions" || page==="overview") &&
               data.questionsUntil <= (now + 3*3600)*1000 && (
               <p role="status" className="text-sm text-attention-ink">
@@ -369,26 +399,28 @@ function Board() {
               </p>
             )}
             {enabled&&page==="questions"&&<Questions/>}
-            {page==="overview" && briefing && <Landing data={briefing} now={now*1000} go={go}/>}
-            {enabled&&page==="overview"&&<Summary/>}
             {page === "overview" && (
               <>
-                {workspace && !briefing && (
-                  <p className="text-xs text-muted-foreground">No workboard comparison available for this project.</p>
-                )}
-                {!!overdue && (
-                  <Button variant="outline" onClick={() => go("requests")}>
-                    {overdue} checks due
-                  </Button>
-                )}
+                {handoff && <button className="block text-left text-sm text-exception-ink underline" onClick={() => go("operations")}>{handoff}</button>}
+                {enabled && <Summary />}
+                <Dashboard data={data} now={now} go={go} />
+                <WorkerStrip data={data} now={now} />
+                {!briefing && <Button variant="outline" onClick={() => go("requests")}>Requests · {counts.requests} open</Button>}
+              </>
+            )}
+            {page === "operations" && (
+              <>
+                <div className="flex flex-wrap gap-2">
+                  {!!overdue && <Button variant="outline" onClick={() => go("requests")}>{overdue} checks due</Button>}
+                  {!!links.length && <Button variant="outline" onClick={() => go("requests", "follow")}>{links.length} possible follow-ups</Button>}
+                  {!!briefing?.latest?.unmatched && <Button variant="outline" onClick={() => go("requests", "unmatched")}>{briefing.latest.unmatched} unmatched requests</Button>}
+                  {!!pending && <Button variant="outline" onClick={() => go("messages", "unlinked")}>{pending} messages to sort</Button>}
+                </div>
                 {(workspace || !!data.dispatch?.hosts.length) && <Fleet dispatch={data.dispatch} workers={data.operations?.workers} now={now} />}
-                {briefing && (
-                  <Briefing data={briefing} now={now * 1000} go={go} links={links.length} pending={pending} />
-                )}
-                {page === "overview" && data.operations && (
+                {data.operations && (
                   <Operations data={data.operations} rotation={data.rotation} go={go} />
                 )}
-                {data.rotation && page === "overview" && (
+                {data.rotation && (
                   <Rotation
                     rotation={data.rotation}
                     operations={data.operations}
@@ -404,13 +436,7 @@ function Board() {
                     }
                   />
                 )}
-                {(!briefing || !!requests.length) && <Requests {...data} />}
-                {!briefing && messages.length > 0 && (
-                  <Button variant="outline" onClick={() => go("messages")}>
-                    Review messages · {messages.length}
-                  </Button>
-                )}
-                <div className="md:hidden">{sessions}</div>
+                <section><h2>Sessions</h2>{sessions}</section>
               </>
             )}
             {page === "releases" && (

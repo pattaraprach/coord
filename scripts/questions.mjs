@@ -17,6 +17,9 @@ export function questionService(path, io) {
     timer,
     stopped = false,
     job,
+    reading,
+    delivery,
+    requested = false,
     inference
   const attempted = new Set()
   function generate() {
@@ -46,7 +49,42 @@ export function questionService(path, io) {
         inference = null
       })
   }
-  async function sync() {
+  function unavailable() {
+    error = io.expired?.()
+      ? 'Mac trial ended. Sending is disabled.'
+      : 'Source or delivery unavailable. Check the coordinator and message status before sending.'
+  }
+  const recipient = () => (stopped || io.expired?.() || io.holding?.() ? '' : io.recipient())
+  const route = {
+    ...io,
+    recipient,
+    send(to, text, event) {
+      try {
+        if (to !== recipient()) throw Error('Recipient changed')
+      } catch (cause) {
+        throw Object.assign(Error('Recipient unavailable', { cause }), { code: 'COORD_NOT_SENT' })
+      }
+      return io.send(to, text, event)
+    }
+  }
+  function push() {
+    requested = true
+    return delivery ??= Promise.resolve().then(async () => {
+      try {
+        while (requested) {
+          requested = false
+          try {
+            if (target && target === recipient()) await deliver(store, route, target)
+          } catch {
+            unavailable()
+          }
+        }
+      } finally {
+        delivery = null
+      }
+    })
+  }
+  async function load() {
     try {
       if (io.expired?.()) throw Error('Session ended')
       const source = await io.source({})
@@ -55,23 +93,31 @@ export function questionService(path, io) {
       checked = Date.now()
       target = source.target
       error = ''
-      if (stopped) return
-      generate()
-      if (io.holding?.()) return
-      await deliver(store, io, target)
-      if (stopped) return
-      await follow(store, io, target)
-      if (!stopped && !io.expired?.() && target === io.recipient() && io.checks) {
+      if (!stopped) generate()
+    } catch {
+      unavailable()
+    }
+  }
+  const readSource = () =>
+    (reading ??= load().finally(() => {
+      reading = null
+    }))
+  async function sync() {
+    try {
+      await readSource()
+      if (error || stopped) return
+      await push()
+      if (error || target !== recipient()) return
+      await follow(store, route, target)
+      if (io.checks && target === recipient()) {
         try {
-          await notifyChecks(io.checks, target, io.send)
+          await notifyChecks(io.checks, target, route.send)
         } catch {
           console.warn('Workboard check notification uncertain. Inspect the check list before retrying.')
         }
       }
     } catch {
-      error = io.expired?.()
-        ? 'Mac trial ended. Sending is disabled.'
-        : 'Source or delivery unavailable. Check the coordinator and message status before sending.'
+      unavailable()
     }
   }
   const refresh = () =>
@@ -92,8 +138,15 @@ export function questionService(path, io) {
       timer = setInterval(() => void refresh(), 45000)
       timer.unref()
     },
+    async publication() {
+      if (reading) await reading
+      if (stopped) throw Error('Question service stopped')
+      await readSource()
+      if (stopped) throw Error('Question service stopped')
+      return view()
+    },
     async read() {
-      if (!checked || Date.now() - checked > 60000) await refresh()
+      if (!checked || Date.now() - checked > 60000) await readSource()
       return view()
     },
     async act(data) {
@@ -107,16 +160,16 @@ export function questionService(path, io) {
       }
       if (data.op !== 'send' || io.expired?.()) throw Error('Unsupported action')
       if (store.replay(data)) return view()
-      await refresh()
-      if (error || !checked || stopped) throw Error('Cannot send')
+      if (!checked || error) await readSource()
+      if (error || !checked || stopped || io.expired?.() || target !== io.recipient()) throw Error('Cannot send')
       store.enqueue(data, items, target)
-      void refresh()
+      void push()
       return view()
     },
     async close() {
       stopped = true
       clearInterval(timer)
-      await job
+      await Promise.all([job, reading, delivery])
       store.close()
     }
   }
@@ -128,12 +181,16 @@ export function configuredQuestions(db, config) {
   const until = Number(process.env.COORD_QUESTIONS_UNTIL)
   const recipient = () => readFileSync(config.path, 'utf8').trim()
   const expired = () => !!until && Date.now() >= until
+  const holding = () => transitionPending(db)
   const sender = process.env.COORD_PASEO_SENDER
   const send = sender
-    ? nativeSender({ db, sender, server: config.server, port: config.port ?? 6767, recipient, expired })
+    ? nativeSender({
+        db, sender, server: config.server, port: config.port ?? 6767, recipient,
+        expired: () => expired() || holding()
+      })
     : steer
   return questionService(db + '.answers.sqlite', {
-    holding: () => transitionPending(db),
+    holding,
     source: questionSource(host),
     recipient,
     send,

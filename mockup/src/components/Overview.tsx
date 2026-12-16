@@ -1,3 +1,4 @@
+import { useState } from "react";
 import {
   ArrowRight,
   ArrowUpRight,
@@ -13,6 +14,9 @@ import {
   TriangleAlert,
 } from "lucide-react";
 import { time, type Briefings, type Navigate, type Summary } from "./Briefing";
+import type { Snapshot } from "@/lib/snapshot";
+import { ReleaseRail } from "./overview/ReleaseRail";
+import { MergeTrainRail } from "./overview/MergeTrainRail";
 import { Button } from "./ui/button";
 import { DetailDialog } from "./DetailDialog";
 import { WorkItem, stateLabel, duration } from "./WorkItem";
@@ -87,25 +91,12 @@ function HistoryEntry({ report }: { report: Summary }) {
   );
 }
 
-export function Briefing({
-  data,
-  now,
-  go,
-  links,
-  pending,
-}: {
-  data: Briefings;
-  now: number;
-  go: Navigate;
-  links: number;
-  pending: number;
-}) {
-  const report = data.latest;
-  const log = (
+function BriefingLog({ data }: { data: Briefings }) {
+  return (
     <DetailDialog
       title="Briefing history · Bangkok"
       trigger={
-        <Button size="sm" variant="outline">
+        <Button size="xs" variant="outline">
           <History />
           Briefings
         </Button>
@@ -143,252 +134,57 @@ export function Briefing({
       )}
     </DetailDialog>
   );
-  if (!report || data.unavailable)
-    return (
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <p role="alert">Workboard unavailable. Current progress is unknown.</p>
-        {log}
-      </div>
-    );
-  const checks = report.coordinatorChecks;
-  const tasks = data.tasks;
-  const owners = tasks.filter((t) => t.state === "waiting-owner");
-  const rows = releaseRows(data);
+}
+
+const panel = "coord-panel min-w-0 p-4 sm:p-5";
+const head = "flex items-center justify-between gap-2 border-b pb-2.5";
+const title = "flex items-center gap-2 text-sm font-semibold";
+
+function SummaryPanel({ data, now, go }: { data: Snapshot; now: number; go: Navigate }) {
+  const briefing = data.briefing!;
+  const report = briefing.latest!;
+  const rows = releaseRows(briefing);
+  const owners = briefing.tasks.filter((t) => t.state === "waiting-owner");
   const stuck = rows.filter(blocked);
-  const trains = (data.releasePlan?.trains ?? [])
-    .filter((t) => t.source === "plan")
-    .sort(
-      (a, b) =>
-        Number(rows.some((r) => r.train === b && blocked(r))) - Number(rows.some((r) => r.train === a && blocked(r))),
-    );
-  const waiting = report.counts.waiting ?? 0;
+  const checks = report.coordinatorChecks;
+  const changes = report.changed.filter((c) => c.before !== c.state);
   const stats = [
     { Icon: Hammer, n: report.counts.building ?? 0, name: "Building", show: () => go("work", "building") },
     { Icon: GitPullRequest, n: rows.filter(open).length, name: "Open PRs", show: () => go("releases", "Open") },
-    {
-      Icon: GitMerge,
-      n: rows.filter(onMain).length,
-      name: "Merged, unverified",
-      show: () => go("releases", "On main"),
-    },
+    { Icon: GitMerge, n: rows.filter(onMain).length, name: "Merged, unverified", show: () => go("releases", "On main") },
     { Icon: CircleCheck, n: rows.filter(deployed).length, name: "Verified live", show: () => go("releases", "Live") },
   ];
-  const changes = report.changed.filter((c) => c.before !== c.state);
+  const ms = now * 1000;
   return (
-    <div className="space-y-6">
-      <header className="space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <p className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
-            <Clock3 className="size-3.5" /> {time(report.readAt)} ·{" "}
-            {now >= data.next ? "Overdue since" : "Next briefing"} {time(data.next)} Bangkok
-          </p>
-          {log}
-        </div>
-        {now - report.modified > 1800000 && (
-          <p role="alert" className="text-sm text-attention-ink">
-            Workboard last updated {time(report.modified)}. Check the source before acting.
-          </p>
-        )}
-        <h1 className="text-[clamp(1.375rem,2vw,1.875rem)] font-semibold leading-tight tracking-tight">
+    <section aria-label="Summary" className={panel + " space-y-3.5"}>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground tabular">
+          <Clock3 className="size-3.5" /> {time(report.readAt)} · {ms >= briefing.next ? "Overdue since" : "Next briefing"}{" "}
+          {time(briefing.next)} Bangkok
+        </p>
+        <BriefingLog data={briefing} />
+      </div>
+      {ms - report.modified > 1800000 && (
+        <p role="alert" className="text-xs text-attention-ink">
+          Workboard last updated {time(report.modified)}. Check the source before acting.
+        </p>
+      )}
+      <div className="space-y-1">
+        <h1 className="text-balance text-[clamp(1.375rem,2.1vw,1.75rem)] font-semibold leading-tight tracking-tight">
           {owners.length
             ? owners.length + (owners.length === 1 ? " task waiting on you" : " tasks waiting on you")
-            : "No tasks waiting on you"}
-          <span className="hidden text-muted-foreground sm:inline"> · </span>
-          <span className={"block sm:inline " + (stuck.length ? "text-exception-ink" : "")}>
-            {stuck.length} blocked PRs
+            : "Nothing waiting on you"}
+          <span className="text-muted-foreground"> · </span>
+          <span className={stuck.length ? "text-exception-ink" : "text-muted-foreground"}>
+            {stuck.length ? stuck.length + (stuck.length === 1 ? " blocked PR" : " blocked PRs") : "no blocked PRs"}
           </span>
         </h1>
-        <p className="text-sm text-muted-foreground">
-          {report.nextSteps.length} open tasks · {waiting} waiting · {report.counts.review ?? 0} in review
-        </p>
-        {checks === undefined && (
-          <p className="text-xs text-muted-foreground">Status timing unavailable for this scan.</p>
-        )}
-        {!!checks?.length && (
-          <button
-            type="button"
-            onClick={() => go("work", "coordinator")}
-            className="flex w-full cursor-pointer flex-wrap items-center gap-x-2 gap-y-1 rounded-lg bg-muted px-3 py-2 text-left text-sm hover:bg-muted/70"
-          >
-            <Clock3 className="size-4 text-attention-ink" />
-            <strong className="font-medium">
-              {checks.length} coordinator {checks.length === 1 ? "check" : "checks"} due
-            </strong>
-            <span className="text-attention-ink">
-              {report.readAt - checks[0].dueAt < 60000
-                ? "Due now"
-                : "Oldest " + duration(report.readAt - checks[0].dueAt) + " late"}
-            </span>
-            <span className="text-xs text-muted-foreground">
-              {checks[0].id} · {checks[0].reason}
-            </span>
-            <ArrowRight className="ml-auto size-4" />
-          </button>
-        )}
-        <div className="grid grid-cols-2 gap-2 border-y py-2 lg:grid-cols-4">
-          {stats.map(({ Icon, n, name, show }) => (
-            <button
-              type="button"
-              key={name}
-              onClick={show}
-              className="flex cursor-pointer items-center gap-2 rounded-md px-1.5 py-2 text-left hover:bg-muted"
-            >
-              <Icon
-                className={
-                  "size-4 shrink-0 " + (name === "Verified live" ? "text-progress-ink" : "text-muted-foreground")
-                }
-              />
-              <strong className="text-lg tabular">{n}</strong>
-              <span className="text-xs text-muted-foreground">{name}</span>
-            </button>
-          ))}
-        </div>
-        {report.comparedAt ? (
-          <DetailDialog
-            title="Changes since the previous briefing"
-            trigger={
-              <Button variant="ghost" className="h-auto whitespace-normal text-left">
-                <History />
-                {changes.length} status changes · {report.changed.length - changes.length} detail updates since{" "}
-                {time(report.comparedAt)} <ArrowUpRight />
-              </Button>
-            }
-          >
-            <HistoryEntry report={report} />
-          </DetailDialog>
-        ) : (
-          <p className="text-xs text-muted-foreground">No earlier comparable briefing yet.</p>
-        )}
-      </header>
-      <div className="grid gap-7 lg:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)]">
-        <section className="min-w-0">
-          <div className="flex items-center justify-between border-b pb-2">
-            <h2 className="flex items-center gap-2 font-semibold">
-              <MessageCircle className="size-4" />
-              Needs you
-            </h2>
-            <Button size="sm" variant="ghost" onClick={() => go("work", "waiting-owner")}>
-              All {owners.length}
-              <ArrowRight />
-            </Button>
-          </div>
-          {owners.length ? (
-            <div className="divide-y">
-              {owners.slice(0, 3).map((task) => (
-                <WorkItem key={task.id} task={task} data={data} decision />
-              ))}
-            </div>
-          ) : (
-            <p className="py-4 text-sm text-muted-foreground">No owner action recorded by the tracker.</p>
-          )}
-        </section>
-        <div className="min-w-0 space-y-6">
-          <section>
-            <h2 className="flex items-center gap-2 border-b pb-3 font-semibold">
-              <GitPullRequestClosed className="size-4" />
-              Release blockers
-            </h2>
-            {(
-              [
-                ["Conflicts", rows.filter(conflict).length],
-                ["Failed CI", rows.filter(failed).length],
-                ["Blocked", stuck.length],
-              ] as const
-            ).map(([key, n]) => (
-              <button
-                key={key}
-                type="button"
-                onClick={() => go("releases", key)}
-                className="flex w-full cursor-pointer items-center gap-3 rounded-md px-1 py-2 text-left text-sm hover:bg-muted"
-              >
-                <span className="w-24 shrink-0">{key === "Blocked" ? "All blocked" : key}</span>
-                <span className="h-1.5 grow overflow-hidden rounded bg-muted">
-                  <span
-                    style={{ width: (100 * n) / Math.max(1, stuck.length) + "%" }}
-                    className={
-                      "block h-full rounded " +
-                      (key === "Failed CI"
-                        ? "bg-exception"
-                        : key === "Blocked"
-                          ? "bg-muted-foreground"
-                          : "bg-attention")
-                    }
-                  />
-                </span>
-                <strong className="w-6 text-right tabular">{n}</strong>
-                <ArrowUpRight className="size-3.5 text-muted-foreground" />
-              </button>
-            ))}
-          </section>
-          <section>
-            <div className="flex items-center justify-between border-b pb-2">
-              <h2 className="flex items-center gap-2 font-semibold">
-                <Waypoints className="size-4" />
-                Feature trains
-              </h2>
-              <Button variant="ghost" size="sm" onClick={() => go("releases")}>
-                Releases
-                <ArrowRight />
-              </Button>
-            </div>
-            {!trains.length && (
-              <p className="py-3 text-sm text-muted-foreground">No planned trains in this snapshot.</p>
-            )}
-            {trains.slice(0, 4).map((t) => {
-              const members = rows.filter((r) => r.train === t);
-              return (
-                <button
-                  key={t.id}
-                  type="button"
-                  onClick={() => go("releases", members.length ? t.id : "")}
-                  className="flex w-full cursor-pointer items-center justify-between gap-2 border-b py-3 text-left text-sm hover:bg-muted"
-                >
-                  <span className="min-w-0 space-y-1">
-                    <span className="block font-medium">{t.title}</span>
-                    <span
-                      className={
-                        "block text-xs " + (members.some(blocked) ? "text-exception-ink" : "text-muted-foreground")
-                      }
-                    >
-                      {nextAction(members, t.stages)}
-                    </span>
-                  </span>
-                  <span className="grid w-20 shrink-0 gap-1 text-right text-xs text-muted-foreground">
-                    <span className="flex gap-0.5" aria-hidden>
-                      {t.stages.map((s, i) => {
-                        const prs = members.filter((r) => s.prs.includes(r.n));
-                        return (
-                          <span
-                            key={i}
-                            className={
-                              "h-2 min-w-0 flex-1 rounded-sm " +
-                              (prs.some(blocked)
-                                ? "bg-exception"
-                                : prs.length && prs.every(deployed)
-                                  ? "bg-progress"
-                                  : prs.some(open)
-                                    ? "bg-blocked"
-                                    : "bg-muted")
-                            }
-                          />
-                        );
-                      })}
-                    </span>
-                    {t.stages.length} stages
-                  </span>
-                </button>
-              );
-            })}
-          </section>
-        </div>
-      </div>
-      <section className="flex flex-wrap items-center gap-1 border-t pt-4 text-xs">
         <DetailDialog
           title="Open work by status"
           trigger={
-            <Button size="sm" variant="outline">
-              {report.nextSteps.length} open tasks
-            </Button>
+            <button type="button" className="cursor-pointer text-sm text-muted-foreground hover:text-foreground hover:underline tabular">
+              {report.nextSteps.length} open tasks · {report.counts.waiting ?? 0} waiting · {report.counts.review ?? 0} in review
+            </button>
           }
         >
           <div className="grid gap-3">
@@ -398,62 +194,308 @@ export function Briefing({
               </p>
             ))}
             <p>{report.total} tracked tasks</p>
+            <div className="flex gap-2">
+              <Button variant="outline" size="sm" onClick={() => go("work", "Board")}>Board</Button>
+              <Button variant="outline" size="sm" onClick={() => go("work", "Gantt")}>Gantt</Button>
+            </div>
           </div>
         </DetailDialog>
-        <Button variant="ghost" size="sm" onClick={() => go("work", "Board")}>
-          Board
-        </Button>
-        <Button variant="ghost" size="sm" onClick={() => go("work", "Gantt")}>
-          Gantt
-        </Button>
-        <Button variant="ghost" size="sm" onClick={() => go("requests", "follow")}>
-          {links} possible follow-ups
-        </Button>
-        <Button variant="ghost" size="sm" onClick={() => go("requests", "unmatched")}>
-          {report.unmatched} unmatched requests
-        </Button>
-        <Button variant="ghost" size="sm" onClick={() => go("messages", "unlinked")}>
-          {pending} to sort
-        </Button>
-        {!!report.dropped.length && (
+      </div>
+      {checks === undefined && <p className="text-xs text-muted-foreground">Status timing unavailable for this scan.</p>}
+      {!!checks?.length && (
+        <button
+          type="button"
+          onClick={() => go("work", "coordinator")}
+          className="flex w-full cursor-pointer flex-wrap items-center gap-x-2 gap-y-0.5 rounded-lg bg-muted px-3 py-2 text-left text-[13px] transition-colors hover:bg-muted/70"
+        >
+          <Clock3 className="size-4 text-attention-ink" />
+          <strong className="font-medium">
+            {checks.length} coordinator {checks.length === 1 ? "check" : "checks"} due
+          </strong>
+          <span className="text-attention-ink tabular">
+            {report.readAt - checks[0].dueAt < 60000 ? "Due now" : "Oldest " + duration(report.readAt - checks[0].dueAt) + " late"}
+          </span>
+          <span className="min-w-0 truncate text-xs text-muted-foreground">
+            {checks[0].id} · {checks[0].reason}
+          </span>
+          <ArrowRight className="ml-auto size-4 shrink-0" />
+        </button>
+      )}
+      <div className="grid grid-cols-2 gap-1 border-y py-1.5 @xl:grid-cols-4">
+        {stats.map(({ Icon, n, name, show }) => (
+          <button
+            type="button"
+            key={name}
+            onClick={show}
+            className="flex min-w-0 cursor-pointer items-center gap-2 rounded-md px-1.5 py-1.5 text-left transition-colors hover:bg-muted"
+          >
+            <Icon className={"size-4 shrink-0 " + (name === "Verified live" ? "text-progress-ink" : "text-muted-foreground")} />
+            <strong className="text-base tabular">{n}</strong>
+            <span className="min-w-0 text-xs leading-tight text-muted-foreground">{name}</span>
+          </button>
+        ))}
+      </div>
+      <div className="flex flex-wrap items-center gap-x-1 gap-y-1 text-xs">
+        {report.comparedAt ? (
           <DetailDialog
-            title="Marked dropped · check for replacements"
+            title="Changes since the previous briefing"
             trigger={
-              <Button variant="ghost" size="sm">
-                {report.dropped.length} marked dropped
+              <Button variant="ghost" size="xs" className="-ms-2 h-auto min-h-6 max-w-full whitespace-normal text-left">
+                <History />
+                <span>{changes.length} status changes <span className="hidden sm:inline">· {report.changed.length - changes.length} detail updates </span>
+                since {time(report.comparedAt)}</span><ArrowUpRight />
               </Button>
             }
           >
-            {report.dropped.map((t) => (
-              <div key={t.id} className="space-y-2 border-b py-3">
-                <p>
-                  {t.id} · {t.title}
-                </p>
-                <p className="text-muted-foreground">{tasks.find((x) => x.id === t.id)?.next}</p>
-                <p>{t.note}</p>
-              </div>
-            ))}
+            <HistoryEntry report={report} />
           </DetailDialog>
+        ) : (
+          <span className="text-muted-foreground">No earlier comparable briefing yet.</span>
         )}
-        {!!(report.needsAttention.length + report.missing.length) && (
-          <DetailDialog
-            title="Workboard checks"
-            trigger={
-              <Button variant="ghost" size="sm">
-                <TriangleAlert />
-                Check work
-              </Button>
-            }
-          >
-            {!!report.missing.length && <p>Missing references · {report.missing.join(", ")}</p>}
-            {tasks
-              .filter((t) => report.needsAttention.includes(t.id))
-              .map((task) => (
-                <WorkItem task={task} key={task.id} data={data} />
+        <span className="ml-auto flex flex-wrap gap-1">
+          {!!report.dropped.length && (
+            <DetailDialog
+              title="Marked dropped · check for replacements"
+              trigger={
+                <Button variant="ghost" size="xs" className="text-muted-foreground">
+                  <span className="font-medium text-foreground tabular">{report.dropped.length}</span> marked dropped
+                </Button>
+              }
+            >
+              {report.dropped.map((t) => (
+                <div key={t.id} className="space-y-2 border-b py-3">
+                  <p>
+                    {t.id} · {t.title}
+                  </p>
+                  <p className="text-muted-foreground">{briefing.tasks.find((x) => x.id === t.id)?.next}</p>
+                  <p>{t.note}</p>
+                </div>
               ))}
-          </DetailDialog>
-        )}
+            </DetailDialog>
+          )}
+          {!!(report.needsAttention.length + report.missing.length) && (
+            <DetailDialog
+              title="Workboard checks"
+              trigger={
+                <Button variant="ghost" size="xs" className="text-attention-ink">
+                  <TriangleAlert />
+                  Check work
+                </Button>
+              }
+            >
+              {!!report.missing.length && <p>Missing references · {report.missing.join(", ")}</p>}
+              {briefing.tasks
+                .filter((t) => report.needsAttention.includes(t.id))
+                .map((task) => (
+                  <WorkItem task={task} key={task.id} data={briefing} />
+                ))}
+            </DetailDialog>
+          )}
+        </span>
+      </div>
+    </section>
+  );
+}
+
+function NeedsYou({ data, go }: { data: Briefings; go: Navigate }) {
+  const owners = data.tasks.filter((t) => t.state === "waiting-owner");
+  return (
+    <section aria-label="Needs you" className={panel + " h-full"}>
+      <div className={head}>
+        <h2 className={title}>
+          <MessageCircle className="size-4 text-muted-foreground" />
+          Needs you
+        </h2>
+        <Button size="xs" variant="ghost" className="-me-1.5" onClick={() => go("work", "waiting-owner")}>
+          All {owners.length}
+          <ArrowRight />
+        </Button>
+      </div>
+      {owners.length ? (
+        <div className="divide-y">
+          {owners.slice(0, 3).map((task, index) => (
+            <div key={task.id} className={index === 2 ? "hidden sm:block" : undefined}>
+              <WorkItem task={task} data={data} decision />
+            </div>
+          ))}
+        </div>
+      ) : (
+        <p className="py-4 text-sm text-muted-foreground">No owner action recorded by the tracker.</p>
+      )}
+    </section>
+  );
+}
+
+function Blockers({ data, go }: { data: Briefings; go: Navigate }) {
+  const rows = releaseRows(data);
+  const stuck = rows.filter(blocked);
+  const trains = (data.releasePlan?.trains ?? [])
+    .filter((t) => t.source === "plan")
+    .sort(
+      (a, b) =>
+        Number(rows.some((r) => r.train === b && blocked(r))) - Number(rows.some((r) => r.train === a && blocked(r))),
+    );
+  const bars = [
+    ["Conflicts", rows.filter(conflict).length, "bg-attention"],
+    ["Failed CI", rows.filter(failed).length, "bg-exception"],
+    ["Blocked", stuck.length, "bg-muted-foreground"],
+  ] as const;
+  return (
+    <section aria-label="Release blockers and feature trains" className={panel + " flex h-full flex-col gap-4"}>
+      <div>
+        <div className={head}>
+          <h2 className={title}>
+            <GitPullRequestClosed className="size-4 text-muted-foreground" />
+            Release blockers
+          </h2>
+        </div>
+        <div className="pt-1">
+          {bars.map(([key, n, color]) => (
+            <button
+              key={key}
+              type="button"
+              onClick={() => go("releases", key)}
+              className="flex w-full cursor-pointer items-center gap-3 rounded-md px-1 py-1.5 text-left text-[13px] transition-colors hover:bg-muted"
+            >
+              <span className="w-20 shrink-0">{key === "Blocked" ? "All blocked" : key}</span>
+              <span className="h-1.5 grow overflow-hidden rounded-full bg-muted">
+                <span style={{ width: (100 * n) / Math.max(1, stuck.length) + "%" }} className={"block h-full rounded-full " + color} />
+              </span>
+              <strong className="w-6 text-right tabular">{n}</strong>
+              <ArrowUpRight className="size-3.5 text-muted-foreground" />
+            </button>
+          ))}
+        </div>
+      </div>
+      <div className="flex flex-1 flex-col">
+        <div className={head}>
+          <h2 className={title}>
+            <Waypoints className="size-4 text-muted-foreground" />
+            Feature trains
+          </h2>
+          <Button variant="ghost" size="xs" className="-me-1.5" onClick={() => go("releases")}>
+            Releases
+            <ArrowRight />
+          </Button>
+        </div>
+        {!trains.length && <p className="py-3 text-sm text-muted-foreground">No planned trains in this snapshot.</p>}
+        <div className="flex flex-1 flex-col divide-y">
+          {trains.slice(0, 4).map((t) => {
+            const members = rows.filter((r) => r.train === t);
+            return (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => go("releases", members.length ? t.id : "")}
+                className="flex w-full flex-1 cursor-pointer items-center justify-between gap-3 py-2.5 text-left text-[13px] transition-colors hover:bg-muted/60"
+              >
+                <span className="min-w-0 space-y-0.5">
+                  <span className="block font-medium leading-5 [overflow-wrap:anywhere]">{t.title}</span>
+                  <span className={"block text-xs " + (members.some(blocked) ? "text-exception-ink" : "text-muted-foreground")}>
+                    {nextAction(members, t.stages)}
+                  </span>
+                </span>
+                <span className="grid w-20 shrink-0 gap-1 text-right text-xs text-muted-foreground tabular">
+                  <span className="flex gap-0.5" aria-hidden>
+                    {t.stages.map((s, i) => {
+                      const prs = members.filter((r) => s.prs.includes(r.n));
+                      return (
+                        <span
+                          key={i}
+                          className={
+                            "h-2 min-w-0 flex-1 rounded-sm " +
+                            (prs.some(blocked)
+                              ? "bg-exception"
+                              : prs.length && prs.every(deployed)
+                                ? "bg-progress"
+                                : prs.some(open)
+                                  ? "bg-blocked"
+                                  : "bg-muted")
+                          }
+                        />
+                      );
+                    })}
+                  </span>
+                  {t.stages.length} stages
+                </span>
+              </button>
+            );
+          })}
+          {trains.length > 4 && (
+            <button
+              type="button"
+              onClick={() => go("releases")}
+              className="w-full cursor-pointer py-2 text-left text-xs text-muted-foreground hover:text-foreground"
+            >
+              +{trains.length - 4} more trains
+            </button>
+          )}
+        </div>
+      </div>
+    </section>
+  );
+}
+
+type Tab = "needs" | "blockers" | "release";
+
+/** Owner overview: summary, then what needs the owner beside what blocks release, with a release rail. */
+export function Dashboard({ data, now, go }: { data: Snapshot; now: number; go: Navigate }) {
+  const [tab, setTab] = useState<Tab>("needs");
+  const briefing = data.briefing;
+  if (!briefing || !briefing.latest || briefing.unavailable)
+    return (
+      <section className={panel + " flex flex-wrap items-center justify-between gap-2"}>
+        <p role="alert" className="text-sm">
+          {briefing ? "Workboard unavailable. Current progress is unknown." : "No workboard comparison available for this project."}
+        </p>
+        {briefing && <BriefingLog data={briefing} />}
       </section>
+    );
+  const rows = releaseRows(briefing);
+  const tabs: [Tab, string, number | null][] = [
+    ["needs", "Needs you", briefing.tasks.filter((t) => t.state === "waiting-owner").length],
+    ["blockers", "Blockers", rows.filter(blocked).length],
+    ["release", "Release", null],
+  ];
+  const shown = (t: Tab) => (tab === t ? "" : "hidden ") + "@[60rem]:block";
+  return (
+    <div className="@container">
+      <div className="grid gap-4 @[60rem]:grid-cols-[minmax(0,1fr)_minmax(15rem,18rem)]">
+        <div className="grid min-w-0 gap-4 @[60rem]:grid-rows-[auto_1fr]">
+          <SummaryPanel data={data} now={now} go={go} />
+          <div role="group" aria-label="Overview sections" className="coord-panel flex gap-1 p-1 @[60rem]:hidden">
+            {tabs.map(([id, name, n]) => (
+              <button
+                key={id}
+                type="button"
+                aria-pressed={tab === id}
+                onClick={() => setTab(id)}
+                className={
+                  "flex flex-1 cursor-pointer items-center justify-center gap-1 rounded-md px-1 py-2 text-[13px] font-medium transition-colors " +
+                  (tab === id ? "bg-accent text-foreground" : "text-muted-foreground hover:text-foreground")
+                }
+              >
+                {name}
+                {n !== null && <span className="tabular text-xs text-muted-foreground">{n}</span>}
+              </button>
+            ))}
+          </div>
+          <div className="grid min-w-0 gap-4 @[60rem]:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)]">
+            <div className={shown("needs")}>
+              <NeedsYou data={briefing} go={go} />
+            </div>
+            <div className={shown("blockers")}>
+              <Blockers data={briefing} go={go} />
+            </div>
+          </div>
+        </div>
+        <aside aria-label="Release outlook" className={shown("release") + " " + panel + " space-y-6"}>
+          <ReleaseRail data={briefing} now={now * 1000} go={go} />
+          <div className="border-t pt-5">
+            <MergeTrainRail rows={rows} go={go} />
+          </div>
+        </aside>
+      </div>
     </div>
   );
 }

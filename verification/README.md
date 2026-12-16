@@ -79,3 +79,9 @@ Message IDs and wrapper text are approximations. Model output, other tool framin
 ## Native relay transport check
 
 The Mac trial used three temporary model-free Coord identities on the local Paseo daemon, one sender and two successive recipients. A connection refusal and a stale target both failed before send. Both selected recipients recorded the synthetic notice as an agent message with its expected ID and no owner message. Resending the same ID to the first recipient after reconnecting left one timeline event. The identities were archived. The check did not interrupt a worker, send trial notices to Main or simulate a daemon crash during acknowledgement. Keep the original relay running until the full comparison is reviewed.
+
+## Owner workspace
+
+After `npm run build --prefix mockup`, run `node verification/theme-browser.mjs` with Playwright CLI on PATH. This uses a temporary loopback server and synthetic board. It checks ten saved themes at five viewport sizes, the two-screen overview limit, worker status, local art replacement and reset. It closes the browser and server after the run.
+
+The regular Node tests exercise priority delivery during slow reads and checks, the private publication receipt, signed-in browser updates, acknowledgement from another connection and foreground notification selection. They never message a live coordinator.

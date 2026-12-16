@@ -1,4 +1,6 @@
 import { requestReplacement, setAutomatic } from './continuity.mjs'
+import { startQuestionReceipts } from './question-receipt.mjs'
+import { questionEvents } from './question-events.mjs'
 import { configuredQuestions } from './questions.mjs'
 import { fileReferences } from '../adapters/workboard.mjs'
 import { trainReader } from '../adapters/merge-train.mjs'
@@ -84,6 +86,7 @@ function action(db, path, data) {
 export function ownerServer(db, workboard, key, config, reopen, questions = configuredQuestions(db, config)) {
   privateDirectory(db)
   if (!existsSync(db)) call(db, 'tick', undefined, Math.floor(Date.now() / 1000))
+  const updates = questionEvents(db)
   const train = trainReader()
   const expected = Buffer.from('Bearer ' + key)
   const shell = readFileSync(template, 'utf8')
@@ -123,6 +126,7 @@ export function ownerServer(db, workboard, key, config, reopen, questions = conf
     }
     const auth = Buffer.from(req.headers.authorization ?? '')
     if (auth.length !== expected.length || !timingSafeEqual(auth, expected)) return send(401, {})
+    if (questions && req.method === 'GET' && req.url === '/api/question-events') return updates.listen(res)
     if (req.method === 'GET' && req.url === '/api/questions') {
       try { return send(200, questions ? await questions.read() : null) }
       catch { return send(503, {error: 'Questions unavailable.'}) }
@@ -192,8 +196,17 @@ export function ownerServer(db, workboard, key, config, reopen, questions = conf
     }
   })
   if (questions) {
-    server.once('listening', () => questions.start())
-    server.once('close', () => void questions.close())
+    let stopReceipts
+    server.once('listening', () => {
+      questions.start()
+      if (config?.path && process.env.COORD_QUESTIONS_HOST)
+        stopReceipts = startQuestionReceipts(db, questions, updates.notify)
+    })
+    server.once('close', () => {
+      stopReceipts?.()
+      updates.close()
+      void questions.close()
+    })
   }
   return server
 }

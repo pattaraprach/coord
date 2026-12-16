@@ -521,3 +521,43 @@ test('a preflight failure retries the same decision and reminder, an uncertain r
   await follow(f.store, io, next)
   assert.equal(f.store.notices(f.id).find((n) => n.token === 'handoff-' + next).state, 'sending')
 })
+
+test('decision updates wake only the authenticated browser and carry no answer data', async (t) => {
+  const f = fixture(t)
+  const { payload } = await f.batch()
+  const db = f.path + '.board'
+  const key = ownerKey(db)
+  const service = questionService(db + '.answers.sqlite', f.io)
+  const server = ownerServer(db, null, key, null, null, service)
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const stop = AbortSignal.timeout(5000)
+  t.after(() => {
+    server.close()
+    server.closeAllConnections()
+  })
+  const origin = 'http://127.0.0.1:' + server.address().port
+  const url = origin + '/api/question-events'
+  const headers = { authorization: 'Bearer ' + key }
+  assert.equal((await fetch(url)).status, 401)
+  const res = await fetch(url, { headers, signal: stop })
+  assert.equal(res.headers.get('content-type'), 'text/event-stream')
+  const reader = res.body.pipeThrough(new TextDecoderStream()).getReader()
+  assert.equal((await reader.read()).value, ': ready\n\n')
+  const sent = await fetch(origin + '/api/questions', {
+    method: 'POST', headers: { ...headers, origin, 'content-type': 'application/json' }, body: JSON.stringify(payload)
+  })
+  assert.equal(sent.status, 200)
+  assert.equal((await reader.read()).value, 'event: refresh\ndata: 1\n\n')
+  const check = async () => (await (await fetch(origin + '/api/questions', { headers, signal: stop })).json()).history[0].stage
+  assert.equal(await check(), 'sent')
+  const external = answersAt(db + '.answers.sqlite')
+  try {
+    external.report(payload.id, 'all', 'ack', '')
+  } finally {
+    external.close()
+  }
+  assert.equal((await reader.read()).value, 'event: refresh\ndata: 1\n\n')
+  assert.equal(await check(), 'ack')
+  await reader.cancel()
+})

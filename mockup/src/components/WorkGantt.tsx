@@ -54,7 +54,7 @@ export function WorkGantt({ rows, data }: { rows: Task[]; data: Briefings }) {
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="max-w-xl text-xs leading-5 text-muted-foreground">
           <span className="font-medium text-progress-ink">Observed activity</span> · First to last recorded event. A
-          diamond marks one event. <span className="font-medium text-blocked-ink">Purple marks</span> show verified
+          diamond marks one event. <span className="font-medium text-blocked-ink">Issue markers</span> show verified
           issue dates. Times in Bangkok.
         </p>
         <div className="flex gap-1">

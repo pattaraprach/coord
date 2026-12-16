@@ -85,3 +85,7 @@ Reuse the authenticated GitHub CLI for read-only [workflow jobs](https://docs.gi
 ## Dispatch integration
 
 Keep SQLx and SQLite as the durable queue. [Dagu](https://docs.dagu.sh/server-admin/distributed/) can route jobs and limit concurrency, but an independently scheduled job would still need Coord to check the approved revision and account for a lost launch reply. [Apalis SQLite](https://docs.rs/apalis-sqlite/latest/apalis_sqlite/queries/index.html) supports orphan requeue. A missing local consumer cannot establish that the remote session stopped. For this adapter, reuse the existing monitor, worker journal, launcher policy and OS `flock`. Zod validates the private binding and capacity report. The [failure tests](../../../verification/placement.test.mjs) exercise the remote effect that a generic retry cannot safely repeat.
+
+The owner theme picker uses existing Base UI dialogs, CSS custom properties and browser storage. Fontsource supplies bundled Latin display faces for Arcade, Pixel and Tavern. The board embeds the fonts and licenses, so no network font service can observe owner sessions. Use the system face for body text.
+
+Decision delivery keeps the existing SQLite outbox and Paseo SDK. The Mac publisher uses Node's private Unix socket and the existing handoff selection. Node watches the SQLite write-ahead log for changes from separate feedback processes. The authenticated browser stream sends invalidation only. The browser still reads the owner API for current state.

@@ -7,7 +7,7 @@ const labels: Record<string, string> = {
   recording: "Checking source",
   recorded: "Recorded",
   sending: "Awaiting receipt",
-  sent: "Sent to Paseo",
+  sent: "Awaiting acknowledgement",
   ack: "Acknowledged",
   progress: "In progress",
   proof: "Evidence ready",
@@ -57,6 +57,7 @@ export function Timeline({ row }: { row: Tracked }) {
         <p className="font-medium">{meaning(row.question, row.choice)}</p>
         <p className="whitespace-pre-wrap">{row.note}</p>
       </div>
+      {row.stage === "sent" && <p className="text-sm text-muted-foreground" role="status">{row.history.at(-1)?.detail}</p>}
       {row.flag || i < 0 ? (
         <p className="flex gap-2 font-medium text-exception-ink">
           <CircleAlert className="size-5" />

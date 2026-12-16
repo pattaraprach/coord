@@ -168,7 +168,13 @@ For a single local project with the owner connection, Coord can send check chang
 3. Confirm the next check is an `agent_message` in the intended coordinator's timeline. Check its version with `coord-feedback checks`. An inline change list replaces the summary read for normal notices. A large list, handoff or unknown identifier asks for a fresh read. A version mismatch also requires a fresh read.
 4. If setup fails before send, the next pass can retry. If delivery is uncertain, inspect the recipient timeline and the existing ledger first. Never send a second copy via the CLI on a missing reply. To return future sends to the legacy path, remove the sender setting and restart Coord. Retire the background identity and remove only its provider entry after resolving pending delivery.
 
-This adapter queues notifications behind an active turn. Sender acceptance does not prove that Main received or acted on the event. No new heartbeat or recurring model call is required.
+Only new owner decisions request steering for an active foreground Claude session (claude, claude-m or claude-p) with no permission request. Other native messages queue. The installed Paseo Claude integration can deliver during a turn, but Paseo may replace the turn if the provider rejects steering. Treat transport acceptance as distinct from acknowledgement. Never replay an uncertain delivery.
+
+### Publishing an owner question
+
+After adding or editing an oq question, active Main runs `~/Applications/coord-feedback question REF` once. The private local socket checks the selected session and generation before and after a source refresh. Only `open` confirms publication. A prior answer returns its batch and stage. A missing question or failed refresh requires reconciliation before asking again. The command sends no decisions and grants no owner access.
+
+An owner decision enters the durable outbox immediately. The source still checks the target and selected revisions before delivery. The browser listens for authenticated refresh events and falls back to its regular refresh. Main receives the decision directly. No recurring model call is required.
 
 ## Worker relay comparison
 

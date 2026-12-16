@@ -66,3 +66,16 @@ test('the local signal provider handles lifecycle requests and refuses model pro
   assert.ok(results[3].error)
   assert.doesNotMatch(response.stdout + response.stderr, /private question/)
 })
+
+test('only fresh owner decisions steer a live foreground Claude turn without a permission gate', async () => {
+  const { turnBehavior } = await import('../adapters/paseo/signal.mjs')
+  const running = { provider: 'claude-m', status: 'running', activeTurn: { turnId: 'foreground-turn-abc' }, pendingPermissions: [] }
+  const event = ['decisions', randomUUID()]
+  for (const provider of ['claude-m', 'claude-p', 'claude'])
+    assert.equal(turnBehavior({ ...running, provider }, event), 'steer')
+  for (const patch of [{ status: 'idle' }, { activeTurn: null }, { activeTurn: { turnId: 'autonomous' } },
+    { provider: 'other' }, { pendingPermissions: [{}] }, { pendingPermissions: undefined }])
+    assert.equal(turnBehavior({ ...running, ...patch }, event), 'queue')
+  for (const kind of ['notice', 'checks', 'pass', 'handoff'])
+    assert.equal(turnBehavior(running, [kind, randomUUID()]), 'queue')
+})

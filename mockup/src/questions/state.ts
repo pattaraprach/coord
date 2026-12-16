@@ -16,6 +16,7 @@ export type Question = {
   rec: string;
   why: string;
   refs: string[];
+  prs?: string;
   images: { id: string | null; caption: string }[];
   comparison?: { cards: Card[]; source: string };
 };
@@ -104,12 +105,40 @@ export function useAnswers(token: string, go: Navigate) {
         .catch(() => {
           if (active) files(undefined);
         });
+    const controller = new AbortController();
+    async function listen() {
+      try {
+        const response = await fetch("./api/question-events", {
+          headers: { Authorization: "Bearer " + token },
+          signal: controller.signal,
+          cache: "no-store",
+          redirect: "error",
+        });
+        if (!response.ok || !response.body) return;
+        const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+        let buffer = "";
+        while (active) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          const events = (buffer + value).split("\n\n");
+          buffer = events.pop() ?? "";
+          if (events.some(event => event.startsWith("event: refresh")) && active && !document.hidden) await load();
+        }
+      } catch {
+        // The regular refresh below still runs if the stream drops.
+      }
+    }
+    const visible = () => { if (!document.hidden) void load(); };
+    document.addEventListener("visibilitychange", visible);
     void load();
+    void listen();
     inventory();
     const timer = setInterval(() => void load(), 10000),
       index = setInterval(inventory, 120000);
     return () => {
       active = false;
+      controller.abort();
+      document.removeEventListener("visibilitychange", visible);
       clearInterval(timer);
       clearInterval(index);
     };

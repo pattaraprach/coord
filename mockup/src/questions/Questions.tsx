@@ -24,49 +24,17 @@ export function Summary() {
   const todo = questions.filter((q) => q.kind === "q" && !queue.includes(q));
   const pending = history.filter((a) => !a.receiptOnly && !["verified", "conflict"].includes(a.stage));
   const flags = pending.filter((a) => a.flag || a.stage === "proof");
+  const reviews = questions.filter(q => q.kind === "look").length;
+  if (data.checked && !error && !todo.length && !reviews && !pending.length) return null;
   return (
-    <section className="space-y-3 rounded-lg border p-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 className="flex items-center gap-2 font-semibold">
-          <MessageCircle className="size-4" />
-          Owner questions <Badge variant="outline">Alpha</Badge>
-        </h2>
-        <Button variant="outline" size="sm" onClick={() => open(flags[0]?.ref || todo[0]?.ref || "")}>
-          Open questions
-          <ArrowRight />
-        </Button>
-      </div>
-      <p className="text-xs text-muted-foreground">
-        {!data.checked
-          ? "Checking source…"
-          : todo.length +
-            " decisions · " +
-            questions.filter((q) => q.kind === "look").length +
-            " reviews · " +
-            pending.length +
-            " in follow-up"}
-      </p>
-      {error && (
-        <p role="alert" className="text-exception-ink">
-          {error}
-        </p>
-      )}
-      {[
-        ...flags.map((a) => ({ ref: a.ref, text: status(a) + " · " + a.question.title })),
-        ...todo.map((q) => ({ ref: q.ref, text: q.title })),
-      ]
-        .slice(0, 3)
-        .map((a) => (
-          <button
-            key={a.ref}
-            className="flex w-full cursor-pointer items-center gap-3 border-t pt-2 text-left hover:underline"
-            onClick={() => open(a.ref)}
-          >
-            <span className="shrink-0 text-xs text-muted-foreground">{a.ref}</span>
-            <span className="line-clamp-2">{a.text}</span>
-          </button>
-        ))}
-    </section>
+    <button className="flex w-full min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-left text-[13px] hover:underline"
+      onClick={() => open(flags[0]?.ref || todo[0]?.ref || "")}>
+      <MessageCircle className="size-4" />
+      <span className="font-medium">{data.checked ? todo.length + " decisions · " + reviews + " reviews · " + pending.length + " in follow-up" : "Checking questions…"}</span>
+      {!!flags.length && <span className="text-attention-ink">{flags.length} to check</span>}
+      {error && <span role="alert" className="text-exception-ink">{error}</span>}
+      <ArrowRight className="size-4" />
+    </button>
   );
 }
 
@@ -117,7 +85,7 @@ function Decide({ q }: { q: Question }) {
                   target="_blank"
                   rel="noopener noreferrer"
                   href={q.external.url}
-                  className="inline-flex items-center gap-2 font-medium text-blue-700 underline underline-offset-4"
+                  className="inline-flex items-center gap-2 font-medium text-primary underline underline-offset-4"
                 >
                   Review on GitHub <ExternalLink className="size-4" />
                 </a>
@@ -133,11 +101,11 @@ function Decide({ q }: { q: Question }) {
             {choices.map(([key, label], index) => (
               <label
                 key={key}
-                className="cursor-pointer space-y-2 rounded-xl border p-4 hover:border-blue-400 has-[:checked]:border-blue-600 has-[:checked]:bg-blue-50/50"
+                className="cursor-pointer space-y-2 rounded-xl border p-4 hover:border-ring has-[:checked]:border-ring has-[:checked]:bg-accent/50"
               >
                 <span className="flex items-start gap-2.5 font-medium">
                   <input
-                    className="mt-0.5 size-4 shrink-0 accent-blue-600"
+                    className="mt-0.5 size-4 shrink-0 accent-primary"
                     type="radio"
                     name="choice"
                     checked={d.key === key}
@@ -300,7 +268,7 @@ export function Questions() {
                   {group} <span className="text-muted-foreground">{parts.length}</span>
                   {i >= 3 && !text && (
                     <button
-                      className="ml-auto cursor-pointer text-blue-700"
+                      className="ml-auto cursor-pointer text-primary"
                       aria-expanded={!collapsed}
                       onClick={() => (i === 3 ? show(!later) : showPast(!past))}
                     >
@@ -313,7 +281,7 @@ export function Questions() {
                     <button
                       key={id(r)}
                       aria-current={current === r ? "true" : undefined}
-                      className="mb-1 block w-full cursor-pointer space-y-1 rounded-lg p-2.5 text-left hover:bg-muted aria-[current=true]:bg-blue-50 aria-[current=true]:text-blue-900"
+                      className="mb-1 block w-full cursor-pointer space-y-1 rounded-lg p-2.5 text-left hover:bg-muted aria-[current=true]:bg-accent aria-[current=true]:text-foreground"
                       onClick={() => open(id(r))}
                     >
                       <span className="flex gap-2">

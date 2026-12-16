@@ -8,18 +8,18 @@ export function Island() {
   if (!queue.length) return null;
   const n = queue.length;
   return (
-    <div className="fixed inset-x-0 top-[max(0.25rem,env(safe-area-inset-top))] z-30 mx-auto flex w-fit max-w-full md:left-[220px] items-center gap-1 rounded-full bg-zinc-900 p-1.5 text-[13px] font-medium text-white shadow-lg">
+    <div className="fixed inset-x-0 top-[max(0.25rem,env(safe-area-inset-top))] z-30 mx-auto flex w-fit max-w-full md:left-[200px] items-center gap-1 rounded-full bg-foreground p-1.5 text-[13px] font-medium text-background shadow-lg">
       <Dialog open={showReview} onOpenChange={review}>
         <DialogTrigger
           aria-label="Review answers"
-          className="inline-flex cursor-pointer items-center gap-2 rounded-full px-2 py-2 hover:bg-zinc-700"
+          className="inline-flex cursor-pointer items-center gap-2 rounded-full px-2 py-2 hover:bg-background/15"
         >
-          <Check className="size-4 rounded-full bg-emerald-200 p-0.5 text-emerald-950 max-[390px]:hidden" />
+          <Check className="size-4 rounded-full bg-progress-soft p-0.5 text-progress-ink max-[390px]:hidden" />
           <span aria-live="polite">
             {n}
             <span className="max-[350px]:sr-only"> answered</span>
           </span>
-          <span className="hidden border-l border-zinc-600 pl-3 text-zinc-200 xl:inline">Review</span>
+          <span className="hidden border-l border-background/30 pl-3 text-background xl:inline">Review</span>
           <ChevronRight className="size-3.5" />
         </DialogTrigger>
         <DialogContent className="flex max-h-[88dvh] flex-col gap-3">
@@ -73,7 +73,7 @@ export function Island() {
       </Dialog>
       <button
         disabled={busy}
-        className="flex cursor-pointer items-center gap-1.5 rounded-full bg-white px-3 py-2 font-semibold text-zinc-950 hover:bg-blue-50 disabled:opacity-60"
+        className="flex cursor-pointer items-center gap-1.5 rounded-full bg-background px-3 py-2 font-semibold text-foreground hover:bg-accent disabled:opacity-60"
         onClick={() => (blocked || stale.length ? review(true) : void submit("send"))}
       >
         <Send className="size-4 max-[480px]:hidden" />

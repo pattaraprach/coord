@@ -26,6 +26,8 @@ import {
   TimelineTitle,
 } from "./reui/timeline";
 import { useContext } from "react";
+import { Answers } from "@/questions/state";
+import { status } from "@/questions/Timeline";
 import { OwnerContext } from "./Owner";
 import { Button } from "./ui/button";
 import { DetailDialog } from "./DetailDialog";
@@ -322,7 +324,14 @@ export function WorkItem({
   compact?: boolean;
   decision?: boolean;
 }) {
+  const desk = useContext(Answers);
   if (compact) return <BoardCard task={task} data={data} />;
+  const recent = decision && desk?.history.find((row) =>
+    !row.question.external && row.question.kind === "q" &&
+    ["sent", "ack", "progress", "proof", "verified"].includes(row.stage) &&
+    row.history.some(event => event.stage === "recorded" && event.at > Date.parse(task.touched)) &&
+    task.prs.some(pr => String(row.question.prs ?? "").trim() === String(pr.n))
+  );
   const reason = blocker(task);
   const check = task.clock?.check;
   const now = data.latest?.readAt;
@@ -339,10 +348,10 @@ export function WorkItem({
               <WorkIcon task={task} />
             </span>
             <span className="min-w-0 flex-1 space-y-1.5 [overflow-wrap:anywhere]">
-              <span className="block font-medium leading-5 group-hover:underline">{label(task)}</span>
+              <span className={(decision ? "line-clamp-2 " : "block ") + "font-medium leading-5 group-hover:underline"}>{label(task)}</span>
               {decision && (
-                <span className="block w-fit rounded-2xl rounded-tl-sm bg-muted px-3 py-2 text-[13px] leading-5">
-                  {task.next || task.waits || "No decision recorded. Check the task with its owner."}
+                <span className="line-clamp-2 w-fit rounded-2xl rounded-tl-sm bg-muted px-3 py-2 text-[13px] leading-5">
+                  {recent && "Earlier update · "}{task.next || task.waits || "No decision recorded. Check the task with its owner."}
                 </span>
               )}
               <span className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
@@ -377,6 +386,12 @@ export function WorkItem({
       >
         <WorkDetail task={task} data={data} />
       </DetailDialog>
+      {recent && desk && (
+        <button onClick={() => desk.open(recent.ref)}
+          className="mt-1.5 pl-6 text-left text-xs font-medium text-primary hover:underline">
+          Newer decision on #{recent.question.prs} · {status(recent)} <ArrowUpRight className="inline size-3" />
+        </button>
+      )}
       <WorkLinks id={task.id} title={task.title} />
       {!!task.issues?.length && (
         <div className="mt-2 pl-6">

@@ -20,6 +20,12 @@ On transfer or stand-down, read [what crosses the handoff](../../docs/handoff.md
 3. If nominated, run `ready CHECKPOINT` with the reviewed checkpoint. On conflict or a lost reply, repeat `resume`. Reconcile changes before retrying. Proceed only when `resume` confirms the expected active generation and `handoff` shows `selectedHere: true`.
 4. For a Coord-managed handoff, wait for the pass notice. Coord owns the clock. For a legacy timer problem, use [recovery](../../docs/handoff.md#transfer-a-running-project).
 
+### Owner decisions
+
+After publishing an owner ask in oq, run `question REF` once. Tell the owner it is in Coord only on `open`. For `batch`, recover with `show BATCH REF`. If missing or unavailable, check the original ask before retrying. Never poll or inspect SQLite.
+
+On a pushed owner decision, run the supplied `ack` once. Deduplicate by batch and ref. Apply only the selected scope. Verify GitHub approval on the current PR head. Use `progress BATCH REF "blocker or change"` for unfinished work and `proof BATCH REF "evidence"` for a result. Never reply to the sender.
+
 ### Coordinator pass
 
 On a Coord pass notice, confirm the active generation and follow the project pass procedure once. Record the outcome first. Run `pass TICKET` with the notice's ticket only for the completed pass. Report a blocker if the pass is incomplete.

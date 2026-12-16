@@ -1,3 +1,4 @@
+import { WorkerIcon } from "./WorkerIcon";
 import { DetailDialog } from "./DetailDialog";
 import { Check, ChevronsUpDown, Maximize2, Server } from "lucide-react";
 import type { Snapshot, Workspace } from "@/lib/snapshot";
@@ -68,7 +69,8 @@ function WorkerList({ row, now }: { row: Roster; now: number }) {
   const visible = agents.filter((a) => a.status !== "idle");
   return (
     <div className="w-full space-y-1.5 pt-1 text-xs">
-      <p className="text-muted-foreground">
+      <p className="flex flex-wrap items-center gap-1 text-muted-foreground">
+        {idle > 0 && <WorkerIcon state="held" label="Idle" compact />}
         {disk}
         {disk && " · "}
         {agents.filter((a) => a.status === "running").length} running · {idle} idle
@@ -81,11 +83,7 @@ function WorkerList({ row, now }: { row: Roster; now: number }) {
       </p>
       {visible.map((a) => (
         <div key={a.id} className="flex items-center gap-2">
-          <span
-            className={
-              a.status === "running" ? "size-2 rounded-full bg-progress" : "size-2 rounded-full bg-attention"
-            }
-          />
+          {a.status === "running" ? <WorkerIcon state="running" compact /> : <span className="size-2 rounded-full bg-attention"/>}
           <b>{a.label ?? a.id.slice(0, 8)}</b>
           <span className="text-muted-foreground">
             {a.label && a.id.slice(0, 8)} {a.provider}

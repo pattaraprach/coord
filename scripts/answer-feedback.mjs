@@ -18,6 +18,7 @@ if (!cmd || ['--help', '-h', 'help'].includes(cmd)) {
       'coord-feedback pass TICKET',
       'coord-feedback resume [focus|SECTION [OFFSET]]',
       'coord-feedback ready CHECKPOINT',
+      'coord-feedback question REF',
       'coord-feedback list',
       'coord-feedback show BATCH [REF]',
       'coord-feedback fleet',
@@ -39,6 +40,19 @@ if (!cmd || ['--help', '-h', 'help'].includes(cmd)) {
   process.exit(0)
 }
 const dashboard = path?.replace(/\.answers\.sqlite$/, '')
+if (cmd === 'question') {
+  try {
+    if (!dashboard || dashboard === path || ref !== undefined) throw Error('Use coord-feedback question REF')
+    const { questionReceipt } = await import('./question-receipt.mjs')
+    const result = await questionReceipt(dashboard, id)
+    console.log(JSON.stringify(result))
+    process.exitCode = result.state === 'not-found' ? 1 : 0
+  } catch (error) {
+    console.error(error.message)
+    process.exitCode = 1
+  }
+  process.exit(process.exitCode)
+}
 if (cmd === 'pass') {
   if (!dashboard || dashboard === path || !id || ref !== undefined) throw Error('Use pass TICKET after logging PASS')
   const { boundCoordinator, handoffStatus } = await import('./handoff.mjs')

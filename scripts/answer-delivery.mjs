@@ -93,15 +93,19 @@ export async function deliver(store, { source, recipient, send, feedback, review
     }
     if (b.target !== recipient()) continue
     if (!store.move(b.id, 'recorded', 'sending', 'Waiting for the Paseo receipt. Do not resend.')) continue
+    let receipt
     try {
-      await send(b.target, instruction(b.id, rows, 'owner decisions', feedback), ['decisions', b.id])
+      receipt = await send(b.target, instruction(b.id, rows, 'owner decisions', feedback), ['decisions', b.id])
     } catch (e) {
       if (['ENOENT', 'EACCES', 'COORD_NOT_SENT'].includes(e.code)) {
         store.move(b.id, 'sending', 'recorded', 'Sender could not start. Automatic retry pending.')
       }
       throw e
     }
-    store.move(b.id, 'sending', 'sent', 'Paseo accepted the message. Awaiting coordinator acknowledgement.')
+    const placement = receipt?.behavior === 'steer'
+      ? 'Paseo accepted a message for the active turn.'
+      : receipt?.busy ? 'Paseo queued the message behind the current turn.' : 'Paseo accepted the message.'
+    store.move(b.id, 'sending', 'sent', placement + ' Awaiting coordinator acknowledgement.')
   }
 }
 export async function follow(store, { recipient, send, feedback }, observed) {

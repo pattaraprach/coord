@@ -8,7 +8,7 @@ import type { Navigate } from "./Briefing";
 type Data = NonNullable<Snapshot["operations"]>;
 type Props = { data: Data; rotation: Snapshot["rotation"]; go: Navigate };
 
-function handoffAction(state: string | undefined, rotation: Snapshot["rotation"]) {
+export function handoffAction(state: string | undefined, rotation: Snapshot["rotation"]) {
   if (rotation?.candidate?.expired || state === "expired") return "Select a new session. The handoff expired.";
   if (state === "missing") return "Restore the coordinator selection file to prepare the next connection.";
   if (state === "refused" || state === "blocked") {

@@ -54,6 +54,13 @@ export async function register(db, server, port, cwd) {
   })
 }
 
+export function turnBehavior(agent, event) {
+  const liveClaude = ['claude', 'claude-m', 'claude-p'].includes(agent.provider)
+    && agent.status === 'running' && agent.activeTurn?.turnId?.startsWith('foreground-turn-')
+    && agent.pendingPermissions?.length === 0
+  return event[0] === 'decisions' && liveClaude ? 'steer' : 'queue'
+}
+
 export function nativeSender({ db, server, port, sender, recipient, expired }) {
   if (!uuid.test(sender)) throw Error('Invalid Coord sender')
   return async (target, text, event) => {
@@ -66,13 +73,15 @@ export function nativeSender({ db, server, port, sender, recipient, expired }) {
         const { agent: current } = await agent.refresh()
         if (current.id !== target || current.archivedAt || target !== recipient() || expired())
           throw Error('No current recipient')
+        const behavior = turnBehavior(current, event)
         sending = true
         await agent.send(text, {
           sourceAgentId: sender,
           sourceAgentServerId: server,
-          activeTurnBehavior: 'queue',
+          activeTurnBehavior: behavior,
           messageId: messageId(server, sender, target, event)
         })
+        return { behavior, busy: !!current.activeTurn }
       })
     } catch (cause) {
       const error = new Error(sending ? 'Paseo receipt uncertain' : 'Paseo unavailable before send', { cause })
