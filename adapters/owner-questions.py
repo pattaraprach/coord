@@ -1,0 +1,78 @@
+"""Read the legacy question store and conditionally record one owner batch."""
+import datetime
+import hashlib
+import json
+import pathlib
+import sqlite3
+import subprocess
+import sys
+
+
+def fingerprint(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
+
+
+def image_hash(reports, name):
+    path = reports / name
+    try:
+        if (path.resolve() == path and reports in path.parents
+                and path.is_file() and path.stat().st_size <= 12 * 1024 * 1024
+                and path.suffix.lower() in {".png", ".jpg", ".jpeg", ".gif", ".webp"}):
+            return hashlib.sha256(path.read_bytes()).hexdigest()
+    except OSError:
+        pass
+    return None
+
+
+def item(row, reports):
+    q = dict(row)
+    q["choices"] = json.loads(q["choices"] or "[]")
+    q["imgs"] = [[path, caption, image_hash(reports, path)]
+                 for path, caption in json.loads(q["imgs"] or "[]")]
+    q["revision"] = fingerprint({k: v for k, v in q.items() if k not in ("updated", "status", "answer")})
+    return q
+
+
+def main(data):
+    home = pathlib.Path.home()
+    folder = home / ".rsh-coord"
+    reports = home / "coord/reports"
+    target = (home / "coord-run/coord-id").read_text().strip()
+    batch = data.get("answers")
+    mode = "rw" if batch else "ro"
+    con = sqlite3.connect((folder / "owner-questions.db").as_uri() + "?mode=" + mode, uri=True)
+    con.row_factory = sqlite3.Row
+    if not batch:
+        rows = con.execute("select * from items where status='open' and kind in ('q','look','later') order by rowid desc")
+        return dict(target=target, items=[item(r, reports) for r in rows])
+    if data["target"] != target:
+        return dict(result="changed")
+    with con:
+        con.execute("begin immediate")
+        states = set()
+        for a in batch:
+            row = con.execute("select * from items where ref=?", (a["ref"],)).fetchone()
+            if not row:
+                return dict(result="changed")
+            q = item(row, reports)
+            keys = [x[0] for x in q["choices"]] if q["kind"] == "q" else ["ok", "change"] if q["kind"] == "look" else []
+            if q["revision"] != a["revision"] or a["key"] not in keys:
+                return dict(result="changed")
+            if q["status"] == "open" and q["updated"] == a["updated"]:
+                states.add("fresh")
+            elif q["status"] == "answered" and q["answer"] == a["answer"]:
+                states.add("same")
+            else:
+                return dict(result="changed")
+        if len(states) != 1:
+            return dict(result="changed")
+        if "fresh" in states:
+            stamp = datetime.datetime.now().strftime("%m-%d %H:%M")
+            con.executemany("update items set status='answered',answer=?,updated=? where ref=? and status='open'",
+                            [(a["answer"], stamp, a["ref"]) for a in batch])
+    subprocess.run([sys.executable, str(folder / "oq.py"), "render"], check=True, stdout=subprocess.DEVNULL, timeout=15)
+    return dict(result="recorded")
+
+
+if __name__ == "__main__":
+    print(json.dumps(main(json.loads(input()))))

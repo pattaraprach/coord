@@ -1,0 +1,126 @@
+import { Check, CircleAlert, CircleCheck, Clock3 } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { DetailDialog } from "@/components/DetailDialog";
+import { meaning, useDesk, type Tracked } from "./state";
+
+const labels: Record<string, string> = {
+  recording: "Checking source",
+  recorded: "Recorded",
+  sending: "Awaiting receipt",
+  sent: "Sent to Paseo",
+  ack: "Acknowledged",
+  progress: "In progress",
+  proof: "Evidence ready",
+  verified: "Verified",
+  conflict: "Changed · Review again",
+};
+export const status = (row: Tracked) => row.flag || labels[row.stage];
+export function Timeline({ row }: { row: Tracked }) {
+  const { history, open, submit, busy } = useDesk();
+  const related = history.filter((a) => a.batch === row.batch);
+  const i = ["recording", "recorded", "sending", "sent", "ack", "progress", "proof", "verified"].indexOf(
+    row.stage,
+  );
+  return (
+    <section className="min-w-0 space-y-4 [overflow-wrap:anywhere]">
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+        {row.ref} · Main coordinator
+        <DetailDialog
+          title="Message to Main coordinator"
+          trigger={
+            <Button size="sm" variant="outline">
+              {related.length} answers · Message {row.batch.slice(0, 8)}
+            </Button>
+          }
+        >
+          <ul className="divide-y">
+            {related.map((a) => (
+              <li key={a.ref} className="space-y-2 py-3">
+                <strong>{a.question.title}</strong>
+                <p>{meaning(a.question, a.choice)}</p>
+                <p>{a.note}</p>
+                <small>
+                  {a.ref} · {status(a)}
+                </small>
+              </li>
+            ))}
+          </ul>
+        </DetailDialog>
+      </div>
+      <h2 className="text-xl font-semibold tracking-tight">{row.question.title}</h2>
+      <div className="space-y-1 rounded-lg bg-muted/60 p-3">
+        <p className="font-medium">{meaning(row.question, row.choice)}</p>
+        <p className="whitespace-pre-wrap">{row.note}</p>
+      </div>
+      {row.flag || i < 0 ? (
+        <p className="flex gap-2 font-medium text-exception-ink">
+          <CircleAlert className="size-5" />
+          {status(row)}
+        </p>
+      ) : null}
+      {i >= 0 && (
+        <div className="flex flex-wrap justify-between gap-2 py-2 text-xs">
+          {["Recorded", "Paseo accepted", "Acknowledged", "In progress", "Evidence", "Verified"].map((step, n) => {
+            const done = i >= [1, 3, 4, 5, 6, 7][n];
+            return (
+              <span
+                key={step}
+                className={"flex items-center gap-1 " + (done ? "text-progress-ink" : "text-muted-foreground")}
+              >
+                {done ? <CircleCheck className="size-4" /> : <Clock3 className="size-4" />}
+                {step}
+              </span>
+            );
+          })}
+        </div>
+      )}
+      <h3 className="font-semibold">Timeline</h3>
+      <ol className="space-y-4">
+        {[
+          ...row.history,
+          ...row.notices.map((n) => ({
+            at: n.at,
+            stage: n.token.startsWith("handoff") ? "Handoff" : "Reminder",
+            detail:
+              n.state === "sent" ? "Paseo accepted the follow-up." : "Receipt uncertain. Check before retrying.",
+          })),
+        ]
+          .sort((a, b) => a.at - b.at)
+          .map((e, n) => (
+            <li key={n} className="flex items-start gap-4">
+              <time className="w-24 shrink-0 text-xs text-muted-foreground">
+                {new Date(e.at).toLocaleString("en-GB", {
+                  month: "short",
+                  day: "numeric",
+                  hour: "2-digit",
+                  minute: "2-digit",
+                })}
+              </time>
+              <div>
+                <b className="font-medium">{labels[e.stage] ?? e.stage}</b>
+                <p className="whitespace-pre-wrap text-muted-foreground">{e.detail}</p>
+              </div>
+            </li>
+          ))}
+      </ol>
+      {row.stage === "proof" && (
+        <Button disabled={busy} onClick={() => void submit("verify", row)}>
+          <Check />
+          Verify evidence and close follow-up
+        </Button>
+      )}
+      {related.length > 1 && (
+        <div className="flex flex-wrap items-center gap-2 border-t pt-4 text-xs">
+          In this message{" "}
+          {related
+            .filter((a) => a.ref !== row.ref)
+            .map((a) => (
+              <Button key={a.ref} size="sm" variant="outline" onClick={() => open(a.ref)}>
+                {a.ref} · {status(a)}
+              </Button>
+            ))}
+        </div>
+      )}
+    </section>
+  );
+}

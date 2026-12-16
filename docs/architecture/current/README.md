@@ -130,3 +130,9 @@ See [technology choices](stack.md) for candidates and acceptance tests. Use one 
 ## Workflow reads
 
 [Execution](../../../crates/intake/src/execution/exceptions.rs) authorizes exception and task reads against the current term. It retains three compact indexes per connection for repeatable comparisons. The [MCP host](../../../src/mcp.rs) routes named workflows through the existing role bindings. The [workboard adapter](../../../adapters/change-scope.mjs) summarizes optional head-specific evidence. Each project owns its [timing policy](../../projects.md#follow-up-policy). Repository CI still owns verification selection.
+
+## Owner questions alpha
+
+The private, single-project owner host is the only entry point for a batch. The [question service](../../../scripts/questions.mjs) binds a configured source and one current Main recipient. The [source adapter](../../../adapters/owner-questions.py) owns the conditional write to the existing question store. The [delivery ledger](../../../scripts/answer-store.mjs) owns the separate private answers database beside the board. Worker reports from the local coordinator account can add acknowledgement, progress or proof. Only the owner endpoint can verify. None of these operations changes execution grants or request fulfillment.
+
+The server excludes questions from static snapshots and does not enable this adapter in the multi-project proxy. See the [operations guide](../../operations.md) and [recovery tests](../../../verification/answers.test.mjs).

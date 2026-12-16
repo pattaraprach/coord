@@ -1,3 +1,4 @@
+import { WorkLinks } from "@/questions/WorkLinks";
 import {
   Bug,
   Sparkles,
@@ -287,6 +288,7 @@ function BoardCard({ task, data }: { task: Task; data: Briefings }) {
       >
         <WorkDetail task={task} data={data} />
       </DetailDialog>
+      <WorkLinks id={task.id} title={task.title} />
       {!!task.issues?.length && (
         <div className="mt-2">
           <Issues task={task} />
@@ -362,6 +364,7 @@ export function WorkItem({
       >
         <WorkDetail task={task} data={data} />
       </DetailDialog>
+      <WorkLinks id={task.id} title={task.title} />
       {!!task.issues?.length && (
         <div className="mt-2 pl-6">
           <Issues task={task} />

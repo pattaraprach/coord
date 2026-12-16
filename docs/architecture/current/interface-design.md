@@ -93,3 +93,9 @@ Putting elapsed minutes in the saved tracker would change the checkpoint while a
 [Cloudflare](https://blog.cloudflare.com/code-mode-mcp/) lets a model discover operations and compose them in an isolated runtime. [Anthropic](https://www.anthropic.com/engineering/code-execution-with-mcp) describes filtering intermediate results before they reach the model. A general execution endpoint would need a sandbox, explicit capability bindings and resource limits for each call.
 
 Coord has a small set of recurring decisions. The server runs prewritten workflows behind one read tool and one write tool. Execution checks authority and limits the reply before serialization. The client can retrieve one task, keep a version for the next pass or load a full handoff when responsibility changes. A single named write keeps its original retry and approval rules.
+
+## Sending owner decisions
+
+Sending each click to an agent can interrupt it before the owner finishes editing. Saving an unversioned message and asking the recipient to parse it can apply an old answer to a revised question.
+
+The owner instead sends one batch of reference, revision, choice and note records. A repeated message ID must have identical content. A second ID cannot claim an already pending revision. The source checks all revisions before committing any. Delivery shares one receipt while progress and evidence belong to each answer.

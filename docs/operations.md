@@ -80,3 +80,18 @@ node scripts/verify-result.mjs "$db" 1 /private/review/report.json
 
 - Transfer remote proof to a private owner-controlled file. Inspect its contents and compare them with the actual acceptance criteria. The command checks the digest and prints the current criteria. To accept, repeat it with `--accept --sha256 "$digest" --criteria "$criteria"` using the reviewed digest and complete ordered JSON array. Changed evidence or scope fails closed.
 - Use `scripts/backup "$db" /private/new-backup` before a move. It stages and checks SQLite copies, retires copied coordinator terms, holds active reservations and pauses the copy. Stop old writers before switching. Transfer private inputs, proof files, source configuration and credentials separately. Inspect work since the snapshot, including actions absent from the copy. Reconcile every hold, select a fresh coordinator and refresh readings. Only then run `echo '{"kind":"resume"}' | ./coord "$db" dispatch`. Keep a single active database.
+
+## Private owner answers on one Mac
+
+Start the authenticated single-project app with its existing coordinator file and server. Set `COORD_QUESTIONS_HOST` to the SSH alias of the host with the existing owner question store. The host must have Python 3, `~/.rsh-coord/owner-questions.db`, its renderer `~/.rsh-coord/oq.py` and `~/coord-run/coord-id`. The local and source coordinator IDs must agree. All lanes in this alpha route through Main.
+
+Set `COORD_QUESTIONS_UNTIL` to a Unix timestamp in milliseconds for a trial cutoff. Source polling, sending and reminders stop at the cutoff. With `COORD_QUESTIONS_LOCAL_AI=1`, install Gemma 4 in local Ollama first. The on-demand model runs on loopback port 11573. The original choices remain usable when inference is unavailable. The authenticated app caches explanations per revision and does not run generated code.
+
+Use Questions to select answers. Review the list before Send now. Closing a tab can discard unsent selections. The private ledger at `<db>.answers.sqlite` holds sent decisions across restarts. Back it up with the main database. Keep local access restricted to the owner account. The feedback helper runs as that account. Point `~/Applications/coord-feedback` to Node 24 running `scripts/answer-feedback.mjs <db>.answers.sqlite` with the caller's arguments.
+
+- `list` shows outstanding decisions after a handoff.
+- `ack BATCH all` acknowledges the complete message. A single reference may replace `all`.
+- `progress BATCH REF "what changed"` reports progress.
+- `proof BATCH REF "what to check"` leaves verification to the owner.
+
+The source refreshes about every 45 seconds. During the trial a missing acknowledgement after 15 minutes or missing progress after 30 minutes triggers a flag and a follow-up. A new coordinator receives unresolved work. A failed source transaction retries with the same content. A lost Paseo receipt stays uncertain. Check the actual recipient history and message ID before taking any further action. A coordinator who received the message can acknowledge it without a duplicate send.

@@ -67,3 +67,9 @@ Node provides OS readings, hashing and bounded file access. OpenSSH supplies tra
 Reuse ReUI [Kanban](https://reui.io/components/kanban), [Gantt](https://reui.io/components/gantt) and [Timeline](https://reui.io/components/timeline) with the existing Base UI dialogs. The registry components use dnd-kit for the board and date-fns with time zone support for the chart. The tracker owns state and dates. Disable scheduling and item moves in the reader. Both a chart with no dated events and a task without issues must remain usable. An owner-authenticated command still owns every change.
 
 [Work names](../../../adapters/work-title.mjs) and [verified issue references](../../../adapters/issue-links.mjs) are added to the read model after comparing saved snapshots. Changing a title convention or refreshing the catalog cannot simulate a task transition. The chart shows elapsed time between recorded events. No component estimates active labor or fills in missing dates.
+
+## Owner question presentation
+
+The existing React and ReUI controls own selection, review and sending. The AI SDK supports streaming model results and tool calls. This view needs neither. Ollama already accepts a JSON schema through its local chat API. Reuse the interpreter's Zod dependency to supply that schema, bound field sizes and reject missing, reordered or unknown keys.
+
+Use [json-render](https://json-render.dev/docs/quick-start) to bind the validated explanation to the local comparison and sequence components. The catalog has no actions. Text and PR references stay data. Model output never selects a recipient, approval, choice or link. Reuse the result for the same source revision. Retain original choices on inference failure.

@@ -1,3 +1,4 @@
+import { configuredQuestions } from './questions.mjs'
 import { fileReferences } from '../adapters/workboard.mjs'
 import { trainReader } from '../adapters/merge-train.mjs'
 import { artifacts, readArtifact } from '../adapters/artifacts.mjs'
@@ -77,7 +78,7 @@ function action(db, path, data) {
   throw Error('Unsupported action')
 }
 
-export function ownerServer(db, workboard, key, config, reopen) {
+export function ownerServer(db, workboard, key, config, reopen, questions = configuredQuestions(db, config)) {
   privateDirectory(db)
   if (!existsSync(db)) call(db, 'tick', undefined, Math.floor(Date.now() / 1000))
   const train = trainReader()
@@ -90,7 +91,7 @@ export function ownerServer(db, workboard, key, config, reopen) {
       '<script id="snapshot" type="application/json">null</script>'
     )
   if (!shell.includes('application/json">null</script>')) throw Error('Build the owner UI first')
-  return createServer({ requestTimeout: 12000, headersTimeout: 8000 }, async (req, res) => {
+  const server = createServer({ requestTimeout: 12000, headersTimeout: 8000 }, async (req, res) => {
     const host = '127.0.0.1:' + req.socket.localPort
     res.setHeader('Cache-Control', 'no-store')
     res.setHeader('Content-Security-Policy', "frame-ancestors 'none'")
@@ -119,6 +120,10 @@ export function ownerServer(db, workboard, key, config, reopen) {
     }
     const auth = Buffer.from(req.headers.authorization ?? '')
     if (auth.length !== expected.length || !timingSafeEqual(auth, expected)) return send(401, {})
+    if (req.method === 'GET' && req.url === '/api/questions') {
+      try { return send(200, questions ? await questions.read() : null) }
+      catch { return send(503, {error: 'Questions unavailable.'}) }
+    }
     if (req.method === 'GET' && req.url === '/api/train') return send(200, await train())
     if (req.method === 'GET' && req.url.startsWith('/api/files')) {
       try {
@@ -152,7 +157,8 @@ export function ownerServer(db, workboard, key, config, reopen) {
     }
     if (req.method === 'GET' && req.url === '/api/board') {
       try {
-        return send(200, ownerView(db, call(db, 'board'), workboard, resolveSessions(config)))
+        const view = ownerView(db, call(db,'board'), workboard, resolveSessions(config))
+        return send(200, questions ? {...view,questionsEnabled:true} : view)
       } catch {
         return send(503, { error: 'Board unavailable. Check the monitor and database.' })
       }
@@ -172,6 +178,7 @@ export function ownerServer(db, workboard, key, config, reopen) {
         chunks.push(chunk)
       }
       const data = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+      if (questions && req.url === '/api/questions') return send(200, await questions.act(data))
       return send(200, action(db, req.url, data))
     } catch {
       return send(409, {
@@ -179,4 +186,9 @@ export function ownerServer(db, workboard, key, config, reopen) {
       })
     }
   })
+  if (questions) {
+    server.once('listening', () => questions.start())
+    server.once('close', () => void questions.close())
+  }
+  return server
 }

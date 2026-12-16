@@ -151,3 +151,7 @@ A reminder for the active coordinator to resolve a wait or explain the next acti
 **Exception set**
 
 Active warnings and red checks visible to a coordinator for one project. Each task appears once. A version identifies the set of actionable facts. A changed minute count alone leaves the version unchanged. A cleared check only means its condition no longer appears.
+
+**Answer batch**
+
+One explicit send of one or more answers to the current coordinator. A draft is excluded. The batch shares one delivery attempt. Each answer has its own acknowledgement, progress and evidence. Verifying one answer leaves its siblings open.

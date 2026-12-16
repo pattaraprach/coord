@@ -96,5 +96,5 @@ export function Evidence({ tasks }: { tasks: Task[] }) {
   ));
 }
 
-type Page = "files" | "work" | "releases" | "requests" | "messages" | "overview";
+type Page = "questions" | "files" | "work" | "releases" | "requests" | "messages" | "overview";
 export type Navigate = (page: Page, filter?: string) => void;

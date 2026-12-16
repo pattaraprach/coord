@@ -1,3 +1,7 @@
+import { Answers, useAnswers } from "@/questions/state";
+import { Questions, Summary } from "@/questions/Questions";
+import { Island } from "@/questions/Island";
+import { CircleHelp } from "lucide-react";
 import { ProjectSwitcher, Fleet } from "./components/ProjectSwitcher";
 import { FeatureFiles } from "./components/FeatureFiles";
 import { type Feed, type Snapshot, time, sourceName, words } from "./lib/snapshot";
@@ -79,6 +83,7 @@ function Session({ feed, now, main }: { feed: Feed; now: number; main: boolean }
 
 const pages = [
   ["overview", "Overview", LayoutDashboard],
+  ["questions", "Questions", CircleHelp],
   ["work", "Work", ListChecks],
   ["releases", "Releases", GitPullRequest],
   ["files", "Files", Images],
@@ -112,6 +117,8 @@ function Board() {
     setView({ page, filter });
     window.scrollTo(0, 0);
   };
+  const enabled=!!key&&!!data?.questionsEnabled
+  const desk=useAnswers(enabled?key:"",go)
   const load = async (token: string) => {
     try {
       const fresh = await api<Snapshot>(token, "board");
@@ -212,6 +219,7 @@ function Board() {
   const pending = messages.filter((m) => !seen.has(m.id)).length;
   const counts = {
     overview: 0,
+    questions: desk.questions.filter(q=>q.kind==="q").length,
     files: 0,
     work: briefing?.latest?.nextSteps.length,
     releases: briefing?.tasks.flatMap((t) => t.prs).filter((pr) => pr.rawState === "open").length,
@@ -255,6 +263,7 @@ function Board() {
     </>
   );
   return (
+    <Answers.Provider value={enabled?desk:null}>
     <OwnerContext.Provider value={key ? { open, files: (id) => go("files", id) } : null}>
       <div className="min-h-dvh md:grid md:grid-cols-[220px_minmax(0,1fr)]">
         <aside className="border-b bg-sidebar md:sticky md:top-0 md:flex md:h-dvh md:flex-col md:overflow-auto md:border-r md:border-b-0">
@@ -283,11 +292,11 @@ function Board() {
             aria-label="Workspace"
             className="fixed inset-x-0 bottom-0 z-20 flex border-t bg-background px-2 pt-1 pb-[max(0.25rem,env(safe-area-inset-bottom))] md:static md:mt-3 md:flex-col md:gap-1 md:border-0 md:bg-transparent md:px-3 md:pb-2"
           >
-            {pages.map(([id, label, Icon]) => (
+            {pages.filter(([id])=>id!=="questions"||enabled).map(([id, label, Icon]) => (
               <button
                 key={id}
                 aria-current={page === id ? "page" : undefined}
-                className="relative flex min-w-0 flex-1 cursor-pointer flex-col items-center justify-center gap-1 rounded-lg px-1 py-2 text-[11px] sm:text-xs font-medium text-muted-foreground transition-colors hover:bg-muted aria-[current=page]:bg-accent aria-[current=page]:text-foreground md:flex-row md:justify-start md:gap-3 md:px-3 md:text-[13px]"
+                className="relative flex min-w-0 flex-1 cursor-pointer flex-col items-center justify-center gap-1 rounded-lg px-1 py-2 text-[10px] sm:text-xs font-medium text-muted-foreground transition-colors hover:bg-muted aria-[current=page]:bg-accent aria-[current=page]:text-foreground md:flex-row md:justify-start md:gap-3 md:px-3 md:text-[13px]"
                 onClick={() => go(id)}
               >
                 <Icon className="size-[17px]" strokeWidth={1.75} />
@@ -326,6 +335,7 @@ function Board() {
               </Button>
             </div>
           </header>
+          {enabled&&<Island/>}
           <div className="mx-auto max-w-[1240px] space-y-6 px-5 py-6 md:px-8 md:py-8 xl:px-12">
             {monitor?.missing && (
               <p role="alert" className="text-exception-ink">
@@ -342,6 +352,8 @@ function Board() {
                 {notice}
               </p>
             )}
+            {enabled&&page==="questions"&&<Questions/>}
+            {enabled&&page==="overview"&&<Summary/>}
             {page === "overview" && (
               <>
                 {workspace && !briefing && (
@@ -432,6 +444,7 @@ function Board() {
         />
       )}
     </OwnerContext.Provider>
+    </Answers.Provider>
   );
 }
 createRoot(document.getElementById("root")!).render(<Board />);

@@ -46,6 +46,7 @@ export type Submission = {
 };
 export type Workspace = { current: string; projects: { id: string; name: string }[] };
 export type Snapshot = {
+  questionsEnabled?: boolean;
   workspace?: Workspace;
   dispatch?: {
     fleet_unavailable?: boolean;

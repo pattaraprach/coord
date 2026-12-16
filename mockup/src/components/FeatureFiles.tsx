@@ -56,7 +56,7 @@ function usePreview(file: Item, token: string, enabled: boolean) {
   return { url, failed, setFailed };
 }
 
-function Preview({ file, token, path }: { file: Item; token: string; path: string }) {
+export function Preview({ file, token, path }: { file: Item; token: string; path: string }) {
   const { url, failed, setFailed } = usePreview(file, token, true);
   return (
     <>
@@ -89,7 +89,7 @@ function Preview({ file, token, path }: { file: Item; token: string; path: strin
   );
 }
 
-function Cover({ file, token }: { file: Item; token: string }) {
+export function Cover({ file, token }: { file: Item; token: string }) {
   const ref = useRef<HTMLSpanElement>(null);
   const [visible, setVisible] = useState(false);
   const [broken, setBroken] = useState(false);

@@ -1,0 +1,120 @@
+import { readFileSync } from 'node:fs'
+import { answersAt, uuid } from './answer-store.mjs'
+import { questionSource, present } from '../adapters/question-source.mjs'
+import { withLocalModel } from '../adapters/interpret/decision.mjs'
+import { deliver, follow, steer } from './answer-delivery.mjs'
+
+export function questionService(path, io) {
+  const store = answersAt(path)
+  let items = [],
+    checked = 0,
+    target = '',
+    error = '',
+    timer,
+    stopped = false,
+    job,
+    inference
+  const attempted = new Set()
+  function generate() {
+    if (!io.generate || inference || stopped) return
+    const todo = items
+      .filter(
+        (q) => q.kind === 'q' && q.choices.length > 1 && !store.generated(q.revision) && !attempted.has(q.revision)
+      )
+      .slice(0, 5)
+    if (!todo.length) return
+    for (const q of todo) attempted.add(q.revision)
+    inference = io
+      .generate(async (render) => {
+        for (const q of todo) {
+          if (stopped) return
+          const cards = await render(q)
+          if (!stopped) store.save(q.revision, cards, 'Local model')
+        }
+      })
+      .catch(() => console.warn('Decision explanations unavailable. Original choices retained.'))
+      .finally(() => {
+        inference = null
+      })
+  }
+  async function sync() {
+    try {
+      if (io.expired?.()) throw Error('Session ended')
+      const source = await io.source({})
+      if (!uuid.test(source.target) || source.target !== io.recipient()) throw Error('Coordinator mismatch')
+      items = source.items.map(present)
+      checked = Date.now()
+      target = source.target
+      error = ''
+      if (stopped) return
+      generate()
+      await deliver(store, io, target)
+      if (stopped) return
+      await follow(store, io, target)
+    } catch {
+      error = io.expired?.()
+        ? 'Mac trial ended. Sending is disabled.'
+        : 'Source or delivery unavailable. Check the coordinator and message status before sending.'
+    }
+  }
+  const refresh = () =>
+    (job ??= sync().finally(() => {
+      job = null
+    }))
+  const view = () => {
+    const history = store.list().map((a) => ({ ...a, notices: store.notices(a.batch) }))
+    const hidden = new Set(history.filter((a) => a.stage !== 'conflict').map((a) => a.ref + '/' + a.revision))
+    const questions = items
+      .filter((q) => !hidden.has(q.ref + '/' + q.revision))
+      .map((q) => ({ ...q, comparison: store.generated(q.revision) }))
+    return { target, checked, error, questions, history }
+  }
+  return {
+    start() {
+      void refresh()
+      timer = setInterval(() => void refresh(), 45000)
+      timer.unref()
+    },
+    async read() {
+      if (!checked || Date.now() - checked > 60000) await refresh()
+      return view()
+    },
+    async act(data) {
+      if (data.op === 'refresh') {
+        await refresh()
+        return view()
+      }
+      if (data.op === 'verify') {
+        store.report(data.id, data.ref, 'verified', 'Owner verified the evidence.')
+        return view()
+      }
+      if (data.op !== 'send' || io.expired?.()) throw Error('Unsupported action')
+      if (store.replay(data)) return view()
+      await refresh()
+      if (error || !checked || stopped) throw Error('Cannot send')
+      store.enqueue(data, items, target)
+      void refresh()
+      return view()
+    },
+    async close() {
+      stopped = true
+      clearInterval(timer)
+      await job
+      store.close()
+    }
+  }
+}
+
+export function configuredQuestions(db, config) {
+  const host = process.env.COORD_QUESTIONS_HOST
+  if (!host || !config?.path || process.env.COORD_INTERNAL === '1') return null
+  const until = Number(process.env.COORD_QUESTIONS_UNTIL)
+  return questionService(db + '.answers.sqlite', {
+    source: questionSource(host),
+    recipient: () => readFileSync(config.path, 'utf8').trim(),
+    send: steer,
+    feedback: '~/Applications/coord-feedback',
+    expired: () => !!until && Date.now() >= until,
+    generate: process.env.COORD_QUESTIONS_LOCAL_AI === '1' ? withLocalModel : null
+  })
+}
