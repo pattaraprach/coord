@@ -70,3 +70,7 @@ The default uses observed scan times. The optional seconds simulate ideal pollin
 Compare the same uniquely matched rows first. Count one modelled Paseo envelope per message. For the old relay, count the matched preview fragments and one full line per clipped row. For the proposed relay, count the inline batch or its pointer, read command and full result. The half-volume case uses half the old full-read tokens. The break-even percentage is the share of that reread volume needed for the inline approach to save input tokens. `allRows` includes rows omitted by the current filter. Unmatched previews stay in the delivery audit.
 
 Message IDs and wrapper text are approximations. Model output, other tool framing, caching, unrelated content in mixed messages and the number of real rereads are unknown. Do not infer billed usage or delivery reliability from the replay.
+
+## Native relay transport check
+
+The Mac trial used three temporary model-free Coord identities on the local Paseo daemon, one sender and two successive recipients. A connection refusal and a stale target both failed before send. Both selected recipients recorded the synthetic notice as an agent message with its expected ID and no owner message. Resending the same ID to the first recipient after reconnecting left one timeline event. The identities were archived. The check did not interrupt a worker, send trial notices to Main or simulate a daemon crash during acknowledgement. Keep the original relay running until the full comparison is reviewed.

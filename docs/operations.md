@@ -171,7 +171,7 @@ Use Node 24, rsync on both ends, and SSH aliases with verified host keys. The mo
 
 A match requires one possible full row for the delivered preview. Identical full lines across hosts count once. Source copies do not establish which host wrote the line first. Timing uses the first scan that saw the row or receipt. A late observation can include time spent waiting for a scan. A receipt is evidence of text in the selected conversation. It cannot prove who wrote the text, whether Main acted on it or whether a future replacement can deliver it.
 
-Compare `matchedMessages` with `proposedImmediateBatches` cautiously. The latter counts scans containing new urgent rows, including those the old relay skips. This is a simulation of grouping. It does not measure model tokens. Keep unknown messages, changes, approvals, blocked work and requests immediate. Only an exact routine watcher confirmation qualifies for a digest. A sender named owner is insufficient evidence of self-echo.
+Compare `matchedMessages` with `proposedImmediateBatches` cautiously. The latter counts scans containing new urgent rows, including those the old relay skips. This is a simulation of grouping. It does not measure model tokens. Keep unknown messages, changes, approvals, blocked work and requests immediate. Only full, recognized watcher, slot and running-status templates qualify for a digest. Extra requests, free-form prose and unexpected fields stay immediate. A sender named owner is insufficient evidence of self-echo.
 
 Review after 24 hours and five minutes for final receipts. A completed window only means observation ended. Check coverage gaps, missing rows, duplicates, delays, unmatched previews, excluded rows and coordinator changes before considering replacement. Verify restart recovery and real delivery separately. Leave existing watches and alerts active. [Recovery procedure](architecture/current/recovery.md#worker-relay-comparison)
 
@@ -179,6 +179,32 @@ Review after 24 hours and five minutes for final receipts. A completed window on
 
 `coord-feedback relay plan [OFFSET]` shows proposed batches and their keys. It exposes no worker text. Use `coord-feedback relay preview KEY` to see the proposed notice. Use `coord-feedback relay read KEY` for its original rows as JSON pairs of event ID and complete line. Keys belong to this private trial. A pending batch has no readable key.
 
-The simulation keeps urgent rows on the first scan and groups them by recipient. A routine watcher confirmation can join the next batch for the same recipient. It waits up to two minutes, less when close to the five-minute limit. A batch over 3,500 UTF-8 bytes or containing Paseo framing gets one read command. Nothing is truncated. The worker text carries no authority.
+The simulation keeps urgent rows on the first scan and groups them by recipient. A recognized routine update can join the next batch for the same recipient. It waits up to two minutes, less when close to the five-minute limit. A batch over 3,500 UTF-8 bytes or containing Paseo framing gets one read command. Nothing is truncated. The worker text carries no authority.
 
 After the last scan the monitor saves counts and coverage to `<project-db>.relay/shadow.sqlite.summary.json`. It excludes the private row bodies and never changes the active relay. Check `coord-feedback relay diff` for discrepancies. The [token replay](../verification/README.md#worker-relay-token-replay) estimates the trade-off between full notices and follow-up reads.
+
+## CI memory and test overlap
+
+Use `coord-feedback ci` for all monitored hosts and `coord-feedback ci HOST` for one. A green check can still consume excessive resources. The command reads the last local scan without waking a model or contacting the machines. It returns MiB and Unix seconds.
+
+The existing continuous host observer reads Linux process statistics. Set `COORD_CI_HOSTS` to a JSON object in the private launcher. Example setup for a worker and a dedicated runner follows.
+
+```sh
+export COORD_OBSERVE_HOSTS=worker-a
+export COORD_CI_HOSTS='{"worker-a":null,"runner-a":"build.slice/ci.slice"}'
+```
+
+A null value checks host memory and visible test processes. A slice path adds the [Linux cgroup v2](https://docs.kernel.org/admin-guide/cgroup-v2.html) anonymous memory, limit and kill counter. The slice needs a numeric limit. A dedicated runner listed only in `COORD_CI_HOSTS` adds no worker or dispatch capacity. A one-shot board refresh never opens these SSH connections.
+
+| Signal | Initial threshold or condition |
+| --- | --- |
+| Heavy test overlap | Multiple processes with one test executable name and at least 4 GiB of anonymous memory together |
+| Heavy test process | One visible test suite at 8 GiB |
+| High total test memory | 12 GiB across visible test suites |
+| Host pressure | Available memory below 10% of host RAM or 2 GiB |
+| Runner pressure | Anonymous memory at least 85% of the configured slice limit |
+| New kill | An increase in the slice kill counter within the same boot and slice identity |
+
+`defer-heavy` advises against adding another heavy run. It also applies at 4 GiB of total test memory before a warning is necessary. An unavailable or stale sample gives no clearance. A clear sample grants no permission. Compare commits, test filters and worktrees before deciding two runs are redundant. `locations` counts distinct absolute binary directories when visible. A zero means no such directory was visible.
+
+The board shows current warnings. Existing coordinator checks include `ci/HOST` and retain their notification cooldown. The private monitor snapshot retains the latest 32 incident transitions. The CLI shows the latest six for the selection. It can miss short jobs between polls. The probe identifies executable names ending in `.Tests` and direct testhost processes. It cannot count multiple in-process web hosts, infer a commit from a process name or prove that two results are interchangeable. It never cancels jobs, waives checks, starts a replacement or changes memory limits.

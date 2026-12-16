@@ -1,3 +1,4 @@
+import { ciCommand, ciConfig, ciSample } from './ci-pressure.mjs'
 import { diskLimits, healthProbe, hostHealth } from './host-health.mjs'
 import { listing, parseRoster } from './worker-roster.mjs'
 import { execFile } from 'node:child_process'
@@ -8,7 +9,7 @@ const exec = promisify(execFile)
 const alias = /^[a-zA-Z0-9][\w.-]{0,62}$/
 const command = 'head -1 /proc/stat && sleep 0.3 && head -1 /proc/stat && grep "^MemAvailable:" /proc/meminfo'
 
-async function readHost(host, jump) {
+async function readHost(host, jump, group, ciOnly) {
   const route = jump
     ? ['-o', 'ProxyCommand=ssh -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=4 -W %h:%p ' + jump]
     : []
@@ -24,7 +25,8 @@ async function readHost(host, jump) {
       'ConnectTimeout=4',
       ...route,
       host,
-      command + ' || exit 1\n' + listing + healthProbe
+      command + ' || exit 1\n' + (ciOnly ? 'echo unavailable\necho unknown' : listing + healthProbe) +
+        (group === undefined ? '' : ciCommand(group))
     ],
     { timeout: 12500, maxBuffer: 256 * 1024 }
   )
@@ -60,16 +62,20 @@ function cpu(line) {
 
 export async function observeHosts(aliases, record, read) {
   const routes = JSON.parse(process.env.COORD_OBSERVER_JUMPS ?? '{}')
-  const collect = read ?? ((host) => sample(host, routes))
   const hosts = [...new Set(aliases.split(',').map((x) => x.trim()))]
   if (hosts.length > 12 || hosts.some((h) => !alias.test(h))) throw Error('Invalid worker aliases')
   const limits = diskLimits(process.env.COORD_DISK_MIN_GIB, hosts)
+  const config = ciConfig(process.env.COORD_CI_HOSTS)
+  const ci = Object.fromEntries(Object.keys(config).map((h) => [h, null]))
+  const collect = read ?? ((host) => sample(host, routes, (h, jump) =>
+    readHost(h, jump, Object.hasOwn(config, h) ? config[h] : undefined, !hosts.includes(h))))
   const failed = []
   const workers = []
   await Promise.all(
-    hosts.map(async (host) => {
+    [...new Set([...hosts, ...Object.keys(config)])].map(async (host) => {
       try {
         const [first, second, mem, sessions, health, ...extra] = (await collect(host)).trim().split('\n')
+        const ciRaw = Object.hasOwn(config, host) ? extra.shift() : undefined
         const before = cpu(first),
           after = cpu(second)
         const memory = /^MemAvailable:\s+(\d+)\s+kB$/.exec(mem)
@@ -80,6 +86,8 @@ export async function observeHosts(aliases, record, read) {
           throw Error('Invalid capacity reading')
         const observed_at = Math.floor(Date.now() / 1000)
         const cpuIdle = Math.floor((100 * idle) / total)
+        if (Object.hasOwn(config, host)) ci[host] = ciSample(ciRaw, free_mb, config[host])
+        if (!hosts.includes(host)) return
         record({
           kind: 'host',
           host: 'observed-' + host,
@@ -92,12 +100,14 @@ export async function observeHosts(aliases, record, read) {
         row.health = hostHealth(health, free_mb, cpuIdle, Object.hasOwn(limits, host) ? limits[host] : undefined)
         workers.push(row)
       } catch {
+        if (!hosts.includes(host)) return
         workers.push({ host, at: Math.floor(Date.now() / 1000), status: 'unknown' })
         failed.push(host)
       }
     })
   )
   return {
+    ...(Object.keys(ci).length && { ci }),
     configured: hosts.length,
     failed: failed.sort(),
     workers: workers.sort((a, b) => a.host.localeCompare(b.host))

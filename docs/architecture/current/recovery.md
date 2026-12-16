@@ -90,3 +90,7 @@ Restart the board with its original database, start time and host set. Each comm
 If the monitor stops or a database write fails, check the last scan time and coverage in [the local report](../../operations.md#worker-relay-comparison). Resolve clock or host errors before starting a new window. Never turn off the working relay on the strength of a completed comparison. [Rejection tests](../../../verification/relay.test.mjs)
 
 After the grace period, the monitor commits the last scan before publishing the private summary. Restarting with that completed database rebuilds the summary without another host read. A late or incomplete window remains visible in the report. [Notice inspection](../../operations.md#preview-a-worker-notice) works from the saved rows without contact with Paseo.
+
+## CI readings
+
+The monitor saves CI observations with the existing atomic private health snapshot. The first visible kill count establishes a baseline. Preserve it across a failed read. Start a new baseline if the machine or slice changes. A newly observed kill remains flagged for 30 minutes. A reading at least three minutes old is unknown. A missing snapshot loses the local incident history and starts new baselines. [CI checks](../../operations.md#ci-memory-and-test-overlap) cannot stop running tests or relax required verification.

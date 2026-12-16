@@ -6,6 +6,17 @@ const legacy = /->([a-zA-Z0-9,]*)(main|coord|e9e8|c0ab5e48|034d2c07)/
 const skipped = /^(WORKING|PROGRESS|ACK|STARTED|CHECKPOINT|GATE|STACK-TAKEN|STACK-OK)$/
 const routed = /(?:^|,)(?:main|coord|e9e8|c0ab5e48|034d2c07)(?:,|$)/i
 
+function routineStatus(kind, body, extra) {
+  if (extra.length > 1 || (extra.length === 1 && extra[0] !== '-')) return false
+  if (kind === 'STACK-FREE')
+    return /^[\w.-]+ app slot free(?: after #\d+(?: delta)? \/verify)?(?: \(stack stopped, browsers closed\))?\.?$/.test(body)
+  if (kind === 'STACK-TAKEN')
+    return /^[\w.-]+ app slot, \d{1,3}-minute verification window for #\d+ at [a-f0-9]{7,40}\.?$/.test(body)
+  if (kind === 'RUNNING' || kind === 'WORKING' || kind === 'STARTED')
+    return /^(?:W\d+ )?#\d+ (?:at )?[a-f0-9]{7,40} (?:tests|build|CI) (?:running|started)\.?$/.test(body)
+  return false
+}
+
 export function ledgerRow(line, agent) {
   const [when, route = '', kind = '', body = ''] = line.split('\t', 4)
   const address = route.split(/\s+/)[0]
@@ -21,6 +32,8 @@ export function ledgerRow(line, agent) {
   const valid = Number.isFinite(time) && (address === route || !kind) && to && sender && /^[A-Z][A-Z0-9_-]*$/.test(label)
   let action = 'immediate'
   if (valid && address === route && sender === 'main' && to === 'main') action = 'echo'
+  if (valid && action !== 'echo' && address === route && routineStatus(kind, body, line.split('\t').slice(4)))
+    action = 'digest'
   if (valid && sender === 'ready-wpr' && kind === 'WATCH' && line.split('\t').length === 4 &&
       /^PR CI watcher started for #\d+ at [a-f0-9]+ \(READY [0-9TZ:-]+ from [A-Za-z0-9_-]+->main\); RED\/GREEN line follows from watch->main$/.test(body))
     action = 'digest'

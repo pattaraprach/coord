@@ -244,3 +244,29 @@ test('the final report survives restart without private text, silently granting 
   assert.equal(finishTrial(path, start), true)
   assert.equal(readFileSync(file, 'utf8'), text)
 })
+
+test('only complete routine status templates can batch and late requests in any field stay urgent', (t) => {
+  const path = database(t)
+  const free = line('STACK-FREE', 'runner1 app slot free after #123 delta /verify (stack stopped, browsers closed)')
+  const running = line('RUNNING', 'W79 #123 at abcd123 tests running')
+  const taken = line('STACK-TAKEN', 'runner1 app slot, 30-minute verification window for #123 at abcd123')
+  for (const row of [free, running, taken]) {
+    assert.equal(ledgerRow(row).action, 'digest')
+    assert.equal(ledgerRow(row + '\t-').action, 'digest')
+    assert.equal(ledgerRow(row + ' please register').action, 'immediate')
+    assert.equal(ledgerRow(row + '\tASK: stalled').action, 'immediate')
+    assert.equal(ledgerRow(row + ' ' + 'x'.repeat(250) + ' RED').action, 'immediate')
+  }
+  scan(path, 1000, free)
+  scan(path, 60000, running)
+  scan(path, 90000, taken)
+  assert.equal(plan(path).pending, 1)
+  const blocker = line('VERDICT', 'APPROVE with owner review outstanding')
+  scan(path, 92000, blocker)
+  const report = plan(path)
+  assert.equal(report.total, 1)
+  const { key, ids } = report.items[0]
+  assert.deepEqual(ids, [1, 2, 3, 4])
+  assert.ok(relayReport(path, { operation: 'preview', key }).text.includes(blocker))
+  assert.deepEqual(relayReport(path, { operation: 'read', key }), [[1, free], [2, running], [3, taken], [4, blocker]])
+})

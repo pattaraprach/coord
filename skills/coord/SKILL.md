@@ -15,6 +15,8 @@ In a running Paseo session without native Coord tools, use `~/Applications/coord
 
 When a native Coord notice lists changes and a version, use that list directly. Inspect `checks ID` where needed and acknowledge with `seen VERSION` after review. If the version changed, read `checks` again. Never reply to the notification identity.
 
+For a `ci/HOST` alert, run `~/Applications/coord-feedback ci HOST`. Defer new heavy runs on a busy host. Compare the test suite, commit and scope before retrying. Different worktrees can need separate runs. Keep required checks and existing jobs intact. [CI readings](../../docs/operations.md#ci-memory-and-test-overlap)
+
 On later passes use `checks` for changes since `seen VERSION`. Read `checks ID` only for the items that need detail. For `message/ID` read `checks message/ID` after activation. Compare prior reports and work before acting. A proposed match, chat approval or reported result cannot authorize work or close it. Save the receipt after processing the changes. A cleared check does not mean the work is complete. `fleet` reads host capacity and pending permission counts. `workers HOST` identifies sessions for a targeted inspection. A stale or unknown sample cannot establish capacity or permission status.
 
 If an unlinked request already has a result outside the workboard, use [reported](../../docs/operations.md) with the exact topic revision, reference and short outcome. Leave a missing or dropped tracker row visible until the tracker changes. A reported result still needs verification.

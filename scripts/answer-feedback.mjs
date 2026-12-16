@@ -19,6 +19,7 @@ if (!cmd || ['--help', '-h', 'help'].includes(cmd)) {
       'coord-feedback list',
       'coord-feedback show BATCH [REF]',
       'coord-feedback fleet',
+      'coord-feedback ci [HOST]',
       'coord-feedback relay [diff [OFFSET]|rows [OFFSET]|EVENT_ID]',
       'coord-feedback relay plan [OFFSET] | preview KEY | read KEY',
       'coord-feedback workers [HOST]',
@@ -68,6 +69,12 @@ if (cmd === 'relay') {
   await new Promise((resolve, reject) =>
     process.stdout.write(output + '\n', (error) => (error ? reject(error) : resolve()))
   )
+  process.exit(0)
+}
+if (cmd === 'ci') {
+  if (!dashboard || dashboard === path || ref !== undefined) throw Error('Use ci [HOST]')
+  const { ciView } = await import('./ci-pressure.mjs')
+  console.log(JSON.stringify(ciView(readHealth(dashboard).ci, id)))
   process.exit(0)
 }
 if (cmd === 'fleet') {

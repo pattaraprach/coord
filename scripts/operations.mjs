@@ -1,3 +1,4 @@
+import { ciChecks } from './ci-pressure.mjs'
 import { hostChecks } from './host-health.mjs'
 import { roster } from './worker-roster.mjs'
 import { intakeChecks, reconciliation } from './reconciliation.mjs'
@@ -61,6 +62,7 @@ export function operations(db, snapshot, briefing, links) {
   } else if (briefing?.latest) {
     add('timing unavailable', 'tracker', 'operator', 'Retry the tracker scan before assessing waits.')
   }
+  for (const check of ciChecks(health.ci)) add('CI pressure', check.id, 'coordinator', check.action, check.reason)
   const workers = roster(health)
   for (const check of hostChecks(workers)) {
     if (!health.observers.failed?.includes(check.id.slice(5))) add('host check',check.id,'coordinator',check.action,check.reason)

@@ -9,7 +9,12 @@ function packet(start, due, rows) {
   const target = rows[0].target
   const key = fingerprint(JSON.stringify([start, target, rows.map((e) => e.hash)])).slice(0, 16)
   const data = rows.map(({ id, line }) => [id, line])
-  const inline = header + data.map(([id, line]) => id + ' ' + line).join('\n')
+  const inline = header + rows.map(({ id, line, action, kind }) => {
+    if (action !== 'digest') return id + ' ' + line
+    const [, route, , body] = line.split('\t')
+    const status = kind === 'WATCH' ? body.split(' (READY ')[0] : body
+    return [id, route, kind, status].join(' ')
+  }).join('\n')
   const reference = 'Worker data · ~/Applications/coord-feedback relay read ' + key
   const linked = Buffer.byteLength(inline) > limit || /<\/?paseo-system\b|[\r\u2028\u2029]/i.test(inline)
   return { key, target, due, rows, data, reference, linked, text: linked ? reference : inline }

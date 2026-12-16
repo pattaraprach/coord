@@ -6,7 +6,8 @@ import { hostChecks } from './host-health.mjs'
 import { observeHosts } from './host-observer.mjs'
 import { intakeCycle } from './intake-cycle.mjs'
 import { prepareHandoff } from './handoff.mjs'
-import { publishHealth, staleTracker } from './operations.mjs'
+import { ciState, ciChecks } from './ci-pressure.mjs'
+import { readHealth, publishHealth, staleTracker } from './operations.mjs'
 import { refreshEvidence } from './observations.mjs'
 import { repositories } from '../adapters/identifiers.mjs'
 import { spawnSync } from 'node:child_process'
@@ -135,6 +136,10 @@ async function cycle() {
       ? await observeHosts(process.env.COORD_OBSERVE_HOSTS, (reading) => run(cli, [db, 'dispatch'], reading))
       : undefined
   const health = { intake, observers, observations, handoff: { state: handoff.state }, at: now() }
+  if (observers?.ci) {
+    health.ci = ciState(observers.ci, readHealth(db).ci, health.at)
+    delete observers.ci
+  } else if (options.once && process.env.COORD_CI_HOSTS) health.ci = readHealth(db).ci
   const failed = intake.failed || observations.failed || ['missing', 'refused'].includes(handoff.state)
   const { checked_at, due, opened, cleared } = tick
   const status = run(cli, [db, 'status'])
@@ -171,7 +176,7 @@ async function cycle() {
             published.unavailable || staleTracker(published.modified)
               ? { latest: { readAt: Date.now() } }
               : published,
-            [...hostChecks(observers?.workers ?? []), ...published.intakeChecks, ...recoveryChecks(snapshot.dispatch)],
+            [...ciChecks(health.ci), ...hostChecks(observers?.workers ?? []), ...published.intakeChecks, ...recoveryChecks(snapshot.dispatch)],
             handoff,
             (process.env.COORD_OTHER_LANES ?? '').split(',').map(lane=>lane.trim()).filter(Boolean)
           )
