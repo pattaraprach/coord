@@ -134,3 +134,14 @@ test('local CLI pages through discrepancies, revealing private text only for an 
   assert.notEqual(spawnSync(process.execPath, [...command, 'diff', '-1']).status, 0)
   assert.equal(existsSync(base + '.answers.sqlite'), false)
 })
+
+test('malformed timestamps on extra lines in a relay message cannot silently remove an urgent row', (t) => {
+  const path = database(t)
+  scan(path, 20, line('NOTE', 'old', 'sender->main', start - 5000))
+  const body = line('READY', 'new') + '\n%FT%TZ\tworker->main\tPUSHED\tnew head'
+  const result = scan(path, 100, body, [receipt(1, body)])
+  assert.equal(result.matched, 2)
+  assert.equal(result.invalid, 1)
+  assert.equal(result.immediate, 2)
+  assert.equal(result.differences, 1)
+})

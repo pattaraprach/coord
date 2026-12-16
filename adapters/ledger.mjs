@@ -34,7 +34,7 @@ export function previews(text) {
     if (line.startsWith('[ledger] ')) {
       inside = true
       found.push(line.slice(9))
-    } else if (inside && /^\d{4}-\d\d-\d\dT[^\t]+\t/.test(line)) {
+    } else if (inside && /^(?:\d{4}-\d\d-\d\dT[^\t]+\t|[^\t]*\t[^\t]*->)/.test(line)) {
       found.push(line)
     } else inside = false
   }

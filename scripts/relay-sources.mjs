@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { join } from 'node:path'
-import { readFileSync, lstatSync } from 'node:fs'
+import { readFileSync, lstatSync, chmodSync } from 'node:fs'
 import { sample } from './host-observer.mjs'
 import { fingerprint } from '../adapters/ledger.mjs'
 
@@ -26,6 +26,7 @@ export async function sources(folder, hosts, local, routes) {
     await exec('rsync', [
       '-ct', '--timeout=12', '-e', jump ? ssh + ' -J ' + jump : ssh, host + ':coord/waiting.tsv', path
     ], { timeout: 17000, killSignal: 'SIGKILL', maxBuffer: 8192 })
+    chmodSync(path, 0o600)
     return snapshot(path)
   }
   return Promise.all([...hosts, 'local'].map(async (host) => {
