@@ -240,7 +240,7 @@ test('the age warning precedes hard expiry and never reinstates the old holder',
   nominate(db, 'a', 0)
   const a = await coordinator(t, db, 'a', 1)
   await take(a)
-  const clock = new DatabaseSync(db)
+  const clock = new DatabaseSync(db, { timeout: 1500 })
   t.after(() => clock.close())
   clock.exec('UPDATE coordinator_terms SET activated=activated-28801')
   assert.equal((await resume(a)).rotation.active.reason, 'age')
