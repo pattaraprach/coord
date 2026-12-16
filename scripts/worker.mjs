@@ -3,6 +3,8 @@ import { createHash, randomUUID } from 'node:crypto'
 import { cpus, freemem, availableParallelism } from 'node:os'
 import {
   writeFileSync,
+  linkSync,
+  unlinkSync,
   lstatSync,
   realpathSync,
   openSync,
@@ -14,6 +16,7 @@ import {
 import { isAbsolute, join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { pathToFileURL, fileURLToPath } from 'node:url'
+import { withPickup } from './worker-journal.mjs'
 import { gateway } from './host-gateway.mjs'
 
 const now = () => Math.floor(Date.now() / 1000)
@@ -60,12 +63,13 @@ function localFile(path, limit) {
   }
 }
 
-function capacityFor(capacity, sample, job) {
+function capacityFor(capacity, sample, job, reserved) {
   return (
     capacity.fresh &&
     capacity.slots > 0 &&
-    sample.free_mb >= 512 + capacity.reserved_mb + job.memory_mb &&
-    sample.cpu_idle >= 10 + capacity.reserved_cpu + job.cpu &&
+    capacity.reserved + (reserved ? 0 : 1) <= capacity.slots &&
+    sample.free_mb >= 512 + capacity.reserved_mb + (reserved ? 0 : job.memory_mb) &&
+    sample.cpu_idle >= 10 + capacity.reserved_cpu + (reserved ? 0 : job.cpu) &&
     job.memory_mb >= 128 &&
     job.cpu >= Math.ceil(100 / availableParallelism())
   )
@@ -163,22 +167,33 @@ function sessionProfile(config, assignment) {
   return { state: 'claimed', attempt, generation, profile: path }
 }
 
-async function execute(job, assignment, capacity, config, send, sample) {
+async function execute(assignment, capacity, config, send, sample, journal, active) {
+  const job = config.jobs.find((item) => item.id === assignment.id)
+  const running = active?.state === 'running'
   const { attempt, generation, action, host } = assignment
   const folder = config.proofs
   const update = (kind, text) => send({ kind, action: kind + '-' + action, attempt, generation, text })
   let input
   try {
     if (config.project !== assignment.project || !matches(job, assignment)) throw Error('Wrong subject')
-    if (!capacityFor(capacity, await sample(), assignment)) throw Error('Local pressure')
-    if (job.operation === 'session') return sessionProfile(config, assignment)
+    if (!capacityFor(capacity, await sample(), assignment, !!active)) throw Error('Local pressure')
+    if (job.operation === 'session') {
+      if (running) return { state: 'reconcile', attempt }
+      journal.save('profile', assignment)
+      return sessionProfile(config, assignment)
+    }
     input = localFile(job.input, maxInput)
     if (sha(input) !== job.sha256) throw Error('Unexpected input')
   } catch {
+    if (running) return { state: 'reconcile', attempt }
     return update('decline', 'Local preflight refused the scope, input or resource budget before pickup.')
   }
+  journal.save('pickup', assignment)
   const ack = update('ack')
-  if (ack.replayed || ack.state !== 'running' || ack.deadline <= now()) throw Error('No current authority')
+  if (!!ack.replayed !== running || ack.state !== 'running' || ack.deadline <= now()) {
+    journal.save('uncertain', assignment)
+    throw Error('No current authority')
+  }
   const rounds = job.operation === 'benchmark' ? 8 : 1
   const start = performance.now()
   let digest
@@ -203,29 +218,59 @@ async function execute(job, assignment, capacity, config, send, sample) {
       elapsed_ms: elapsed
     }) + '\n'
   )
-  writeFileSync(receiptPath(folder, action), proof, { flag: 'wx', mode: 0o600, flush: true })
+  const path = receiptPath(folder, action)
+  const temp = path + '.' + randomUUID()
+  writeFileSync(temp, proof, { flag: 'wx', mode: 0o600, flush: true })
+  try {
+    linkSync(temp, path)
+  } finally {
+    unlinkSync(temp)
+  }
   return send(submission(assignment, proof))
 }
 
 export async function cycle(config, sample = observe, send = (input) => sendTo(config, input)) {
+  if (!config.jobs.length) return poll(config, sample, send)
+  return withPickup(config, (journal) => poll(config, sample, send, journal))
+}
+
+async function poll(config, sample, send, journal) {
   const { capacity, queued, active, project } = send(await sample())
   if (project !== config.project) throw Error('Wrong project for worker')
-  const folder = config.proofs
+  let supported = config.jobs.map((job) => job.id)
+  if (config.declined && supported.length > 1) supported = supported.filter((id) => id !== config.declined)
+  const reconcile = { state: 'reconcile', attempt: active?.attempt }
   if (active) {
-    if (active.state === 'held') return { state: 'reconcile', attempt: active.attempt }
-    if (config.jobs.some((job) => job.id === active.id && job.operation === 'session'))
+    if (!journal || active.state === 'held') return reconcile
+    const saved = journal.read(active)
+    if (active.state === 'running') {
+      if (config.jobs.some((job) => job.id === active.id && job.operation === 'session'))
+        return { state: active.state, attempt: active.attempt, generation: active.generation }
+      if (lstatSync(receiptPath(config.proofs, active.action), { throwIfNoEntry: false }))
+        return restoreResult(config.proofs, { ...active, project }, send)
+      if (saved?.stage !== 'pickup') return reconcile
+      return execute(saved.assignment, capacity, config, send, sample, journal, active)
+    }
+    if (active.state !== 'claimed') return reconcile
+    if (saved?.stage === 'profile')
       return { state: active.state, attempt: active.attempt, generation: active.generation }
-    return restoreResult(folder, { ...active, project }, send)
-  }
-  if (!config.jobs.length || !queued || !capacity.fresh || capacity.reserved >= capacity.slots)
+    if (!['claim', 'pickup'].includes(saved?.stage)) return reconcile
+    supported = saved.supported
+  } else if (!supported.length || !queued || !capacity.fresh || capacity.reserved >= capacity.slots) {
     return { state: 'idle' }
-  const supported = config.jobs.map((job) => job.id)
-  const response = send({ kind: 'claim', action: randomUUID(), supported })
-  if (!response.assignment) return { state: 'waiting' }
-  if (response.replayed) return { state: 'reconcile', attempt: response.assignment.attempt }
-  const job = config.jobs.find((item) => item.id === response.assignment.id)
-  const reply = await execute(job, response.assignment, capacity, config, send, sample)
-  return reply.state === 'absent' ? { ...reply, declined: response.assignment.id } : reply
+  }
+  const action = active?.action ?? randomUUID()
+  if (!active) journal.begin(action, supported)
+  const { assignment, replayed } = send({ kind: 'claim', action, supported })
+  if (!assignment) return active ? reconcile : { state: 'waiting' }
+  if (
+    !!replayed !== !!active ||
+    assignment.action !== action ||
+    (active && !['attempt', 'generation', 'id'].every((k) => active[k] === assignment[k]))
+  )
+    return { state: 'reconcile', attempt: assignment.attempt }
+  const reply = await execute(assignment, capacity, config, send, sample, journal, active)
+  return reply.state === 'absent' ? { ...reply, declined: assignment.id } : reply
 }
 
 function loadConfig(path) {
@@ -253,7 +298,7 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
   do {
     try {
       const config = loadConfig(path)
-      if (declined && config.jobs.length > 1) config.jobs = config.jobs.filter((job) => job.id !== declined)
+      config.declined = declined
       const reply = await cycle(config)
       declined = reply.declined
       process.stdout.write(JSON.stringify(reply) + '\n')

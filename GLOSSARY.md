@@ -91,7 +91,7 @@ The share of a worker host’s capacity held for an attempt. A reservation can o
 
 **Pickup**
 
-A worker confirms that it has taken responsibility for a particular attempt before its deadline.
+A worker confirms that it has taken responsibility for a particular attempt before its deadline. Recovering a lost pickup reply continues that attempt under the original deadline.
 
 **Progress**
 

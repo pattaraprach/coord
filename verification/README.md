@@ -27,6 +27,8 @@ The finite trace covers one execution. [Tear and the recovery tests](../docs/arc
 
 Progress assumes continuously enabled operations eventually run. A visible review can still require human intervention. The model assumes a definitive negative lookup rules out delayed execution. Adapters unable to guarantee that must choose review. Real host budgets, elapsed time, session fencing, multiple workers and paid launches are outside this proof. The implemented claim and recovery paths are exercised by [dispatch tests](../crates/intake/tests/dispatch.rs).
 
+[Pickup](models/Pickup.tla) models interrupted claims with a local journal, lost authority, changing capacity and a missing journal. [RepeatProfile](models/RepeatProfile.cfg) permits a replay after a profile is issued and must violate `OneEffect`. [Process tests](operations.test.mjs) kill real workers after a claim or acknowledgement commits and verify the grant, proof and remaining reservation on restart.
+
 [Lease](models/Lease.tla) checks one slot and up to two generations through release, pickup, timeout, reconciliation and proof. [ExpiredCapacity](models/ExpiredCapacity.cfg) frees an uncertain slot. [LateProof](models/LateProof.cfg) admits a previous generation. [LostPickup](models/LostPickup.cfg) hides an overdue job. Each control must break its matching invariant. The [Tear grant test](../tests/model/grant.rs) checks one fresh grant across overlapping CLI processes, including duplicate actions whose replies arrive in either order. [Operational tests](operations.test.mjs) check the scripts, a real benchmark, SSH command restrictions, MCP pickup and backup recovery.
 
 ## Multiple projects

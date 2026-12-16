@@ -387,3 +387,105 @@ test('a pre-dispatch board keeps the coordinator and receipt across the first up
   assert.deepEqual(after.rotation, before.rotation)
   assert.equal(after.dispatch.paused, false)
 })
+
+for (const phase of ['claim', 'ack']) {
+  test('process death after ' + phase + ' commit resumes the same grant under a one-slot budget', async (t) => {
+    const { config, status, board, dir } = setup(t)
+    const metrics = { kind: 'host', observed_at: now(), cpu_idle: 60, free_mb: 768 }
+    const child = spawnSync(process.execPath, ['--input-type=module', '-e', `
+      import { cycle } from './scripts/worker.mjs'
+      import { gateway } from './scripts/host-gateway.mjs'
+      const config = JSON.parse(process.env.CONFIG)
+      await cycle(config, () => JSON.parse(process.env.METRICS), (msg) => {
+        const reply = gateway(config, msg)
+        if (msg.kind === process.env.PHASE) process.kill(process.pid, 'SIGKILL')
+        return reply
+      })`], { env: { ...process.env, COORD_BIN: cli, PHASE: phase, CONFIG: JSON.stringify(config), METRICS: JSON.stringify(metrics) } })
+    assert.equal(child.signal, 'SIGKILL', child.stderr.toString())
+    const before = status()
+    assert.equal(before.hosts[0].reserved, 1)
+    const result = await cycle(config, () => metrics)
+    assert.equal(result.state, 'result')
+    assert.equal(result.generation, 1)
+    assert.equal(result.attempt, before.queue[0].attempt)
+    assert.equal(status().hosts[0].reserved, 0)
+    assert.equal((await cycle(config, () => metrics)).state, 'idle')
+    assert.equal(readdirSync(dir).filter((f) => f.endsWith('.json')).length, 1)
+    assert.equal(board().requests[0].status, 'open')
+  })
+}
+
+test('recovery waits under load, refuses a changed job and never takes a held slot', async (t) => {
+  const { config, sample, status, dispatch, dir } = setup(t)
+  const metrics = sample()
+  await assert.rejects(cycle(config, () => metrics, (msg) => {
+    const reply = gateway(config, msg)
+    if (msg.kind === 'ack') throw Error('lost pickup')
+    return reply
+  }), /lost pickup/)
+  let n = 0
+  assert.equal((await cycle(config, () => ++n === 1 ? metrics : { ...metrics, free_mb: 600 })).state, 'reconcile')
+  const different = { ...config, jobs: [{ ...config.jobs[0], operation: 'digest' }] }
+  assert.equal((await cycle(different, () => metrics)).state, 'reconcile')
+  dispatch({ kind: 'freeze' })
+  const frozen = status().hosts[0]
+  assert.equal((await cycle({ ...config, slots: 0 }, () => ({
+    ...metrics, observed_at: frozen.observed_at
+  }))).state, 'reconcile')
+  assert.equal(status().hosts[0].reserved, 1)
+  assert.equal(readdirSync(dir).filter((f) => f.endsWith('.json')).length, 0)
+})
+
+test('two overlapping polls cannot start the same local worker', async (t) => {
+  const { config, sample, status } = setup(t)
+  const metrics = sample()
+  const first = cycle(config, () => metrics)
+  await assert.rejects(cycle(config, () => metrics), /locked/)
+  assert.equal((await first).state, 'result')
+  assert.equal(status().queue[0].generation, 1)
+})
+
+test('only verified prerequisites unblock a job, then capacity and a lost response gate execution', async (t) => {
+  const { config, sample, status, dir, db, work } = setup(t, { links: true })
+  const file = join(dir, 'workboard.sqlite')
+  const tracker = new DatabaseSync(file)
+  t.after(() => tracker.close())
+  tracker.exec("CREATE TABLE prs(n,state); INSERT INTO prs VALUES (51,'merged'),(53,'open')")
+  const scan = () => good(call('watch', [db, '--workboard', file, '--board', '--once'], undefined, {
+    COORD_TRACKER_REPO: work.repo
+  }))
+  tracker.exec('CREATE TABLE tasks(id,title,state,who,next,waits,eta,touched); ALTER TABLE prs ADD COLUMN task; ALTER TABLE prs ADD COLUMN branch')
+  assert.equal(scan().observations.saved, 2)
+  assert.equal(status().queue[0].state, 'blocked')
+  tracker.exec("UPDATE prs SET state='merged' WHERE n=53")
+  assert.equal(scan().observations.saved, 1)
+  const metrics = sample()
+  const full = { ...config, slots: 0 }
+  assert.equal((await cycle(full, () => ({ ...metrics, observed_at: metrics.observed_at - 1 }))).state, 'idle')
+  assert.equal(status().queue[0].state, 'queued')
+  await assert.rejects(cycle(config, () => metrics, (input) => {
+    const response = gateway(config, input)
+    if (input.kind === 'claim') throw Error('lost reply')
+    return response
+  }), /lost reply/)
+  assert.equal((await cycle(config, () => metrics)).state, 'result')
+  assert.equal(status().queue[0].generation, 1)
+})
+
+test('an interrupted session claim creates exactly one profile and never sends pickup for the agent', async (t) => {
+  const { config, sample, status, dir } = setup(t)
+  const metrics = sample()
+  config.jobs[0].operation = 'session'
+  await assert.rejects(cycle(config, () => metrics, (msg) => {
+    const reply = gateway(config, msg)
+    if (msg.kind === 'claim') throw Error('lost response')
+    return reply
+  }), /lost response/)
+  const recovered = await cycle(config, () => metrics)
+  assert.equal(recovered.state, 'claimed')
+  assert.ok(recovered.profile)
+  assert.equal((await cycle(config, () => metrics)).profile, undefined)
+  assert.equal(readdirSync(dir).filter((name) => name.endsWith('.mcp.json')).length, 1)
+  assert.equal(status().queue[0].state, 'claimed')
+  assert.equal(status().hosts[0].reserved, 1)
+})

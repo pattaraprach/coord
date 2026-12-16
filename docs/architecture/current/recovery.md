@@ -27,6 +27,12 @@ A lost heartbeat means execution is uncertain. A responsive host can also have a
 
 A lease protects writes that validate it. A disconnected worker may still change a branch or call an external service. Limit worker privileges, isolate each workspace and require current authority at the point of controlled publication.
 
+## If a local worker loses a reply
+
+The [worker journal](../../../scripts/worker-journal.mjs) keeps the original claim action, supported jobs and pickup state in the worker’s private proof directory. SQLite serializes polls for this identity and releases the lock on process death. Keep the same directory on a local filesystem across restarts. Changing the binding or job list prevents replay.
+
+A matching live reservation permits the [worker](../../../scripts/worker.mjs) to replay the same claim. The dispatcher must return the original assignment and revalidate eligibility and capacity. Count the existing reservation once. After an interrupted pickup of a local digest or benchmark, the same acknowledgement must still be current. Only that pure computation may run again before a proof exists. Publish a single proof without overwriting a prior file. If a proof exists, submit it unchanged. Never replace an issued session profile or start a new agent on the strength of a journal. A missing journal cannot authorize execution. A held attempt requires reconciliation.
+
 ## If a launch reply is lost
 
 | Observation | Required action |

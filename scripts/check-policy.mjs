@@ -44,7 +44,10 @@ export function check(task, clock, index, prior, now, limits) {
   const add = (key, reason, action, from, actor = 'coordinator') => {
     const [warn, red] = limits[key] ?? [0, 0]
     const since = from ?? prior?.conditions?.find((c) => c.reason === reason)?.since ?? now
-    conditions.push({ reason, action, actor, since, warnAt: since + warn * 60000, dueAt: since + red * 60000 })
+    const condition = { reason, action, actor, since, warnAt: since + warn * 60000, dueAt: since + red * 60000 }
+    if (['pickup', 'progress', 'resolved', 'approved', 'failure'].includes(key) || reason.startsWith('Worker '))
+      condition.recheck = true
+    conditions.push(condition)
   }
   if (state === 'waiting-owner') {
     add(

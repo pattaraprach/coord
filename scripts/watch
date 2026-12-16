@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { resolveSessions, sessions, sessionOptions } from '../adapters/paseo/coordinator.mjs'
 import { saveBoard, privateDirectory } from './board.mjs'
-import { publishChecks, checkStatus } from './check-digest.mjs'
+import { publishChecks, checkStatus, recoveryChecks } from './check-digest.mjs'
 import { hostChecks } from './host-health.mjs'
 import { observeHosts } from './host-observer.mjs'
 import { intakeCycle } from './intake-cycle.mjs'
@@ -145,7 +145,8 @@ async function cycle() {
     try {
       privateDirectory(db)
       publishHealth(db, health)
-      const published = saveBoard(db, run(cli, [db, 'board']), workboard, selection)
+      const snapshot = run(cli, [db, 'board'])
+      const published = saveBoard(db, snapshot, workboard, selection)
       if (published) {
         health.coordinator_checks_due = published.latest?.coordinatorChecks?.length
         const tracker = run(cli, [db, 'admin'], {
@@ -160,7 +161,7 @@ async function cycle() {
             published.unavailable || staleTracker(published.modified)
               ? { latest: { readAt: Date.now() } }
               : published,
-            [...hostChecks(observers?.workers ?? []), ...published.intakeChecks],
+            [...hostChecks(observers?.workers ?? []), ...published.intakeChecks, ...recoveryChecks(snapshot.dispatch)],
             handoff,
             (process.env.COORD_OTHER_LANES ?? '').split(',').map(lane=>lane.trim()).filter(Boolean)
           )

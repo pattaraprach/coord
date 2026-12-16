@@ -258,3 +258,45 @@ test('a check that cleared and returned before the next receipt is visible again
   publishChecks(path, 'main', scan(now + 2, ['W1', 'W2']))
   assert.deepEqual(checkList(path, { now: now + 2 }).groups, { Triage: ['W1'] })
 })
+
+test('receipt starts one follow-up per unchanged stall across unrelated changes and restarts', async (t) => {
+  const path = database(t)
+  const sent = []
+  const send = async (target, text) => sent.push({ target, text })
+  const publish = (minutes, ids = ['W5'], target = 'main') => {
+    const time = now + minutes * 60000
+    const view = scan(time, ids)
+    for (const check of view.latest.coordinatorChecks) {
+      check.reason = 'Worker pickup'
+      check.recheck = true
+    }
+    publishChecks(path, target, view)
+    return checkList(path, { now: time })
+  }
+  const first = publish(0)
+  checkList(path, { now, seen: first.version })
+  const second = publish(15, ['W5', 'W8'])
+  checkList(path, { now: now + 900000, seen: second.version })
+  assert.equal(publish(29, ['W5','W8']).changed, 0)
+  const reminder = publish(30, ['W5', 'W8'])
+  assert.deepEqual(reminder.groups, { 'Still blocked · Worker pickup': ['W5'] })
+  await notifyChecks(path, 'main', send, now + 1800000)
+  assert.equal(sent.length, 1)
+  assert.doesNotMatch(sent[0].text, /Private title/)
+  checkList(path, { now: now + 1800000, seen: reminder.version })
+  assert.equal(publish(90).changed, 0)
+  assert.equal(publish(91, []).total, 0)
+  assert.deepEqual(publish(92).groups, { 'Worker pickup': ['W5'] })
+  assert.deepEqual(publish(93, ['W5'], 'new').groups, { 'Worker pickup': ['W5'] })
+})
+
+test('a held attempt stays visible with the original host and worker until reconciled', async (t) => {
+  const { recoveryChecks } = await import('../scripts/check-digest.mjs')
+  const path = database(t)
+  const row = { state:'held', id:'task', attempt:17, host:'lab', worker:'W2', generation:2, deadline:123 }
+  publishChecks(path, 'main', scan(now, []), recoveryChecks({ queue:[row, {...row, state:'running', attempt:18}] }))
+  assert.equal(checkList(path, { now }).total, 1)
+  assert.equal(checkList(path, { now, task:'attempt/17' }).worker, 'W2')
+  publishChecks(path, 'main', scan(now+1, []), recoveryChecks({queue:[]}))
+  assert.equal(checkList(path, { now: now+1 }).total, 0)
+})

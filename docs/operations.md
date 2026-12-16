@@ -72,6 +72,7 @@ Coord requires a reading younger than 120 seconds, a free slot and sufficient me
 ## Interruptions and proof
 
 - A worker has 120 seconds to pick up the attempt and 15 minutes per milestone. A repeated update cannot extend a deadline. Check overdue pickups, held attempts, missing evidence and stale hosts in **Needs attention**. Use `dispatch` status for the attempt and generation. Keep the same action ID when retrying an unchanged operation.
+- Restart the worker with the same config and private proof directory. Keep the hidden pickup database there. The worker can recover a lost claim or pickup reply within its original deadline. It reuses saved proof. A missing journal, changed assignment or unresolved session cannot start another worker. See [local recovery](architecture/current/recovery.md#if-a-local-worker-loses-a-reply).
 - A held attempt keeps capacity. Inspect the runtime and proof directory. Record `unknown` or `running` to keep the hold. Use `finished` with `sha256` and `environment` to submit recovered evidence. Use `absent` only after ruling out a delayed start or a remaining effect. This permits another attempt on eligible work.
 
 ```sh
@@ -113,6 +114,8 @@ To flag disk pressure, set `COORD_DISK_MIN_GIB` to a map of host aliases and the
 For a coordinator responsible for part of the board, set `COORD_OTHER_LANES` to a comma-separated list of lanes managed separately. Those lanes stay in the owner view. Unassigned work and trackers without lanes stay in the coordinator digest.
 
 Set `COORD_CHECKS_PUSH=1` with the owner question connection for Paseo notifications. A fresh check list goes only to the selected Main after the two coordinator pointers agree. The trial cutoff stops notifications. A new recipient can receive the current list immediately. Changed checks for the same recipient wait at least 30 minutes between notices. Clearing checks alone causes no new notice. A lost receipt stays uncertain. Inspect the recipient history before intervention.
+
+The check list includes held attempts as `attempt/NUMBER`. After Main acknowledges a pickup, stalled build, resolved dependency, reviewed draft, CI failure or held attempt, an unchanged condition returns once after 30 minutes. The next scan groups it under **Still blocked**. A changed task, cleared condition or new coordinator resets that comparison. The notification cooldown still applies. A reminder grants no authority to launch or release work.
 
 - `coord-feedback resume focus` shows the selected coordinator up to four groups of checks, with CI failures, reviewed drafts, unrouted decisions and repeated checks first. Use the full `resume` for the handoff checkpoint.
 - `coord-feedback checks` lists new or changed checks by reason, cleared IDs and current fleet counts. Use `checks --all` to include unchanged checks. A replacement receives a fresh list.
