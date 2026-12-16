@@ -119,6 +119,7 @@ function Board() {
   };
   const enabled=!!key&&!!data?.questionsEnabled
   const desk=useAnswers(enabled?key:"",go)
+  const queued = enabled && desk.queue.length > 0;
   const load = async (token: string) => {
     try {
       const fresh = await api<Snapshot>(token, "board");
@@ -273,7 +274,7 @@ function Board() {
                 <circle cx="10" cy="12" r="8" stroke="currentColor" />
                 <circle cx="18" cy="12" r="8" stroke="var(--attention)" />
               </svg>
-              Coord
+              <span className={queued ? "max-[480px]:invisible" : undefined}>Coord</span>
             </div>
             {key && (
               <Button
@@ -324,7 +325,7 @@ function Board() {
                   Stale
                 </Badge>
               )}
-              <span className="tabular">{data.checked_at ? "Checked " + time(data.checked_at) : "No checks yet"}</span>
+              <span className={queued ? "tabular md:max-xl:sr-only" : "tabular"}>{data.checked_at ? "Checked " + time(data.checked_at) : "No checks yet"}</span>
               <Button
                 size="icon-sm"
                 variant="ghost"
