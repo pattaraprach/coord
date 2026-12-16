@@ -1,11 +1,13 @@
 import { useState } from "react";
-import { ChartGantt, Columns3, List, Search } from "lucide-react";
+import { DetailDialog } from "./DetailDialog";
+import { DialogClose } from "./ui/dialog";
+import { ChartGantt, Columns3, List, Search, SlidersHorizontal } from "lucide-react";
 import type { Briefings, Task } from "./Briefing";
 import { blocker, WorkItem, stateLabel } from "./WorkItem";
 import { WorkGantt } from "./WorkGantt";
 import { Input } from "./ui/input";
 import { Button } from "./ui/button";
-import { Kanban, KanbanBoard, KanbanColumn, KanbanColumnContent, KanbanItem } from "./reui/kanban";
+import { Kanban, KanbanBoard, KanbanColumn, KanbanColumnContent } from "./reui/kanban";
 
 const views = { Board: Columns3, Gantt: ChartGantt, List };
 const lanes: Record<string, string> = {
@@ -23,9 +25,15 @@ const lanes: Record<string, string> = {
 };
 function Board({ rows, data }: { rows: Task[]; data: Briefings }) {
   const columns: Record<string, Task[]> = Object.create(null);
+  const priority = (task: Task) => {
+    const check = task.clock?.check;
+    if (!check || (data.latest?.readAt ?? 0) < (check.warnAt ?? check.dueAt)) return Infinity;
+    return check.dueAt;
+  };
   const states = new Set(rows.map((t) => t.state));
   for (const state of new Set([...Object.keys(lanes), ...states]))
-    if (states.has(state)) columns[state] = rows.filter((t) => t.state === state);
+    if (states.has(state))
+      columns[state] = rows.filter((t) => t.state === state).sort((a, b) => priority(a) - priority(b));
   return (
     <Kanban value={columns} onValueChange={() => undefined} getItemValue={(t) => t.id}>
       <KanbanBoard className="flex snap-x items-start gap-3 overflow-x-auto pb-4 sm:flex">
@@ -53,9 +61,7 @@ function Board({ rows, data }: { rows: Task[]; data: Briefings }) {
             </h2>
             <KanbanColumnContent value={id} className="min-h-0 overflow-y-auto">
               {items.map((task) => (
-                <KanbanItem key={task.id} value={task.id} disabled className="opacity-100">
-                  <WorkItem compact task={task} data={data} />
-                </KanbanItem>
+                <WorkItem key={task.id} compact task={task} data={data} />
               ))}
             </KanbanColumnContent>
           </KanbanColumn>
@@ -142,7 +148,7 @@ export function Tracker({ data, initial }: { data: Briefings; initial: string })
         />
       </div>
       <div className="flex flex-wrap items-center gap-1">
-        {Array.from(groups).map((g) => (
+        {["open", "coordinator", "waiting-owner", "blocked", "all"].map((g) => (
           <button
             key={g}
             className="cursor-pointer rounded-md px-2.5 py-1.5 text-xs font-medium text-muted-foreground capitalize hover:bg-muted aria-pressed:bg-foreground aria-pressed:text-background"
@@ -152,6 +158,35 @@ export function Tracker({ data, initial }: { data: Briefings; initial: string })
             {g === "coordinator" ? "Coordinator checks" : stateLabel(g)}
           </button>
         ))}
+        <DetailDialog
+          title="Filter by status"
+          trigger={
+            <Button variant="outline" size="sm" className="ml-auto">
+              <SlidersHorizontal />
+              {Object.hasOwn(lanes, filter) && filter !== "waiting-owner" ? lanes[filter] : "Status"}
+            </Button>
+          }
+        >
+          <div className="grid grid-cols-2 gap-1">
+            {[...groups]
+              .filter((g) => data.tasks.some((t) => t.state === g))
+              .map((g) => (
+                <DialogClose
+                  key={g}
+                  render={
+                    <Button
+                      variant={filter === g ? "outline" : "ghost"}
+                      className="justify-between"
+                      onClick={() => setFilter(g)}
+                    />
+                  }
+                >
+                  {lanes[g] ?? stateLabel(g)}
+                  <span className="text-muted-foreground">{data.tasks.filter((t) => t.state === g).length}</span>
+                </DialogClose>
+              ))}
+          </div>
+        </DetailDialog>
       </div>
       {filter === "coordinator" && data.latest && (
         <p className="text-xs text-muted-foreground">

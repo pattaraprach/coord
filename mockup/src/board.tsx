@@ -255,7 +255,7 @@ function Board() {
     </>
   );
   return (
-    <OwnerContext.Provider value={key ? { open } : null}>
+    <OwnerContext.Provider value={key ? { open, files: (id) => go("files", id) } : null}>
       <div className="min-h-dvh md:grid md:grid-cols-[220px_minmax(0,1fr)]">
         <aside className="border-b bg-sidebar md:sticky md:top-0 md:flex md:h-dvh md:flex-col md:overflow-auto md:border-r md:border-b-0">
           <div className="flex h-14 items-center justify-between px-5 md:h-16">
@@ -390,7 +390,7 @@ function Board() {
               ) : (
                 <p>Connect a workboard to see tasks and release evidence.</p>
               ))}
-            {page === "files" && <FeatureFiles key={filter} token={key} filter={filter} />}
+            {page === "files" && <FeatureFiles key={filter} token={key} filter={filter} tasks={briefing?.tasks} />}
             {page === "requests" && (
               <>
                 <Requests {...data} />

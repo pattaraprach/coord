@@ -9,6 +9,8 @@ import {
   ExternalLink,
   ArrowUpRight,
   Clock3,
+  Flag,
+  Images,
 } from "lucide-react";
 import type { Task, Briefings } from "./Briefing";
 import { time } from "./Briefing";
@@ -22,6 +24,9 @@ import {
   TimelineSeparator,
   TimelineTitle,
 } from "./reui/timeline";
+import { useContext } from "react";
+import { OwnerContext } from "./Owner";
+import { Button } from "./ui/button";
 import { DetailDialog } from "./DetailDialog";
 import { blocked, conflict, failed } from "@/lib/releases";
 
@@ -160,12 +165,19 @@ function Timing({ task, data }: { task: Task; data: Briefings }) {
 
 export function WorkDetail({ task, data }: { task: Task; data: Briefings }) {
   const events = activity(task, data);
+  const files = useContext(OwnerContext)?.files;
   return (
     <div className="space-y-4 pb-2">
       <p className="text-xs text-muted-foreground">
         {task.id} · {stateLabel(task.state)} · {task.who || "Unassigned"}
         {task.eta && " · ETA " + task.eta}
       </p>
+      {files && (
+        <Button variant="outline" size="sm" onClick={() => files(task.id)}>
+          <Images />
+          Find mockups & plans
+        </Button>
+      )}
       <Timing task={task} data={data} />
       <Issues task={task} />
       {issueDates(task).map((e) => (
@@ -214,6 +226,76 @@ export function WorkDetail({ task, data }: { task: Task; data: Briefings }) {
     </div>
   );
 }
+function BoardCard({ task, data }: { task: Task; data: Briefings }) {
+  const check = task.clock?.check;
+  const now = data.latest?.readAt;
+  const due = check && now && now >= (check.warnAt ?? check.dueAt) ? check : null;
+  const late = !!due && !!now && now >= due.dueAt;
+  const reason = blocker(task);
+  const pull = task.prs.find((p) => p.rawState === "open");
+  const title = label(task);
+  const issue = task.issues?.find((i) => title.startsWith(i.identifier + " ") || title.startsWith(i.identifier + ":"));
+  const clean = issue ? title.slice(issue.identifier.length).replace(/^[: ·–—-]+/, "") : title;
+  return (
+    <div className="rounded-lg border bg-background p-3 shadow-xs transition-colors hover:border-muted-foreground/40">
+      <DetailDialog
+        title={title}
+        trigger={
+          <button
+            type="button"
+            className="group block w-full cursor-pointer space-y-2 text-left focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
+              <WorkIcon task={task} />
+              <span>{task.id}</span>
+              {pull && <span>· #{pull.n}</span>}
+              {task.clock && now && (
+                <span
+                  className="ml-auto inline-flex items-center gap-1 tabular-nums"
+                  title={"First seen " + time(task.clock.since) + " Bangkok"}
+                >
+                  <Clock3 className="size-3" />
+                  {duration(now - task.clock.since)}
+                </span>
+              )}
+            </span>
+            <span className="block text-[13px] font-medium leading-5 [overflow-wrap:anywhere] group-hover:underline">
+              {clean || title}
+            </span>
+            {reason && <span className="block text-xs text-exception-ink">{reason}</span>}
+            {due && now ? (
+              <span
+                title={due.reason + " · " + due.action}
+                className={
+                  "flex w-fit items-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium " +
+                  (late ? "bg-exception/10 text-exception-ink" : "bg-attention/10 text-attention-ink")
+                }
+              >
+                <Flag aria-hidden="true" className="size-3 shrink-0" fill={late ? "currentColor" : "none"} />
+                {due.actor === "owner" ? "Owner" : "Coordinator"} ·{" "}
+                {late
+                  ? now - due.dueAt < 60000
+                    ? "Due now"
+                    : duration(now - due.dueAt) + " late"
+                  : "in " + duration(due.dueAt - now)}
+              </span>
+            ) : task.quiet ? (
+              <span className="block text-xs text-attention-ink">Quiet 12h</span>
+            ) : null}
+          </button>
+        }
+      >
+        <WorkDetail task={task} data={data} />
+      </DetailDialog>
+      {!!task.issues?.length && (
+        <div className="mt-2">
+          <Issues task={task} />
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function WorkItem({
   task,
   data,
@@ -225,11 +307,12 @@ export function WorkItem({
   compact?: boolean;
   decision?: boolean;
 }) {
+  if (compact) return <BoardCard task={task} data={data} />;
   const reason = blocker(task);
   const check = task.clock?.check;
   const now = data.latest?.readAt;
   return (
-    <div className={compact ? "rounded-lg border bg-background p-3 shadow-xs" : "py-3"}>
+    <div className="py-3">
       <DetailDialog
         title={label(task)}
         trigger={
@@ -249,7 +332,7 @@ export function WorkItem({
               )}
               <span className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
                 <span>{task.id}</span>
-                {!decision && !compact && <span className="capitalize">{stateLabel(task.state)}</span>}
+                {!decision && <span className="capitalize">{stateLabel(task.state)}</span>}
                 {task.clock && now && (
                   <span
                     title={"First seen in this status " + time(task.clock.since) + " Bangkok"}
@@ -273,7 +356,7 @@ export function WorkItem({
                 </span>
               )}
             </span>
-            {!compact && <ArrowUpRight className="size-4 shrink-0 text-muted-foreground" />}
+            <ArrowUpRight className="size-4 shrink-0 text-muted-foreground" />
           </button>
         }
       >

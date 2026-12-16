@@ -1,42 +1,17 @@
-import { ChoiceDialog } from "./ChoiceDialog";
+import { selectFiles, types, type Group, type Item } from "@/lib/inventory";
+import { time, type Task } from "./Briefing";
 import { DetailDialog } from "./DetailDialog";
-import { useEffect, useState } from "react";
-import { BadgeCheck, Maximize2, FileCode, Image, X } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { BadgeCheck, FileCode, Image, X, RefreshCw, Search, FolderOpen } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { api } from "./Owner";
 
-type Item = {
-  id: string;
-  path: string;
-  kind: "image" | "html";
-  title: string;
-  group: string;
-  refs: string[];
-  caption?: string;
-  approved: boolean;
-  updated: number;
-  answer?: string;
-  missing?: boolean;
-};
 type Catalog = {
   references: Record<string, string[]>;
   items: Item[];
   warnings: string[];
   roots: Record<string, string>;
-};
-const types = {
-  All: () => true,
-  Approved: (item: Item) => item.approved,
-  Images: (item: Item) => item.kind === "image",
-  HTML: (item: Item) => item.kind === "html",
-  Mockups: (item: Item) => /mock[ -]?ups?|prototypes?|previews?/i.test(item.path + " " + item.group),
-  Plans: (item: Item) =>
-    item.kind === "html" &&
-    /(?:^|\/|\b(?:work|project|implementation|release|rollout|delivery|migration|test)[-_ ])plans?(?:[-_ ./]|$)/i.test(
-      item.path + " " + item.group,
-    ),
-  Missing: (item: Item) => item.missing,
 };
 const label = (item: Item) => item.caption || item.path.split("/").at(-1) || item.title;
 function locationOf(item: Item, roots: Catalog["roots"]) {
@@ -44,10 +19,13 @@ function locationOf(item: Item, roots: Catalog["roots"]) {
   return [roots[prefix] ?? prefix, ...rest].join("/");
 }
 
-function Preview({ file, token, path }: { file: Item; token: string; path: string }) {
+function usePreview(file: Item, token: string, enabled: boolean) {
   const [url, setUrl] = useState<string>();
   const [failed, setFailed] = useState(false);
   useEffect(() => {
+    setFailed(false);
+    setUrl(undefined);
+    if (!enabled || file.missing) return;
     const controller = new AbortController();
     let src: string | undefined;
     async function load() {
@@ -74,7 +52,12 @@ function Preview({ file, token, path }: { file: Item; token: string; path: strin
       controller.abort();
       if (src) URL.revokeObjectURL(src);
     };
-  }, [file.id, file.kind, token]);
+  }, [file.id, file.kind, file.missing, token, enabled]);
+  return { url, failed, setFailed };
+}
+
+function Preview({ file, token, path }: { file: Item; token: string; path: string }) {
+  const { url, failed, setFailed } = usePreview(file, token, true);
   return (
     <>
       <p className="mt-1 select-all text-xs text-muted-foreground">{path}</p>
@@ -106,7 +89,130 @@ function Preview({ file, token, path }: { file: Item; token: string; path: strin
   );
 }
 
-export function FeatureFiles({ token, filter }: { token: string; filter: string }) {
+function Cover({ file, token }: { file: Item; token: string }) {
+  const ref = useRef<HTMLSpanElement>(null);
+  const [visible, setVisible] = useState(false);
+  const [broken, setBroken] = useState(false);
+  useEffect(() => {
+    const node = ref.current;
+    if (!node || file.kind !== "image" || file.missing) return;
+    const observer = new IntersectionObserver(([entry]) => setVisible(entry.isIntersecting), { rootMargin: "120px" });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [file.kind, file.missing]);
+  const { url, failed } = usePreview(file, token, visible && file.kind === "image");
+  const Icon = file.missing ? FolderOpen : file.kind === "html" ? FileCode : Image;
+  return (
+    <span
+      ref={ref}
+      className="relative flex aspect-[16/9] w-full items-center justify-center overflow-hidden rounded-lg border bg-muted/60 text-muted-foreground"
+    >
+      {url && !broken ? (
+        <img src={url} alt="" onError={() => setBroken(true)} className="size-full object-cover object-top" />
+      ) : (
+        <span className="flex max-w-[90%] flex-col items-center gap-2 text-xs">
+          <Icon className="size-6" />
+          <span className="max-w-full truncate">
+            {file.missing
+              ? "Missing file"
+              : failed || broken
+                ? "Preview unavailable"
+                : file.kind === "html"
+                  ? label(file)
+                  : "Image"}
+          </span>
+        </span>
+      )}
+    </span>
+  );
+}
+
+function GalleryGroup({
+  group,
+  token,
+  roots,
+}: {
+  group: Group & { refs: string[]; updated: number };
+  token: string;
+  roots: Catalog["roots"];
+}) {
+  const { files, title, refs, task } = group;
+  const cover =
+    files.find((f) => f.kind === "image" && !f.missing && !/mobile|phone/i.test(f.title)) ??
+    files.find((f) => f.kind === "image" && !f.missing) ??
+    files.find((f) => !f.missing) ??
+    files[0];
+  const approved = files.filter((f) => f.approved).length;
+  const latest = group.updated;
+  const ids = task ? [task.id, ...refs.filter((r) => r !== task.id)] : refs;
+  return (
+    <DetailDialog
+      title={title}
+      className="sm:max-w-4xl"
+      trigger={
+        <button
+          type="button"
+          className="flex min-w-0 cursor-pointer flex-col gap-2 rounded-lg text-left hover:text-blocked-ink focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          <Cover key={cover.id} file={cover} token={token} />
+          <span className="flex w-full items-center gap-2 text-xs text-muted-foreground">
+            <span className="truncate">
+              {ids.slice(0, 2).join(" · ") || (cover.kind === "html" ? "HTML" : "Images")}
+            </span>
+            <span className="ml-auto shrink-0">
+              {files.length} {files.length === 1 ? "file" : "files"}
+            </span>
+          </span>
+          <span className="line-clamp-2 w-full text-sm font-medium leading-5 [overflow-wrap:anywhere]" title={title}>
+            {title}
+          </span>
+          <span className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+            {approved > 0 && (
+              <span className="inline-flex items-center gap-1 text-progress-ink">
+                <BadgeCheck className="size-3.5" />
+                {approved} approved
+              </span>
+            )}
+            {latest > 0 ? time(latest) : "File missing"}
+          </span>
+        </button>
+      }
+    >
+      <div className="grid grid-cols-1 gap-x-4 gap-y-6 pb-2 sm:grid-cols-2">
+        {files.map((f) => (
+          <DetailDialog
+            key={f.id}
+            title={label(f) + (f.approved ? " · Approved" : "")}
+            className="sm:max-w-[min(94vw,1500px)]"
+            disabled={f.missing}
+            trigger={
+              <button
+                type="button"
+                disabled={f.missing}
+                className="flex min-w-0 cursor-pointer flex-col gap-1.5 text-left text-sm hover:underline disabled:cursor-default"
+              >
+                <Cover file={f} token={token} />
+                <span className="font-medium [overflow-wrap:anywhere]">{label(f)}</span>
+                <span className="text-xs text-muted-foreground">
+                  {f.kind === "html" ? "HTML" : "Image"} · {f.missing ? "Missing" : time(f.updated)}{" "}
+                  {f.approved && <span className="text-progress-ink"> · Approved</span>}
+                </span>
+                {f.answer && <span className="text-xs">Recorded answer · {f.answer}</span>}
+                <span className="truncate w-full text-xs text-muted-foreground" title={locationOf(f, roots)}>
+                  {f.path}
+                </span>
+              </button>
+            }
+          >
+            <Preview file={f} token={token} path={locationOf(f, roots)} />
+          </DetailDialog>
+        ))}
+      </div>
+    </DetailDialog>
+  );
+}
+
+export function FeatureFiles({ token, filter, tasks = [] }: { token: string; filter: string; tasks?: Task[] }) {
   const [catalog, setCatalog] = useState<Catalog | null>();
   const [error, setError] = useState(false);
   const [version, setVersion] = useState(0);
@@ -142,138 +248,85 @@ export function FeatureFiles({ token, filter }: { token: string; filter: string 
   if (!catalog) return <p>{catalog === null ? "No feature folders connected." : "Reading feature files…"}</p>;
   const refs = new Set(scope.toUpperCase().split(/\s+/));
   for (const id of [...refs]) for (const ref of catalog.references[id] ?? []) refs.add(ref);
-  const groups = new Map<string, Item[]>();
-  for (const item of catalog.items) {
-    if (scope && !item.refs.some((r) => refs.has(r))) continue;
-    if (!types[type](item)) continue;
-    const text = [item.path, item.group, item.answer, item.caption, ...item.refs].join(" ").toLowerCase();
-    if (!text.includes(term.toLowerCase().trim())) continue;
-    if (!groups.has(item.group)) groups.set(item.group, []);
-    groups.get(item.group)!.push(item);
-  }
+  const { groups, results } = selectFiles(catalog.items, tasks, term, type, scope, refs);
   return (
     <section className="space-y-4">
       <header className="flex items-center justify-between gap-2">
-        <h1 className="text-2xl font-semibold tracking-tight">Feature files</h1>
+        <h1 className="text-xl font-semibold tracking-tight">
+          Feature files <span className="text-muted-foreground">{groups.reduce((n, g) => n + g.files.length, 0)}</span>
+        </h1>
         <Button size="sm" variant="outline" onClick={() => setVersion(version + 1)}>
-          Refresh files
+          <RefreshCw />
+          Refresh
         </Button>
       </header>
       <div className="flex flex-wrap items-center gap-2">
-        <Input
-          type="search"
-          aria-label="Find a feature file"
-          value={term}
-          placeholder="Feature, task, PR or file…"
-          className="min-w-44 flex-1 sm:max-w-xs"
-          onChange={(e) => {
-            setTerm(e.target.value);
-            setLimit(20);
-          }}
-        />
-        <ChoiceDialog
-          title="File type"
-          value={type}
-          choices={(Object.keys(types) as (keyof typeof types)[]).map(
-            (n) => [n, n === "All" ? "All files" : n] as const,
-          )}
-          onChange={(t) => {
-            setType(t);
-            setLimit(20);
-          }}
-        />
+        <div className="relative min-w-48 flex-1">
+          <Search className="absolute top-2.5 left-3 size-4 text-muted-foreground" />
+          <Input
+            type="search"
+            aria-label="Find a feature file"
+            value={term}
+            placeholder="Search work, issues, PRs or files"
+            className="pl-9"
+            onChange={(e) => {
+              setTerm(e.target.value);
+              setLimit(20);
+            }}
+          />
+        </div>
         {scope && (
-          <Button size="sm" variant="outline" onClick={() => setScope("")}>
-            Train {scope.split(" ")[0]} <X />
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => {
+              setScope("");
+              setLimit(20);
+            }}
+          >
+            {scope.split(" ")[0]} <X />
           </Button>
         )}
       </div>
-      <p className="text-xs text-muted-foreground">
-        Approved means the file matches the version named in the owner’s approval.
-      </p>
+      <div className="flex flex-wrap items-center gap-1">
+        {(Object.keys(types) as (keyof typeof types)[]).map((name) => (
+          <button
+            type="button"
+            key={name}
+            aria-pressed={name === type}
+            className="cursor-pointer rounded-md px-2.5 py-1.5 text-xs font-medium text-muted-foreground hover:bg-muted aria-pressed:bg-foreground aria-pressed:text-background"
+            onClick={() => {
+              setType(name);
+              setLimit(20);
+            }}
+          >
+            {name} <span className="ml-1 tabular-nums opacity-80">{results.filter(types[name]).length}</span>
+          </button>
+        ))}
+      </div>
+      {type === "Approved" && (
+        <p className="text-xs text-muted-foreground">
+          Only files matching the exact version approved by the owner appear here.
+        </p>
+      )}
       {catalog.warnings.map((w) => (
         <p role="alert" className="text-xs text-attention-ink" key={w}>
           {w}
         </p>
       ))}
-      {!groups.size && (
+      {!groups.length && (
         <p className="py-6 text-sm text-muted-foreground">
           {scope
-            ? "No files linked to these references. Clear the train filter to search all files."
+            ? "No files linked to these references. Clear the work filter to search all files."
             : "No matching files."}
         </p>
       )}
-      <div className="divide-y border-y">
-        {[...groups].slice(0, limit).map(([group, files]) => {
-          const approved = files.some((f) => f.approved);
-          const refs = [...new Set(files.flatMap((f) => f.refs))];
-          return (
-            <DetailDialog
-              key={group}
-              title={group}
-              trigger={
-                <button
-                  type="button"
-                  className="w-full text-left flex cursor-pointer items-center gap-3 py-3 hover:bg-muted/40"
-                >
-                  <Maximize2 className="size-4 shrink-0 text-muted-foreground" />
-                  <span className="min-w-0 flex-1">
-                    <span className="block text-sm font-medium [overflow-wrap:anywhere]" title={group}>
-                      {group}
-                    </span>
-                    <span className="mt-1 block truncate text-xs text-muted-foreground">
-                      {[
-                        ...refs.slice(0, 4),
-                        ...new Set(files.map((f) => (f.kind === "html" ? "HTML" : "Images"))),
-                      ].join(" · ")}
-                    </span>
-                  </span>
-                  {approved && (
-                    <span className="inline-flex items-center gap-1 text-xs text-progress-ink">
-                      <BadgeCheck className="size-4" />
-                      Approved file
-                    </span>
-                  )}
-                  <span className="text-xs text-muted-foreground">
-                    {files.length} {files.length === 1 ? "file" : "files"}
-                  </span>
-                </button>
-              }
-            >
-              <div className="divide-y">
-                {files.map((f) => {
-                  const Icon = f.kind === "image" ? Image : FileCode;
-                  return (
-                    <div key={f.id} className="py-3 [overflow-wrap:anywhere]">
-                      <DetailDialog
-                        title={label(f) + (f.approved ? " · Approved" : "")}
-                        className="sm:max-w-[min(94vw,1500px)]"
-                        disabled={f.missing}
-                        trigger={
-                          <button
-                            type="button"
-                            className="inline-flex cursor-pointer items-center gap-2 text-left text-[13px] font-medium hover:underline disabled:cursor-default disabled:no-underline"
-                          >
-                            <Icon className="size-4 shrink-0" />
-                            {label(f)}
-                            {f.approved && <span className="text-xs text-progress-ink">Approved</span>}
-                            {f.missing && <span className="text-xs text-attention-ink">Missing</span>}
-                          </button>
-                        }
-                      >
-                        <Preview file={f} token={token} path={locationOf(f, catalog.roots)} />
-                      </DetailDialog>
-                      <p className="mt-1 select-all text-xs text-muted-foreground">{locationOf(f, catalog.roots)}</p>
-                      {f.answer && <p className="mt-1 text-xs">Recorded answer · {f.answer}</p>}
-                    </div>
-                  );
-                })}
-              </div>
-            </DetailDialog>
-          );
-        })}
+      <div className="grid grid-cols-1 gap-x-5 gap-y-7 pb-4 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
+        {groups.slice(0, limit).map((group) => (
+          <GalleryGroup key={group.key} group={group} token={token} roots={catalog.roots} />
+        ))}
       </div>
-      {groups.size > limit && (
+      {groups.length > limit && (
         <Button size="sm" variant="outline" onClick={() => setLimit(limit + 20)}>
           Show more
         </Button>
