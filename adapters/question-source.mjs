@@ -36,7 +36,8 @@ export function reviewLink(q) {
     repo && /^[\w.-]+\/[\w.-]+$/.test(repo) && prs.length === 1
       ? 'https://github.com/' + repo + '/pull/' + prs[0]
       : null
-  return { keys, url }
+  const head = /\bhead\s+([a-f0-9]{7,40})\b/i.exec(q.body || '')?.[1] ?? null
+  return { keys, url, prs, head }
 }
 export function present(q) {
   const refs = [...new Set((q.title + ' ' + q.body).toUpperCase().match(referencePattern({ legacy: true })) ?? [])]

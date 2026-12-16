@@ -24,6 +24,12 @@ export function instruction(id, answers, purpose, feedback) {
     ref,
     lane: q.lane,
     subject: q.title,
+    githubReview: q.external && {
+      prs: q.external.prs,
+      askedAtHead: q.external.head,
+      url: q.external.url,
+      rule: 'Only GitHub confirms approval. Verify the current head there.'
+    },
     choice,
     meaning:
       q.choices.find(([k]) => k === choice)?.[1] ??

@@ -294,7 +294,7 @@ test('a GitHub review cannot be turned into a local approval, even by a direct P
   })
   process.env.COORD_QUESTIONS_REPO = 'sample/widgets'
   f.db.exec('ALTER TABLE items ADD COLUMN prs TEXT')
-  f.db.prepare("UPDATE items SET choices=?,prs='82' WHERE ref='X'").run(
+  f.db.prepare("UPDATE items SET choices=?,body='Head abc12345. Reviewed.',prs='82' WHERE ref='X'").run(
     JSON.stringify([
       ['go', 'Approve on GitHub'],
       ['wait', 'Hold']
@@ -316,6 +316,11 @@ test('a GitHub review cannot be turned into a local approval, even by a direct P
     )
     assert.equal(f.store.list().length, 0)
     f.store.enqueue(payload, items, f.target)
+    await deliver(f.store, f.io, f.target)
+    const review = JSON.parse(f.sent[0].prompt.split('\n')[2]).find((row) => row.ref === 'X').githubReview
+    assert.equal(review.askedAtHead, 'abc12345')
+    assert.deepEqual(review.prs, ['82'])
+    assert.equal(review.url, 'https://github.com/sample/widgets/pull/82')
     assert.equal(f.store.list().length, 2)
   } finally {
     await visual.close()
