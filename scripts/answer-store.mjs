@@ -99,7 +99,7 @@ export function answersAt(path, clock = Date.now) {
     return tx(() => {
       if (!sql('UPDATE batches SET state=? WHERE id=? AND state=?').run(to, id, from).changes) return false
       for (const { ref } of sql('SELECT ref FROM answers WHERE batch=? AND stage=?').all(id, from))
-        event(id, ref, to, detail)
+        event(id, ref, to, typeof detail === 'function' ? detail(ref) : detail)
       return true
     })
   }

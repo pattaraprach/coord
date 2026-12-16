@@ -12,7 +12,7 @@ export type Question = {
   body: string;
   kind: "q" | "look" | "later";
   choices: [string, string][];
-  external?: { keys: string[]; url: string | null };
+  external?: { keys: string[]; url: string | null; report?: string };
   rec: string;
   why: string;
   refs: string[];

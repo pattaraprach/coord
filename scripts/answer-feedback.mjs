@@ -1,3 +1,4 @@
+import { githubReview } from './github-review.mjs'
 import { answersAt } from './answer-store.mjs'
 import { existsSync } from 'node:fs'
 process.umask(0o077)
@@ -36,6 +37,7 @@ try {
           question: a.question.title,
           choice: a.choice,
           meaning: a.question.choices.find(([key]) => key === a.choice)?.[1] ?? a.choice,
+          githubReview: githubReview(a),
           awaitingDelivery: ['recording', 'recorded', 'sending'].includes(a.stage),
           note: a.note,
           latest: a.history.at(-1).detail

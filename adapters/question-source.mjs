@@ -37,7 +37,9 @@ export function reviewLink(q) {
       ? 'https://github.com/' + repo + '/pull/' + prs[0]
       : null
   const head = /\bhead\s+([a-f0-9]{7,40})\b/i.exec(q.body || '')?.[1] ?? null
-  return { keys, url, prs, head }
+  let report = 'github-approval-reported'
+  while (q.choices.some(([key]) => key === report)) report += '-'
+  return { keys, url, prs, head, report }
 }
 export function present(q) {
   const refs = [...new Set((q.title + ' ' + q.body).toUpperCase().match(referencePattern({ legacy: true })) ?? [])]
@@ -48,11 +50,15 @@ export function present(q) {
     return { id: ok ? file.id : null, caption }
   })
   const { ref, title, body, choices, kind, rec, why, lane, revision, updated, prs } = q
+  const external = reviewLink(q)
+  const options = external
+    ? [[external.report, 'I approved on GitHub'], ...choices.filter(([key]) => !external.keys.includes(key))]
+    : choices
   return {
     ref,
     title,
     body,
-    choices,
+    choices: options,
     kind,
     rec,
     why,
@@ -62,6 +68,6 @@ export function present(q) {
     prs,
     refs,
     images,
-    external: reviewLink(q)
+    external
   }
 }

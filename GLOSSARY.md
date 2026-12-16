@@ -112,6 +112,10 @@ A dated view of possible workboard matches, their next steps and release evidenc
 A versioned result and the facts established by checks on that result.
 _Avoid_ “done” for a worker’s claim of success.
 
+**GitHub approval report**
+
+An owner message that they reviewed and approved a pull request on GitHub. It can travel with decisions in a batch. Only GitHub establishes approval for the current commit.
+
 **Decision**
 
 An authorized answer to a specific question about an exact subject and version. A choice among existing options need not change the scope.

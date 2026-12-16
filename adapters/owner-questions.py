@@ -39,16 +39,24 @@ def main(data):
     reports = home / "coord/reports"
     target = (home / "coord-run/coord-id").read_text().strip()
     batch = data.get("answers")
+    checks = data.get("reports", [])
     mode = "rw" if batch else "ro"
     con = sqlite3.connect((folder / "owner-questions.db").as_uri() + "?mode=" + mode, uri=True)
     con.row_factory = sqlite3.Row
-    if not batch:
+    if not batch and not checks:
         rows = con.execute("select * from items where status='open' and kind in ('q','look','later') order by rowid desc")
         return dict(target=target, items=[item(r, reports) for r in rows])
     if data["target"] != target:
         return dict(result="changed")
     with con:
-        con.execute("begin immediate")
+        con.execute("begin immediate" if batch else "begin")
+        for report in checks:
+            row = con.execute("select * from items where ref=? and status='open'", (report["ref"],)).fetchone()
+            if (not row or row["updated"] != report["updated"]
+                    or item(row, reports)["revision"] != report["revision"]):
+                return dict(result="changed")
+        if not batch:
+            return dict(result="recorded")
         states = set()
         for a in batch:
             row = con.execute("select * from items where ref=?", (a["ref"],)).fetchone()

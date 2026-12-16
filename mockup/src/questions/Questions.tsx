@@ -80,6 +80,7 @@ function Decide({ q }: { q: Question }) {
     questions.find((x) => x.kind === "look" && x.ref !== q.ref && !queue.includes(x) && !get(x).saved);
   const files = q.images.flatMap((im) => catalog?.items.filter((f) => f.id === im.id) ?? []);
   const choices = options(q);
+  const reporting = !!q.external?.report && d.key === q.external.report;
   const needsNote = q.kind === "look" && d.key === "change";
   return (
     <section className="min-w-0 space-y-4 [overflow-wrap:anywhere]">
@@ -109,63 +110,61 @@ function Decide({ q }: { q: Question }) {
         <p role="alert">The question or recipient changed. Check the held draft above.</p>
       ) : (
         <>
-          <fieldset aria-label="Answer" disabled={busy} className="grid min-w-0 gap-3 lg:grid-cols-2">
-            {choices.map(([key, label], index) =>
-              q.external?.keys.includes(key) ? (
-                <div key={key} className="space-y-2 rounded-xl border p-4">
-                  {q.external.url ? (
-                    <a
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      href={q.external.url}
-                      className="inline-flex items-center gap-2 font-medium text-blue-700 underline underline-offset-4"
-                    >
-                      Review on GitHub <ExternalLink className="size-4" />
-                    </a>
-                  ) : (
-                    <strong>{label}</strong>
-                  )}
-                  <p className="text-[13px] text-muted-foreground">
-                    Check the latest revision and approve it on GitHub. Opening the link sends no approval.
-                  </p>
-                  {key === q.rec && (
-                    <Badge variant="success-light">
-                      <Check />
-                      Recommended
-                    </Badge>
-                  )}
-                </div>
-              ) : (
-                <label
-                  key={key}
-                  className="cursor-pointer space-y-2 rounded-xl border p-4 hover:border-blue-400 has-[:checked]:border-blue-600 has-[:checked]:bg-blue-50/50"
+          {q.external && (
+            <div className="flex flex-wrap items-center gap-3 text-[13px]">
+              {q.external.url ? (
+                <a
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  href={q.external.url}
+                  className="inline-flex items-center gap-2 font-medium text-blue-700 underline underline-offset-4"
                 >
-                  <span className="flex items-start gap-2.5 font-medium">
-                    <input
-                      className="mt-0.5 size-4 shrink-0 accent-blue-600"
-                      type="radio"
-                      name="choice"
-                      checked={d.key === key}
-                      disabled={q.kind === "look" && key === "ok" && files.length < q.images.length}
-                      onChange={() => edit(q, { key })}
-                    />
-                    {label}
-                  </span>
-                  {key === q.rec && (
-                    <Badge variant="success-light">
-                      <Check />
-                      Recommended
-                    </Badge>
-                  )}
-                  {q.external && /^hold$/i.test(label) && (
-                    <p className="text-[13px] text-muted-foreground">
-                      Ask Main to pause this change. It will wait for a new decision.
-                    </p>
-                  )}
-                  {q.kind === "q" && <Visual question={q} index={index} />}
-                </label>
-              ),
-            )}
+                  Review on GitHub <ExternalLink className="size-4" />
+                </a>
+              ) : (
+                <strong>Review on GitHub</strong>
+              )}
+              {q.external.keys.includes(q.rec) && (
+                <span className="text-muted-foreground">Main recommends approval{q.why ? " · " + q.why : ""}</span>
+              )}
+            </div>
+          )}
+          <fieldset aria-label="Answer" disabled={busy} className="grid min-w-0 gap-3 lg:grid-cols-2">
+            {choices.map(([key, label], index) => (
+              <label
+                key={key}
+                className="cursor-pointer space-y-2 rounded-xl border p-4 hover:border-blue-400 has-[:checked]:border-blue-600 has-[:checked]:bg-blue-50/50"
+              >
+                <span className="flex items-start gap-2.5 font-medium">
+                  <input
+                    className="mt-0.5 size-4 shrink-0 accent-blue-600"
+                    type="radio"
+                    name="choice"
+                    checked={d.key === key}
+                    disabled={q.kind === "look" && key === "ok" && files.length < q.images.length}
+                    onChange={() => edit(q, { key })}
+                  />
+                  {label}
+                </span>
+                {key === q.rec && (
+                  <Badge variant="success-light">
+                    <Check />
+                    Recommended
+                  </Badge>
+                )}
+                {key === q.external?.report && (
+                  <p className="text-[13px] text-muted-foreground">
+                    Tell Main you already approved. Coord checks the current revision when you send.
+                  </p>
+                )}
+                {q.external && /^hold$/i.test(label) && (
+                  <p className="text-[13px] text-muted-foreground">
+                    Ask Main to pause this change. It will wait for a new decision.
+                  </p>
+                )}
+                {q.kind === "q" && <Visual question={q} index={index} />}
+              </label>
+            ))}
           </fieldset>
           {q.rec && choices.some(([k]) => k === q.rec) && (
             <p className="flex items-start gap-2 text-progress-ink">
@@ -178,7 +177,7 @@ function Decide({ q }: { q: Question }) {
               {q.comparison.source} · Trade-offs only. Original choices above.
             </p>
           )}
-          {(note || needsNote || d.note) && (
+          {(note || needsNote || reporting || d.note) && (
             <textarea
               disabled={busy}
               maxLength={2500}
@@ -193,7 +192,7 @@ function Decide({ q }: { q: Question }) {
             <span className="mr-auto text-xs text-muted-foreground">
               {d.saved ? "Draft · excluded" : picked ? "Ready to send" : "Select an answer to queue it"}
             </span>
-            {!note && !d.note && !needsNote && (
+            {!note && !d.note && !needsNote && !reporting && (
               <Button size="sm" variant="ghost" onClick={() => expand(true)}>
                 Add note
               </Button>

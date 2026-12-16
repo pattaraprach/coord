@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs'
+import { reviewReports } from './github-review.mjs'
 import { answersAt, uuid } from './answer-store.mjs'
 import { questionSource, present } from '../adapters/question-source.mjs'
 import { withLocalModel } from '../adapters/interpret/decision.mjs'
@@ -118,6 +119,7 @@ export function configuredQuestions(db, config) {
     source: questionSource(host),
     recipient: () => readFileSync(config.path, 'utf8').trim(),
     send: steer,
+    review: reviewReports,
     feedback: '~/Applications/coord-feedback',
     expired: () => !!until && Date.now() >= until,
     generate: process.env.COORD_QUESTIONS_LOCAL_AI === '1' ? withLocalModel : null

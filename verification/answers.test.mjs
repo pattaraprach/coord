@@ -12,6 +12,7 @@ import { ownerKey, ownerServer } from '../scripts/owner.mjs'
 import { questionService } from '../scripts/questions.mjs'
 import { deliver, follow } from '../scripts/answer-delivery.mjs'
 import { validateComparison } from '../adapters/interpret/decision.mjs'
+import { observation, reviewReports } from '../scripts/github-review.mjs'
 import { present } from '../adapters/question-source.mjs'
 
 function fixture(t) {
@@ -325,4 +326,109 @@ test('a GitHub review cannot be turned into a local approval, even by a direct P
   } finally {
     await visual.close()
   }
+})
+
+const head = 'abc12345'.repeat(5)
+const approved = {
+  state: 'OPEN',
+  headRefOid: head,
+  latestOpinionatedReviews: { nodes: [{ state: 'APPROVED', author: { login: 'owner' }, commit: { oid: head } }] }
+}
+
+test('review evidence requires the requested revision, current commit, owner and approval', () => {
+  assert.match(observation(approved, 'abc12345', 'Owner'), /GitHub showed approval/)
+  assert.match(observation(approved, '12345678', 'owner'), /revision changed/)
+  assert.match(observation(approved, null, 'owner'), /unavailable/)
+  assert.match(observation(approved, 'abc12345', 'other'), /No matching/)
+  assert.match(observation({ ...approved, state: 'MERGED' }, 'abc12345', 'owner'), /no longer open/)
+  const changed = { ...approved, headRefOid: 'abc12345' + 'd'.repeat(32) }
+  assert.match(observation(changed, 'abc12345', 'owner'), /No matching/)
+  const rejected = structuredClone(approved)
+  rejected.latestOpinionatedReviews.nodes[0].state = 'CHANGES_REQUESTED'
+  assert.match(observation(rejected, 'abc12345', 'owner'), /No matching/)
+})
+
+async function reportBatch(t) {
+  const f = fixture(t)
+  for (const [key, value] of Object.entries({
+    COORD_QUESTIONS_REPO: 'sample/widgets',
+    COORD_QUESTIONS_REVIEWER: 'owner'
+  })) {
+    const original = process.env[key]
+    process.env[key] = value
+    t.after(() => {
+      if (original === undefined) delete process.env[key]
+      else process.env[key] = original
+    })
+  }
+  f.db.exec('ALTER TABLE items ADD COLUMN prs TEXT')
+  f.db.prepare("UPDATE items SET choices=?,body='Head abc12345.',prs='82' WHERE ref='X'").run(
+    JSON.stringify([
+      ['go', 'Approve on GitHub'],
+      ['wait', 'Hold']
+    ])
+  )
+  const { items, payload } = await f.batch()
+  const report = items.find((q) => q.ref === 'X').choices.find(([, label]) => label === 'I approved on GitHub')
+  const answer = payload.answers.find((a) => a.ref === 'X')
+  answer.key = report[0]
+  answer.note = 'I approved this morning.'
+  return { f, items, payload, answer }
+}
+
+test('one report and one decision survive retry as one message, with a read-only GitHub observation', async (t) => {
+  const { f, payload, answer } = await reportBatch(t)
+  const queries = []
+  f.io.review = (rows) =>
+    reviewReports(rows, async (repo, ids) => {
+      queries.push([repo, ids])
+      return { pr82: approved }
+    })
+  const service = questionService(f.path, f.io)
+  t.after(() => service.close())
+  await assert.rejects(
+    service.act({ ...payload, answers: payload.answers.map((a) => ({ ...a, key: answer.key })) })
+  )
+  await service.act(payload)
+  await service.act({ op: 'refresh' })
+  const result = await service.act(payload)
+  assert.deepEqual(queries, [['sample/widgets', ['82']]])
+  assert.equal(f.sent.length, 1)
+  const rows = JSON.parse(f.sent[0].prompt.split('\n')[2])
+  assert.equal(rows.length, 2)
+  const report = rows.find((a) => a.ref === 'X')
+  assert.equal(report.meaning, 'I approved on GitHub')
+  assert.equal(report.note, 'I approved this morning.')
+  assert.match(report.githubReview.ownerReport, /approval by @owner on abc12345/)
+  assert.equal(f.db.prepare("select status from items where ref='X'").get().status, 'open')
+  assert.equal(f.db.prepare("select answer from items where ref='Y'").get().answer, "wait owner's note")
+  assert.equal(result.questions.length, 0)
+  assert.ok(result.history.find((a) => a.ref === 'X').history.some((e) => e.detail.includes('approval by @owner')))
+  const recovery = execFileSync(process.execPath, ['scripts/answer-feedback.mjs', f.path, 'list'], {
+    encoding: 'utf8'
+  })
+  assert.match(recovery, /approval by @owner/)
+})
+
+test('a report alone still reaches Main during a GitHub outage without writing a source answer', async (t) => {
+  const { f, payload, items, answer } = await reportBatch(t)
+  f.store.enqueue({ ...payload, answers: [answer] }, items, f.target)
+  f.io.review = (rows) =>
+    reviewReports(rows, async () => {
+      throw Error('offline')
+    })
+  await deliver(f.store, f.io, f.target)
+  assert.equal(f.sent.length, 1)
+  assert.match(f.sent[0].prompt, /GitHub check unavailable/)
+  assert.equal(f.db.prepare("select count(*) n from items where status='open' and answer=''").get().n, 2)
+})
+
+test('a changed report revision stops the entire batch before other source writes', async (t) => {
+  const { f, payload, items } = await reportBatch(t)
+  f.store.enqueue(payload, items, f.target)
+  f.db.exec("update items set body='Head 11111111' where ref='X'")
+  await deliver(f.store, f.io, f.target)
+  assert.equal(f.sent.length, 0)
+  assert.equal(f.store.get(f.id).state, 'conflict')
+  assert.equal(f.db.prepare("select count(*) n from items where status='open'").get().n, 2)
 })
