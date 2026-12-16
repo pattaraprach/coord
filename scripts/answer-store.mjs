@@ -77,6 +77,7 @@ export function answersAt(path, clock = Date.now) {
         const keys = q.kind === 'look' ? ['ok', 'change'] : q.choices.map((c) => c[0])
         if (
           !keys.includes(a.key) ||
+          q.external?.keys.includes(a.key) ||
           (a.key === 'change' && q.kind === 'look' && !a.note.trim()) ||
           (a.key === 'ok' && q.images.some((f) => !f.id))
         )

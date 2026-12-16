@@ -83,7 +83,7 @@ node scripts/verify-result.mjs "$db" 1 /private/review/report.json
 
 ## Private owner answers on one Mac
 
-Start the authenticated single-project app with its existing coordinator file and server. Set `COORD_QUESTIONS_HOST` to the SSH alias of the host with the existing owner question store. The host must have Python 3, `~/.rsh-coord/owner-questions.db`, its renderer `~/.rsh-coord/oq.py` and `~/coord-run/coord-id`. The local and source coordinator IDs must agree. All lanes in this alpha route through Main.
+Start the authenticated single-project app with its existing coordinator file and server. Set `COORD_QUESTIONS_HOST` to the SSH alias of the host with the existing owner question store. The host must have Python 3, `~/.rsh-coord/owner-questions.db`, its renderer `~/.rsh-coord/oq.py` and `~/coord-run/coord-id`. The local and source coordinator IDs must agree. All lanes in this alpha route through Main. Set `COORD_QUESTIONS_REPO` to the project’s GitHub owner/repository for PR links. An explicit GitHub approval opens the PR for human review. It cannot enter an answer batch.
 
 Set `COORD_QUESTIONS_UNTIL` to a Unix timestamp in milliseconds for a trial cutoff. Source polling, sending and reminders stop at the cutoff. With `COORD_QUESTIONS_LOCAL_AI=1`, install Gemma 4 in local Ollama first. The on-demand model runs on loopback port 11573. The original choices remain usable when inference is unavailable. The authenticated app caches explanations per revision and does not run generated code.
 

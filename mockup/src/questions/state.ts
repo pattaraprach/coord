@@ -12,6 +12,7 @@ export type Question = {
   body: string;
   kind: "q" | "look" | "later";
   choices: [string, string][];
+  external?: { keys: string[]; url: string | null };
   rec: string;
   why: string;
   refs: string[];
@@ -124,6 +125,7 @@ export function useAnswers(token: string, go: Navigate) {
     return (
       valid(q) &&
       !d.saved &&
+      !q.external?.keys.includes(d.key) &&
       options(q).some(([k]) => k === d.key) &&
       !(
         q.kind === "look" &&

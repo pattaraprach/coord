@@ -1,5 +1,6 @@
 import { useState } from "react";
 import {
+  ExternalLink,
   ArrowRight,
   Check,
   Eye,
@@ -84,11 +85,13 @@ function Decide({ q }: { q: Question }) {
     <section className="min-w-0 space-y-4 [overflow-wrap:anywhere]">
       <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
         {q.ref} · Main coordinator{" "}
-        {q.refs.map((id) => (
-          <Button key={id} size="sm" variant="outline" onClick={() => go("files", id)}>
-            {id} · Files
-          </Button>
-        ))}
+        {q.refs
+          .filter((id) => !q.external || !id.startsWith("#"))
+          .map((id) => (
+            <Button key={id} size="sm" variant="outline" onClick={() => go("files", id)}>
+              {id} · Files
+            </Button>
+          ))}
       </div>
       <h2 className="text-xl leading-snug font-semibold tracking-tight md:text-2xl">{q.title}</h2>
       {q.body && <p className="max-w-[75ch] whitespace-pre-wrap text-muted-foreground">{q.body}</p>}
@@ -107,31 +110,62 @@ function Decide({ q }: { q: Question }) {
       ) : (
         <>
           <fieldset aria-label="Answer" disabled={busy} className="grid min-w-0 gap-3 lg:grid-cols-2">
-            {choices.map(([key, label], index) => (
-              <label
-                key={key}
-                className="cursor-pointer space-y-2 rounded-xl border p-4 hover:border-blue-400 has-[:checked]:border-blue-600 has-[:checked]:bg-blue-50/50"
-              >
-                <span className="flex items-start gap-2.5 font-medium">
-                  <input
-                    className="mt-0.5 size-4 shrink-0 accent-blue-600"
-                    type="radio"
-                    name="choice"
-                    checked={d.key === key}
-                    disabled={q.kind === "look" && key === "ok" && files.length < q.images.length}
-                    onChange={() => edit(q, { key })}
-                  />
-                  {label}
-                </span>
-                {key === q.rec && (
-                  <Badge variant="success-light">
-                    <Check />
-                    Recommended
-                  </Badge>
-                )}
-                {q.kind === "q" && <Visual question={q} index={index} />}
-              </label>
-            ))}
+            {choices.map(([key, label], index) =>
+              q.external?.keys.includes(key) ? (
+                <div key={key} className="space-y-2 rounded-xl border p-4">
+                  {q.external.url ? (
+                    <a
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      href={q.external.url}
+                      className="inline-flex items-center gap-2 font-medium text-blue-700 underline underline-offset-4"
+                    >
+                      Review on GitHub <ExternalLink className="size-4" />
+                    </a>
+                  ) : (
+                    <strong>{label}</strong>
+                  )}
+                  <p className="text-[13px] text-muted-foreground">
+                    Check the latest revision and approve it on GitHub. Opening the link sends no approval.
+                  </p>
+                  {key === q.rec && (
+                    <Badge variant="success-light">
+                      <Check />
+                      Recommended
+                    </Badge>
+                  )}
+                </div>
+              ) : (
+                <label
+                  key={key}
+                  className="cursor-pointer space-y-2 rounded-xl border p-4 hover:border-blue-400 has-[:checked]:border-blue-600 has-[:checked]:bg-blue-50/50"
+                >
+                  <span className="flex items-start gap-2.5 font-medium">
+                    <input
+                      className="mt-0.5 size-4 shrink-0 accent-blue-600"
+                      type="radio"
+                      name="choice"
+                      checked={d.key === key}
+                      disabled={q.kind === "look" && key === "ok" && files.length < q.images.length}
+                      onChange={() => edit(q, { key })}
+                    />
+                    {label}
+                  </span>
+                  {key === q.rec && (
+                    <Badge variant="success-light">
+                      <Check />
+                      Recommended
+                    </Badge>
+                  )}
+                  {q.external && /^hold$/i.test(label) && (
+                    <p className="text-[13px] text-muted-foreground">
+                      Ask Main to pause this change. It will wait for a new decision.
+                    </p>
+                  )}
+                  {q.kind === "q" && <Visual question={q} index={index} />}
+                </label>
+              ),
+            )}
           </fieldset>
           {q.rec && choices.some(([k]) => k === q.rec) && (
             <p className="flex items-start gap-2 text-progress-ink">

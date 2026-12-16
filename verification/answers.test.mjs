@@ -284,3 +284,40 @@ test('feedback distinguishes an empty queue from an unavailable database and exp
   assert.deepEqual(JSON.parse(call(f.path, 'list')), { openBatches: 0, openAnswers: 0, database: f.path })
   assert.throws(() => call(f.path + '.missing', 'list'))
 })
+
+test('a GitHub review cannot be turned into a local approval, even by a direct POST', async (t) => {
+  const f = fixture(t)
+  const original = process.env.COORD_QUESTIONS_REPO
+  t.after(() => {
+    if (original === undefined) delete process.env.COORD_QUESTIONS_REPO
+    else process.env.COORD_QUESTIONS_REPO = original
+  })
+  process.env.COORD_QUESTIONS_REPO = 'sample/widgets'
+  f.db.exec('ALTER TABLE items ADD COLUMN prs TEXT')
+  f.db.prepare("UPDATE items SET choices=?,prs='82' WHERE ref='X'").run(
+    JSON.stringify([
+      ['go', 'Approve on GitHub'],
+      ['wait', 'Hold']
+    ])
+  )
+  const { items, payload } = await f.batch()
+  const item = items.find((x) => x.ref === 'X')
+  assert.equal(item.external.url, 'https://github.com/sample/widgets/pull/82')
+  const visual = questionService(f.path, f.io)
+  try {
+    f.store.save(item.revision, [{ key: 'go', benefit: 'bad', cost: 'bad' }], 'Local model')
+    assert.equal((await visual.read()).questions.find((q) => q.ref === 'X').comparison, undefined)
+    await assert.rejects(
+      visual.act({
+        ...payload,
+        op: 'send',
+        answers: payload.answers.map((a) => (a.ref === 'X' ? { ...a, key: 'go' } : a))
+      })
+    )
+    assert.equal(f.store.list().length, 0)
+    f.store.enqueue(payload, items, f.target)
+    assert.equal(f.store.list().length, 2)
+  } finally {
+    await visual.close()
+  }
+})

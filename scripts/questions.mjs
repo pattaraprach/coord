@@ -19,7 +19,12 @@ export function questionService(path, io) {
     if (!io.generate || inference || stopped) return
     const todo = items
       .filter(
-        (q) => q.kind === 'q' && q.choices.length > 1 && !store.generated(q.revision) && !attempted.has(q.revision)
+        (q) =>
+          q.kind === 'q' &&
+          !q.external &&
+          q.choices.length > 1 &&
+          !store.generated(q.revision) &&
+          !attempted.has(q.revision)
       )
       .slice(0, 5)
     if (!todo.length) return
@@ -66,7 +71,7 @@ export function questionService(path, io) {
     const hidden = new Set(history.filter((a) => a.stage !== 'conflict').map((a) => a.ref + '/' + a.revision))
     const questions = items
       .filter((q) => !hidden.has(q.ref + '/' + q.revision))
-      .map((q) => ({ ...q, comparison: store.generated(q.revision) }))
+      .map((q) => ({ ...q, comparison: q.external ? undefined : store.generated(q.revision) }))
     return { target, checked, error, questions, history }
   }
   return {

@@ -27,6 +27,17 @@ export function questionSource(host) {
       child.stdin.end(JSON.stringify(data) + '\n')
     })
 }
+export function reviewLink(q) {
+  const keys = q.choices.filter(([, text]) => /\bapprove\b.*\bgithub\b/i.test(text)).map(([key]) => key)
+  if (!keys.length) return
+  const repo = process.env.COORD_QUESTIONS_REPO
+  const prs = String(q.prs || '').match(/\d+/g) ?? []
+  const url =
+    repo && /^[\w.-]+\/[\w.-]+$/.test(repo) && prs.length === 1
+      ? 'https://github.com/' + repo + '/pull/' + prs[0]
+      : null
+  return { keys, url }
+}
 export function present(q) {
   const refs = [...new Set((q.title + ' ' + q.body).toUpperCase().match(referencePattern({ legacy: true })) ?? [])]
   const images = q.imgs.map(([path, caption, hash]) => {
@@ -36,5 +47,20 @@ export function present(q) {
     return { id: ok ? file.id : null, caption }
   })
   const { ref, title, body, choices, kind, rec, why, lane, revision, updated, prs } = q
-  return { ref, title, body, choices, kind, rec, why, lane, revision, updated, prs, refs, images }
+  return {
+    ref,
+    title,
+    body,
+    choices,
+    kind,
+    rec,
+    why,
+    lane,
+    revision,
+    updated,
+    prs,
+    refs,
+    images,
+    external: reviewLink(q)
+  }
 }

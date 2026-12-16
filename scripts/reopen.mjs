@@ -24,6 +24,7 @@ export function reopen(key, port, args) {
     process.env.COORD_TRAIN_HOST,
     process.env.COORD_REPORTS,
     process.env.COORD_HANDOFF,
+    process.env.COORD_QUESTIONS_REPO,
     process.env.COORD_QUESTIONS_HOST,
     process.env.COORD_QUESTIONS_UNTIL,
     process.env.COORD_QUESTIONS_LOCAL_AI,
