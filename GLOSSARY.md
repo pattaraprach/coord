@@ -181,3 +181,17 @@ One distinct line addressed to the coordinator. Copies of that exact line across
 **Relay receipt**
 
 A preview observed in the coordinator conversation that matches exactly one ledger row. It shows what reached the conversation. Work completion needs separate proof.
+
+### CI cost review
+
+**Repeat candidate**
+
+An executed job that resembles one that already passed. Matching job metadata is a reason to inspect the actual verification inputs. It cannot authorize skipping the check.
+
+**Comparable sample**
+
+An earlier success from a distinct revision that satisfies the measurement-specific [comparison rules](docs/operations.md#ci-cost-review).
+
+**Test review candidate**
+
+An expensive test method without a non-pass in the imported evidence. Demonstrating a defect that the method detects requires separate evidence.

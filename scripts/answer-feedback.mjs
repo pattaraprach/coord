@@ -20,6 +20,7 @@ if (!cmd || ['--help', '-h', 'help'].includes(cmd)) {
       'coord-feedback show BATCH [REF]',
       'coord-feedback fleet',
       'coord-feedback ci [HOST]',
+      'coord-feedback audit [RUN_ID [OFFSET]] | audit list [OFFSET]',
       'coord-feedback relay [diff [OFFSET]|rows [OFFSET]|EVENT_ID]',
       'coord-feedback relay plan [OFFSET] | preview KEY | read KEY',
       'coord-feedback workers [HOST]',
@@ -68,6 +69,15 @@ if (cmd === 'relay') {
   const output = JSON.stringify(relayReport(file, options))
   await new Promise((resolve, reject) =>
     process.stdout.write(output + '\n', (error) => (error ? reject(error) : resolve()))
+  )
+  process.exit(0)
+}
+if (cmd === 'audit') {
+  if (!dashboard || dashboard === path) throw Error('Missing project database')
+  const { auditCommand } = await import('./ci-audit.mjs')
+  const result = auditCommand(dashboard, process.argv.slice(4))
+  await new Promise((resolve, reject) =>
+    process.stdout.write(JSON.stringify(result) + '\n', (error) => (error ? reject(error) : resolve()))
   )
   process.exit(0)
 }

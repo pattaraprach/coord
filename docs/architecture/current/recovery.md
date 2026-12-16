@@ -94,3 +94,7 @@ After the grace period, the monitor commits the last scan before publishing the 
 ## CI readings
 
 The monitor saves CI observations with the existing atomic private health snapshot. The first visible kill count establishes a baseline. Preserve it across a failed read. Start a new baseline if the machine or slice changes. A newly observed kill affects the host recommendation for 30 minutes. The check retains the recent incident for 35 minutes, even after recovery. A reading at least three minutes old is unknown. A missing snapshot loses the local incident history and starts new baselines. [CI checks](../../operations.md#ci-memory-and-test-overlap) cannot stop running tests or relax required verification.
+
+## CI cost review
+
+The [collector](../../../scripts/ci_collect.py) commits normalized evidence by identity. A failed fetch preserves existing observations. A failed artifact is deferred for six hours to keep it from blocking later samples. The [report writer](../../../scripts/ci_audit.py) replaces the private JSON only after analysis. A failed refresh keeps the previous file, and a report more than 45 minutes old is stale. The monitor exposes access failures. Inspect `coord-feedback audit` for partial results and outstanding work. Keep `<project-db>.ci-review.sqlite` and `<project-db>.ci-review.json` with the private project. A different workflow needs a separate cache. [Operations](../../operations.md#ci-cost-review)

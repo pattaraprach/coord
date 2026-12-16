@@ -6,6 +6,7 @@ import { hostChecks } from './host-health.mjs'
 import { observeHosts } from './host-observer.mjs'
 import { intakeCycle } from './intake-cycle.mjs'
 import { prepareHandoff } from './handoff.mjs'
+import { observeAudit, auditChecks } from './ci-audit.mjs'
 import { ciState, ciChecks } from './ci-pressure.mjs'
 import { readHealth, publishHealth, staleTracker } from './operations.mjs'
 import { refreshEvidence } from './observations.mjs'
@@ -150,6 +151,10 @@ async function cycle() {
   if (options.board) {
     try {
       privateDirectory(db)
+      if (process.env.COORD_CI_REVIEW_WORKFLOW) {
+        health.audit = options.once ? readHealth(db).audit :
+          observeAudit(db, process.env.COORD_TRACKER_REPO, process.env.COORD_CI_REVIEW_WORKFLOW)
+      }
       publishHealth(db, health)
       const snapshot = run(cli, [db, 'board'])
       const published = saveBoard(db, snapshot, workboard, selection)
@@ -176,7 +181,7 @@ async function cycle() {
             published.unavailable || staleTracker(published.modified)
               ? { latest: { readAt: Date.now() } }
               : published,
-            [...ciChecks(health.ci), ...hostChecks(observers?.workers ?? []), ...published.intakeChecks, ...recoveryChecks(snapshot.dispatch)],
+            [...ciChecks(health.ci), ...auditChecks(health.audit), ...hostChecks(observers?.workers ?? []), ...published.intakeChecks, ...recoveryChecks(snapshot.dispatch)],
             handoff,
             (process.env.COORD_OTHER_LANES ?? '').split(',').map(lane=>lane.trim()).filter(Boolean)
           )

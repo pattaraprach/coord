@@ -77,3 +77,7 @@ The existing React and ReUI controls own selection, review and sending. The AI S
 Use [json-render](https://json-render.dev/docs/quick-start) to bind the validated explanation to the local comparison and sequence components. The catalog has no actions. Text and PR references stay data. Model output never selects a recipient, approval, choice or link. Reuse the result for the same source revision. Retain original choices on inference failure.
 
 The optional [worker notice replay](../../../verification/README.md#worker-relay-token-replay) uses OpenAI tiktoken for local BPE counting. It was exercised with version 0.14.0. The project supplies message grouping and read assumptions. No tokenizer or model runs in the monitor.
+
+## CI evidence
+
+Reuse the authenticated GitHub CLI for read-only [workflow jobs](https://docs.github.com/en/rest/actions/workflow-jobs) and [artifact downloads](https://docs.github.com/en/rest/actions/artifacts), Python's standard library for bounded ZIP reads and the existing SQLite store pattern. The optional [TRX adapter](../../../scripts/ci_trx.py) verifies a trusted local project reader before use. Archives supply only test data. The Mac trial uses the ERP reader at `scripts/ci/check-slow-backend-tests.py`. The digest and project-specific path stay in the private launcher.

@@ -208,3 +208,34 @@ A null value checks host memory and visible test processes. A slice path adds th
 `defer-heavy` advises against adding another heavy run. It also applies at 4 GiB of total test memory before a warning is necessary. An unavailable or stale sample gives no clearance. A clear sample grants no permission. Compare commits, test filters and worktrees before deciding two runs are redundant. `locations` counts distinct absolute binary directories when visible. A zero means no such directory was visible.
 
 The board retains pressure warnings for at least 35 minutes from the observed transition so short incidents can outlast a 30-minute notification cooldown. The CLI reports current state separately. Existing coordinator checks include `ci/HOST` and retain their notification cooldown. The private monitor snapshot retains the latest 32 incident transitions. The CLI shows the latest six for the selection. It can miss short jobs between polls. The probe identifies executable names ending in `.Tests` and direct testhost processes. It cannot count multiple in-process web hosts, infer a commit from a process name or prove that two results are interchangeable. It never cancels jobs, waives checks, starts a replacement or changes memory limits.
+
+## CI cost review
+
+The private monitor can review completed GitHub Actions runs alongside current host pressure. It never changes a check, retries a job, posts to a PR or calls a model. Use the local `coord-feedback` launcher.
+
+| Command | Result |
+| --- | --- |
+| `coord-feedback audit` | Current counts, coverage and up to eight recently flagged runs |
+| `coord-feedback audit list [OFFSET]` | Ten findings with evidence and the next offset |
+| `coord-feedback audit RUN_ID [OFFSET]` | Revision, comparison base when available, plan, runner seconds, scope, findings and GitHub run URL |
+
+Use each flag to investigate the underlying verification decision.
+
+| Flag | Initial rule | Check next |
+| --- | --- | --- |
+| `repeat-pass` | A job ran for at least 60 seconds after a matching job passed. Match a prior attempt within one run, or the same workflow, event, mode, PR, head, reported base and job name. | Compare actual selected tests, inputs, merge revision and retry reason. A prior success does not establish identical inputs. |
+| `docs-repeat` | At least 60 seconds spent on a previously successful job with only documentation changes between successive heads on the same base. | Check whether those files feed this job. |
+| `docs-cost` or `small-cost` | At least 600 runner seconds for a documentation-only change, or at most three text files and 60 changed lines. | Check blast radius and why the full selection was necessary. |
+| `slow-job` | A passing job took at least 1.5 times the historical median and at least 60 seconds longer. | Compare the named runner, plan, selected projects and cache state. |
+| `memory-spike` | A sampled shard peak reached 1.5 times the median and at least 512 MiB above it. | Compare test selection, parallelism and host pressure. |
+| `test-review` | An expensive method had only passes in the imported evidence on at least eight distinct heads, with at least 120 seconds total and a median of at least five seconds per head. | Show a real failure this test catches or use a controlled negative case. Never retire a test on pass history alone. |
+
+Time and peak baselines use five to twenty earlier successful samples on distinct revisions. Runtime also matches the workflow event, mode, job and runner. Peak comparisons use the same event and partition with a test count within 10%. Peaks measure sampled cgroup anonymous memory. Executed runner seconds include concurrent jobs and previous attempts. They cannot be interpreted as end-to-end delay. Parameterized cases share one method total. Fast successful method totals below one second per artifact are omitted. A recorded non-pass disqualifies the method from all-pass review. When the ERP reader rejects a failed TRX file, only identifiable non-passes from that file can contribute. A rejected file with no usable negative evidence remains a gap.
+
+### Setup and limits
+
+Use the existing private project launcher with `COORD_TRACKER_REPO=owner/repository` and `COORD_CI_REVIEW_WORKFLOW=.github/workflows/ci-required.yml`, replacing the workflow path as appropriate. The authenticated GitHub CLI needs read access to Actions and repository contents. Use Python 3.9 or newer. Optionally set `COORD_CI_TRX_READER` to an absolute path to a trusted local Python reader exposing `parse_trx(path)` and `COORD_CI_TRX_SHA256` to its reviewed SHA-256 digest. Reader code comes only from that trusted local file. A digest mismatch stops the refresh.
+
+The monitor polls asynchronously every 15 minutes while the app runs. One-shot refreshes do not access GitHub. It examines the latest 100 run and artifact entries per poll and caps each enrichment category at eight requests. Artifact downloads have a 12 MiB total budget per normal poll, a 5 MiB per-file cap and digest verification. The normalized SQLite cache retains up to 14 days. High-volume periods, outages, unsupported report types, truncated comparisons or expired artifacts can leave gaps. Check the coverage numbers before drawing conclusions. Zero comparable samples means the baseline is unavailable.
+
+The current project adapter understands the ERP job names, affected and merge plans, backend timing JSON, aggregate memory reports and optional TRX reports. Other workflows may have less coverage. Planning and final gate jobs do not count as repeated tests. The action digest uses one `ci/review` entry for recent findings. Details stay in the local report. [Recovery](architecture/current/recovery.md#ci-cost-review)
