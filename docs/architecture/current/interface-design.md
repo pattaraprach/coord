@@ -133,3 +133,9 @@ A send can fail after the runtime accepts it. With a session-owned timer, each s
 ### Late evidence
 
 Rewriting the saved suggestion on a match would lose the distinction between a human revision and a later observation. Derive the relationship again on every fresh scan. The tracking projection owns the result and retracts it when the evidence no longer agrees. Likewise, when a confirmed answer meets a pending owner hold, route the discrepancy to the coordinator. Releasing the hold in the source would assume that the answer permits the next step.
+
+## Result and review reconciliation
+
+One option rewrites a task or owner answer when a matching merge appears. This loses the original observation and can make a changed commit inherit an old approval.
+
+The chosen interface returns a reversible comparison against current evidence. A coordinator report must cite the request revision and the observed work. A replacement review must match the source, project, reviewer and merged head. Only the existing owner workflow can accept deliverables.

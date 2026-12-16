@@ -56,6 +56,35 @@ def answered_refs(con):
             continue
 
 
+def review_receipts(con, reports):
+    rows = con.execute(
+        "SELECT * FROM items WHERE status='answered' AND kind='q' AND answer IS NOT NULL "
+        "ORDER BY rowid DESC LIMIT 2048"
+    )
+    for row in rows:
+        if 'prs' not in row.keys() or not re.fullmatch(r"[1-9]\d{0,9}", str(row["prs"]), re.ASCII):
+            continue
+        if not re.fullmatch(r"[\w-]+\.\d+", row["ref"] or "", re.ASCII):
+            continue
+        try:
+            answer = row["answer"].split()
+            if not answer or row["imgs"] not in (None, "", "[]"):
+                continue
+            choices = json.loads(row["choices"] or "[]")
+            selected = [label for key, label in choices if key == answer[0]]
+            if len(selected) != 1:
+                continue
+            match = re.fullmatch(r"I approve #(\d+) on GitHub at ([0-9a-f]{7,40})", selected[0], re.I)
+            if not match or match[1] != str(row["prs"]):
+                continue
+            replacement = re.fullmatch(r"(?i:approve dismissed by a push; replaced by) ([\w-]+\.\d+)\.?",
+                                       row["answer"].strip(), re.ASCII)
+            yield dict(ref=row["ref"], revision=item(row, reports)["revision"], pr=match[1],
+                       head=match[2].lower(), replacement=replacement[1] if replacement else None)
+        except (TypeError, ValueError, AttributeError):
+            continue
+
+
 def main(data):
     home = pathlib.Path.home()
     folder = home / ".rsh-coord"
@@ -69,7 +98,8 @@ def main(data):
     if not batch and not checks:
         con.execute("begin")
         rows = con.execute("select * from items where status='open' and kind in ('q','look','later') order by rowid desc")
-        return dict(target=target, items=[item(r, reports) for r in rows], answered=list(answered_refs(con)))
+        return dict(target=target, items=[item(r, reports) for r in rows], answered=list(answered_refs(con)),
+                    reviews=list(review_receipts(con, reports)))
     if data["target"] != target:
         return dict(result="changed")
     with con:

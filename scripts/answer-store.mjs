@@ -24,6 +24,9 @@ export function answersAt(path, clock = Date.now) {
  CREATE TABLE IF NOT EXISTS answers(batch TEXT REFERENCES batches,ref TEXT,revision TEXT,question TEXT NOT NULL,choice TEXT NOT NULL,note TEXT NOT NULL,stage TEXT NOT NULL,at INTEGER NOT NULL,PRIMARY KEY(batch,ref));
  CREATE UNIQUE INDEX IF NOT EXISTS answer_once ON answers(ref,revision) WHERE stage<>'conflict';
  CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY,batch TEXT,ref TEXT,stage TEXT,at INTEGER,detail TEXT,FOREIGN KEY(batch,ref) REFERENCES answers);
+ CREATE TABLE IF NOT EXISTS review_outcomes(
+    batch TEXT NOT NULL, ref TEXT NOT NULL, revision TEXT NOT NULL, evidence TEXT NOT NULL,
+    PRIMARY KEY(batch,ref), FOREIGN KEY(batch,ref) REFERENCES answers) STRICT;
  CREATE TABLE IF NOT EXISTS source_decisions(ref TEXT PRIMARY KEY, observed INTEGER NOT NULL) STRICT;
  CREATE TABLE IF NOT EXISTS source_reopened(ref TEXT PRIMARY KEY, observed INTEGER NOT NULL) STRICT;
  CREATE TABLE IF NOT EXISTS notices(batch TEXT,token TEXT,at INTEGER,state TEXT,PRIMARY KEY(batch,token));
@@ -111,11 +114,17 @@ export function answersAt(path, clock = Date.now) {
       : sql("SELECT * FROM answers WHERE stage<>'verified' OR at>? ORDER BY at DESC").all(clock() - 7 * 86400000)
     return rows.map((row) => {
       const question = JSON.parse(row.question)
+      if (!question.title && question.external?.prs?.length === 1)
+        question.title = 'GitHub review for #' + question.external.prs[0]
+      const outcome = sql('SELECT evidence FROM review_outcomes WHERE batch=? AND ref=? AND revision=?')
+        .get(row.batch, row.ref, row.revision)
+      const reviewOutcome = outcome ? JSON.parse(outcome.evidence) : undefined
       return {
         ...row,
         question,
-        receiptOnly: row.stage === 'proof' && question.kind === 'look' && !question.external,
-        flag: flag(row, clock()),
+        reviewOutcome,
+        receiptOnly: !!reviewOutcome || (row.stage === 'proof' && question.kind === 'look' && !question.external),
+        flag: reviewOutcome ? null : flag(row, clock()),
         history: sql('SELECT at,stage,detail FROM events WHERE batch=? AND ref=? ORDER BY id').all(
           row.batch,
           row.ref
@@ -151,13 +160,18 @@ export function answersAt(path, clock = Date.now) {
     })
   }
   return {
-    observeQuestions(answered, open) {
+    observeQuestions(answered, open, outcomes = []) {
       const valid = ref => typeof ref === 'string' && ref.length <= 64 && /^[\w-]+\.\d+$/.test(ref)
       if (!Array.isArray(answered) || answered.length > 2048 || !answered.every(valid)) throw Error('Invalid question receipts')
       const reopened = new Set(open.filter(valid))
       const at = clock()
       tx(() => {
         db.exec('DELETE FROM source_decisions; DELETE FROM source_reopened')
+        db.exec('DELETE FROM review_outcomes')
+        const save = sql('INSERT INTO review_outcomes VALUES(?,?,?,?)')
+        for (const result of outcomes)
+          if (!reopened.has(result.ref) && !reopened.has(result.reference))
+            save.run(result.batch, result.ref, result.revision, JSON.stringify(result))
         const record = sql('INSERT INTO source_decisions VALUES(?,?)')
         const hold = sql('INSERT INTO source_reopened VALUES(?,?)')
         for (const ref of reopened) hold.run(ref, at)

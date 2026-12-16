@@ -42,7 +42,9 @@ For a worker blocked only by capacity, keep `building` or `review` while other w
 
 For `gate/PR`, inspect the recorded failure and newer evidence at that head. Confirm admission from the train entry or merge. Watcher completion alone cannot prove admission.
 
-If an unlinked request already has a result outside the workboard, use [reported](../../docs/operations.md) with the exact topic revision, reference and short outcome. Leave a missing or dropped tracker row visible until the tracker changes. A reported result still needs verification.
+For **Check result**, run `coord-feedback checks message/ID`. Compare all outcomes to the evidence. If supported, run `coord-feedback reported message/ID TOPIC RESULT_REVISION REFERENCE "observed result"` using the returned `resultRevision`. If evidence changed, read again. Keep missing outcomes visible. A merge alone cannot prove deployment or a passing test.
+
+For an unlinked request with an existing result, use [reported](../../docs/operations.md) with its plain revision. Leave missing and dropped work visible. Reports still need verification.
 
 ### Native startup
 

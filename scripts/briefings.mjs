@@ -65,9 +65,6 @@ export function briefings(dbPath, workboard, suggestions, now = Date.now(), work
   try {
     db.exec('CREATE TABLE IF NOT EXISTS briefings (slot INTEGER PRIMARY KEY, snapshot TEXT NOT NULL, summary TEXT NOT NULL)')
     const { slot, next } = schedule(now)
-    const reports = topicReports(db, suggestions)
-    const pending = suggestions.filter(s => !reports.some(r =>
-      r.source === s.source && r.key === s.key && r.revision === s.revision))
     const window = reportedWindow(releaseWindow(workboard), now, process.env.COORD_RELEASE_LEDGER,
       process.env.COORD_RELEASE_CHECKOUT)
     let current
@@ -79,6 +76,9 @@ export function briefings(dbPath, workboard, suggestions, now = Date.now(), work
     } catch {
       current = null
     }
+    const reports = topicReports(db, suggestions, current && !staleTracker(current.modified, now) ? current.tasks : undefined)
+    const pending = suggestions.filter(s => !reports.some(r =>
+      r.source === s.source && r.key === s.key && r.revision === s.revision))
     if (current) reconcileDecisions(dbPath, current, window?.reported ? window.decisionRef : undefined)
     const clocks = current && statusClocks(db, current)
     if (current && !clocks) for (const task of current.tasks) delete task.decisionReview

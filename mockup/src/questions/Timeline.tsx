@@ -14,7 +14,11 @@ const labels: Record<string, string> = {
   verified: "Verified",
   conflict: "Changed · Review again",
 };
-export const status = (row: Tracked) => row.flag || (row.receiptOnly ? "Review recorded" : labels[row.stage]);
+export const status = (row: Tracked) => {
+  if (row.reviewOutcome)
+    return row.reviewOutcome.reference === row.ref ? "Merged" : "Replaced by " + row.reviewOutcome.reference;
+  return row.flag || (row.receiptOnly ? "Review recorded" : labels[row.stage]);
+};
 export function Timeline({ row }: { row: Tracked }) {
   const { history, questions, open, submit, busy } = useDesk();
   const mentioned = new Set(row.history.at(-1)?.detail.match(/\bL[0-9]+\b/g));
@@ -67,7 +71,11 @@ export function Timeline({ row }: { row: Tracked }) {
       {row.receiptOnly && (
         <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
           <span className="flex items-center gap-2 text-progress-ink">
-            <CircleCheck className="size-4" /> Review recorded. No further action here.
+            <CircleCheck className="size-4" />
+            {row.reviewOutcome
+              ? "#" + row.reviewOutcome.pr + " merged. GitHub confirmed the approval on " +
+                row.reviewOutcome.head.slice(0, 8) + " for " + row.reviewOutcome.reference + "."
+              : "Review recorded. No further action here."}
           </span>
           {nextReview && (
             <Button size="sm" variant="outline" onClick={() => open(nextReview.ref)}>
@@ -96,6 +104,10 @@ export function Timeline({ row }: { row: Tracked }) {
       <ol className="space-y-4">
         {[
           ...row.history,
+          ...(row.reviewOutcome ? [{
+            at: row.reviewOutcome.at, stage: status(row),
+            detail: "Coord matched this review to the approved revision on GitHub."
+          }] : []),
           ...row.notices.map((n) => ({
             at: n.at,
             stage: n.token.startsWith("handoff") ? "Handoff" : "Reminder",

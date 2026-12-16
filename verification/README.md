@@ -85,3 +85,9 @@ The Mac trial used three temporary model-free Coord identities on the local Pase
 After `npm run build --prefix mockup`, run `node verification/theme-browser.mjs` with Playwright CLI on PATH. This uses a temporary loopback server and synthetic board. It checks ten saved themes at five viewport sizes, the two-screen overview limit, worker status, local art replacement and reset. It closes the browser and server after the run.
 
 The regular Node tests exercise priority delivery during slow reads and checks, the private publication receipt, signed-in browser updates, acknowledgement from another connection and foreground notification selection. They never message a live coordinator.
+
+### Delivery and recovery trials
+
+Run `node verification/relay-latency.mjs "$DB"` on the Mac. The command compares local Paseo timestamps with the shadow database. Require a complete window, check coverage and exclusions with `coord-feedback relay`, then examine any unmatched or late records. A recorded delay and a delivery delay are separate measurements. Keep the existing relay active during comparison.
+
+Run `node verification/worker-recovery-trial.mjs /absolute/private/new-proof.json` for a local contention and restart trial. The test uses a separate database and two real local workers. It interrupts only its own child processes. The proof excludes customer data and grants no new work.

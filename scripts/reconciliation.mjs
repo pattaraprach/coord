@@ -1,10 +1,14 @@
 import { createHash } from 'node:crypto'
+import { resultEvidence } from './result-evidence.mjs'
+import { reportKey } from './topic-reports.mjs'
 import { candidateFor, intakeReview } from './intake-review.mjs'
 
 const hasGap = ({ stage }) => ['unmatched', 'missing', 'dropped'].includes(stage)
 
 const labels = {
   approval: 'Possible approval',
+  status: 'Status question',
+  update: 'Status report',
   steering: 'Possible change of scope',
   multiple: 'Multiple outcomes',
   missing_evidence: 'Check evidence',
@@ -17,10 +21,10 @@ function stage(item, tasks, report) {
   if (!item.related.length && report) return 'reported'
   if (!item.related.length) return 'unmatched'
   if (!tasks) return 'unavailable'
-  const states = item.related.map((id) => tasks.get(id))
+  const states = item.related.map((id) => tasks.get(id)?.state)
   if (states.includes('dropped')) return 'dropped'
   if (states.some((state) => !state || state === 'missing')) return 'missing'
-  if (states.every((state) => ['done', 'merged', 'live'].includes(state))) return 'proof'
+  if (states.every((state) => ['done', 'merged', 'live'].includes(state))) return report ? 'reported' : 'proof'
   if (states.some((state) => ['waiting', 'waiting-owner', 'parked', 'blocked'].includes(state))) return 'waiting'
   return 'tracked'
 }
@@ -29,29 +33,32 @@ const active = new Set(['planned', 'untriaged', 'building', 'waiting-worker', 'r
 
 export function tracking(snapshot, fresh, reports) {
   const candidate = candidateFor(snapshot, fresh)
-  const tasks = fresh && new Map(fresh.map(t => [t.id, t.state]))
+  const tasks = fresh && new Map(fresh.map(t => [t.id, t]))
   return snapshot.suggestions.filter(item => item.kind === 'request').map(item => {
-    const report = reports?.find(r => r.source === item.source && r.key === item.key && r.revision === item.revision)
+    const result = resultEvidence(item, tasks)
+    const digest = result && reportKey(item, result.fingerprint)
+    const report = reports?.find(r => r.source === item.source && r.key === item.key && r.revision === item.revision &&
+      (item.related.length ? digest && digest === r.digest : !r.digest))
     const possible = report ? undefined : candidate(item)
-    const automatic = possible && active.has(tasks?.get(possible)) &&
+    const automatic = possible && active.has(tasks?.get(possible)?.state) &&
       item.outcomes?.length === 1 && item.outcomes[0].trim() === item.evidence[0].quote.trim() && !item.depends
       ? possible : undefined
     const related = automatic ? [automatic] : item.related
     const gaps = tasks ? related.flatMap(id => {
-      const state = tasks.get(id) || 'missing'
+      const state = tasks.get(id)?.state || 'missing'
       return ['dropped', 'missing'].includes(state) ? [id + ' ' + state] : []
     }) : []
     return {
       source: item.source, key: item.key, revision: item.revision,
       stage: stage({ related }, tasks, report), automatic, candidate: automatic ? undefined : possible,
-      receipt: Math.min(...item.evidence.map(e => e.receipt)), gaps, report
+      receipt: Math.min(...item.evidence.map(e => e.receipt)), gaps, report, result: result && { ...result, digest }
     }
   })
 }
 
 export function reconciliation(snapshot, briefing, links, stale) {
   const fresh = briefing && !briefing.unavailable && !stale ? briefing.tasks : undefined
-  const review = intakeReview(snapshot, fresh, links)
+  const review = intakeReview(snapshot, fresh, links, fresh ? briefing.releasePlan : undefined)
   const context = review.filter((row) => row.reason === 'context')
   const remaining = review
     .filter((row) => row.reason !== 'relay' && row.reason !== 'context')
@@ -107,6 +114,20 @@ export function intakeChecks(intake) {
     const gap = rows.get(receipt)
     if (gap) gap.action += ' ' + action
     else rows.set(receipt, { id: 'message/' + receipt, reason: label, action })
+  }
+  for (const { receipt, stage, result } of intake.topics) {
+    if (stage !== 'proof' || !result) continue
+    const row = rows.get(receipt) ?? {
+      id: 'message/' + receipt, reason: 'Check result',
+      action: 'Compare outcomes to evidence. Use reported with resultRevision. Never infer completion from a merge.'
+    }
+    row.results ??= []
+    row.results.push({
+      digest: result.digest, fingerprint: result.fingerprint,
+      reference: result.reference, outstanding: result.outstanding
+    })
+    row.results.sort((a, b) => a.digest.localeCompare(b.digest))
+    rows.set(receipt, row)
   }
   return [...rows.values()].sort((a, b) => a.id.localeCompare(b.id))
 }

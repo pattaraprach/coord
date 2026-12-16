@@ -2,11 +2,16 @@ import { sanitize } from '../adapters/interpret/input.mjs'
 import { looksRelayed } from '../adapters/paseo/relay.mjs'
 import { issueIdPattern, referencePattern, taskIdPattern } from '../adapters/identifiers.mjs'
 
+function pullLink(url) {
+  const match = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/([1-9]\d{0,9})(?:\/files)?\/?$/i.exec(url)
+  if (match && match[1].toLowerCase() === process.env.COORD_TRACKER_REPO?.toLowerCase())
+    return Number(match[2])
+}
+
 function references(text) {
-  const repo = process.env.COORD_TRACKER_REPO?.toLowerCase()
   const body = text.slice(0,8192).replace(/https?:\/\/\S+/gi, url => {
-    const match = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/([1-9]\d*)(?:\/files)?\/?$/i.exec(url)
-    return match && match[1].toLowerCase() === repo ? ' #' + match[2] + ' ' : ' '
+    const n = pullLink(url)
+    return n ? ' #' + n + ' ' : ' '
   }).toUpperCase()
   const refs = new Set()
   for (const match of body.matchAll(referencePattern())) {
@@ -90,6 +95,9 @@ function simpleKind(text) {
     return
   if (/^(?:who|what|when|where|why|how|which|is|are|has|have|does|did)\s+\S[^?]+\?$/i.test(text))
     return 'question'
+  if (/^should we [a-z]+ [a-z0-9][a-z0-9 -]*\??$/i.test(text) &&
+      !/\b(?:this|that|it|those|these|again|more)\b/i.test(text))
+    return 'question'
   const imperative = text.replace(/^(?:can|could|would) you (.+)\?$/i, '$1')
   if (
     /^(?:please\s+)?(?:add|build|check|compare|create|design|evaluate|explain|fix|implement|investigate|measure|prepare|review|run|show|summarize|test|update|write)\s+\S[^?]+$/i.test(
@@ -162,7 +170,7 @@ function classify(message, quotes, touched, link, index, firstLink) {
     /^(?:(?:yes|ok(?:ay)?)[, ]+)?(?:please\s+)?(?:stop|pause|hold|cancel|undo|revoke|instead|do not|don[’']t|continue|keep going|use|switch to|change)\b/i.test(text)
   )
     return row('steering', 'Check which earlier request this changes before acting.')
-  if (/^(?:please\s+)?(?:yes|ok(?:ay)?|go ahead|proceed|approved?|i approve|looks good|do it)\b/i.test(text))
+  if (/^(?:please\s+)?(?:yes|ok(?:ay)?|go ahead|go(?=[!.]?$)|proceed|approved?|i approve|looks good|do it)\b/i.test(text))
     return row('approval', 'Confirm the intended action, scope and version. This reply grants no authority.')
   if (
     related.length > 1 ||
@@ -236,8 +244,35 @@ export function candidateFor(snapshot, tasks) {
   }
 }
 
-export function reviewQueue(snapshot, tasks, links = []) {
+function compareReferences(row, message, tasks) {
+  if (row.related.length !== 1 || row.draft || ['review', 'context', 'relay'].includes(row.reason)) return
+  const task = tasks.get(row.related[0])
+  if (task?.state === 'dropped') {
+    row.action = task.id + ' was dropped. Check for a replacement before acting. ' + row.action
+    return
+  }
+  if (!task) return
+  const text = message.text.trim()
+  const link = pullLink(text)
+  const matches = (task.prs ?? []).filter(p => p.n === link)
+  if (matches.length === 1 && row.reason === 'ambiguous' && ['done', 'merged', 'live'].includes(task.state)) {
+    const [pr] = matches
+    const sha = pr.mergedSha ?? pr.recoveredMerge
+    if (pr.rawState === 'merged' && pr.base === 'main' && /^[a-f0-9]{40}$/i.test(sha)) {
+      row.reason = 'context'
+      row.action = 'PR link only. #' + link + ' merged on main at ' + sha.slice(0, 8) + ' for ' + task.id + '.'
+      return
+    }
+  }
+  if (['done', 'merged', 'live'].includes(task.state))
+    row.action = task.id + ' is marked ' + task.state + '. Check for a new request. ' + row.action
+}
+
+export function reviewQueue(snapshot, tasks, links = [], plan) {
   const index = taskIndex(tasks)
+  const work = new Map(tasks?.map(task => [task.id, task]))
+  const messages = new Map(snapshot.messages.map(m => [m.id, m]))
+  const hints = contextHints(work, plan)
   const touched = new Set(snapshot.history.map((h) => h.receipt))
   const follow = new Map(links.map((link) => [link.receipt, link]))
   const quotes = new Map()
@@ -271,6 +306,8 @@ export function reviewQueue(snapshot, tasks, links = []) {
     const firstLink = firstLinks.get(key(message.source, message.text.trim()))
     const row = classify(message, quotes.get(id), touched.has(id), follow.get(id), index, firstLink)
     if (!row) continue
+    compareReferences(row, message, work)
+    if (!row.draft) advise(row, message, messages.get(id - 1), hints, work, index)
     if (
       row.draft &&
       [row.draft.title.toLowerCase(), ...row.related].some(
@@ -288,6 +325,62 @@ export function reviewQueue(snapshot, tasks, links = []) {
   return rows
 }
 
-export function intakeReview(snapshot, tasks, links) {
-  return reviewQueue(snapshot, tasks, links).map(({ draft, ...review }) => review)
+function contextHints(tasks, plan) {
+  const hints = []
+  function add(task, literal, reason) {
+    const pattern = new RegExp('(?<![\\p{L}\\p{N}_-])' + RegExp.escape(literal) + '(?![\\p{L}\\p{N}_-]|\\.\\d)', 'iu')
+    hints.push({ id: task.id, pattern, reason })
+  }
+  for (const task of tasks.values()) {
+    const agent = task.agent
+    if (agent?.status === 'running' && ['building','review','waiting-worker'].includes(task.state) &&
+        /^[a-z][a-z0-9_-]{2,47}$/i.test(agent.label) && /\d/.test(agent.label))
+      add(task, agent.label, 'running worker')
+  }
+  if (Array.isArray(plan?.trains) && !plan.invalid && !plan.overlap) {
+    for (const train of plan.trains) {
+      const task = tasks.get(train?.id)
+      const title = typeof train?.title === 'string' && train.title.trim()
+      if (title && task?.title === title && title.length >= 7 && title.length <= 150 &&
+          /[\p{L}\p{N}]\s+[\p{L}\p{N}]/u.test(title)) add(task, title, 'feature train')
+    }
+  }
+  return hints
+}
+
+function advise(row, message, previous, hints, tasks, index) {
+  if (!['ambiguous', 'multiple'].includes(row.reason) || row.related.length) return
+  const text = message.text.trim()
+  if (sanitize(text) !== text || /[<>`"“”]/.test(text) || references(text).length) return
+  const shortStatus = /^(?:status|eta|progress|how long|is it ready|is it done|what about (?:it|that one))\?$/i.test(text)
+  if (row.reason === 'ambiguous') {
+    if (/^(?:merged|deployed|finished|done|blocked)\.?$/i.test(text)) {
+      row.reason = 'update'
+      row.action = 'Check the reported state and version. A status alone does not prove the outcome.'
+      return
+    }
+    if (shortStatus || (/^(?:what|where|when|why|how|is|are|has|have|did|does) [^?!;\n]+\?$/i.test(text) &&
+        /\b(?:progress|eta|status|stalled|stuck|late|delayed|blocked|waiting|pending|ready|finished|remaining|merged|deployed)\b/i.test(text) &&
+        !/\b(?:please|or|if|fix|change|approve|reject|merge|deploy|stop|ship|start|hold)\b/i.test(text))) {
+      row.reason = 'status'
+      row.action = 'Answer from current evidence. This question grants no authority.'
+    }
+  }
+  const found = new Map()
+  for (const { id, pattern, reason } of hints) if (pattern.test(text)) found.set(id, reason)
+  if (shortStatus && previous?.source && previous.source === message.source && !looksRelayed(previous)) {
+    const prior = previous.text.trim()
+    const [ref, other] = references(prior)
+    if (ref && !other && (prior.toUpperCase() === ref || pullLink(prior)))
+      for (const id of index.get(ref) ?? []) found.set(id, 'previous message #' + previous.id)
+  }
+  if (found.size !== 1) return
+  const [[id, reason]] = found
+  if (!taskIdPattern().test(id) || ['missing', 'dropped'].includes(tasks.get(id)?.state)) return
+  row.candidate = id
+  row.action = 'Possible ' + id + ' (' + reason + '). ' + row.action
+}
+
+export function intakeReview(snapshot, tasks, links, plan) {
+  return reviewQueue(snapshot, tasks, links, plan).map(({ draft, ...review }) => review)
 }

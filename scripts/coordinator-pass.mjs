@@ -1,6 +1,6 @@
 import { passStatus } from './continuity.mjs'
 import { heartbeat } from '../adapters/paseo/heartbeat.mjs'
-import { recordReport } from './topic-reports.mjs'
+import { recordReport, reportKey } from './topic-reports.mjs'
 import { sanitize } from '../adapters/interpret/input.mjs'
 import { looksRelayed } from '../adapters/paseo/relay.mjs'
 import { existsSync } from 'node:fs'
@@ -127,15 +127,23 @@ async function activeMessage(db, task) {
 
 export async function reportTopic(db, task, key, revision, reference, summary) {
   const { session, topics } = await activeMessage(db, task)
-  const item = topics.find((t) => t.key === key && String(t.revision) === revision)
+  const [, version, fingerprint] = /^([1-9]\d*)(?:@([a-f0-9]{24}))?$/.exec(revision) ?? []
+  const item = topics.find((t) => t.key === key && String(t.revision) === version)
   if (!item || !reference || !summary || !sanitize(reference) || !sanitize(summary))
     throw Error('Use a current topic revision, evidence reference and non-sensitive summary')
-  return recordReport(db + '.briefings.sqlite', item, { actor: session, reference, summary })
+  return recordReport(db + '.briefings.sqlite', item, { actor: session, reference, summary, fingerprint })
 }
 
 export async function messageCheck(db, task) {
   const { message, topics } = await activeMessage(db, task)
   const text = sanitize(message.text)
+  const results = topics.some(t => t.related.length) ? checkList(db + '.briefings.sqlite', { task }).results : []
+  function resultRevision(item) {
+    const match = results?.find(r => reportKey(item, r.fingerprint) === r.digest)
+    return match ? item.revision + '@' + match.fingerprint : undefined
+  }
+  const first = topics.map(s => ({ s, revision: resultRevision(s) }))
+    .sort((a, b) => Number(!!b.revision) - Number(!!a.revision)).slice(0, 6)
   return {
     text:
       text === null
@@ -144,9 +152,11 @@ export async function messageCheck(db, task) {
           ? text.slice(0, 300) + ' … ' + text.slice(-300)
           : text,
     truncated: text !== null && text.length > 600,
-    topics: topics.slice(0, 6).map((s) => ({
+    topics: first.map(({ s, revision }) => ({
       key: sanitize(s.key)?.slice(0, 80),
       revision: s.revision,
+      resultRevision: revision,
+      outcomes: revision ? s.outcomes?.map(outcome => sanitize(outcome)?.slice(0, 200) ?? '[withheld]') : undefined,
       title: sanitize(s.title)?.slice(0, 120),
       context: s.depends ? sanitize(s.depends)?.slice(0, 320) : undefined,
       related: s.related.slice(0, 12)

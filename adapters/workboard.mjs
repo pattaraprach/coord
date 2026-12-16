@@ -34,6 +34,7 @@ function readTask(task, prs, now, parents, plan) {
     merge: pr.merge,
     pushed: pr.pushed,
     mergedAt: pr.merged_at,
+    mergedSha: /^[a-f0-9]{40}$/i.test(pr.merged_sha) ? pr.merged_sha.toLowerCase() : undefined,
     evidence: evidence(pr),
     parent: parents.get(pr.n),
     ...workKind(task, pr, plan)

@@ -203,6 +203,7 @@ try {
           note: row.note,
           stage: row.stage,
           githubReview: githubReview(row),
+          reviewOutcome: row.reviewOutcome,
           latest: row.history.at(-1).detail
         })
       )

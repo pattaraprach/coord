@@ -26,6 +26,7 @@ export type Tracked = {
   question: Question;
   stage: string;
   receiptOnly?: boolean;
+  reviewOutcome?: { reference: string; head: string; pr: string; at: number };
   choice: string;
   note: string;
   flag: string | null;

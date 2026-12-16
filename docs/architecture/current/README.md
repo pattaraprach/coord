@@ -145,6 +145,8 @@ The private, single-project owner host is the only entry point for a batch. The 
 
 The source adapter checks the revision of every row in the batch and writes only ordinary answers. An approval report uses a separate choice from the original GitHub action. Writing that action from an owner claim would let a stale review authorize a new commit. The [read-only GitHub check](../../../scripts/github-review.mjs) records a snapshot in the ledger. GitHub alone owns PR approval. Main rechecks the current head before acting.
 
+[Review outcomes](../../../scripts/review-outcomes.mjs) reconcile completed GitHub reports using the source revision, replacement reference and owner approval at the merged head. The answer store keeps this evidence separate from the owner's decision and the coordinator's progress. The owner UI, reminders and open-batch list read the same outcome.
+
 The server excludes questions from static snapshots and does not enable this adapter in the multi-project proxy. See the [operations guide](../../operations.md) and [recovery tests](../../../verification/answers.test.mjs).
 
 ## Workboard continuity
@@ -182,5 +184,7 @@ The [GitHub reader](../../../scripts/ci_evidence.py) normalizes job attempts and
 [Continuity](../../../scripts/continuity.mjs) owns the project-local grant and the reserved replacement identity. The authenticated owner route can enable or revoke the grant for a current term. The monitor evaluates the trigger against that grant and uses the existing transfer. Letting an adapter decide to launch from a timer would bypass consent after configuration changes. [Replacement tests](../../../verification/successor.test.mjs) cover wrong policies, disabled schedules, overdue sessions and overlapping polls.
 
 ### Reconciliation evidence
+
+[Result evidence](../../../scripts/result-evidence.mjs) binds tracker facts to a suggested request. [Topic reports](../../../scripts/topic-reports.mjs) accept a linked report only from the active coordinator against the latest fresh check. A new revision or changed work invalidates the match.
 
 [Reconciliation](../../../scripts/reconciliation.mjs) owns the reversible request-to-task projection. The [decision reader](../../../scripts/decision-reconciliation.mjs) compares tracker holds with observed references from the project answer store. The [Git reader](../../../adapters/merge-evidence.mjs) fills missing branch evidence in memory. [Check policy](../../../scripts/check-policy.mjs) decides which discrepancies need follow-up. None of these paths can write to the tracker, resolve a request, grant work or attest to production.

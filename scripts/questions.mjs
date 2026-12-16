@@ -1,3 +1,4 @@
+import { reviewOutcomes } from './review-outcomes.mjs'
 import { transitionPending } from './continuity.mjs'
 import { readFileSync } from 'node:fs'
 import { nativeSender } from '../adapters/paseo/signal.mjs'
@@ -92,10 +93,14 @@ export function questionService(path, io) {
       const source = await io.source({})
       if (!uuid.test(source.target) || source.target !== io.recipient()) throw Error('Coordinator mismatch')
       const questions = source.items.map(present)
-      const verified = await io.approvals?.(questions) ?? []
+      const open = new Set(questions.map(q => q.ref))
+      const [verified, outcomes] = await Promise.all([
+        io.approvals?.(questions) ?? [],
+        reviewOutcomes(store.list(), source.reviews, open, io.mergedReviews)
+      ])
       if (source.target !== io.recipient()) throw Error('Coordinator changed during refresh')
       if (stopped || io.expired?.()) return
-      if (source.answered) store.observeQuestions(source.answered, questions.map(q => q.ref))
+      if (source.answered) store.observeQuestions(source.answered, [...open], outcomes)
       approvals = verified
       items = questions.filter(q => !verified.some(a => a.ref === q.ref))
       checked = Date.now()
@@ -138,7 +143,14 @@ export function questionService(path, io) {
       job = null
     }))
   const view = () => {
-    const history = store.list().map((a) => ({ ...a, notices: store.notices(a.batch) }))
+    const history = store.list().map((a) => {
+      const q = a.question
+      if (!q.title?.trim() || q.title === a.ref) {
+        const selected = q.choices?.find(([key]) => key === a.choice)?.[1]?.trim()
+        q.title = selected ? 'Selected · ' + selected : 'Decision ' + a.ref
+      }
+      return { ...a, notices: store.notices(a.batch) }
+    })
     const hidden = new Set(history.filter((a) => a.stage !== 'conflict').map((a) => a.ref + '/' + a.revision))
     const questions = items
       .filter((q) => !hidden.has(q.ref + '/' + q.revision))

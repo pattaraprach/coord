@@ -12,7 +12,7 @@ import { ownerKey, ownerServer } from '../scripts/owner.mjs'
 import { questionService } from '../scripts/questions.mjs'
 import { deliver, follow } from '../scripts/answer-delivery.mjs'
 import { validateComparison } from '../adapters/interpret/decision.mjs'
-import { approvedQuestions, observation, reviewReports } from '../scripts/github-review.mjs'
+import { approvedQuestions, mergedReviews, observation, reviewReports } from '../scripts/github-review.mjs'
 import { present } from '../adapters/question-source.mjs'
 
 function fixture(t) {
@@ -90,6 +90,20 @@ function fixture(t) {
     }
   }
 }
+
+test('untitled history displays the selected answer without changing the receipt or sending it', async (t) => {
+  const f = fixture(t)
+  const { items, payload } = await f.batch()
+  items.find(q => q.ref === 'X').title = ''
+  f.store.enqueue(payload, items, f.target)
+  const service = questionService(f.path, f.io)
+  t.after(() => service.close())
+  const { history } = await service.read()
+  assert.equal(history.find(a => a.ref === 'X').question.title, 'Selected · Wait')
+  assert.equal(history.find(a => a.ref === 'Y').question.title, 'Check Y')
+  assert.equal(f.store.list().find(a => a.ref === 'X').question.title, '')
+  assert.equal(f.sent.length, 0)
+})
 
 test('two answers, one steer across restart, distinct proof, retry-safe acknowledgement', async (t) => {
   const f = fixture(t),
@@ -640,4 +654,63 @@ test('a manual approval leaves the queue only while the owner approval matches t
   assert.equal(f.store.list().length, 0)
   assert.equal(f.sent.length, 0)
   assert.equal(f.db.prepare("SELECT status FROM items WHERE ref='X'").get().status, 'open')
+})
+
+test('a superseded report retires only for a matching source revision and a verified replacement on the merged PR', async t => {
+  const { f } = await reportBatch(t)
+  const choice = short => JSON.stringify([['approve', 'I approve #82 on GitHub at ' + short], ['hold', 'Wait']])
+  f.db.prepare("UPDATE items SET ref='T1.1',body='',choices=? WHERE ref='X'").run(choice('aaaa1111'))
+  const q = (await f.source({})).items.find(row => row.ref === 'T1.1')
+  const ask = present(q)
+  ask.external.head = null
+  const data = { op:'send', id:f.id, target:f.target,
+    answers:[{ ref:q.ref, key:ask.external.report, revision:q.revision, updated:q.updated, note:'' }] }
+  f.store.enqueue(data, [ask], f.target)
+  await deliver(f.store, f.io, f.target)
+  f.store.report(f.id, 'all', 'ack', 'received')
+  f.store.report(f.id, q.ref, 'progress', 'Waiting for review')
+  f.db.exec("UPDATE items SET status='answered',answer='approve dismissed by a push; replaced by T1.2' WHERE ref='T1.1'")
+  f.db.prepare("UPDATE items SET ref='T1.2',prs='82',status='answered',answer='approve confirmed',choices=? WHERE ref='Y'").run(choice('abc12345'))
+  const source = await f.source({})
+  assert.equal(source.reviews.length, 2)
+  assert.deepEqual(source.answered, [])
+  assert.ok(!JSON.stringify(source).includes('approve confirmed'))
+  let reads = 0
+  let pr = approved
+  f.io.mergedReviews = (repo, ids, reviewer) => mergedReviews(repo, ids, reviewer, async () => {
+    reads++
+    return { pr82: pr }
+  })
+  const service = questionService(f.path, f.io)
+  t.after(() => service.close())
+  const refresh = async () => (await service.act({op:'refresh'})).history.find(r => r.ref === q.ref)
+  assert.equal((await refresh()).receiptOnly, false)
+  const merged = { ...approved, state:'MERGED' }
+  for (const change of [{headRefOid:'d'.repeat(40)}, {latestOpinionatedReviews:{nodes:[]}},
+    { latestOpinionatedReviews:{nodes:[{state:'APPROVED',author:{login:'other'},commit:{oid:head}}]} }]) {
+    pr = { ...merged, ...change }
+    assert.equal((await refresh()).receiptOnly, false)
+  }
+  pr = merged
+  f.db.exec("UPDATE items SET title='Changed title' WHERE ref='T1.1'")
+  assert.equal((await refresh()).receiptOnly, false)
+  f.db.exec("UPDATE items SET title='Check X' WHERE ref='T1.1'")
+  const row = await refresh()
+  assert.equal(row.receiptOnly, true)
+  assert.equal(row.reviewOutcome.reference, 'T1.2')
+  assert.equal(row.reviewOutcome.head, head)
+  assert.equal(row.stage, 'progress')
+  const before = reads
+  await refresh()
+  assert.equal(reads, before)
+  f.now.ms += 3600000
+  assert.equal(f.store.list()[0].flag, null)
+  const reminders = f.sent.length
+  await follow(f.store, f.io, f.target)
+  assert.equal(f.sent.length, reminders)
+  f.db.exec("UPDATE items SET status='open',answer='' WHERE ref='T1.2'")
+  f.io.approvals = async () => []
+  assert.equal((await refresh()).receiptOnly, false)
+  assert.equal(f.store.list()[0].flag, 'No progress')
+  assert.equal(f.store.list()[0].history.at(-1).stage,'progress')
 })

@@ -110,7 +110,7 @@ export async function deliver(store, { source, recipient, send, feedback, review
 }
 export async function follow(store, { recipient, send, feedback }, observed) {
   if (!observed || observed !== recipient()) return
-  const active = store.list().filter((a) => ['sent', 'ack', 'progress'].includes(a.stage))
+  const active = store.list().filter((a) => !a.receiptOnly && ['sent', 'ack', 'progress'].includes(a.stage))
   for (const [id, rows] of Object.entries(Object.groupBy(active, (a) => a.batch))) {
     const prior = store.get(id).target
     const changed = prior !== observed

@@ -42,6 +42,21 @@ function hasApproval(pr, reviewer) {
   )
 }
 
+export async function mergedReviews(repo, numbers, reviewer, read = readPulls) {
+  const merged = new Map()
+  try {
+    const pulls = await read(repo, numbers)
+    for (const n of numbers) {
+      const pr = pulls?.['pr' + n]
+      if (pr?.state === 'MERGED' && /^[0-9a-f]{40}$/.test(pr.headRefOid) && hasApproval(pr, reviewer))
+        merged.set(n, pr.headRefOid)
+    }
+  } catch {
+    console.warn('Review history unavailable. Unconfirmed follow-ups stay open.')
+  }
+  return merged
+}
+
 function scopedReview(e, repo) {
   return e && /^[0-9a-f]{7,40}$/i.test(e.head) && e.prs.length === 1 &&
     /^[1-9]\d{0,9}$/.test(e.prs[0]) && e.url === 'https://github.com/' + repo + '/pull/' + e.prs[0]

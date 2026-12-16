@@ -36,6 +36,7 @@ export type Tracking = {
   receipt: number;
   candidate?: string;
   automatic?: string;
+  result?: { summary: string; reference: string; outstanding: string[] };
   report?: { reference: string; summary: string };
 };
 const names = {
@@ -203,6 +204,7 @@ export function Suggestions({
           {rows.map((item) => {
             const phase = status(item);
             const report = topic(item)?.report;
+            const result = topic(item)?.result;
             const candidate = topic(item)?.candidate;
             const automatic = topic(item)?.automatic;
             const sources = new Set(item.evidence.map((e) => e.receipt)).size;
@@ -218,6 +220,7 @@ export function Suggestions({
                     <Maximize2 className="size-4 shrink-0 text-muted-foreground" aria-hidden />
                     <span className="min-w-0 flex-1 text-[13px] font-medium [overflow-wrap:anywhere]">
                       {item.title}
+                      {result && <span className="mt-0.5 block text-xs font-normal text-muted-foreground">{result.summary}</span>}
                     </span>
                     {(term || filter === "unmatched") && (
                       <Badge size="sm" variant="secondary">
@@ -252,9 +255,18 @@ export function Suggestions({
                 }
               >
                 <div className="space-y-3 text-[13px] [overflow-wrap:anywhere]">
+                  {result && (
+                    <section className="space-y-1 rounded-md bg-muted p-3">
+                      <h4 className="font-medium">{result.summary}</h4>
+                      <p className="text-xs text-muted-foreground">{result.reference}</p>
+                      {!report && result.outstanding.map(line => (
+                        <p className="text-xs text-attention-ink" key={line}>{line}</p>
+                      ))}
+                    </section>
+                  )}
                   {report && (
                     <section className="space-y-1 rounded-md bg-muted p-3">
-                      <h4 className="font-medium">Reported outside the workboard · Unverified</h4>
+                      <h4 className="font-medium">Coordinator report · Unverified</h4>
                       <p>{report.summary}</p>
                       <p className="text-xs text-muted-foreground">{report.reference}</p>
                     </section>
