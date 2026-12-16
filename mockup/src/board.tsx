@@ -186,6 +186,10 @@ function Board() {
               setKey(String(new FormData(e.currentTarget).get("key")).trim());
             }}
           >
+            <p className="text-sm text-muted-foreground">
+              On your Mac, open <strong>Coord.command</strong> on the Desktop to sign in automatically.
+              New tabs need a key to access private work and send decisions.
+            </p>
             <label>
               Owner key
               <Input name="key" type="password" autoComplete="current-password" required />

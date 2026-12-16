@@ -90,7 +90,16 @@ async function cycle() {
     }
     let saved
     try {
-      saved = run(cli, [db, 'sync'], page)
+      const save = (input) => run(cli, [db, 'sync'], input)
+      if (page.replay) {
+        try {
+          saved = save(page)
+        } catch {
+          saved = save({ source: target.source, state: 'gap', observed_at: page.observed_at })
+        }
+      } else {
+        saved = save(page)
+      }
     } catch {
       results.push({ source: target.source, state: 'sync_failed' })
       continue

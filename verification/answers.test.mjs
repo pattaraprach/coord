@@ -459,3 +459,30 @@ test('oversized batches use one ID with a complete, retrievable decision record'
   )
   assert.equal(answer.note, payload.answers[0].note.trim())
 })
+
+test('review receipts stay in history without asking for a second approval', async (t) => {
+  const f = fixture(t)
+  const { items, payload } = await f.batch()
+  items[0].kind = 'look'
+  payload.answers[0].key = 'change'
+  f.store.enqueue(payload, items, f.target)
+  f.store.move(f.id, 'recording', 'sent', 'Delivered')
+  f.store.report(f.id, 'all', 'ack', 'Read')
+  const list = () =>
+    JSON.parse(
+      execFileSync(process.execPath, ['scripts/answer-feedback.mjs', f.path, 'list'], {
+        encoding: 'utf8',
+        stdio: 'pipe'
+      }).split('\n')[0]
+    )
+  assert.equal(list().openAnswers, 2)
+  f.store.report(f.id, items[0].ref, 'proof', 'New review L37')
+  f.store.report(f.id, items[1].ref, 'proof', 'Check 7')
+  assert.equal(list().openAnswers, 1)
+  const receipt = f.store.list().find((r) => r.ref === items[0].ref)
+  assert.equal(receipt.receiptOnly, true)
+  assert.equal(receipt.history.at(-1).detail, 'New review L37')
+  assert.throws(() => f.store.report(f.id, receipt.ref, 'verified', 'No'), /already answered/)
+  f.store.report(f.id, items[1].ref, 'verified', 'Test reviewed')
+  assert.equal(list().openBatches, 0)
+})

@@ -95,9 +95,11 @@ Use Questions to select answers. Review the list before Send now. Closing a tab 
 - `show BATCH [REF]` retrieves the complete decision text. The message includes one row per answer, with reference, lane, decision, subject and optional note. Large messages point to the saved batch.
 - `ack BATCH all` acknowledges the complete message. A single reference may replace `all`.
 - `progress BATCH REF "what changed"` reports progress.
-- `proof BATCH REF "what to check"` leaves verification to the owner.
+- `proof BATCH REF "what to check"` reports the result. For an already answered visual review, the coordinator update goes to History without a second approval. Request a new review for a changed mockup. Other evidence still requires owner verification.
 
 The source refreshes about every 45 seconds. During the trial a missing acknowledgement after 15 minutes or missing progress after 30 minutes triggers a flag and a follow-up. A new coordinator receives unresolved work. A failed source transaction retries with the same content. A lost Paseo receipt stays uncertain. Check the actual recipient history and message ID before taking any further action. A coordinator who received the message can acknowledge it without a duplicate send.
+
+On a Paseo timeline reset the monitor checks the saved message sequence before resuming. An incomplete or changed sequence keeps the gap visible. Leave the saved position intact until the source can be reconciled.
 
 ## Watch existing work without taking over dispatch
 

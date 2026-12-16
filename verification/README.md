@@ -10,6 +10,8 @@ Run `scripts/test-models` from the repository root. It builds the local CLI and 
 
 [The trace check](check.mjs) starts with an empty inbox. It starts a fresh CLI process for each delivery and read. Delivering `1, 3, 3, 2` must give cumulative acknowledgements `1, 1, 1, 3`. The check compares the replies with the persisted inbox and verifies the trace against the specification. Changing the second acknowledgement in the trace to 3 must fail. A second trace commits a seven-event page with two messages. The model tracks the two receipt positions. The CLI separately checks timeline progress through event seven. [CursorOnly](models/CursorOnly.cfg) deliberately advances a cursor without saving a message and must violate `NoSkippedReceipt`.
 
+The page trace also changes the epoch after two matching messages and saves a third with identical text. [ShortReplay](models/ShortReplay.cfg) counts one saved message twice and must violate `OneReceiptPerEvent`. The model abstracts content equality as the number of matching positions. [Adapter and CLI tests](reconnect.test.mjs) check real text and pagination.
+
 The finite trace covers one execution. [Tear and the recovery tests](../docs/architecture/current/invariants.md) still own overlapping processes, termination during a transaction, malformed inputs and resolution conflicts.
 
 ## Dispatch checks a proposed design

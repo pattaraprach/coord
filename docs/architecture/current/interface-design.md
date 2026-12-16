@@ -105,3 +105,7 @@ The owner instead sends one batch of reference, revision, choice and note record
 Replacing all clocks from displayed rows loses an open task when the source drops it. Retaining every omitted row instead produces false alarms for completed work outside the display window. Reconciliation compares prior open identities with the complete source ID set from the same read transaction. A missing row prompts investigation. Reappearance starts a new observed interval.
 
 A prompt per overdue task repeats context and wakes a coordinator on every scan. A versioned list lets one short notice point to current checks. A receipt acknowledges one version, while the workboard owns progress. The [replay tests](../../../verification/check-digest.test.mjs) cover lost delivery, changes, stale scans and replacement.
+
+## A provider rebuilds its timeline
+
+Resuming at the old event number could skip new requests. Replaying every message as new could repeat decisions. The monitor instead requests a full ordered prefix from the same session after an explicit reset to a different epoch. Messaging checks the prior epoch, timeline position, receipt count and ordered content in the existing write transaction. It preserves each saved receipt and its decisions. The next page starts after the last matched message. An unproven boundary stays visible as a gap.

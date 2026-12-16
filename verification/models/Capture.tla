@@ -28,7 +28,19 @@ CapturePage(n) ==
     /\ cursor' = n
     /\ count' = n
 
-Next == \E n \in Positions : CaptureEvent(n) \/ CapturePage(n)
+\* On epoch change, only the suffix after the matched saved messages is new.
+Replay(n, matched) ==
+    /\ seen = 1..cursor
+    /\ cursor > 0
+    /\ n >= cursor
+    /\ seen' = 1..n
+    /\ pending' = seen'
+    /\ cursor' = n
+    /\ count' = count + (n - matched)
+
+Next == \E n \in Positions : CaptureEvent(n) \/ CapturePage(n) \/ Replay(n, cursor)
+
+ShortReplay == Next \/ (\E n \in Positions : cursor > 1 /\ Replay(n, cursor - 1))
 
 CursorOnly == Next \/ /\ cursor < Limit
                       /\ cursor' = cursor + 1

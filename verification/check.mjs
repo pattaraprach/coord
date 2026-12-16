@@ -69,6 +69,16 @@ function checkTrace() {
     seen: receipts.map(r => r.position), pending: receipts.filter(r => r.is_pending).map(r => r.position),
     count: receipts.length, cursor: feed.position,
   } }]
+  const resumed = { ...page, epoch: 'b', after: 2, through: 3, observed_at: 13,
+    replay: { epoch: 'a', through: 7, position: 2, sha256: '659dcb33290f2e8c43caba045dc71463756a9b1b05938d10f9169557112ad402' },
+    messages: [{ seq: 3, text: 'First pass' }] }
+  const reply = JSON.parse(run(coord, [batch, 'sync'], 0, JSON.stringify(resumed)))
+  assert.equal(reply.captured, 1)
+  const saved = JSON.parse(run(coord, [batch, 'inbox'])).receipts
+  pageTrace.push({ action: 'Replay', state: {
+    seen: saved.map(r => r.position), pending: saved.filter(r => r.is_pending).map(r => r.position),
+    count: saved.length, cursor: reply.feed.position,
+  } })
   writeFileSync(join(dir, 'trace.json'), JSON.stringify(pageTrace))
   console.log(run(checker, args))
   console.log('Rejected a trace that acknowledged event 3 before event 2')
@@ -78,6 +88,7 @@ try {
   cpSync(new URL('./models/', import.meta.url), dir, { recursive: true })
   assert.equal(run(checker, ['--version']), 'everystate 0.4.12')
   check('Capture', 'Capture', 0)
+  check('Capture', 'ShortReplay', 12, 'OneReceiptPerEvent')
   check('Capture', 'CursorOnly', 12, 'NoSkippedReceipt')
   check('Dispatch', 'Dispatch', 0)
   check('Dispatch', 'BlindRetry', 12, 'NoDuplicate')

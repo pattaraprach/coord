@@ -22,7 +22,7 @@ The SQL check covers the literal query entry points in this implementation. New 
 
 ## Local monitoring
 
-Saving the provider cursor in a separate script would let a crash skip a page. Instead, [Requests](../../../crates/intake/src/requests/capture/page.rs) runs the existing capture path and commits the [Messaging checkpoint](../../../crates/intake/src/messaging/checkpoints.rs) in the same transaction. Messaging owns source identity and progress. [Work](../../../crates/intake/src/work/checks.rs) owns the due snapshot and compares successive scans. Reads derive freshness from the clock.
+Saving the provider cursor in a separate script would let a crash skip a page. Instead, [Requests](../../../crates/intake/src/requests/capture/page.rs) runs the existing capture path and commits the [Messaging checkpoint](../../../crates/intake/src/messaging/checkpoints.rs) in the same transaction. Messaging owns source identity and progress. On a provider reset, the [Paseo adapter](../../../adapters/paseo/replay.mjs) reads from the start. Messaging compares the ordered receipt digest and the saved checkpoint inside the capture transaction. Only new messages enter triage. [Work](../../../crates/intake/src/work/checks.rs) owns the due snapshot and compares successive scans. Reads derive freshness from the clock.
 
 The [watch loop](../../../scripts/watch) schedules bounded reads. The [Paseo adapter](../../../adapters/paseo/read.mjs) maps one session to a source and checks history continuity. A replacement adapter must supply a stable source, history epoch, page boundaries and ordered message IDs. The [MCP host](../../../src/mcp.rs) controls access to status, reporting and the coordinator connection. Neither adapter can decide completion.
 

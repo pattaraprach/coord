@@ -14,9 +14,14 @@ const labels: Record<string, string> = {
   verified: "Verified",
   conflict: "Changed · Review again",
 };
-export const status = (row: Tracked) => row.flag || labels[row.stage];
+export const status = (row: Tracked) => row.flag || (row.receiptOnly ? "Review recorded" : labels[row.stage]);
 export function Timeline({ row }: { row: Tracked }) {
-  const { history, open, submit, busy } = useDesk();
+  const { history, questions, open, submit, busy } = useDesk();
+  const mentioned = new Set(row.history.at(-1)?.detail.match(/\bL[0-9]+\b/g));
+  const nextReview =
+    row.receiptOnly && row.choice === "change"
+      ? questions.find((q) => q.kind === "look" && q.ref !== row.ref && mentioned.has(q.ref))
+      : undefined;
   const related = history.filter((a) => a.batch === row.batch);
   const i = ["recording", "recorded", "sending", "sent", "ack", "progress", "proof", "verified"].indexOf(
     row.stage,
@@ -58,7 +63,19 @@ export function Timeline({ row }: { row: Tracked }) {
           {status(row)}
         </p>
       ) : null}
-      {i >= 0 && (
+      {row.receiptOnly && (
+        <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
+          <span className="flex items-center gap-2 text-progress-ink">
+            <CircleCheck className="size-4" /> Review recorded. No further action here.
+          </span>
+          {nextReview && (
+            <Button size="sm" variant="outline" onClick={() => open(nextReview.ref)}>
+              Open review {nextReview.ref}
+            </Button>
+          )}
+        </div>
+      )}
+      {i >= 0 && !row.receiptOnly && (
         <div className="flex flex-wrap justify-between gap-2 py-2 text-xs">
           {["Recorded", "Paseo accepted", "Acknowledged", "In progress", "Evidence", "Verified"].map((step, n) => {
             const done = i >= [1, 3, 4, 5, 6, 7][n];
@@ -97,13 +114,15 @@ export function Timeline({ row }: { row: Tracked }) {
                 })}
               </time>
               <div>
-                <b className="font-medium">{labels[e.stage] ?? e.stage}</b>
+                <b className="font-medium">
+                  {row.receiptOnly && e.stage === "proof" ? "Coordinator update" : (labels[e.stage] ?? e.stage)}
+                </b>
                 <p className="whitespace-pre-wrap text-muted-foreground">{e.detail}</p>
               </div>
             </li>
           ))}
       </ol>
-      {row.stage === "proof" && (
+      {row.stage === "proof" && !row.receiptOnly && (
         <Button disabled={busy} onClick={() => void submit("verify", row)}>
           <Check />
           Verify evidence and close follow-up

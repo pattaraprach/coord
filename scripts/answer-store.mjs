@@ -107,15 +107,19 @@ export function answersAt(path, clock = Date.now) {
     const rows = id
       ? sql('SELECT * FROM answers WHERE batch=?').all(id)
       : sql("SELECT * FROM answers WHERE stage<>'verified' OR at>? ORDER BY at DESC").all(clock() - 7 * 86400000)
-    return rows.map((row) => ({
-      ...row,
-      question: JSON.parse(row.question),
-      flag: flag(row, clock()),
-      history: sql('SELECT at,stage,detail FROM events WHERE batch=? AND ref=? ORDER BY id').all(
-        row.batch,
-        row.ref
-      )
-    }))
+    return rows.map((row) => {
+      const question = JSON.parse(row.question)
+      return {
+        ...row,
+        question,
+        receiptOnly: row.stage === 'proof' && question.kind === 'look' && !question.external,
+        flag: flag(row, clock()),
+        history: sql('SELECT at,stage,detail FROM events WHERE batch=? AND ref=? ORDER BY id').all(
+          row.batch,
+          row.ref
+        )
+      }
+    })
   }
   function report(id, ref, stage, text) {
     return tx(() => {
@@ -134,6 +138,8 @@ export function answersAt(path, clock = Date.now) {
         verified: ['proof']
       }
       for (const a of targets) {
+        if (stage === 'verified' && a.receiptOnly)
+          throw Error('Review already answered. No further verification required.')
         if (a.stage === stage && a.history.at(-1).detail === text) continue
         if (stage === 'ack' && ['ack', 'progress', 'proof', 'verified'].includes(a.stage)) continue
         if (!Object.hasOwn(allowed, stage) || !allowed[stage].includes(a.stage))

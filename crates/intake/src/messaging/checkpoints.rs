@@ -1,5 +1,6 @@
 use crate::error::AppError;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use sqlx::SqliteConnection;
 
 #[derive(Debug, Serialize, sqlx::FromRow)]
@@ -74,4 +75,66 @@ pub(crate) async fn save(db: &mut SqliteConnection, c: &Checkpoint) -> Result<()
         .bind(&c.source).bind(&c.epoch).bind(c.through).bind(c.position)
         .bind(c.observed_at).bind(c.activity_at).bind(&c.state).bind(c.backlog).execute(db).await?;
     Ok(())
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Replay {
+    epoch: String,
+    through: i64,
+    position: i64,
+    sha256: String,
+}
+
+impl Checkpoint {
+    pub(crate) async fn verify_replay(
+        &self,
+        db: &mut SqliteConnection,
+        prior: &Replay,
+        epoch: &str,
+        after: Option<i64>,
+    ) -> Result<i64, AppError> {
+        let mismatch = || AppError::Conflict("history does not match saved receipts".into());
+        if self.epoch.as_deref() != Some(&prior.epoch)
+            || prior.epoch == epoch
+            || self.through != prior.through
+            || self.position != prior.position
+            || self.position < 1
+        {
+            return Err(mismatch());
+        }
+        let boundary = after
+            .filter(|seq| *seq >= self.position)
+            .ok_or_else(mismatch)?;
+        let mut digest = Sha256::new();
+        let mut count = 0;
+        loop {
+            let rows = sqlx::query_as::<_, (i64, String)>(
+                "SELECT position,text FROM receipts WHERE source=? AND position>? ORDER BY position LIMIT 128",
+            )
+            .bind(&self.source)
+            .bind(count)
+            .fetch_all(&mut *db)
+            .await?;
+            if rows.is_empty() {
+                break;
+            }
+            for (position, text) in rows {
+                if position != count + 1 || position > self.position {
+                    return Err(mismatch());
+                }
+                count = position;
+                digest.update(
+                    u64::try_from(text.len())
+                        .map_err(|_| mismatch())?
+                        .to_be_bytes(),
+                );
+                digest.update(text.as_bytes());
+            }
+        }
+        if count != self.position || format!("{:x}", digest.finalize()) != prior.sha256 {
+            return Err(mismatch());
+        }
+        Ok(boundary)
+    }
 }

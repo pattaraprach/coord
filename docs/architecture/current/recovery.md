@@ -2,6 +2,12 @@
 
 The [ownership map](README.md) names the decision makers. These rules define what they must preserve when a process, connection or host disappears.
 
+## After a Paseo timeline reset
+
+For the same host and session, a changed epoch with a reset or stale cursor starts a bounded replay. The adapter reads from the beginning, up to 500 pages of 100 entries within the monitor timeout. It hashes each user message in order with SHA-256, prefixing the exact UTF-8 bytes with their unsigned eight-byte big-endian length. Messaging recomputes this digest from contiguous receipts inside the sync transaction. The complete saved sequence must match. Equal wording at a later position is a new message.
+
+A truncated, reordered or changed prefix, a second reset, missing coverage or no saved message anchor cannot establish continuity. Preserve the last confirmed boundary. Inspect the source if the gap persists. Identical replacements at the same positions are indistinguishable from replay after the provider changes IDs. Existing owner decisions and work authority stay attached to the original receipts.
+
 ## Capture before acknowledgement
 
 1. Give each incoming event a source identity and stable event ID. Include the host and session when IDs are local. A replay of the same event returns its existing receipt. Two different events with the same wording remain distinct.

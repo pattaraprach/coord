@@ -1,6 +1,7 @@
 import { createPaseoClient } from '@getpaseo/client'
 import { readFileSync } from 'node:fs'
-import { HistoryGap, normalize } from './page.mjs'
+import { HistoryGap } from './page.mjs'
+import { readPage } from './replay.mjs'
 
 const { target, prior, url } = JSON.parse(readFileSync(0, 'utf8'))
 const now = () => Math.floor(Date.now() / 1000)
@@ -16,9 +17,7 @@ try {
   const api = local ? client : await client.hosts.client(target.server)
   const agent = api.agents.ref(target.agent)
   await agent.refresh()
-  const cursor = prior?.epoch ? { epoch: prior.epoch, seq: prior.through } : undefined
-  const page = await agent.timeline.refetch({ direction: 'after', cursor, limit: 100 })
-  result = normalize(page, target, prior, now(), agent)
+  result = await readPage(agent, target, prior, now)
 } catch (error) {
   result = { source: target.source, observed_at: now(),
     state: error instanceof HistoryGap ? 'gap' : 'unavailable' }

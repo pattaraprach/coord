@@ -24,6 +24,7 @@ pub(crate) struct Page {
     state: String,
     epoch: Option<String>,
     after: Option<i64>,
+    replay: Option<checkpoints::Replay>,
     through: Option<i64>,
     activity_at: Option<i64>,
     #[serde(default)]
@@ -62,6 +63,7 @@ async fn apply(db: &mut SqliteConnection, page: Page) -> Result<CommandReply, Ap
             || page.after.is_some()
             || page.through.is_some()
             || page.epoch.is_some()
+            || page.replay.is_some()
         {
             return Err(AppError::Invalid(
                 "feed failures cannot advance history".into(),
@@ -81,10 +83,12 @@ async fn apply(db: &mut SqliteConnection, page: Page) -> Result<CommandReply, Ap
         let end = page
             .through
             .ok_or_else(|| AppError::Invalid("missing end cursor".into()))?;
-        if cursor.epoch.as_ref().is_some_and(|prior| prior != &epoch)
-            || page.after != Some(cursor.through)
-            || end < cursor.through
-        {
+        if let Some(proof) = &page.replay {
+            cursor.through = cursor.verify_replay(db, proof, &epoch, page.after).await?;
+        } else if cursor.epoch.as_ref().is_some_and(|prior| prior != &epoch) {
+            return Err(AppError::Conflict("history changed".into()));
+        }
+        if page.after != Some(cursor.through) || end < cursor.through {
             return Err(AppError::Conflict(
                 "history changed or cursor is stale".into(),
             ));

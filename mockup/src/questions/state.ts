@@ -24,6 +24,7 @@ export type Tracked = {
   ref: string;
   question: Question;
   stage: string;
+  receiptOnly?: boolean;
   choice: string;
   note: string;
   flag: string | null;

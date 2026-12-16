@@ -64,7 +64,7 @@ try {
         })
       )
   } else if (cmd === 'list') {
-    const rows = store.list().filter((a) => !['verified', 'conflict'].includes(a.stage))
+    const rows = store.list().filter((a) => !a.receiptOnly && !['verified', 'conflict'].includes(a.stage))
     console.log(
       JSON.stringify({
         openBatches: new Set(rows.map((a) => a.batch)).size,

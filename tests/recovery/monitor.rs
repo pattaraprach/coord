@@ -130,3 +130,62 @@ fn owner_board_shows_captured_messages_separately_from_confirmed_work() {
             .contains("Measure again")
     );
 }
+
+fn replay() -> Value {
+    json!({"source":"test/project","epoch":"history-2","after":3,"through":4,
+        "state":"running","observed_at":115,"messages":[{"seq":4,"text":"Measure again"}],
+        "replay":{"epoch":"history-1","through":7,"position":2,
+        "sha256":"7b61d29b1d83bd94150630ea34d8943571285f7fa26dc47d58f7efd0b2f92e05"}})
+}
+
+#[test]
+fn only_an_exact_replay_can_change_history() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = &dir.path().join("feed.db");
+    run(db, "sync", &page());
+    let original = inbox(db);
+    for (key, value) in [
+        ("epoch", json!("obsolete")),
+        ("through", json!(6)),
+        ("position", json!(1)),
+        ("sha256", json!("wrong")),
+    ] {
+        let mut bad = replay();
+        bad["replay"][key] = value;
+        rejected(&cli(db, &["sync"], &bad, None));
+        assert_eq!(inbox(db), original);
+    }
+    let mut bad = replay();
+    bad["messages"][0]["seq"] = json!(3);
+    rejected(&cli(db, &["sync"], &bad, None));
+    assert_eq!(run(db, "status", &Value::Null)["feeds"][0]["through"], 7);
+    let saved = run(db, "sync", &replay());
+    assert_eq!(saved["captured"], 1);
+    assert_eq!(saved["feed"]["position"], 3);
+    assert_eq!(saved["feed"]["through"], 4);
+    rejected(&cli(db, &["sync"], &replay(), None));
+    let snapshot = inbox(db);
+    assert_eq!(snapshot["receipts"][0], original["receipts"][0]);
+    assert_eq!(snapshot["receipts"][1], original["receipts"][1]);
+    assert_eq!(snapshot["receipts"][2]["pending"], json!(["Measure again"]));
+}
+
+#[test]
+#[cfg(debug_assertions)]
+fn replay_checkpoint_and_suffix_survive_together() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = &dir.path().join("feed.db");
+    run(db, "sync", &page());
+    for (point, epoch, position) in [
+        ("before_sync_commit", "history-1", 2),
+        ("after_sync_commit", "history-2", 3),
+    ] {
+        assert_eq!(
+            cli(db, &["sync"], &replay(), Some(point)).status.code(),
+            Some(86)
+        );
+        let status = run(db, "status", &Value::Null);
+        assert_eq!(status["feeds"][0]["epoch"], epoch);
+        assert_eq!(inbox(db)["receipts"].as_array().unwrap().len(), position);
+    }
+}

@@ -22,7 +22,7 @@ import { Timeline, status } from "./Timeline";
 export function Summary() {
   const { questions, history, open, error, data, queue } = useDesk();
   const todo = questions.filter((q) => q.kind === "q" && !queue.includes(q));
-  const pending = history.filter((a) => !["verified", "conflict"].includes(a.stage));
+  const pending = history.filter((a) => !a.receiptOnly && !["verified", "conflict"].includes(a.stage));
   const flags = pending.filter((a) => a.flag || a.stage === "proof");
   return (
     <section className="space-y-3 rounded-lg border p-4">
@@ -240,12 +240,13 @@ export function Questions() {
   } = useDesk();
   const [text, search] = useState("");
   const [later, show] = useState(false);
+  const [past, showPast] = useState(false);
   const groups = ["Decisions", "Follow-up", "Reviews", "Later", "History"];
   const rows = [
     ...questions.map((q) => ({ q, group: q.kind === "q" ? 0 : q.kind === "look" ? 2 : 3, record: undefined })),
     ...history.map((h) => ({
       q: h.question,
-      group: ["verified", "conflict"].includes(h.stage) ? 4 : 1,
+      group: h.receiptOnly || ["verified", "conflict"].includes(h.stage) ? 4 : 1,
       record: h,
     })),
   ];
@@ -254,9 +255,8 @@ export function Questions() {
     rows.find((r) => id(r) === selected) ??
     rows.find((r) => r.q.ref === selected) ??
     rows.find((r) => r.group === 0) ??
-    rows.find((r) => r.group === 1) ??
     rows.find((r) => r.group === 2) ??
-    rows[0];
+    rows.find((r) => r.group === 1);
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -293,17 +293,22 @@ export function Questions() {
                 (r.q.title + " " + r.q.ref + " " + r.q.body).toLowerCase().includes(text.toLowerCase()),
             );
             if (!parts.length) return null;
+            const collapsed = (i === 3 && !later) || (i === 4 && !past);
             return (
               <section key={group}>
                 <h2 className="mb-2 flex items-center gap-2 text-xs font-semibold">
                   {group} <span className="text-muted-foreground">{parts.length}</span>
-                  {i === 3 && !text && (
-                    <button className="ml-auto cursor-pointer text-blue-700" onClick={() => show(!later)}>
-                      {later ? "Hide" : "Show all"}
+                  {i >= 3 && !text && (
+                    <button
+                      className="ml-auto cursor-pointer text-blue-700"
+                      aria-expanded={!collapsed}
+                      onClick={() => (i === 3 ? show(!later) : showPast(!past))}
+                    >
+                      {collapsed ? "Show all" : "Hide"}
                     </button>
                   )}
                 </h2>
-                {(i !== 3 || later || text) &&
+                {(!collapsed || text) &&
                   parts.map((r) => (
                     <button
                       key={id(r)}
