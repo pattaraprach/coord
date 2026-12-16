@@ -151,3 +151,23 @@ test('a paused queue, revoked approval and unavailable CI cannot launch', async 
   await pickup()
   assert.ok(!existsSync(log))
 })
+
+test('one reviewer can wait for capacity while another is already reviewing', () => {
+  const host = { host: 'alpha', status: 'ok', placement: { reasons: ['worker cap'] },
+    agents: [{ label: 'R5A', status: 'running' }] }
+  const item = { id: 'W5', state: 'review', who: 'R5A active', waits: 'capacity R5B', lane: 'main' }
+  const waits = () => capacityWaits([item], [host])
+  assert.deepEqual(waits().map(w => [w.id, w.title, w.state]), [['capacity/W5', 'R5B', 'waiting for capacity']])
+  assert.deepEqual(placementChecks(waits()), [])
+  host.placement.reasons = []
+  assert.equal(placementChecks(waits())[0].reason, 'R5B capacity available')
+  host.agents.push({ label: 'R5B', status: 'running' })
+  assert.equal(placementChecks(waits())[0].reason, 'R5B check existing worker')
+  for (const state of ['done', 'merged', 'parked', 'dropped', 'live', 'waiting-owner', 'missing', 'unknown']) {
+    item.state = state
+    assert.deepEqual(waits(), [])
+  }
+  item.state = 'review'
+  item.waits = ''
+  assert.deepEqual(waits(), [])
+})

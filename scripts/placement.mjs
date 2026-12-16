@@ -61,7 +61,7 @@ export function capacityWaits(tasks, rows) {
   const candidates = rows.filter(r => r.placement && r.status === 'ok')
   const waits = []
   for (const t of tasks ?? []) {
-    if (t.state !== 'waiting') continue
+    if (!['waiting', 'waiting-worker', 'building', 'review'].includes(t.state)) continue
     const match = /^capacity ([A-Z][A-Z0-9_-]{1,31}[a-z]?)(?: on ([\w.-]+))?$/.exec(t.waits?.trim() ?? '')
     if (!match) continue
     const [, title, target] = match
