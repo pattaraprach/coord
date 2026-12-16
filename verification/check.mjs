@@ -91,6 +91,7 @@ try {
   check('Capture', 'ShortReplay', 12, 'OneReceiptPerEvent')
   check('Capture', 'CursorOnly', 12, 'NoSkippedReceipt')
   check('Dispatch', 'Dispatch', 0)
+  check('Dispatch', 'NoPickup', 12, 'Authorized')
   check('Dispatch', 'BlindRetry', 12, 'NoDuplicate')
   check('Dispatch', 'EarlyRelease', 12, 'HoldCapacity')
   check('Dispatch', 'Silent', 13, 'VisibleOutcome')
@@ -106,7 +107,7 @@ try {
   check('Handoff', 'Handoff', 0)
   check('Handoff', 'Unfenced', 12, 'CurrentWriter')
   check('Handoff', 'Unchecked', 12, 'CurrentBriefing')
-  if (reference) console.log('TLC confirmed all eighteen verdicts')
+  if (reference) console.log('TLC confirmed all nineteen verdicts')
   checkTrace()
 } finally {
   rmSync(dir, { recursive: true, force: true })

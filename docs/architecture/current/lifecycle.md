@@ -64,3 +64,5 @@ If a single named prerequisite is marked complete, the coordinator checks what r
 ## Repeated scans without new work
 
 A fresh scan moves a review from warning to red. The active coordinator receives the change once per completed comparison. A minute later the same review is still overdue. The unchanged set produces no rows. After an outage, only a successful fresh observation can clear it. A new coordinator reads the current set independently of its predecessor’s last read.
+
+A capacity wait can survive a handoff. If a session with the requested label already exists, verify it before acting. Even a fresh empty host and a waiting task together cannot approve a launch. A confirmed pickup followed by a lost receipt consumes the reservation until reconciliation.

@@ -335,3 +335,18 @@ test('unavailable signal sender allows a later attempt, untrusted labels stay ou
   assert.doesNotMatch(sent[0], /ignore previous|Private title/)
   assert.match(sent[0], /coord-feedback checks/)
 })
+
+test('a new capacity opening wakes main during a routine cooldown, just once per opening', async t => {
+  const path = database(t)
+  const sent = []
+  const send = async (target, text) => sent.push(text)
+  const opening = [{ id: 'capacity/W5', reason: 'WT1 capacity available', action: 'Check' }]
+  for (const [step, extra] of [[], opening, opening, [], opening].entries()) {
+    const at = now + step * 60000
+    publishChecks(path, 'main', scan(at), extra)
+    await notifyChecks(path, 'main', send, at)
+    checkList(path, { now: at, seen: checkList(path, { now: at }).version })
+  }
+  assert.equal(sent.length, 3)
+  assert.match(sent[1], /WT1 capacity available/)
+})

@@ -1,3 +1,4 @@
+import { capacityWaits } from './placement.mjs'
 import { auditChecks } from './ci-audit.mjs'
 import { ciChecks } from './ci-pressure.mjs'
 import { hostChecks } from './host-health.mjs'
@@ -66,6 +67,14 @@ export function operations(db, snapshot, briefing, links) {
   for (const check of auditChecks(health.audit)) add('CI review', check.id, 'coordinator', check.action, check.reason)
   for (const check of ciChecks(health.ci)) add('CI pressure', check.id, 'coordinator', check.action, check.reason)
   const workers = roster(health)
+  if (health.placementFailed)
+    add('placement unavailable', 'placement', 'operator', 'Inspect the launcher before assigning more work.')
+  if (health.pickup?.state === 'reconcile')
+    add('check session', 'attempt/' + health.pickup.attempt, 'operator', 'Confirm the original session before retrying.')
+  if (briefing && !briefing.unavailable && !staleTracker(briefing.modified)) {
+    for (const wait of capacityWaits(briefing.tasks, workers))
+      add(wait.state, wait.id, 'coordinator', 'Confirm pickup through the launcher.', wait.title)
+  }
   for (const check of hostChecks(workers)) {
     if (!health.observers.failed?.includes(check.id.slice(5))) add('host check',check.id,'coordinator',check.action,check.reason)
   }

@@ -81,3 +81,7 @@ The optional [worker notice replay](../../../verification/README.md#worker-relay
 ## CI evidence
 
 Reuse the authenticated GitHub CLI for read-only [workflow jobs](https://docs.github.com/en/rest/actions/workflow-jobs) and [artifact downloads](https://docs.github.com/en/rest/actions/artifacts), Python's standard library for bounded ZIP reads and the existing SQLite store pattern. The optional [TRX adapter](../../../scripts/ci_trx.py) verifies a trusted local project reader before use. Archives supply only test data. The Mac trial uses the ERP reader at `scripts/ci/check-slow-backend-tests.py`. The digest and project-specific path stay in the private launcher.
+
+## Dispatch integration
+
+Keep SQLx and SQLite as the durable queue. [Dagu](https://docs.dagu.sh/server-admin/distributed/) can route jobs and limit concurrency, but an independently scheduled job would still need Coord to check the approved revision and account for a lost launch reply. [Apalis SQLite](https://docs.rs/apalis-sqlite/latest/apalis_sqlite/queries/index.html) supports orphan requeue. A missing local consumer cannot establish that the remote session stopped. For this adapter, reuse the existing monitor, worker journal, launcher policy and OS `flock`. Zod validates the private binding and capacity report. The [failure tests](../../../verification/placement.test.mjs) exercise the remote effect that a generic retry cannot safely repeat.

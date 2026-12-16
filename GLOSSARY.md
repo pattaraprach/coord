@@ -85,6 +85,10 @@ One execution of a work item. Reconnecting to the same execution continues the s
 
 Time-limited authority for one attempt to act on a work item.
 
+**Capacity wait**
+
+A request to signal when a host could take a named worker. The work stays with its current coordinator until a worker accepts it.
+
 **Reservation**
 
 The share of a worker host’s capacity held for an attempt. A reservation can outlast a lease when the worker may still be running.

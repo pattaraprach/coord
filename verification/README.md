@@ -21,6 +21,7 @@ The finite trace covers one execution. [Tear and the recovery tests](../docs/arc
 | Policy | Required outcome |
 | --- | --- |
 | [Reconcile](models/Dispatch.cfg) | Reach an attached session or a visible review, with capacity held. |
+| [Skip pickup](models/NoPickup.cfg) | `Authorized` fails if a session starts before the grant is accepted. |
 | [Blind retry](models/BlindRetry.cfg) | `NoDuplicate` fails when the original session already exists. |
 | [Release early](models/EarlyRelease.cfg) | `HoldCapacity` fails when recovery frees the reservation without confirmation. |
 | [Silent wait](models/Silent.cfg) | `VisibleOutcome` fails when an unanswered launch can remain invisible indefinitely. |

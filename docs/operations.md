@@ -28,6 +28,22 @@ echo '{"kind":"status"}' | ./coord "$db" dispatch
 
 The helper imports, confirms links, queues the budget and approves last. Inspect partial failures before repeating the identical input. Revocation requires a new subject for another grant. The owner API also allows `/api/track` for import, confirmation, approval and revocation and `/api/dispatch` for enqueue and reconciliation. Keep the CLI, owner key and database away from agents.
 
+## Placement and capacity waits
+
+`coord-feedback queue` separates eligible and held dispatch jobs from workboard waits. It shows the first 24 of each, with total counts. A null wait count means no fresh tracker observation. `fleet` shows worker caps and blocking conditions. A free host still needs a quota check.
+
+A workboard wait uses the existing tracker and the [coordinator instructions](../skills/coord/SKILL.md). It survives monitor and coordinator restarts. A newly available host or matching session can wake the assigned coordinator through checks even during the ordinary cooldown. Board text can never approve or start a worker. An idle session with the same label needs inspection.
+
+Configure `COORD_PLACEMENT` as the absolute path of a trusted launcher and `COORD_PLACEMENT_ROUTES` as a JSON object mapping each observed worker alias to its launcher alias. An example is `{"build-a":"host1"}`. Configure host disk floors and CI observations too. The read-only `--capacity-json` operation must return per-host measurements accepted by the [adapter](../adapters/paseo/placement.mjs). In interactive use the Mac launcher holds one local `flock` from before measuring to receipt, counts running and initializing agents including background sessions, and refuses a duplicate active title. All participating coordinators must use that same launcher on the same machine. Resuming an existing agent or starting one elsewhere bypasses this lock.
+
+### Optional automatic pickup
+
+Keep `COORD_SESSION_BINDINGS` unset for observations only. Enable it only for approved work in the native queue, after checking the launcher contract below. Use an absolute path to an operator-owned mode 0600 JSON file. Set `proofs` to an absolute private directory, `project` to the bound project if present, and `jobs` to up to 64 explicit assignments. Each job needs the exact `id`, `request`, `revision`, `repo`, `deliverable`, `title`, `model`, `thinking`, `brief` and `subject`. The brief is a private regular file. Compute the subject with `sessionSubject(job, bytes)` in the adapter before approving that exact work. Use the same host aliases for dispatch budgets and observation routes. One session reservation per host is supported by this adapter. Keep the database and configuration private.
+
+The monitor uses the worker journal and Execution's existing claim. Only the configured Codex worker account is supported. A changed brief, existing worker, missing reading, pressure or unapproved scope cannot start a new session. A single scan can make one launch attempt. One-shot monitoring and the default worker never open a paid session.
+
+The trusted launcher accepts `--coord-pickup DEADLINE`, the selected host, title, private brief copy, class, model and thinking level. It checks host and quota under the shared lock. Before launch it writes `COORD_READY`, waits for `START` on stdin and aborts on timeout or EOF. Only a fresh successful pickup permits that reply. Return the session UUID, host and provider. Exit 3 with only `COORD_REFUSED_BEFORE_PICKUP` on stdout for a definite prelaunch refusal. A refusal releases the claim and preserves queue age. Hold any uncertain attempt for [reconciliation](architecture/current/recovery.md#if-a-launch-reply-is-lost). The private receipt and progress report prove session startup only. Progress and proof still follow the assigned worker workflow.
+
 ## Bind the worker
 
 Use Node.js 24. Create a worker-owned directory with mode `0700` and a regular config file with mode `0600`. Use absolute canonical paths. For a local trusted trial, use this shape with the actual lowercase SHA-256 of the approved input.

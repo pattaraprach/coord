@@ -168,3 +168,7 @@ The [Linux probe](../../../scripts/ci-probe.py) aggregates test process counts a
 ## CI cost review
 
 The [GitHub reader](../../../scripts/ci_evidence.py) normalizes job attempts and downloaded reports. The [collector](../../../scripts/ci_collect.py) binds a private SQLite cache to one repository and workflow. The [review rules](../../../scripts/ci_review.py) own the decision to flag work. The [monitor and CLI](../../../scripts/ci-audit.mjs) expose one check and local details. Grouping entire workflow runs by head would classify skipped jobs and different plans as repeated tests. Comparing executed jobs keeps the original job and attempt references. CI policy remains with the project. [Checks](../../../verification/ci_audit_test.py) cover changed scope, reruns, distinct baselines and incomplete input.
+
+## Host placement
+
+[Execution](../../../crates/intake/src/execution/dispatch/mod.rs) owns admission. The [monitor](../../../scripts/placement.mjs) offers measured hosts to the existing [worker](../../../scripts/worker.mjs). The [launcher adapter](../../../adapters/paseo/placement.mjs) binds a private brief to a grant, waits for pickup and records the session receipt. External workboard rows can request a signal only. See [rejection tests](../../../verification/placement.test.mjs) and the [operating contract](../../operations.md#placement-and-capacity-waits).

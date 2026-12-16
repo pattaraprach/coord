@@ -3,6 +3,8 @@ import { resolveSessions, sessions, sessionOptions } from '../adapters/paseo/coo
 import { saveBoard, privateDirectory } from './board.mjs'
 import { publishChecks, checkStatus, recoveryChecks } from './check-digest.mjs'
 import { hostChecks } from './host-health.mjs'
+import { observePlacement, pickSession, capacityWaits, placementChecks } from './placement.mjs'
+import { roster } from './worker-roster.mjs'
 import { observeHosts } from './host-observer.mjs'
 import { intakeCycle } from './intake-cycle.mjs'
 import { prepareHandoff } from './handoff.mjs'
@@ -155,6 +157,22 @@ async function cycle() {
         health.audit = options.once ? readHealth(db).audit :
           observeAudit(db, process.env.COORD_TRACKER_REPO, process.env.COORD_CI_REVIEW_WORKFLOW)
       }
+      const launcher = process.env.COORD_PLACEMENT
+      if (!options.once && launcher) {
+        try {
+          await observePlacement(health, launcher, process.env.COORD_PLACEMENT_ROUTES)
+          if (process.env.COORD_SESSION_BINDINGS && !failed && !selection.missing && !selection.targets.some(
+            t => !results.some(r => r.source === t.source && !r.backlog && ['idle', 'running'].includes(r.state))
+          )) {
+            const state = run(cli, [db, 'dispatch'], { kind: 'status' })
+            if (!state.paused && !state.fleet_unavailable)
+              health.pickup = await pickSession(db, health, state.queue, launcher, process.env.COORD_SESSION_BINDINGS)
+          }
+        } catch {
+          health.placementFailed = true
+          process.stderr.write('Placement unavailable. Check the launcher and private bindings.\n')
+        }
+      }
       publishHealth(db, health)
       const snapshot = run(cli, [db, 'board'])
       const published = saveBoard(db, snapshot, workboard, selection)
@@ -168,6 +186,10 @@ async function cycle() {
           .finally(() => { comparison = null })
       }
       if (published) {
+        if (launcher && !options.once && !published.unavailable && !staleTracker(published.modified)) {
+          health.capacityWaits = capacityWaits(published.tasks, roster(health))
+          publishHealth(db, health)
+        }
         health.coordinator_checks_due = published.latest?.coordinatorChecks?.length
         const tracker = run(cli, [db, 'admin'], {
           kind: 'tracker',
@@ -175,15 +197,17 @@ async function cycle() {
           tasks: published.unavailable || staleTracker(published.modified) ? null : published.tasks
         })
         if (tracker.updated && process.env.COORD_CHECKS_PUSH === '1' && !options.once && !selection.missing) {
+          const excluded = (process.env.COORD_OTHER_LANES ?? '').split(',').map(lane=>lane.trim()).filter(Boolean)
+          const waits = (health.capacityWaits ?? []).filter(w => !excluded.includes(w.lane))
           publishChecks(
             db + '.briefings.sqlite',
             selection.coordinator?.split('/').at(-1),
             published.unavailable || staleTracker(published.modified)
               ? { latest: { readAt: Date.now() } }
               : published,
-            [...ciChecks(health.ci), ...auditChecks(health.audit), ...hostChecks(observers?.workers ?? []), ...published.intakeChecks, ...recoveryChecks(snapshot.dispatch)],
+            [...placementChecks(waits), ...ciChecks(health.ci), ...auditChecks(health.audit), ...hostChecks(observers?.workers ?? []), ...published.intakeChecks, ...recoveryChecks(snapshot.dispatch)],
             handoff,
-            (process.env.COORD_OTHER_LANES ?? '').split(',').map(lane=>lane.trim()).filter(Boolean)
+            excluded
           )
           health.checkDelivery = checkStatus(db + '.briefings.sqlite', selection.coordinator?.split('/').at(-1))
           publishHealth(db, health)

@@ -19,6 +19,7 @@ if (!cmd || ['--help', '-h', 'help'].includes(cmd)) {
       'coord-feedback list',
       'coord-feedback show BATCH [REF]',
       'coord-feedback fleet',
+      'coord-feedback queue',
       'coord-feedback ci [HOST]',
       'coord-feedback audit [RUN_ID [OFFSET]] | audit list [OFFSET]',
       'coord-feedback relay [diff [OFFSET]|rows [OFFSET]|EVENT_ID]',
@@ -85,6 +86,23 @@ if (cmd === 'ci') {
   if (!dashboard || dashboard === path || ref !== undefined) throw Error('Use ci [HOST]')
   const { ciView } = await import('./ci-pressure.mjs')
   console.log(JSON.stringify(ciView(readHealth(dashboard).ci, id)))
+  process.exit(0)
+}
+if (cmd === 'queue') {
+  if (!dashboard || dashboard === path || id || !existsSync(dashboard)) throw Error('Use queue with an existing project')
+  const { execFileSync } = await import('node:child_process')
+  const { fileURLToPath } = await import('node:url')
+  const cli = process.env.COORD_BIN ?? fileURLToPath(new URL('../target/debug/coord', import.meta.url))
+  const state = JSON.parse(execFileSync(cli, [dashboard, 'dispatch'], {
+    input: '{"kind":"status"}', timeout: 8000, maxBuffer: 8 * 1024 * 1024, stdio: 'pipe'
+  }))
+  const active = state.queue.filter(q => !['cancelled', 'satisfied'].includes(q.state))
+  const jobs = active.slice(0, 24).map(({ id, state, queued_at, attempt, host, due }) =>
+    ({ id, state, queued_at, attempt, host, due }))
+  const health = readHealth(dashboard)
+  const waits = Math.abs(Date.now() / 1000 - health.at) < 120 ? health.capacityWaits : undefined
+  console.log(JSON.stringify({ paused: state.paused, unavailable: !!state.fleet_unavailable, total: active.length, jobs,
+    workboardWaits: waits?.slice(0, 24) ?? null, waitCount: waits?.length ?? null }))
   process.exit(0)
 }
 if (cmd === 'fleet') {

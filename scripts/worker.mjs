@@ -71,7 +71,7 @@ function capacityFor(capacity, sample, job, reserved) {
     sample.free_mb >= 512 + capacity.reserved_mb + (reserved ? 0 : job.memory_mb) &&
     sample.cpu_idle >= 10 + capacity.reserved_cpu + (reserved ? 0 : job.cpu) &&
     job.memory_mb >= 128 &&
-    job.cpu >= Math.ceil(100 / availableParallelism())
+    job.cpu >= Math.ceil(100 / (sample.cores ?? availableParallelism()))
   )
 }
 
@@ -167,6 +167,23 @@ function sessionProfile(config, assignment) {
   return { state: 'claimed', attempt, generation, profile: path }
 }
 
+async function launchOnce(start, job, assignment, update) {
+  const { attempt } = assignment
+  try {
+    let accepted = false
+    const result = await start(job, assignment, () => {
+      const ack = update('ack')
+      accepted = !ack.replayed && ack.state === 'running' && ack.deadline > now()
+      return accepted
+    })
+    if (!accepted && result.refused) return update('decline', 'Launcher refused before starting a session.')
+    if (!accepted || !result.session) return { state: 'reconcile', attempt }
+    return update('progress', 'Session ' + result.session + ' on ' + assignment.host)
+  } catch {
+    return { state: 'reconcile', attempt }
+  }
+}
+
 async function execute(assignment, capacity, config, send, sample, journal, active) {
   const job = config.jobs.find((item) => item.id === assignment.id)
   const running = active?.state === 'running'
@@ -180,6 +197,7 @@ async function execute(assignment, capacity, config, send, sample, journal, acti
     if (job.operation === 'session') {
       if (running) return { state: 'reconcile', attempt }
       journal.save('profile', assignment)
+      if (typeof config.start === 'function') return launchOnce(config.start, job, assignment, update)
       return sessionProfile(config, assignment)
     }
     input = localFile(job.input, maxInput)
@@ -252,6 +270,7 @@ async function poll(config, sample, send, journal) {
       return execute(saved.assignment, capacity, config, send, sample, journal, active)
     }
     if (active.state !== 'claimed') return reconcile
+    if (saved?.stage === 'profile' && typeof config.start === 'function') return reconcile
     if (saved?.stage === 'profile')
       return { state: active.state, attempt: active.attempt, generation: active.generation }
     if (!['claim', 'pickup'].includes(saved?.stage)) return reconcile

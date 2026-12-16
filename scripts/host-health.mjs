@@ -49,9 +49,10 @@ export function hostHealth(raw, freeMb, cpuIdle, floor) {
 }
 
 export function hostChecks(rows) {
-  return rows.flatMap(({ host, status, health, agents = [] }) => {
+  return rows.flatMap(({ host, status, health, agents = [], placement }) => {
     const flags = []
     if (status === 'stale' || status === 'unknown') flags.push('Inventory unknown')
+    if (placement?.active > placement?.cap) flags.push('Over worker cap')
     if (health?.lowDisk) flags.push('Low disk')
     if (health?.diskMiB === null) flags.push('Disk unknown')
     if (status === 'ok' && health?.permits === null) flags.push('Permissions unknown')
@@ -62,7 +63,8 @@ export function hostChecks(rows) {
           {
             id: 'host/' + host,
             reason: flags.join(' · '),
-            action: 'Check workers ' + host + ' before acting. No automatic approval or restart.'
+            action: 'Check fleet before assigning work. ' + (health?.lowDisk ? 'Disk is below ' + health.floorGiB + ' GiB. ' : '') +
+              'No automatic approval or restart.'
           }
         ]
       : []
@@ -72,8 +74,13 @@ export function hostChecks(rows) {
 export function fleetSummary(rows) {
   if (!rows.length) throw Error('No worker inventory. Check the monitor.')
   return Object.fromEntries(
-    rows.map(({ host, status, health, agents = [] }) => {
+    rows.map(({ host, status, health, agents = [], placement }) => {
       const entry = { status }
+      if (placement) {
+        entry.cap = placement.cap
+        entry.active = placement.active
+        entry.blockedBy = placement.reasons
+      }
       if (health) {
         const gib = (n) => (n === null ? null : Math.floor((n / 1024) * 10) / 10)
         Object.assign(entry, {
