@@ -413,6 +413,12 @@ test('only active Main can read one flagged message and a change of coordinator 
     scan,
     [1, 2].map((n) => ({ id: 'message/' + n, reason: 'Unclassified message' }))
   )
+  run(cli,[db,'suggest'],{source:'owner/test',items:[{
+    key:'settings',revision:1,kind:'request',title:'Fix the settings panel',
+    outcomes:['Fix panel'],evidence:[{receipt:1,role:'ask',quote:'Fix the settings panel'}]
+  }]})
+  const report=(id,rev='1')=>feedback(id,'reported','message/1','settings',rev,'demo-1','Example report')
+  assert.notEqual(report(first).status,0)
   const read = (id) => feedback(id, 'checks', 'message/1')
   assert.notEqual(read(first).status, 0)
   const { checkpoint } = JSON.parse(feedback(first, 'resume').stdout)
@@ -421,11 +427,16 @@ test('only active Main can read one flagged message and a change of coordinator 
   assert.equal(active.status, 0, active.stderr)
   assert.equal(JSON.parse(active.stdout).message.text, 'Fix the settings panel')
   assert.doesNotMatch(active.stdout, /Unrelated work/)
+  assert.notEqual(report(first,'2').status,0)
+  assert.equal(JSON.parse(report(first).stdout).saved,1)
+  assert.equal(JSON.parse(report(first).stdout).saved,0)
+  assert.equal(run(cli,[db,'board']).requests.length,0)
   const sensitive = feedback(first, 'checks', 'message/2')
   assert.equal(sensitive.status, 0, sensitive.stderr)
   assert.doesNotMatch(sensitive.stdout, /private/)
   assert.notEqual(feedback(first, 'checks', 'message/3').status, 0)
   assert.notEqual(read(second).status, 0)
   writeFileSync(path, second)
+  assert.notEqual(report(first).status,0)
   assert.notEqual(read(first).status, 0)
 })

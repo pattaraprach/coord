@@ -1,13 +1,15 @@
 import { createHash } from 'node:crypto'
 import { intakeReview } from './intake-review.mjs'
 
-function stage(item, tasks) {
+function stage(item, tasks, report) {
+  if (!item.related.length && report) return 'reported'
   if (!item.related.length) return 'unmatched'
   if (!tasks) return 'unavailable'
   const states = item.related.map((id) => tasks.get(id))
-  if (states.some((state) => !state || state === 'missing')) return 'missing'
   if (states.includes('dropped')) return 'dropped'
+  if (states.some((state) => !state || state === 'missing')) return 'missing'
   if (states.every((state) => ['done', 'merged', 'live'].includes(state))) return 'proof'
+  if (states.includes('dropped')) return 'dropped'
   if (states.some((state) => ['waiting', 'waiting-owner', 'parked', 'blocked'].includes(state))) return 'waiting'
   return 'tracked'
 }
@@ -19,13 +21,26 @@ export function reconciliation(snapshot, briefing, links, stale) {
     !briefing || briefing.unavailable || stale ? null : new Map(briefing.tasks.map((t) => [t.id, t.state]))
   const topics = snapshot.suggestions
     .filter((item) => item.kind === 'request')
-    .map((item) => ({
-      source: item.source,
-      key: item.key,
-      revision: item.revision,
-      stage: stage(item, tasks),
-      receipt: Math.min(...item.evidence.map((e) => e.receipt))
-    }))
+    .map((item) => {
+      const report = briefing?.reports?.find(
+        (r) => r.source === item.source && r.key === item.key && r.revision === item.revision
+      )
+      const gaps = tasks
+        ? item.related.flatMap((id) => {
+            const state = tasks.get(id) || 'missing'
+            return ['dropped', 'missing'].includes(state) ? [id + ' ' + state] : []
+          })
+        : []
+      return {
+        source: item.source,
+        key: item.key,
+        revision: item.revision,
+        stage: stage(item, tasks, report),
+        receipt: Math.min(...item.evidence.map((e) => e.receipt)),
+        gaps,
+        report
+      }
+    })
   return {
     pending: snapshot.messages.length,
     relays: review.length - remaining.length,
@@ -38,9 +53,12 @@ export function reconciliation(snapshot, briefing, links, stale) {
 export function intakeChecks(intake) {
   const rows = new Map()
   const revisions = new Map()
+  const gaps = new Map()
   for (const topic of intake.topics) {
     const { stage, receipt } = topic
     if (!['unmatched', 'missing', 'dropped'].includes(stage)) continue
+    if (!gaps.has(receipt)) gaps.set(receipt, new Set())
+    for (const gap of topic.gaps ?? []) gaps.get(receipt).add(gap)
     if (!revisions.has(receipt)) revisions.set(receipt, [])
     revisions.get(receipt).push(JSON.stringify([topic.source, topic.key, topic.revision, stage]))
     if (rows.get(receipt)?.reason === 'Dropped match') continue
@@ -57,7 +75,10 @@ export function intakeChecks(intake) {
     rows.set(receipt, { id: 'message/' + receipt, reason: 'Unclassified message', action })
   }
   for (const [receipt, versions] of revisions) {
-    rows.get(receipt).revision = createHash('sha256').update(JSON.stringify(versions.sort())).digest('hex')
+    const row = rows.get(receipt)
+    const names = [...gaps.get(receipt)].sort()
+    if (names.length) row.action = names.join(', ') + '. ' + row.action
+    row.revision = createHash('sha256').update(JSON.stringify(versions.sort())).digest('hex')
   }
   return [...rows.values()].sort((a, b) => a.id.localeCompare(b.id))
 }

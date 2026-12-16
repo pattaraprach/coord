@@ -21,6 +21,7 @@ export type Suggestion = {
 };
 const stages = {
   unmatched: "No match",
+  reported: "Reported",
   missing: "Missing task",
   dropped: "Dropped",
   waiting: "Waiting",
@@ -28,7 +29,13 @@ const stages = {
   proof: "Check result",
   unavailable: "Tracker stale",
 };
-export type Tracking = { source: string; key: string; stage: keyof typeof stages; receipt: number };
+export type Tracking = {
+  source: string;
+  key: string;
+  stage: keyof typeof stages;
+  receipt: number;
+  report?: { reference: string; summary: string };
+};
 const names = {
   request: "Requests",
   question: "Questions",
@@ -95,13 +102,16 @@ export function Suggestions({
     links.filter(
       (l) => l.topic === item.key && (l.topicSource ?? originals.get(l.receipt)?.source) === item.source,
     );
-  const byTopic = new Map(tracking?.map((t) => [JSON.stringify([t.source, t.key]), t.stage]));
-  const status = (s: Suggestion) => byTopic.get(JSON.stringify([s.source, s.key]));
+  const byTopic = new Map(tracking?.map((t) => [JSON.stringify([t.source, t.key]), t]));
+  const topic = (s: Suggestion) => byTopic.get(JSON.stringify([s.source, s.key]));
+  const status = (s: Suggestion) => topic(s)?.stage;
   const include = (item: Suggestion, key: string) =>
     key === "follow"
       ? linked(item).length > 0
       : key === "unmatched"
-        ? item.kind === "request" && !tasks.some(t => t.state !== "missing" && item.related.includes(t.id))
+        ? item.kind === "request" &&
+          status(item) !== "reported" &&
+          !tasks.some((t) => t.state !== "missing" && item.related.includes(t.id))
         : item.kind === key;
   const term = query.trim().toLowerCase();
   const rows = items
@@ -140,7 +150,11 @@ export function Suggestions({
         Proposed matches only. Open a row to check the original words and the work behind it.
       </p>
       <div className="my-3 flex flex-wrap gap-x-5 gap-y-2 text-[13px]">
-        {Object.entries({ ...names, follow: "Follow-ups", ...(filter === "unmatched" && { unmatched: "Unmatched requests" }) }).map(([kind, name]) => {
+        {Object.entries({
+          ...names,
+          follow: "Follow-ups",
+          ...(filter === "unmatched" && { unmatched: "Unmatched requests" }),
+        }).map(([kind, name]) => {
           const count = items.filter((item) => include(item, kind)).length;
           return (
             count > 0 && (
@@ -185,6 +199,7 @@ export function Suggestions({
         <div className="divide-y rounded-lg border">
           {rows.map((item) => {
             const phase = status(item);
+            const report = topic(item)?.report;
             const sources = new Set(item.evidence.map((e) => e.receipt)).size;
             return (
               <DetailDialog
@@ -230,6 +245,13 @@ export function Suggestions({
                 }
               >
                 <div className="space-y-3 text-[13px] [overflow-wrap:anywhere]">
+                  {report && (
+                    <section className="space-y-1 rounded-md bg-muted p-3">
+                      <h4 className="font-medium">Reported outside the workboard · Unverified</h4>
+                      <p>{report.summary}</p>
+                      <p className="text-xs text-muted-foreground">{report.reference}</p>
+                    </section>
+                  )}
                   <ul className="list-disc space-y-1 pl-4">
                     {item.outcomes.map((outcome, i) => (
                       <li key={i}>{outcome}</li>

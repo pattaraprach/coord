@@ -1,3 +1,4 @@
+import { recordReport } from './topic-reports.mjs'
 import { sanitize } from '../adapters/interpret/input.mjs'
 import { looksRelayed } from '../adapters/paseo/relay.mjs'
 import { existsSync } from 'node:fs'
@@ -97,7 +98,7 @@ export async function coordinatorPass(db, cmd, arg, offset) {
   }
 }
 
-export async function messageCheck(db, task) {
+async function activeMessage(db, task) {
   const [, id] = /^message\/([1-9]\d*)$/.exec(task) ?? []
   if (!id || !Number.isSafeInteger(Number(id))) throw Error('Invalid message reference')
   const { bin, session, generation } = boundCoordinator(db)
@@ -118,6 +119,19 @@ export async function messageCheck(db, task) {
   )
   const current = boundCoordinator(db)
   if (current.session !== session || current.generation !== generation) throw Error('Coordinator changed')
+  return { session, message, topics }
+}
+
+export async function reportTopic(db, task, key, revision, reference, summary) {
+  const { session, topics } = await activeMessage(db, task)
+  const item = topics.find((t) => t.key === key && String(t.revision) === revision)
+  if (!item || !reference || !summary || !sanitize(reference) || !sanitize(summary))
+    throw Error('Use a current topic revision, evidence reference and non-sensitive summary')
+  return recordReport(db + '.briefings.sqlite', item, { actor: session, reference, summary })
+}
+
+export async function messageCheck(db, task) {
+  const { message, topics } = await activeMessage(db, task)
   const text = sanitize(message.text)
   return {
     text:
@@ -127,15 +141,13 @@ export async function messageCheck(db, task) {
           ? text.slice(0, 300) + ' … ' + text.slice(-300)
           : text,
     truncated: text !== null && text.length > 600,
-    topics: topics
-      .slice(0, 6)
-      .map((s) => ({
-        key: sanitize(s.key)?.slice(0, 80),
-        revision: s.revision,
-        title: sanitize(s.title)?.slice(0, 120),
-        context: s.depends ? sanitize(s.depends)?.slice(0, 320) : undefined,
-        related: s.related.slice(0, 12)
-      })),
+    topics: topics.slice(0, 6).map((s) => ({
+      key: sanitize(s.key)?.slice(0, 80),
+      revision: s.revision,
+      title: sanitize(s.title)?.slice(0, 120),
+      context: s.depends ? sanitize(s.depends)?.slice(0, 320) : undefined,
+      related: s.related.slice(0, 12)
+    })),
     total: topics.length
   }
 }

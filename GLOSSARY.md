@@ -41,6 +41,10 @@ A reading of one or more messages that someone can check against the original wo
 
 Comparing exact passages with suggested outcomes and possible workboard matches. A message is classified when the cited passages cover its wording. The owner can still change the interpretation. A tracked task can be waiting, dropped or missing proof.
 
+**Reported outside the workboard**
+
+The coordinator supplied a reference and a result for one unlinked suggestion revision. The owner can inspect it under **Reported**. It gives no approval or fulfillment credit.
+
 **Disposition**
 
 An account of what a source event means, including any parts still waiting for interpretation. One message can start several requests, amend an existing one or require no work.

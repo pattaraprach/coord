@@ -119,3 +119,5 @@ A new receipt for each host measurement would repeatedly wake the coordinator. T
 ## Reconciliation across receipts and work
 
 Writing a request whenever a tracker title matches would let a reference to an old fix authorize new scope. Instead, derive a [tracking view](../../../scripts/reconciliation.mjs) from the durable suggestion revisions and current tracker. Keep collisions, missing tasks and dropped candidates visible. The same gap has one receipt ID across scans. A closed candidate prompts a result check. Only the existing owner workflow can confirm a request or accept evidence.
+
+An unconditional dismissal by receipt could hide a second ask in the same message. A [report pinned to the exact topic](../../../scripts/topic-reports.mjs) affects only an unlinked suggestion with matching source, wording, evidence and revision. A dropped or missing task remains an exception, with each affected task named.

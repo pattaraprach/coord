@@ -32,6 +32,8 @@ The [owner view](../../../mockup/src/board.tsx) reads a private snapshot. Puttin
 
 [Reconciliation](../../../scripts/reconciliation.mjs) derives one private view from current suggestions and the project tracker. The owner board and coordinator check list use the same exceptions. [Intake review](../../../scripts/intake-review.mjs) checks quote coverage. The tracker reader includes older matches for explicit PR and issue references before filtering. Requests retains exclusive authority over confirmation and scope.
 
+[External reports](../../../scripts/topic-reports.mjs) stores references and summaries in the private project briefing database. Reconciliation owns the display and the missing-link check. An exact, unlinked topic revision can show a reported result. Changes of source, wording or version invalidate that association. Reports never write Requests, Evidence, Decisions or Work.
+
 ## Worker execution
 
 [Work](../../../crates/intake/src/work/readiness.rs) publishes eligibility for an exact request revision and deliverable. [Execution](../../../crates/intake/src/execution/dispatch/mod.rs) owns dispatch control, queue, attempts and action replay. Its [capacity module](../../../crates/intake/src/execution/dispatch/capacity.rs) owns host readings and checks reservations in the same SQLite transaction. Fleet remains a responsibility inside Execution. The trusted [worker](../../../scripts/worker.mjs) can veto pickup. Only [Requests](../../../crates/intake/src/requests/review.rs) can accept evidence, after checking a referenced submission through Execution.

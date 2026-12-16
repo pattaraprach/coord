@@ -101,3 +101,35 @@ test('workboard changes reach the owner independently of conversation labels', t
   assert.equal(next.history[0].total,3)
   assert.equal(next.latest.total,4)
 })
+
+test('a report without a tracker row survives restart only for that exact ask and cannot suppress a drop', async t => {
+  const { recordReport } = await import('../scripts/topic-reports.mjs')
+  const { reconciliation, intakeChecks } = await import('../scripts/reconciliation.mjs')
+  const dir = mkdtempSync(join(tmpdir(), 'reported-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const file = join(dir, 'tracker.sqlite')
+  const ledger = join(dir, 'briefings.sqlite')
+  const db = new DatabaseSync(file)
+  db.exec(`CREATE TABLE tasks(id,title,state,who,"next",waits,eta,touched);
+    CREATE TABLE prs(n,state,draft,"merge",checks,base,live,pushed,task);
+    INSERT INTO tasks(id,title,state) VALUES ('W88','Legacy','dropped')`)
+  db.close()
+  const item = {source:'demo',key:'bench',revision:1,kind:'request',title:'Compare time',related:[],evidence:[{receipt:4,quote:'Compare time'}]}
+  const scan = suggestion => {
+    const snapshot={history:[],suggestions:[suggestion],messages:[{id:4,source:suggestion.source,text:'Compare time'}]}
+    const view=briefings(ledger,file,[suggestion])
+    const intake=reconciliation(snapshot,view,[],false)
+    return [view.latest.unmatched,intake.topics[0].stage,intakeChecks(intake).length]
+  }
+  assert.deepEqual(scan(item),[1,'unmatched',1])
+  const note={actor:'main',reference:'report-123',summary:'Measured on the same input'}
+  assert.equal(recordReport(ledger,item,note).saved,1)
+  assert.equal(recordReport(ledger,item,note).saved,0)
+  assert.throws(()=>recordReport(ledger,item,{...note,summary:'changed'}))
+  assert.deepEqual(scan(item),[0,'reported',0])
+  for (const change of [{revision:2},{source:'other'},{title:'Different scope'}])
+    assert.deepEqual(scan({...item,...change}),[1,'unmatched',1])
+  const dropped={...item,related:['W88']}
+  assert.throws(()=>recordReport(ledger,dropped,note))
+  assert.deepEqual(scan(dropped),[0,'dropped',1])
+})

@@ -21,6 +21,7 @@ if (!cmd || ['--help', '-h', 'help'].includes(cmd)) {
       'coord-feedback fleet',
       'coord-feedback workers [HOST]',
       'coord-feedback checks [--all|TASK]',
+      'coord-feedback reported message/ID TOPIC REVISION REFERENCE "result summary"',
       'coord-feedback seen VERSION',
       'coord-feedback ack BATCH REF|all',
       'coord-feedback progress BATCH REF "what changed"',
@@ -37,6 +38,12 @@ if (cmd === 'resume' || cmd === 'ready') {
   await new Promise((resolve, reject) =>
     process.stdout.write(JSON.stringify(result) + '\n', (error) => (error ? reject(error) : resolve()))
   )
+  process.exit(0)
+}
+if (cmd === 'reported') {
+  if (!dashboard || dashboard === path || note.length !== 3) throw Error('Use reported message/ID TOPIC REVISION REFERENCE "result summary"')
+  const { reportTopic } = await import('./coordinator-pass.mjs')
+  console.log(JSON.stringify(await reportTopic(dashboard, id, ref, ...note)))
   process.exit(0)
 }
 if (cmd === 'fleet') {

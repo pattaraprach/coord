@@ -1,3 +1,4 @@
+import { topicReports } from './topic-reports.mjs'
 import { assignedAgent } from './worker-roster.mjs'
 import { statusClocks } from './status-age.mjs'
 import { issueLinks } from '../adapters/issue-links.mjs'
@@ -51,6 +52,9 @@ export function briefings(dbPath, workboard, suggestions, now = Date.now(), work
   try {
     db.exec('CREATE TABLE IF NOT EXISTS briefings (slot INTEGER PRIMARY KEY, snapshot TEXT NOT NULL, summary TEXT NOT NULL)')
     const { slot, next } = schedule(now)
+    const reports = topicReports(db, suggestions)
+    const pending = suggestions.filter(s => !reports.some(r =>
+      r.source === s.source && r.key === s.key && r.revision === s.revision))
     let current
     try {
       current = reconcile(workboard, suggestions, now)
@@ -67,7 +71,7 @@ export function briefings(dbPath, workboard, suggestions, now = Date.now(), work
       delete current.presentIds
       const prior = db.prepare('SELECT slot FROM briefings ORDER BY slot DESC LIMIT 1').get()
       const baseline = db.prepare('SELECT snapshot FROM briefings WHERE slot < ? ORDER BY slot DESC LIMIT 1').get(slot)
-      latest = summarize(current, baseline && JSON.parse(baseline.snapshot), suggestions)
+      latest = summarize(current, baseline && JSON.parse(baseline.snapshot), pending)
       if (clocks) latest.coordinatorChecks = [...clocks]
         .filter(([, clock]) => clock.check?.actor !== 'owner' && clock.check?.dueAt <= now)
         .sort((a, b) => a[1].check.dueAt - b[1].check.dueAt)
@@ -95,7 +99,7 @@ export function briefings(dbPath, workboard, suggestions, now = Date.now(), work
       }
     }
     return {
-      next, latest, unavailable: !current, history, journeys, releasePlan,
+      next, latest, unavailable: !current, history, journeys, releasePlan, reports,
       tasks, modified: current?.modified ?? null
     }
   } finally {

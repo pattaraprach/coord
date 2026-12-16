@@ -405,3 +405,22 @@ test('two unmatched asks from one message share a check and revising either resu
   assert.notEqual(report({ ...topic, revision: 2 }, next)[0].revision, initial[0].revision)
   assert.ok(!JSON.stringify(initial).includes(source))
 })
+
+test('message alerts name the dropped task before its live siblings and retain every gap', async () => {
+  const { reconciliation, intakeChecks } = await import('../scripts/reconciliation.mjs')
+  const snapshot = {
+    history: [], messages: [{ id: 9, source, text: 'Check costs' }],
+    suggestions: [{ source, kind: 'request', key: 'costs', revision: 1, related: ['W8', 'W4', 'W5'],
+      evidence: [{ receipt: 9, quote: 'Check costs' }] }]
+  }
+  const briefing = { tasks: [{ id: 'W8', state: 'live' }, { id: 'W4', state: 'dropped' }] }
+  const [alert] = intakeChecks(reconciliation(snapshot, briefing, [], false))
+  assert.equal(alert.reason, 'Dropped match')
+  assert.match(alert.action, /W4.*dropped/i)
+  assert.match(alert.action, /W5.*missing/i)
+  assert.doesNotMatch(alert.action, /W8/)
+  briefing.tasks[1].state = 'planned'
+  assert.equal(intakeChecks(reconciliation(snapshot, briefing, [], false))[0].reason, 'Missing work link')
+  briefing.tasks.push({id:'W5',state:'building'})
+  assert.deepEqual(intakeChecks(reconciliation(snapshot, briefing, [], false)), [])
+})
