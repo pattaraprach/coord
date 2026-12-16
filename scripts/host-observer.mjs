@@ -4,9 +4,13 @@ import { setTimeout as pause } from 'node:timers/promises'
 import { promisify } from 'node:util'
 
 const exec = promisify(execFile)
+const alias = /^[a-zA-Z0-9][\w.-]{0,62}$/
 const command = 'head -1 /proc/stat && sleep 0.3 && head -1 /proc/stat && grep "^MemAvailable:" /proc/meminfo'
 
-async function readHost(host) {
+async function readHost(host, jump) {
+  const route = jump
+    ? ['-o', 'ProxyCommand=ssh -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=4 -W %h:%p ' + jump]
+    : []
   const { stdout } = await exec(
     'ssh',
     [
@@ -17,6 +21,7 @@ async function readHost(host) {
       'StrictHostKeyChecking=yes',
       '-o',
       'ConnectTimeout=4',
+      ...route,
       host,
       command + ' || exit 1\n' + listing
     ],
@@ -25,13 +30,22 @@ async function readHost(host) {
   return stdout
 }
 
-async function sample(host) {
+export async function sample(host, routes, read = readHost) {
+  if (!alias.test(host)) throw Error('Invalid host')
+  const jump = routes && Object.hasOwn(routes, host) ? routes[host] : undefined
+  if (jump !== undefined && (typeof jump !== 'string' || !alias.test(jump) || jump === host))
+    throw Error('Invalid observer route')
   try {
-    return await readHost(host)
+    return await read(host)
   } catch (error) {
-    if (error.code !== 255 || !/connection (reset|closed)/i.test(error.stderr)) throw error
+    if (
+      error.code !== 255 ||
+      !/connection (reset|closed|timed out|refused)|no route to host|network is unreachable/i.test(error.stderr)
+    )
+      throw error
+    if (jump) return read(host, jump)
     await pause(700)
-    return readHost(host)
+    return read(host)
   }
 }
 
@@ -43,16 +57,17 @@ function cpu(line) {
   return { idle: ticks[3], total: ticks.reduce((a, b) => a + b) }
 }
 
-export async function observeHosts(aliases, record, read = sample) {
+export async function observeHosts(aliases, record, read) {
+  const routes = JSON.parse(process.env.COORD_OBSERVER_JUMPS ?? '{}')
+  const collect = read ?? ((host) => sample(host, routes))
   const hosts = [...new Set(aliases.split(',').map((x) => x.trim()))]
-  if (hosts.length > 12 || hosts.some((h) => !/^[a-zA-Z0-9][\w.-]{0,62}$/.test(h)))
-    throw Error('Invalid worker aliases')
+  if (hosts.length > 12 || hosts.some((h) => !alias.test(h))) throw Error('Invalid worker aliases')
   const failed = []
   const workers = []
   await Promise.all(
     hosts.map(async (host) => {
       try {
-        const [first, second, mem, sessions, ...extra] = (await read(host)).trim().split('\n')
+        const [first, second, mem, sessions, ...extra] = (await collect(host)).trim().split('\n')
         const before = cpu(first),
           after = cpu(second)
         const memory = /^MemAvailable:\s+(\d+)\s+kB$/.exec(mem)

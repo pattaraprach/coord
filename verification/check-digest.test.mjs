@@ -147,3 +147,27 @@ test('unreadable Paseo never produces an empty worker list or leaks titles', asy
     assert.deepEqual(workerList([parseRoster('dev', raw, 50)]), { dev: 'unknown' })
   }
 })
+
+test('worker fallback uses only configured routes on transport failure and never bypasses identity checks', async () => {
+  const { sample } = await import('../scripts/host-observer.mjs')
+  const calls = []
+  const read = async (h, jump) => {
+    calls.push([h, jump])
+    if (!jump) throw Object.assign(Error(), { code: 255, stderr: 'Connection closed by peer' })
+    return 'measured'
+  }
+  assert.equal(await sample('worker', { worker: 'gateway' }, read), 'measured')
+  assert.deepEqual(calls, [
+    ['worker', undefined],
+    ['worker', 'gateway']
+  ])
+  await assert.rejects(sample('worker', { worker: 'gateway;bad' }, read))
+  let attempts = 0
+  await assert.rejects(
+    sample('worker', { worker: 'gateway' }, async () => {
+      attempts++
+      throw Object.assign(Error(), { code: 255, stderr: 'Host key verification failed.' })
+    })
+  )
+  assert.equal(attempts, 1)
+})
