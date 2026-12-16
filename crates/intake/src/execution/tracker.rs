@@ -56,3 +56,70 @@ pub(super) async fn read(db: &mut SqliteConnection) -> Result<Tracker, AppError>
             .unwrap_or_default(),
     )
 }
+
+fn due(task: &Value, observed: i64) -> Option<i64> {
+    task["clock"]["check"]["dueAt"]
+        .as_i64()
+        .filter(|at| (1..=observed).contains(at))
+}
+
+fn age(task: &Value, observed: i64) -> Option<i64> {
+    task["clock"]["since"]
+        .as_i64()
+        .filter(|ms| (1..=observed).contains(ms))
+        .map(|ms| (observed - ms) / 60_000)
+}
+
+pub(super) fn add_elapsed(task: &mut Value, observed: i64) {
+    if let Some(minutes) = age(task, observed) {
+        task["minutes_in_status"] = json!(minutes);
+    }
+    if let Some(at) = due(task, observed) {
+        task["minutes_late"] = json!((observed - at) / 60_000);
+    }
+}
+
+pub(super) fn checks(tasks: &[Value], observed: i64) -> Value {
+    let mut checks = tasks
+        .iter()
+        .enumerate()
+        .filter_map(|(offset, task)| Some((due(task, observed)?, offset, task)))
+        .collect::<Vec<_>>();
+    checks.sort_unstable_by_key(|(at, offset, _)| (*at, *offset));
+    let oldest = checks
+        .iter()
+        .take(5)
+        .map(|(at, offset, task)| {
+            let clock = &task["clock"];
+            let mut row = json!({
+                "tracker_offset":offset,
+                "minutes_late":(observed-at)/60_000,
+                "minutes_in_status":age(task,observed)
+            });
+            for (key, field) in [("id", &task["id"]), ("reason", &clock["check"]["reason"])] {
+                if let Some(text) = field.as_str().filter(|text| text.len() <= 120) {
+                    row[key] = json!(text);
+                }
+            }
+            row
+        })
+        .collect::<Vec<_>>();
+    json!({"total":checks.len(),"oldest":oldest})
+}
+
+pub(crate) async fn check_count(
+    db: &mut SqliteConnection,
+    now: i64,
+) -> Result<Option<usize>, AppError> {
+    let tracker = read(db).await?;
+    let Some(at) = tracker.last_good.filter(|_| tracker.available(now)) else {
+        return Ok(None);
+    };
+    let tasks = tracker.tasks()?;
+    if tasks.iter().any(|row| row["clock"].is_null()) {
+        return Ok(None);
+    }
+    Ok(Some(
+        tasks.iter().filter(|task| due(task, at).is_some()).count(),
+    ))
+}

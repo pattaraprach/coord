@@ -6,6 +6,7 @@ pub(crate) use dispatch::{overview, schedule};
 mod handoffs;
 mod resume;
 mod tracker;
+pub(crate) use tracker::check_count;
 
 use crate::{
     Reply, db,

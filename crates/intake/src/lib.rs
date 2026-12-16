@@ -185,11 +185,14 @@ pub async fn tick(path: &str, now: i64) -> Reply {
 pub async fn status(path: &str) -> Reply {
     async {
         if !Path::new(path).try_exists()? {
-            return CommandReply::ok(&json!({"feeds":[],"checked_at":null,"stale":true,"due":[],"pending":0}));
+            return CommandReply::ok(
+                &json!({"feeds":[],"checked_at":null,"stale":true,"due":[],"pending":0}),
+            );
         }
         let mut conn = db::open_reader(path).await?;
         let pending = requests::pending_ids(&mut conn).await?.len();
-        if db::version(&mut conn).await? < 4 {
+        let version = db::version(&mut conn).await?;
+        if version < 4 {
             return CommandReply::ok(
                 &json!({"feeds":[],"checked_at":null,"stale":true,"due":[],"pending":pending}),
             );
@@ -197,9 +200,14 @@ pub async fn status(path: &str) -> Reply {
         let now = unix_seconds()?;
         let feeds = messaging::checkpoints::list(&mut conn, now).await?;
         let (checked_at, due) = work::latest(&mut conn).await?;
-        CommandReply::ok(
-            &json!({"feeds":feeds,"checked_at":checked_at,"stale":messaging::checkpoints::stale(checked_at, now),"due":due,"pending":pending}),
-        )
+        let mut result = json!({"feeds":feeds,"checked_at":checked_at,
+            "stale":messaging::checkpoints::stale(checked_at, now),"due":due,"pending":pending});
+        if version >= 6
+            && let Some(count) = execution::check_count(&mut conn, now).await?
+        {
+            result["coordinator_checks_due"] = json!(count);
+        }
+        CommandReply::ok(&result)
     }
     .await
     .into()

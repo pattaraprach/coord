@@ -9,7 +9,14 @@ export type NextStep = {
   quiet: boolean;
 };
 export type Issue = { identifier: string; url: string; startDate?: string; dueDate?: string };
+type CoordinatorCheck = { reason: string; action: string; dueAt: number };
 export type Task = NextStep & {
+  clock?: {
+    since: number;
+    history: { state: string; since: number; until: number }[];
+    drafts: { n: number; since: number }[];
+    check?: CoordinatorCheck;
+  };
   display?: { kind: string; title: string };
   issues?: Issue[];
   prs: Pull[];
@@ -18,6 +25,7 @@ export type Task = NextStep & {
   eta: string;
 };
 export type Summary = {
+  coordinatorChecks?: (CoordinatorCheck & { id: string })[];
   dropped: { id: string; title: string; note: string | null }[];
   readAt: number;
   modified: number;

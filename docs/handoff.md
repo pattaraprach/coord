@@ -57,3 +57,11 @@ Use `rotate_after` and `expires_after` in the nomination to change the default 8
 ## Recovery evidence
 
 [Launcher tests](../verification/coordinator.test.mjs) verify pointer changes, missing profiles, replaced binaries, forged generations, retries and recovery of a missing benchmark through the generated MCP connection. [Rotation tests](../verification/rotation.test.mjs) exercise real stdio clients against a temporary database. They cover a killed coordinator with 30 requests, amended scope, pending approval, missing evidence, a replayed worker report, stale snapshots, a racing last note, and abrupt termination on either side of commit. This checks the protocol independently of model behavior.
+
+## Coordinator checks
+
+The workboard monitor needs both `--board` and `--workboard`. Each fresh scan records observed status changes, even between scheduled briefings. The clock runs through the night. The three-hour threshold applies to review, triage and open drafts in review, ready or waiting. An explicit owner wait, a parked task or a closed task has no coordinator timer.
+
+A waiting task needs immediate follow-up when its entire dependency field names a task marked merged, done or live, or when the field begins with `owner:`. A waiting draft with an empty hold or a direct link to such an owner question also needs a check. Free text elsewhere cannot prove review, release authority or a closed dependency. A reminder stays visible while its condition persists. A scan never launches a worker or changes a pull request.
+
+`coord_status` returns `coordinator_checks_due` when timing is available. `coord_resume({})` returns the total and up to five oldest checks with offsets into `tracker`. Tracker rows provide `minutes_in_status` and, when due, `minutes_late` at `tracker_observed_ms`. A missing check summary means timing is unknown. See the [coordinator procedure](../skills/coord/SKILL.md#coordinator).

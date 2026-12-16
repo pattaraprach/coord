@@ -1,3 +1,4 @@
+import { statusClocks } from './status-age.mjs'
 import { issueLinks } from '../adapters/issue-links.mjs'
 import { displayWork } from '../adapters/work-title.mjs'
 import { DatabaseSync } from 'node:sqlite'
@@ -55,12 +56,17 @@ export function briefings(dbPath, workboard, suggestions, now = Date.now()) {
     } catch {
       current = null
     }
+    const clocks = current && statusClocks(db, current)
     let latest = null
     const journeys = current ? releaseJourneys(db, current) : {}
     if (current) {
       const prior = db.prepare('SELECT slot FROM briefings ORDER BY slot DESC LIMIT 1').get()
       const baseline = db.prepare('SELECT snapshot FROM briefings WHERE slot < ? ORDER BY slot DESC LIMIT 1').get(slot)
       latest = summarize(current, baseline && JSON.parse(baseline.snapshot), suggestions)
+      if (clocks) latest.coordinatorChecks = [...clocks]
+        .filter(([,clock]) => clock.check?.dueAt <= now)
+        .sort((a,b) => a[1].check.dueAt - b[1].check.dueAt)
+        .map(([id,{check}]) => ({ id, ...check }))
       if (!prior || prior.slot < slot) {
         db.exec('BEGIN IMMEDIATE')
         db.prepare('INSERT INTO briefings SELECT ?,?,? WHERE NOT EXISTS (SELECT 1 FROM briefings WHERE slot>=?)')
@@ -72,7 +78,9 @@ export function briefings(dbPath, workboard, suggestions, now = Date.now()) {
     const history = db.prepare('SELECT slot,summary FROM briefings ORDER BY slot DESC LIMIT 8').all()
       .map(row => ({ slot: row.slot, ...JSON.parse(row.summary) }))
     const lookup = issueLinks()
-    const tasks = (current?.tasks ?? []).map(task => ({ ...task, display: displayWork(task), issues: lookup(task) }))
+    const tasks = (current?.tasks ?? []).map(task => ({
+      ...task, display: displayWork(task), issues: lookup(task), clock: clocks?.get(task.id)
+    }))
     const releasePlan = current?.releasePlan
     for (const train of releasePlan?.trains ?? []) {
       for (const stage of train.stages) {

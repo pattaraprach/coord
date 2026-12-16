@@ -79,3 +79,7 @@ Capture cannot prove that the source sent every message, or that an authorized i
 ## Project isolation and shared capacity
 
 A project owns its repository allowlist, local work IDs, messages, approvals, checkpoints and evidence. Registration can extend membership. It cannot discard a member or repository. The [project tests](../../../verification/project-fleet.test.mjs) race two processes, withhold one ledger and replay the wrong checkpoint. A grant requires every ledger to agree on membership. Count all active and uncertain reservations against the same worker, slots, memory and CPU before committing. A normal write must never create a missing project ledger.
+
+## Follow-up clocks
+
+A state change resets the task interval. The same open draft keeps its own interval across review, ready and waiting. No note, timestamp edit or later poll can restart either interval. A missing task in a successful scan breaks continuity. [Clock tests](../../../verification/status-age.test.mjs) cover reentry, stale feeds and older reads. [Handoff tests](../../../verification/rotation.test.mjs) check that old rows cannot create fresh warnings and shared status contains no reasons.

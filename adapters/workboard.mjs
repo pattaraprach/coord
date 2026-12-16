@@ -68,6 +68,9 @@ export function reconcile(path, items, now) {
       perTask.get(pr.task).push(pr)
       if (ancestors.has(pr.n) || pr.state === 'open') required.add(pr.task)
     }
+    for (const task of rows) {
+      if (task.state === 'waiting' && task.waits?.trim()) required.add(task.waits.trim())
+    }
     const tasks = []
     const remaining = new Set(ids)
     for (const task of rows) {

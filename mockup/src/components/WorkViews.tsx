@@ -74,6 +74,7 @@ export function Tracker({ data, initial }: { data: Briefings; initial: string })
   const open = new Set(data.latest?.nextSteps.map((s) => s.id));
   const groups = new Set([
     "open",
+    "coordinator",
     "all",
     "waiting-owner",
     "blocked",
@@ -87,6 +88,7 @@ export function Tracker({ data, initial }: { data: Briefings; initial: string })
     .filter(
       (t) =>
         filter === "all" ||
+        (filter === "coordinator" && (t.clock?.check?.dueAt ?? Infinity) <= (data.latest?.readAt ?? 0)) ||
         (filter === "open" ? open.has(t.id) : filter === "blocked" ? !!blocker(t) : filter === t.state),
     )
     .filter((t) =>
@@ -101,6 +103,7 @@ export function Tracker({ data, initial }: { data: Briefings; initial: string })
         ...t.prs.flatMap((p) => ["#" + p.n, p.branch, p.title]),
       ].some((x) => x?.toLowerCase().includes(needle)),
     );
+  if (filter === "coordinator") rows.sort((a, b) => (a.clock?.check?.dueAt ?? 0) - (b.clock?.check?.dueAt ?? 0));
   return (
     <section className="min-w-0 space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -144,10 +147,17 @@ export function Tracker({ data, initial }: { data: Briefings; initial: string })
             aria-pressed={filter === g}
             onClick={() => setFilter(g)}
           >
-            {stateLabel(g)}
+            {g === "coordinator" ? "Coordinator checks" : stateLabel(g)}
           </button>
         ))}
       </div>
+      {filter === "coordinator" && data.latest && (
+        <p className="text-xs text-muted-foreground">
+          {data.latest.coordinatorChecks
+            ? "Oldest checks first · Time starts when Coord first sees a status. A late check calls for follow-up, not release approval."
+            : "Timing unavailable. Refresh the tracker before assessing delays."}
+        </p>
+      )}
       {!rows.length ? (
         <p>{data.unavailable ? "Workboard unavailable." : "No matching work."}</p>
       ) : view === "Board" ? (

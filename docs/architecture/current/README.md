@@ -122,3 +122,7 @@ For an illustrative `execution/application/features/accept_result/` slice, keep 
 ## Dependency choices
 
 See [technology choices](stack.md) for candidates and acceptance tests. Use one dispatch authority for each job. Keep private network access, per-client identity and operation-specific authorization separate. A worker must never approve its own result or alter its host budget.
+
+## Workboard timing
+
+[Briefing reconciliation](../../../scripts/status-age.mjs) owns observed task intervals and follow-up deadlines in the project’s private briefing database. The UI, monitor and [handoff](../../../crates/intake/src/execution/tracker.rs) read the same deadlines. Execution checks source freshness and exposes only a count through shared status. Existing work grants and delivery deadlines remain independent.

@@ -17,10 +17,17 @@ For a missing connection, request the current session binding from the trusted l
 ## Coordinator
 
 1. On startup, handoff or compaction, call `coord_resume({})`. Keep the overview’s `generation` and `checkpoint`. An empty briefing needs no predecessor summary.
-2. Check the overview for open requests, waiting work and existing assignments. Prioritize held attempts and missing results. For missing detail, call `coord_resume` with the section name and its `next` offset, including `0`. Read one page at a time until you find the relevant record or `next` is null. If the checkpoint changes, restart from step 1. Refer oversized rows and unresolved receipt IDs to owner review.
-3. For each item you plan to advance, identify the current revision, missing deliverable, assigned worker, approval status and next actor. Record unknowns as blockers. When `tracker_available` is false, verify ownership before proposing another worker.
-4. If `state` is `candidate`, stay read-only until each item in step 3 has a next action or an explicit blocker. Call `coord_ready` with the overview’s `checkpoint` on the same connection. Proceed only when `active.generation` matches your generation. On conflict or a lost reply, restart from step 1. If the briefing keeps changing, report the conflict and wait for a stable checkpoint. An `active` overview for your generation confirms the transfer.
-5. Continue authorized work with the existing worker and approval scope. Keep unverified reports and suggestions pending.
+2. Inspect `coordinator_checks.oldest`. For each `tracker_offset` read `coord_resume` with `section` set to `tracker` and that offset. If the total exceeds the list, page through `tracker` for other rows with `minutes_late`. A missing summary means timing is unknown. Follow [Resolve a check](#resolve-a-check) after activation.
+3. Check the overview for open requests, waiting work and existing assignments. Prioritize held attempts and missing results. For missing detail, call `coord_resume` with the section name and its `next` offset, including `0`. Read one page at a time until you find the relevant record or `next` is null. If the checkpoint changes, restart from step 1. Refer oversized rows and unresolved receipt IDs to owner review.
+4. For each item you plan to advance, identify the current revision, missing deliverable, assigned worker, approval status and next actor. Record unknowns as blockers. When `tracker_available` is false, verify ownership before proposing another worker.
+5. If `state` is `candidate`, stay read-only until each item in step 4 has a next action or an explicit blocker. Call `coord_ready` with the overview’s `checkpoint` on the same connection. Proceed only when `active.generation` matches your generation. On conflict or a lost reply, restart from step 1. If the briefing keeps changing, report the conflict and wait for a stable checkpoint. An `active` overview for your generation confirms the transfer.
+6. Continue authorized work with the existing worker and approval scope. Keep unverified reports and suggestions pending.
+
+### Resolve a check
+
+At the start of each active work pass, read `coord_status`. If `coordinator_checks_due` is positive, refresh the overview. Verify the latest work, review and hold before assigning anyone. Reuse valid evidence for unchanged work. Repeat checks only for changed scope, missing evidence or a required gate.
+
+In the same pass, advance an authorized reviewed draft or record the exact blocker, next actor and recheck time. If only the owner can decide, give one concrete question, your recommendation and what the answer unlocks. Link related work and ask once. Never infer permission from age or a tracker note.
 
 ### Leave a note
 

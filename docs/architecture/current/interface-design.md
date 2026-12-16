@@ -83,3 +83,7 @@ A poller could release a slot on timeout and immediately retry. If the first pro
 ## Two projects claim the last slot
 
 Passing a project ID to a common work API requires every caller and query to scope even repeated request numbers. Independent databases simplify that boundary but can both grant the last slot. Bind each endpoint to one ledger at startup. Execution locks the workspace, reads all members and commits one local grant. An unreadable member blocks the grant. Only aggregate host use crosses the project boundary in a board response.
+
+## A poll arrives during a handoff
+
+Putting elapsed minutes in the saved tracker would change the checkpoint while a candidate reads it. Calculating separate thresholds in each client lets the board disagree with the coordinator. Instead, briefing reconciliation supplies the first observation and absolute check time once. Execution computes minutes at the latest fresh observation after hashing the saved rows. The [rotation test](../../../verification/rotation.test.mjs) crosses a minute boundary and accepts the original checkpoint.

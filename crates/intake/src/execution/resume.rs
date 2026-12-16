@@ -135,15 +135,22 @@ impl Snapshot {
         if let Some(id) = &self.project {
             result["project"] = json!(id);
         }
+        let observed = |key: &str| self.observed.filter(|_| self.available && key == "tracker");
         if let Some(key) = section {
             let items = self
                 .sections
                 .get(key)
                 .ok_or_else(|| AppError::Invalid("unknown section".into()))?;
-            result["sections"][key] = page(items, offset, 12000)?;
+            result["sections"][key] = page(items, offset, 12000, observed(key))?;
         } else {
             if offset != 0 {
                 return Err(AppError::Invalid("offset needs a section".into()));
+            }
+            if let (true, Some(at), Some(tasks)) =
+                (self.available, self.observed, self.sections.get("tracker"))
+                && tasks.iter().all(|row| !row["clock"].is_null())
+            {
+                result["coordinator_checks"] = tracker::checks(tasks, at);
             }
             for (key, items) in &self.sections {
                 let budget = match *key {
@@ -154,21 +161,30 @@ impl Snapshot {
                     "decisions" => 480,
                     _ => 0,
                 };
-                result["sections"][key] = page(items, 0, budget)?;
+                result["sections"][key] = page(items, 0, budget, observed(key))?;
             }
         }
         Ok(result)
     }
 }
 
-fn page(items: &[Value], offset: usize, budget: usize) -> Result<Value, AppError> {
+fn page(
+    items: &[Value],
+    offset: usize,
+    budget: usize,
+    observed: Option<i64>,
+) -> Result<Value, AppError> {
     if offset > items.len() {
         return Err(AppError::Invalid("offset past end".into()));
     }
     let mut shown = vec![];
     let mut remaining = budget;
     for item in &items[offset..] {
-        let size = serde_json::to_vec(item)?.len() + 1;
+        let mut row = item.clone();
+        if let Some(at) = observed {
+            tracker::add_elapsed(&mut row, at);
+        }
+        let size = serde_json::to_vec(&row)?.len() + 1;
         if size > remaining {
             if size > 12000 && shown.is_empty() && budget == 12000 {
                 let mut reference = select(item, &["id", "request", "revision", "key"]);
@@ -181,7 +197,7 @@ fn page(items: &[Value], offset: usize, budget: usize) -> Result<Value, AppError
             break;
         }
         remaining -= size;
-        shown.push(item.clone());
+        shown.push(row);
     }
     let end = offset + shown.len();
     Ok(json!({"total":items.len(),"items":shown,"next":(end<items.len()).then_some(end)}))

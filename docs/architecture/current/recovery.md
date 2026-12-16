@@ -56,3 +56,9 @@ Follow the [operations guide](../../operations.md). Backup freezes only the veri
 ## If a project ledger disappears
 
 Stop new grants across the workspace. Keep local records readable and flag unavailable capacity. A normal write fails against the missing file. Recover the registered member with [the workspace procedure](../../projects.md#upgrade-and-recover). After a partial registration, rerun the complete manifest with the group stopped. Never shrink the list to bypass a failed member. The OS releases the fleet lock on process death. SQLite recovers the one transaction that records the grant.
+
+## After a missed workboard scan
+
+Keep the private briefing SQLite file with its project. Reconciliation commits the observation watermark and the current clocks together. An earlier scan cannot overwrite a later one. On a busy clock writer, retry on the next scan. Until then the board can lack timing. A stale source supplies no current checks. When the source returns, a matching task state keeps its first observation. Changes during the gap remain unknown.
+
+Without saved clocks, seed only from available fresh observations in that project's briefing archive. Without a matching observation, start at the new scan. Retain the six most recent prior intervals for each visible task. Never use task creation, last edit, a linked issue or the last push as a substitute for a transition.

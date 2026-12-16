@@ -8,6 +8,7 @@ import {
   ListTodo,
   ExternalLink,
   ArrowUpRight,
+  Clock3,
 } from "lucide-react";
 import type { Task, Briefings } from "./Briefing";
 import { time } from "./Briefing";
@@ -89,6 +90,59 @@ export function Issues({ task }: { task: Task }) {
     </span>
   ) : null;
 }
+export function duration(ms: number) {
+  const minutes = Math.floor(ms / 60000);
+  if (minutes < 1) return "<1m";
+  if (minutes < 60) return minutes + "m";
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return hours + "h" + (minutes % 60 ? " " + (minutes % 60) + "m" : "");
+  return Math.floor(hours / 24) + "d" + (hours % 24 ? " " + (hours % 24) + "h" : "");
+}
+
+function Timing({ task, data }: { task: Task; data: Briefings }) {
+  const { clock } = task;
+  const now = data.latest?.readAt;
+  if (!clock || !now) return null;
+  const { check } = clock;
+  const dependency = task.waits && data.tasks.find((t) => t.id === task.waits?.trim());
+  return (
+    <section className="space-y-2 border-y py-3 text-sm">
+      <p className="flex items-center gap-2 font-medium">
+        <Clock3 className="size-4" /> Time in status · {duration(now - clock.since)}
+      </p>
+      <p className="text-xs text-muted-foreground">
+        First seen {time(clock.since)} Bangkok. Changes between scans may be missing.
+      </p>
+      {clock.history.map((h) => (
+        <p key={h.since} className="text-xs text-muted-foreground">
+          {stateLabel(h.state)} · {time(h.since)}
+          {h.until === h.since ? " · seen once" : " → " + time(h.until) + " · " + duration(h.until - h.since)}
+        </p>
+      ))}
+      {clock.drafts.map((d) => (
+        <p key={d.n}>
+          Draft #{d.n} · first seen {duration(now - d.since)} ago across tracked statuses
+        </p>
+      ))}
+      {check && (
+        <div className="space-y-1 rounded-lg bg-muted px-3 py-2">
+          <p className="font-medium text-attention-ink">Coordinator · {check.reason}</p>
+          <p>
+            Check due {time(check.dueAt)}
+            {now - check.dueAt >= 60000 && " · " + duration(now - check.dueAt) + " late"}
+          </p>
+          <p>{check.action}</p>
+        </div>
+      )}
+      {dependency && (
+        <p>
+          {dependency.id} · {stateLabel(dependency.state)} · {dependency.waits || dependency.next || label(dependency)}
+        </p>
+      )}
+    </section>
+  );
+}
+
 export function WorkDetail({ task, data }: { task: Task; data: Briefings }) {
   const events = activity(task, data);
   return (
@@ -97,6 +151,7 @@ export function WorkDetail({ task, data }: { task: Task; data: Briefings }) {
         {task.id} · {stateLabel(task.state)} · {task.who || "Unassigned"}
         {task.eta && " · ETA " + task.eta}
       </p>
+      <Timing task={task} data={data} />
       <Issues task={task} />
       {issueDates(task).map((e) => (
         <p key={e.title} className="text-xs">
@@ -150,6 +205,8 @@ export function WorkItem({
   decision?: boolean;
 }) {
   const reason = blocker(task);
+  const check = task.clock?.check;
+  const now = data.latest?.readAt;
   return (
     <div className={compact ? "rounded-lg border bg-background p-3 shadow-xs" : "py-3"}>
       <DetailDialog
@@ -172,9 +229,24 @@ export function WorkItem({
               <span className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
                 <span>{task.id}</span>
                 {!decision && !compact && <span className="capitalize">{stateLabel(task.state)}</span>}
+                {task.clock && now && (
+                  <span
+                    title={"First seen in this status " + time(task.clock.since) + " Bangkok"}
+                    className="inline-flex items-center gap-1 tabular-nums"
+                  >
+                    <Clock3 className="size-3" />
+                    {duration(now - task.clock.since)}
+                  </span>
+                )}
                 {reason && <span className="text-exception-ink">{reason}</span>}
                 {task.quiet && <span className="text-attention-ink">Quiet 12h</span>}
               </span>
+              {check && now && now >= check.dueAt && (
+                <span className="block text-xs text-attention-ink">
+                  {check.reason} · Coordinator check{" "}
+                  {now - check.dueAt < 60000 ? "due now" : duration(now - check.dueAt) + " late"}
+                </span>
+              )}
             </span>
             {!compact && <ArrowUpRight className="size-4 shrink-0 text-muted-foreground" />}
           </button>

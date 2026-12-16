@@ -197,6 +197,7 @@ test('watch hands off real tracker fields and distinguishes missing data from no
   const view = await resume(candidate)
   assert.equal(view.tracker_available, true)
   assert.equal(view.sections.tracker.items[0].who, 'Luna')
+  assert.equal(view.sections.tracker.items[0].minutes_in_status, 0)
   assert.equal(view.sections.tracker.items[0].waits, 'W43')
   const result = spawnSync(process.execPath, [...args.slice(0, -1), path + '.missing'])
   assert.equal(result.status, 1)
@@ -292,4 +293,47 @@ test('large queues are bounded, page without omissions and keep raw owner text p
   )
   refused(await a.call('coord_resume', { section: 'tracker', offset: 121 }))
   refused(await a.call('coord_resume', { section: 'raw' }))
+})
+
+test('coordinator sees late checks beyond page one, time alone cannot invalidate a handoff', async (t) => {
+  const db = database(t)
+  const now = Date.now()
+  const tasks = Array.from({ length: 24 }, (_, i) => ({
+    id: 'W' + i,
+    state: 'review',
+    title: 'Private draft example',
+    clock: { since: now - 4 * 3600000 }
+  }))
+  tasks[23].clock.check = { reason: 'Draft #9', dueAt: now - 3600000 }
+  admin(db, { kind: 'tracker', observed: now - 60000, tasks })
+  nominate(db, 'new', 0)
+  const candidate = await coordinator(t, db, 'new', 1)
+  const first = await resume(candidate)
+  assert.equal(first.coordinator_checks.oldest[0].minutes_late, 59)
+  assert.ok(first.sections.tracker.next < 23)
+  admin(db, { kind: 'tracker', observed: now, tasks })
+  const second = await resume(candidate)
+  assert.equal(first.checkpoint, second.checkpoint)
+  const lookup = await resume(candidate, { section: 'tracker', offset: 23 })
+  assert.equal(lookup.sections.tracker.items[0].minutes_in_status, 240)
+  assert.equal(lookup.sections.tracker.items[0].minutes_late, 60)
+  assert.deepEqual(second.coordinator_checks, {
+    total: 1,
+    oldest: [
+      {
+        id: 'W23',
+        reason: 'Draft #9',
+        tracker_offset: 23,
+        minutes_late: 60,
+        minutes_in_status: 240
+      }
+    ]
+  })
+  const status = body(await candidate.call('coord_status'))
+  assert.equal(status.coordinator_checks_due, 1)
+  assert.ok(!JSON.stringify(status).includes('Draft #9'))
+  assert.equal(body(await ready(candidate, first)).active.generation, 1)
+  admin(db, { kind: 'tracker', observed: now + 1, tasks: null })
+  assert.equal((await resume(candidate)).coordinator_checks, undefined)
+  assert.equal(body(await candidate.call('coord_status')).coordinator_checks_due, undefined)
 })

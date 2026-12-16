@@ -15,7 +15,7 @@ import {
 import { time, type Briefings, type Navigate, type Summary } from "./Briefing";
 import { Button } from "./ui/button";
 import { DetailDialog } from "./DetailDialog";
-import { WorkItem, stateLabel } from "./WorkItem";
+import { WorkItem, stateLabel, duration } from "./WorkItem";
 import { blocked, conflict, failed, deployed, onMain, open, releaseRows, nextAction } from "@/lib/releases";
 import {
   Timeline,
@@ -43,6 +43,16 @@ function HistoryEntry({ report }: { report: Summary }) {
       <p>
         {report.nextSteps.length} open · {report.total} tracked
       </p>
+      {!!report.coordinatorChecks?.length && (
+        <section className="space-y-2">
+          <h3 className="font-medium">Coordinator checks · {report.coordinatorChecks.length}</h3>
+          {report.coordinatorChecks.map((c) => (
+            <p key={c.id}>
+              {c.id} · {c.reason} · {time(c.dueAt)}
+            </p>
+          ))}
+        </section>
+      )}
       {report.comparedAt ? (
         <>
           <h3 className="font-medium">
@@ -140,6 +150,7 @@ export function Briefing({
         {log}
       </div>
     );
+  const checks = report.coordinatorChecks;
   const tasks = data.tasks;
   const owners = tasks.filter((t) => t.state === "waiting-owner");
   const rows = releaseRows(data);
@@ -190,6 +201,30 @@ export function Briefing({
         <p className="text-sm text-muted-foreground">
           {report.nextSteps.length} open tasks · {waiting} waiting · {report.counts.review ?? 0} in review
         </p>
+        {checks === undefined && (
+          <p className="text-xs text-muted-foreground">Status timing unavailable for this scan.</p>
+        )}
+        {!!checks?.length && (
+          <button
+            type="button"
+            onClick={() => go("work", "coordinator")}
+            className="flex w-full cursor-pointer flex-wrap items-center gap-x-2 gap-y-1 rounded-lg bg-muted px-3 py-2 text-left text-sm hover:bg-muted/70"
+          >
+            <Clock3 className="size-4 text-attention-ink" />
+            <strong className="font-medium">
+              {checks.length} coordinator {checks.length === 1 ? "check" : "checks"} due
+            </strong>
+            <span className="text-attention-ink">
+              {report.readAt - checks[0].dueAt < 60000
+                ? "Due now"
+                : "Oldest " + duration(report.readAt - checks[0].dueAt) + " late"}
+            </span>
+            <span className="text-xs text-muted-foreground">
+              {checks[0].id} · {checks[0].reason}
+            </span>
+            <ArrowRight className="ml-auto size-4" />
+          </button>
+        )}
         <div className="grid grid-cols-2 gap-2 border-y py-2 lg:grid-cols-4">
           {stats.map(({ Icon, n, name, show }) => (
             <button

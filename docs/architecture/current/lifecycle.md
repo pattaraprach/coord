@@ -54,3 +54,9 @@ At the check time the final confirmed PR has merged and the approved benchmark c
 ## Identical work IDs
 
 Coord and ERP can each approve W1. Coord claims the final slot. If pickup times out, ERP still waits. Only a verified release or confirmed absence allows a new claim. A replacement coordinator for ERP cannot acknowledge Coord’s checkpoint, even when both names and generations match.
+
+## A draft moves from review to waiting
+
+At 09:00 a scan finds a draft in review. At 10:00 it sees the same draft waiting on another task. At 11:59 a note changes the title. At noon the check is due. The task has two hours in waiting and the draft has three hours across both states. Using the last edit would hide the wait. Moving a task to an explicit owner decision ends this coordinator check. A later return to review starts a new interval.
+
+If a single named prerequisite is marked complete, the coordinator checks what remains immediately. A merge may still require deployment. Only the owner or existing authorization can permit the next step. See the [counterexamples](../../../verification/status-age.test.mjs).

@@ -139,3 +139,11 @@ A nominated successor reads a briefing as a candidate. Acceptance makes it the a
 **Briefing checkpoint**
 
 A fingerprint of the generation and all sections available for handoff, including rows beyond the overview. Acceptance requires the same checkpoint. A routine successful poll with unchanged facts preserves it.
+
+**Time in status**
+
+Time between the first and latest observations of the same task state. An edit, note or coordinator change keeps the clock running. The tracker may have changed between observations.
+
+**Coordinator check**
+
+A reminder for the active coordinator to resolve a wait or explain the next action. Lateness measures the time past the follow-up threshold. It says nothing about promised delivery, worker performance or permission to release.

@@ -131,6 +131,7 @@ function cycle() {
       publishHealth(db, health)
       const published = saveBoard(db, run(cli, [db, 'board']), workboard, selection)
       if (published) {
+        health.coordinator_checks_due = published.latest?.coordinatorChecks?.length
         run(cli, [db, 'admin'], {
           kind: 'tracker',
           observed: published.latest?.readAt ?? Date.now(),

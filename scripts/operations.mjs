@@ -53,6 +53,11 @@ export function operations(db, snapshot, briefing, links) {
     add('handoff', 'candidate', 'coordinator', 'Read the current briefing and accept the handoff.')
   if (briefing?.unavailable || (briefing && staleTracker(briefing.modified))) {
     add('stale source', 'tracker', 'operator', 'Restore the workboard feed. Treat task rows as historical.')
+  } else if (briefing?.latest?.coordinatorChecks) {
+    for (const check of briefing.latest.coordinatorChecks)
+      add('coordinator check', check.id, 'coordinator', check.action, check.reason)
+  } else if (briefing?.latest) {
+    add('timing unavailable', 'tracker', 'operator', 'Retry the tracker scan before assessing waits.')
   }
   for (const host of hosts) {
     if (!host.fresh)
@@ -140,6 +145,7 @@ export function operations(db, snapshot, briefing, links) {
       add('message review', '#' + row.receipt, 'owner', row.action, row.related.join(' · '))
   }
   for (const task of briefing?.tasks ?? []) {
+    if (briefing.latest?.coordinatorChecks?.some(check => check.id === task.id)) continue
     if (task.quiet || task.state === 'dropped' || (task.state === 'waiting' && !task.waits)) {
       add(
         'tracker follow-up',
