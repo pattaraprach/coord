@@ -176,6 +176,14 @@ Time between the first and latest observations of the same task state. An edit, 
 
 A reminder for the active coordinator to resolve a wait or explain the next action. Lateness measures the time past the follow-up threshold. It says nothing about promised delivery, worker performance or permission to release.
 
+**Escalated check**
+
+A due Main check that fresh scans have shown unchanged for at least an hour. Reading it leaves its clock running. A change of coordinator starts a new observation interval.
+
+**Draft release change**
+
+A visible entry in a version’s local release notes. Coord groups an entry under Earlier only when the previous patch notes account for every PR it names. A draft alone cannot prove deployment.
+
 **Exception set**
 
 Active warnings and red checks visible to a coordinator for one project. Each task appears once. A version identifies the set of actionable facts. A changed minute count alone leaves the version unchanged. A cleared check only means its condition no longer appears.

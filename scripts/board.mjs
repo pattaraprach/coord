@@ -1,6 +1,7 @@
 import { intakeChecks } from './reconciliation.mjs'
 import { roster } from './worker-roster.mjs'
-import { operations, readHealth } from './operations.mjs'
+import { checkAttention, excludedLanes, mainChecks, recoveryChecks } from './check-digest.mjs'
+import { operations, readHealth, staleTracker } from './operations.mjs'
 import { requestedTasks, workReferences } from './intake-review.mjs'
 import { ciJourney } from '../adapters/ci-journey.mjs'
 import { relatedTopics } from './related.mjs'
@@ -37,10 +38,22 @@ export function ownerView(db, snapshot, workboard, selection) {
     watching: selection.targets.map((t) => t.source)
   }
   const leads = handoffLeads(snapshot, monitor, links, relays)
+  const status = operations(db, snapshot, briefing, [...links, ...leads])
+  const active = snapshot.rotation?.active
+  const now = Date.now()
+  if (active && active.session === monitor?.coordinator && !monitor.missing &&
+      active.reason !== 'expired' && active.expires_at * 1000 > now &&
+      briefing?.latest?.coordinatorChecks && !staleTracker(briefing.modified, now)) {
+    status.stalled = checkAttention(db + '.briefings.sqlite', active.session.split('/').at(-1), now, [
+      ...mainChecks(briefing, excludedLanes()),
+      ...intakeChecks(status.intake),
+      ...recoveryChecks(snapshot.dispatch)
+    ])
+  }
   return {
     ...snapshot,
     workspace: process.env.COORD_WORKSPACE ? JSON.parse(process.env.COORD_WORKSPACE) : undefined,
-    operations: operations(db, snapshot, briefing, [...links, ...leads]),
+    operations: status,
     monitor,
     relays,
     briefing,

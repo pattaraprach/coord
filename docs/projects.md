@@ -63,7 +63,7 @@ Set `statusThresholds` on a project, for example `{"review":[20,45],"owner":[180
 | approved | Draft with approval recorded for the current revision | 5 | 15 |
 | queued | CI explicitly queued | 15 | 30 |
 | failure | CI failure | 10 | 20 |
-| resolved | Exact prerequisite marked merged, done or live | 5 | 15 |
+| resolved | Exact prerequisite marked merged, done or live, or an explicitly awaited PR merged to main or deployed | 5 | 15 |
 | owner | Waiting for the owner | 180 | 1440 |
 
 A waiting draft without a recorded hold, a waiting task whose hold starts with `owner:`, a draft directly tied to such a task and a repeated check need immediate attention. A repeat may be required. Confirm the reason. Missing or skipped checks do not establish queue time. Worker dispatch and execution deadlines remain independent.

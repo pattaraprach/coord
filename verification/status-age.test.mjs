@@ -72,6 +72,60 @@ test('a draft held behind an owner question or a finished predecessor needs a co
   assert.deepEqual(scan(hour + 3).latest.coordinatorChecks, [])
 })
 
+test('a landed PR stays visible beyond a day and its due check takes priority over an older draft', (t) => {
+  const { source, scan } = setup(t)
+  source.exec(`UPDATE tasks SET state='waiting', waits='#123 lands; then review changes';
+    INSERT INTO tasks VALUES ('W2','Proof','done',NULL,NULL,NULL,NULL,'2026-10-01');
+    INSERT INTO prs VALUES (123,'open',0,NULL,NULL,'main',NULL,NULL,'W2')`)
+  scan(0)
+  source.exec("UPDATE prs SET state='merged' WHERE n=123")
+  const landed = scan(4 * hour)
+  assert.deepEqual(landed.latest.merged, [123])
+  assert.equal(landed.latest.coordinatorChecks[0].reason, 'Draft #101')
+  const due = scan(4 * hour + 15 * 60000)
+  assert.equal(due.latest.coordinatorChecks.length, 1)
+  const [check] = due.latest.coordinatorChecks
+  assert.equal(check.id, 'W1')
+  assert.equal(check.reason, '#123 merged on main')
+  assert.equal(check.recheck, true)
+  assert.equal(check.dueAt, start + 4 * hour + 15 * 60000)
+  assert.equal(due.tasks.find((task) => task.id === 'W1').state, 'waiting')
+  source.exec("UPDATE tasks SET waits='review #123' WHERE id='W1'")
+  const incidental = scan(5 * hour)
+  assert.deepEqual(incidental.latest.merged, [])
+  assert.equal(incidental.latest.coordinatorChecks[0].reason, 'Draft #101')
+})
+
+test('a PR wait needs main or deployment evidence and a closed PR is a separate blocker', (t) => {
+  const { source, scan } = setup(t)
+  source.exec(`UPDATE tasks SET state='waiting', waits='#123';
+    INSERT INTO tasks VALUES ('W2','Proof','done',NULL,NULL,NULL,NULL,'2026-10-01');
+    INSERT INTO prs VALUES (123,'merged',0,NULL,NULL,'topic',NULL,NULL,'W2')`)
+  assert.equal(scan(0).tasks[0].clock.check.reason, 'Draft #101')
+  source.exec("UPDATE prs SET base=NULL WHERE n=123")
+  assert.equal(scan(1).tasks[0].clock.check.reason, 'Draft #101')
+  source.exec("UPDATE prs SET state='closed' WHERE n=123")
+  assert.equal(scan(2).latest.coordinatorChecks[0].reason, '#123 closed without merge')
+  source.exec("UPDATE prs SET state='merged',live='abcd1234' WHERE n=123")
+  assert.equal(scan(3).tasks[0].clock.check.reason, '#123 deployed')
+  source.exec("UPDATE tasks SET waits='#123 merges' WHERE id='W1'")
+  assert.equal(scan(4).tasks[0].clock.check.reason, '#123 deployed')
+  const unrelated = ['#123 and #124', '#123 merges after approval', '#123 lands; also #124', '#1234']
+  for (const [i, waits] of unrelated.entries()) {
+    source.prepare("UPDATE tasks SET waits=? WHERE id='W1'").run(waits)
+    assert.equal(scan(5 + i).tasks[0].clock.check.reason, 'Draft #101', waits)
+  }
+})
+
+test('an overdue draft cannot hide a new CI failure once it is due', (t) => {
+  const { source, scan } = setup(t)
+  source.exec("UPDATE tasks SET state='waiting'")
+  scan(0)
+  source.exec("UPDATE prs SET checks='failure'")
+  assert.equal(scan(4 * hour).latest.coordinatorChecks[0].reason, 'Draft #101')
+  assert.equal(scan(4 * hour + 20 * 60000).latest.coordinatorChecks[0].reason, 'CI failed #101')
+})
+
 test('legacy snapshot supplies first sighting but a missing task breaks continuity', (t) => {
   const { history, scan, source } = setup(t)
   scan(0)

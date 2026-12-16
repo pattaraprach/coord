@@ -29,7 +29,7 @@ if (!cmd || ['--help', '-h', 'help'].includes(cmd)) {
       'coord-feedback relay [diff [OFFSET]|rows [OFFSET]|EVENT_ID]',
       'coord-feedback relay plan [OFFSET] | preview KEY | read KEY',
       'coord-feedback workers [HOST]',
-      'coord-feedback checks [--all|TASK]',
+      'coord-feedback checks [--all|--stalled|TASK]',
       'coord-feedback reported message/ID TOPIC REVISION REFERENCE "result summary"',
       'coord-feedback seen VERSION',
       'coord-feedback ack BATCH REF|all',
@@ -172,7 +172,7 @@ if (cmd === 'checks' || cmd === 'seen') {
   if (cmd === 'seen' && !id) throw Error('Supply the version from coord-feedback checks')
   const result = checkList(
     digest,
-    cmd === 'checks' ? { task: id === '--all' ? undefined : id, all: id === '--all' } : { seen: id }
+    cmd === 'checks' ? { task: id === '--all' ? undefined : id, all: id === '--all', stalled: id === '--stalled' } : { seen: id }
   )
   if (cmd === 'checks' && id?.startsWith('message/')) {
     const { messageCheck } = await import('./coordinator-pass.mjs')

@@ -3,15 +3,25 @@ import { looksRelayed } from '../adapters/paseo/relay.mjs'
 import { issueIdPattern, referencePattern, taskIdPattern } from '../adapters/identifiers.mjs'
 
 function references(text) {
-  return [
-    ...new Set(
-      text
-        .slice(0, 8192)
-        .replace(/https?:\/\/\S+/gi, '')
-        .toUpperCase()
-        .match(referencePattern()) ?? []
-    )
-  ]
+  const repo = process.env.COORD_TRACKER_REPO?.toLowerCase()
+  const body = text.slice(0,8192).replace(/https?:\/\/\S+/gi, url => {
+    const match = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/([1-9]\d*)(?:\/files)?\/?$/i.exec(url)
+    return match && match[1].toLowerCase() === repo ? ' #' + match[2] + ' ' : ' '
+  }).toUpperCase()
+  const refs = new Set()
+  for (const match of body.matchAll(referencePattern())) {
+    refs.add(match[0])
+    const tail = body.slice(match.index + match[0].length)
+    if (tail.startsWith('/')) {
+      for (const part of tail.slice(1).split('/')) {
+        const id = part.match(referencePattern())?.[0]
+        if (!id || !part.startsWith(id)) break
+        refs.add(id)
+        if (part !== id) break
+      }
+    }
+  }
+  return [...refs]
 }
 
 export function requestedTasks(messages) {
@@ -118,6 +128,8 @@ function classify(message, quotes, touched, link, index, firstLink) {
   const text = message.text.trim()
   if (text.length > 8192)
     return row('review', 'Check the complete message in sections before grouping outcomes.')
+  if (/^\/(?:compound-engineering:)?ce-handoff(?: resume \/tmp\/compound-engineering-\d+\/ce-handoff\/(?:[\w.-]+\/)*[\w.-]+\.md)?$/.test(text))
+    return row('context', 'Handoff command. Check the session before inferring any work.')
   const refs = references(text)
   const missing = []
   for (const ref of refs) {
@@ -129,8 +141,6 @@ function classify(message, quotes, touched, link, index, firstLink) {
   if (!link && !refs.length) {
     if (firstLink !== undefined && firstLink < receipt)
       return row('context', 'Repeated link from #' + firstLink + '. Check the earlier message for context.')
-    if (text === '/ce-handoff')
-      return row('context', 'Handoff command. Check the session before inferring any work.')
     if (
       /^\[genui\] Your last reply has ```ui blocks the user sees as errors:\s*Block \d+: The block does not [^.!?,;\r\n]+\.?$/.test(text) &&
       !/\b(?:and|also|then|please|fix|check|review)\b/i.test(text)
@@ -145,6 +155,7 @@ function classify(message, quotes, touched, link, index, firstLink) {
     return row('approval', 'Confirm the intended action, scope and version. This reply grants no authority.')
   if (
     related.length > 1 ||
+    (refs.length > 1 && text.includes('/')) ||
     (refs.length > 1 && missing.length) ||
     /[;\n]|[.?!,]\s+\S|\b(?:and|also|then|plus)\b|\s[&+]\s/i.test(text)
   ) {
@@ -187,6 +198,22 @@ function classify(message, quotes, touched, link, index, firstLink) {
       related,
       evidence: [{ receipt, quote: message.text, role: 'ask' }]
     }
+  }
+}
+
+export function candidateFor(snapshot, tasks) {
+  const index = taskIndex(tasks)
+  const dropped = new Set(tasks?.filter(t => t.state === 'dropped').map(t => t.id))
+  const messages = new Map((snapshot.messages ?? []).map(m => [m.id, m]))
+  return item => {
+    if (item.related.length || item.evidence.length !== 1) return
+    const evidence = item.evidence[0]
+    const message = messages.get(evidence.receipt)
+    if (!message || message.source !== item.source || message.text !== evidence.quote ||
+        (evidence.role && evidence.role !== 'ask')) return
+    const proposal = classify(message, null, false, null, index)
+    if (proposal?.draft?.kind === 'request' && proposal.related.length === 1 && !dropped.has(proposal.related[0]))
+      return proposal.related[0]
   }
 }
 

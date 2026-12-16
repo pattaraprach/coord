@@ -499,3 +499,39 @@ test('partial coverage keeps a tracker gap and the remaining message visible tog
   assert.equal(stale.gapCount, 0)
   assert.equal(stale.topics[0].stage, 'unavailable')
 })
+
+test('an existing unlinked request gains an advisory match only from fresh, unique evidence', async () => {
+  const { reconciliation, intakeChecks } = await import('../scripts/reconciliation.mjs')
+  const task = {id:'W42',state:'done',prs:[{n:31}]}
+  const view = (text, tasks=[task], stale=false) => {
+    const item = {kind:'request', source, key:'k', revision:1, related:[], evidence:[{receipt:8,quote:text}]}
+    const result = reconciliation({history:[],messages:[{id:8,source,text}],suggestions:[item]}, {tasks}, [], stale)
+    assert.deepEqual(item.related, [])
+    assert.equal(result.gapCount, 1)
+    return result
+  }
+  const result = view('Fix #31')
+  assert.equal(result.topics[0].candidate, 'W42')
+  assert.equal(result.topics[0].stage,'unmatched')
+  assert.match(intakeChecks(result)[0].action, /W42/)
+  assert.equal(view('Fix #31',[task],true).topics[0].candidate, undefined)
+  assert.equal(view('Fix #31',[task,{...task,id:'W43'}]).topics[0].candidate, undefined)
+  assert.equal(view('Fix #31',[task,{...task,id:'W43',state:'dropped'}]).topics[0].candidate, undefined)
+  assert.equal(view('Fix W42/W43').topics[0].candidate, undefined)
+  assert.equal(view('Fix #31 and test W99').topics[0].candidate, undefined)
+  assert.equal(view('Fix #31',[{...task,state:'dropped'}]).topics[0].candidate,undefined)
+})
+test('missing or stale sources cannot draft a work link, and a slash never discards a second outcome', t => {
+  const {db,add,cycle,board}=fixture(t)
+  add(['Fix W42/W43','Check #215/#123','Fix W42'])
+  assert.equal(cycle({now:Date.now()+3600000}).saved,0)
+  assert.equal(cycle().saved,1)
+  assert.deepEqual(board().suggestions.map(s=>s.title),['Fix W42'])
+})
+test('only exact handoff invocations are context, even with a conversation lead', () => {
+  const commands=['/compound-engineering:ce-handoff','/ce-handoff resume /tmp/compound-engineering-123/ce-handoff/project/notes.md']
+  const messages=[...commands,...commands.map(c=>c+' then check W42')].map((text,i)=>({text,id:i+1,source}))
+  const rows=intakeReview({messages,history:[],suggestions:[]},[],[{receipt:1,topic:'k'}])
+  assert.deepEqual(rows.filter(r=>r.reason==='context').map(r=>r.receipt),[1,2])
+  assert.equal(rows.length,4)
+})

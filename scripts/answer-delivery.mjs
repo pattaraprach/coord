@@ -114,7 +114,10 @@ export async function follow(store, { recipient, send, feedback }, observed) {
   for (const [id, rows] of Object.entries(Object.groupBy(active, (a) => a.batch))) {
     const prior = store.get(id).target
     const changed = prior !== observed
-    const due = rows.filter((a) => a.flag)
+    const reminded = new Set(store.notices(id).flatMap(({ token }) =>
+      token.startsWith('reminder-') ? token.slice('reminder-'.length).split(',') : []
+    ))
+    const due = rows.filter((a) => a.flag && !reminded.has(a.ref + '-' + a.at))
     if (!changed && !due.length) continue
     const token = changed
       ? 'handoff-' + observed

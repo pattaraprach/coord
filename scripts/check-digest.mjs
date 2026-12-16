@@ -1,7 +1,9 @@
 import { DatabaseSync } from 'node:sqlite'
+import { existsSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 
 const minute = 60000
+const escalationDelay = 60 * minute
 function withDigest(path, fn) {
   const db = new DatabaseSync(path, { timeout: 1500 })
   try {
@@ -11,8 +13,10 @@ function withDigest(path, fn) {
       CREATE TABLE IF NOT EXISTS check_receipt (
         id INTEGER PRIMARY KEY CHECK(id=1), target TEXT NOT NULL, body TEXT NOT NULL) STRICT;
       CREATE TABLE IF NOT EXISTS check_followup (
-        id TEXT PRIMARY KEY, original TEXT NOT NULL, acknowledged INTEGER) STRICT;
+        id TEXT PRIMARY KEY, original TEXT NOT NULL, acknowledged INTEGER, first_seen INTEGER) STRICT;
       BEGIN IMMEDIATE`)
+    if (!db.prepare("SELECT 1 FROM pragma_table_info('check_followup') WHERE name='first_seen'").get())
+      db.exec('ALTER TABLE check_followup ADD COLUMN first_seen INTEGER')
     const current = db.prepare('SELECT * FROM check_digest WHERE id=1').get()
     const value = fn(current, db)
     db.exec('COMMIT')
@@ -23,23 +27,46 @@ function withDigest(path, fn) {
   }
 }
 
-function followUp(db, items, eligible, observed, sameRecipient) {
+function baselineProgress(db, row, prior, items) {
+  const initial = new Map(items.filter(item => item.progress && prior.get(item.id)?.first_seen == null)
+    .map(item => [item.id, item.progress]))
+  if (!initial.size) return
+  const upgrade = item => initial.has(item.id) ? { ...item, progress: initial.get(item.id) } : item
+  for (const id of initial.keys()) {
+    const saved = prior.get(id)
+    if (!saved) continue
+    saved.original = JSON.stringify(upgrade(JSON.parse(saved.original)))
+    db.prepare('UPDATE check_followup SET original=? WHERE id=?').run(saved.original, id)
+  }
+  row.body = JSON.stringify(JSON.parse(row.body).map(upgrade))
+  db.prepare('UPDATE check_digest SET body=? WHERE id=1').run(row.body)
+  const receipt = db.prepare('SELECT body FROM check_receipt WHERE id=1').get()
+  if (receipt) db.prepare('UPDATE check_receipt SET body=? WHERE id=1').run(JSON.stringify(JSON.parse(receipt.body).map(upgrade)))
+}
+
+function followUp(db, items, tracked, eligible, observed, row) {
+  const sameRecipient = !!row
   const prior = new Map(db.prepare('SELECT * FROM check_followup').all().map((r) => [r.id, r]))
+  if (row) baselineProgress(db, row, prior, items)
   const drop = db.prepare('DELETE FROM check_followup WHERE id=?')
-  const remember = db.prepare('INSERT OR REPLACE INTO check_followup VALUES(?,?,NULL)')
+  const remember = db.prepare('INSERT OR REPLACE INTO check_followup VALUES(?,?,?,?)')
+  const receipts = sameRecipient && db.prepare('SELECT body FROM check_receipt WHERE id=1').get()
+  const known = new Set(receipts ? JSON.parse(receipts.body).map(item => JSON.stringify(item)) : [])
+  const seen = row?.seen
   for (const item of items) {
-    if (!eligible.has(item.id)) continue
+    if (!tracked.has(item.id)) continue
     const original = JSON.stringify(item)
     const saved = prior.get(item.id)
     prior.delete(item.id)
     if (!sameRecipient || saved?.original !== original) {
-      remember.run(item.id, original)
-    } else if (saved.acknowledged && observed - saved.acknowledged >= 30 * minute) {
+      remember.run(item.id, original, !saved && known.has(original) ? seen : null, observed)
+    } else if (eligible.has(item.id) && saved.acknowledged && observed - saved.acknowledged >= 30 * minute) {
       item.reason = 'Still blocked · ' + item.reason
       item.action = 'Record progress or name the blocker and next check. ' + item.action
     }
   }
   for (const id of prior.keys()) drop.run(id)
+  db.prepare('UPDATE check_followup SET first_seen=COALESCE(acknowledged,?) WHERE first_seen IS NULL').run(observed)
 }
 
 export function recoveryChecks(dispatch) {
@@ -57,6 +84,25 @@ export function recoveryChecks(dispatch) {
     }))
 }
 
+export function excludedLanes() {
+  return (process.env.COORD_OTHER_LANES ?? '').split(',').map(lane => lane.trim()).filter(Boolean)
+}
+
+export function mainChecks(briefing, excluded) {
+  const byId = new Map(briefing.tasks.map((t) => [t.id, t]))
+  return briefing.latest.coordinatorChecks
+    .filter(({ id }) => {
+      const lane = byId.get(id)?.lane
+      return !lane || lane === '-' || !excluded.includes(lane)
+    })
+    .map(({ id, reason, dueAt, action }) => {
+      const { who, state, title, next, waits, agent, lane, prs } = byId.get(id)
+      const progress = prs?.length ? prs.map(p => [p.n, p.pushed, p.rawState, p.mergedAt]).sort((a,b) => a[0]-b[0]) : undefined
+      return { id, reason, dueAt, action, who, state, title, next, waits, agent, lane, progress }
+    })
+    .sort((a, b) => a.dueAt - b.dueAt || a.id.localeCompare(b.id))
+}
+
 export function publishChecks(path, target, briefing, extraChecks = [], handoff, excluded = []) {
   const observed = briefing.latest?.readAt
   const checks = briefing.latest?.coordinatorChecks
@@ -67,17 +113,7 @@ export function publishChecks(path, target, briefing, extraChecks = [], handoff,
     )
     return
   }
-  const byId = new Map(briefing.tasks.map((t) => [t.id, t]))
-  const items = checks
-    .filter(({ id }) => {
-      const lane = byId.get(id)?.lane
-      return !lane || lane === '-' || !excluded.includes(lane)
-    })
-    .map(({ id, reason, dueAt, action }) => {
-      const { who, state, title, next, waits, agent, lane } = byId.get(id)
-      return { id, reason, dueAt, action, who, state, title, next, waits, agent, lane }
-    })
-    .sort((a, b) => a.dueAt - b.dueAt || a.id.localeCompare(b.id))
+  const items = mainChecks(briefing, excluded)
   items.push(...extraChecks.map((item) => ({ ...item })))
   if (handoff?.state === 'candidate' && handoff.session?.split('/').at(-1) === target) {
     items.push({
@@ -86,11 +122,13 @@ export function publishChecks(path, target, briefing, extraChecks = [], handoff,
       action: 'Use resume to read the briefing before ready.'
     })
   }
+  const tracked = new Set(checks.map(c => c.id))
+  for (const item of extraChecks) if (/^(message|attempt)\//.test(item.id)) tracked.add(item.id)
   const eligible = new Set(checks.filter((c) => c.recheck).map((c) => c.id))
   for (const item of extraChecks) if (item.id.startsWith('attempt/')) eligible.add(item.id)
   withDigest(path, (prior, db) => {
     if (prior && Math.abs(prior.observed) >= observed) return
-    followUp(db, items, eligible, observed, prior?.target === target)
+    followUp(db, items, tracked, eligible, observed, prior?.target === target ? prior : null)
     const body = JSON.stringify(items)
     if (prior?.body === body && prior.target === target) {
       db.prepare('UPDATE check_digest SET observed=?').run(observed)
@@ -170,7 +208,45 @@ function checkNotice(row, db) {
   ].join('\n')
 }
 
-export function checkList(path, { seen, task, all = false, now = Date.now() } = {}) {
+function attention(db, row, current) {
+  const clocks = new Map()
+  for (const { id, first_seen, acknowledged, original } of db.prepare(
+    'SELECT * FROM check_followup WHERE first_seen<=?'
+  ).iterate(row.observed - escalationDelay)) {
+    if (!current || current.get(id) === original) clocks.set(id, { since: first_seen, seen: acknowledged })
+  }
+  return JSON.parse(row.body).flatMap(({ id, reason, action }) => clocks.has(id)
+    ? [{ id, ...clocks.get(id), reason, action }] : [])
+}
+
+function readAttention(path, target, now, current) {
+  if (!existsSync(path)) return
+  const db = new DatabaseSync(path, { readOnly: true, timeout: 1500 })
+  try {
+    db.exec('BEGIN')
+    if (!db.prepare("SELECT 1 FROM pragma_table_info('check_followup') WHERE name='first_seen'").get()) return
+    const row = db.prepare('SELECT * FROM check_digest WHERE id=1').get()
+    if (!fresh(row, now) || (target && row.target !== target)) return
+    const originals = current && new Map(current.map(item => [item.id, JSON.stringify(item)]))
+    return { observed: row.observed, items: attention(db, row, originals) }
+  } finally {
+    db.close()
+  }
+}
+
+export function checkAttention(path, target, now = Date.now(), current) {
+  if (!target) return []
+  const report = readAttention(path, target, now, current)
+  return report?.items.map(item => ({ ...item, observed: report.observed })) ?? []
+}
+
+export function checkList(path, { seen, task, all = false, stalled = false, now = Date.now() } = {}) {
+  if (stalled) {
+    const report = readAttention(path, null, now)
+    if (!report) throw Error('Checks unavailable or stale. Keep prior checks until the next fresh scan.')
+    const items = report.items.map(({ action, ...item }) => item)
+    return { observed: report.observed, total: items.length, items }
+  }
   return withDigest(path, (row, db) => {
     if (!fresh(row, now)) throw Error('Checks unavailable or stale. Keep prior checks until the next fresh scan.')
     if (seen) {
@@ -181,16 +257,19 @@ export function checkList(path, { seen, task, all = false, now = Date.now() } = 
       return { seen }
     }
     const items = JSON.parse(row.body)
+    const escalated = attention(db, row)
     if (task) {
       const item = items.find((x) => x.id === task)
       if (!item) throw Error('No current check for this task.')
-      return item
+      const clock = db.prepare('SELECT first_seen AS since,acknowledged AS seen FROM check_followup WHERE id=?').get(task)
+      return clock ? { ...item, ...clock, escalated: escalated.some(c => c.id === task) } : item
     }
     const { changed, groups, cleared } = changes(row, db, items, all)
     return {
       version: row.version,
       observed: row.observed,
       total: items.length,
+      escalated: escalated.length,
       changed: changed.length,
       cleared,
       seen: !!row.seen,

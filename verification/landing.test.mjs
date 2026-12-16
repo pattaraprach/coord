@@ -139,3 +139,11 @@ test('open release notes surface a version without an approved plan or a matchin
     {n:3,title:'Fix release notes 2.0.0',rawState:'open'}]}]}
   assert.deepEqual(releaseSignal(input,null,[]),{notes:[{n:1,version:'1.2.4'}],updates:[]})
 })
+
+test('a current expected deployment keeps its condition and cannot outlive a correction', async () => {
+  const {reportedTiming} = await import('../mockup/src/lib/landing.ts')
+  const report = {stage:'progress',at:now,detail:'Testing. Expected deploy around 03:30 +07 if checks pass.'}
+  assert.equal(reportedTiming(report,now),'Expected deploy around 03:30 +07 if checks pass.')
+  assert.equal(reportedTiming(report,now + 10800001),undefined)
+  assert.equal(reportedTiming({...report,detail:report.detail+' Delayed.'},now),undefined)
+})

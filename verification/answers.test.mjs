@@ -561,3 +561,21 @@ test('decision updates wake only the authenticated browser and carry no answer d
   assert.equal(await check(), 'ack')
   await reader.cancel()
 })
+
+test('proof on one answer does not repeat a reminder for its sibling', async t => {
+  const f = fixture(t)
+  const {items,payload} = await f.batch()
+  f.store.enqueue(payload, items, f.target)
+  await deliver(f.store, f.io, f.target)
+  f.store.report(f.id, 'all', 'ack', '')
+  f.now.ms += 1800000
+  await follow(f.store, f.io, f.target)
+  assert.equal(f.sent.length, 2)
+  f.store.report(f.id, items[0].ref, 'proof', 'Check 7')
+  await follow(f.store, f.io, f.target)
+  assert.equal(f.sent.length, 2)
+  f.store.report(f.id, items[1].ref, 'progress', 'Review started')
+  f.now.ms += 1800000
+  await follow(f.store, f.io, f.target)
+  assert.equal(f.sent.length, 3)
+})

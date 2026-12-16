@@ -146,13 +146,80 @@ const panel = "coord-panel min-w-0 p-3 sm:p-5";
 const head = "flex items-center justify-between gap-2 border-b pb-2.5";
 const title = "flex items-center gap-2 text-sm font-semibold";
 
+function CoordinatorChecks({ data, now, go }: { data: Snapshot; now: number; go: Navigate }) {
+  const report = data.briefing!.latest!;
+  const checks = report.coordinatorChecks;
+  if (!checks) return <p className="text-xs text-muted-foreground">Status timing unavailable for this scan.</p>;
+  const stalled = (data.rotation?.active?.expires_at ?? 0) > now
+    ? data.operations?.stalled?.filter(({ observed }) => now * 1000 - observed < 180000) ?? []
+    : [];
+  if (!checks.length && !stalled.length) return null;
+  return (
+    <div className="flex flex-wrap items-stretch gap-1 text-[13px]">
+      {!!checks.length && (
+        <button
+          type="button"
+          onClick={() => go("work", "coordinator")}
+          className="flex min-w-0 flex-auto cursor-pointer flex-wrap items-center gap-x-2 gap-y-0.5 rounded-lg bg-muted px-3 py-2 text-left transition-colors hover:bg-muted/70"
+        >
+          <Clock3 className="size-4 text-attention-ink" />
+          <strong className="font-medium">
+            {checks.length} coordinator {checks.length === 1 ? "check" : "checks"} due · All lanes
+          </strong>
+          <span className="text-attention-ink tabular">
+            {report.readAt - checks[0].dueAt < 60000 ? "Due now" : "Oldest " + duration(report.readAt - checks[0].dueAt) + " late"}
+          </span>
+          <span className="min-w-0 truncate text-xs text-muted-foreground">
+            {checks[0].id} · {checks[0].reason}
+          </span>
+          <ArrowRight className="ml-auto size-4 shrink-0" />
+        </button>
+      )}
+      {!!stalled.length && (
+        <DetailDialog
+          title="Main checks unchanged for at least an hour"
+          trigger={
+            <button type="button" className="flex cursor-pointer items-center gap-1.5 rounded-lg bg-attention/10 px-3 py-2 font-medium text-attention-ink hover:bg-attention/20">
+              <TriangleAlert className="size-4" />
+              Main · {stalled.length} unchanged ≥1h
+              <ArrowUpRight className="size-4" />
+            </button>
+          }
+        >
+          <p className="text-xs text-muted-foreground">As of {time(stalled[0].observed)} Bangkok · Opening this list does not mark checks as seen.</p>
+          <ul className="divide-y text-sm">
+            {stalled.map(({ id, reason, action, since, observed, seen }) => (
+              <li key={id} className="space-y-1 py-3">
+                <div className="flex flex-wrap items-center gap-x-2">
+                  <button
+                    type="button"
+                    className="cursor-pointer font-medium underline"
+                    onClick={() => id.startsWith("message/") ? go("messages", "#" + id.slice(8))
+                      : id.startsWith("attempt/") ? go("requests") : go("work", id)}
+                  >
+                    {id}
+                  </button>
+                  <span>{reason}</span>
+                  <span className="text-xs text-muted-foreground tabular">
+                    {duration(observed - since)} · {seen ? "Seen " + time(seen) : "Unseen"}
+                  </span>
+                </div>
+                <p className="text-muted-foreground">{action}</p>
+              </li>
+            ))}
+          </ul>
+        </DetailDialog>
+      )}
+    </div>
+  );
+}
+
 function SummaryPanel({ data, now, go }: { data: Snapshot; now: number; go: Navigate }) {
   const briefing = data.briefing!;
   const report = { ...briefing.latest!, ...briefing.sinceSaved };
   const rows = releaseRows(briefing);
   const owners = briefing.tasks.filter((t) => t.state === "waiting-owner");
   const stuck = rows.filter(blocked);
-  const checks = report.coordinatorChecks;
   const changes = report.changed.filter((c) => c.before !== c.state);
   const stats = [
     { Icon: Hammer, n: report.counts.building ?? 0, name: "Building", show: () => go("work", "building") },
@@ -223,26 +290,7 @@ function SummaryPanel({ data, now, go }: { data: Snapshot; now: number; go: Navi
           </div>
         </DetailDialog>
       </div>
-      {checks === undefined && <p className="text-xs text-muted-foreground">Status timing unavailable for this scan.</p>}
-      {!!checks?.length && (
-        <button
-          type="button"
-          onClick={() => go("work", "coordinator")}
-          className="flex w-full cursor-pointer flex-wrap items-center gap-x-2 gap-y-0.5 rounded-lg bg-muted px-3 py-2 text-left text-[13px] transition-colors hover:bg-muted/70"
-        >
-          <Clock3 className="size-4 text-attention-ink" />
-          <strong className="font-medium">
-            {checks.length} coordinator {checks.length === 1 ? "check" : "checks"} due
-          </strong>
-          <span className="text-attention-ink tabular">
-            {report.readAt - checks[0].dueAt < 60000 ? "Due now" : "Oldest " + duration(report.readAt - checks[0].dueAt) + " late"}
-          </span>
-          <span className="min-w-0 truncate text-xs text-muted-foreground">
-            {checks[0].id} · {checks[0].reason}
-          </span>
-          <ArrowRight className="ml-auto size-4 shrink-0" />
-        </button>
-      )}
+      <CoordinatorChecks data={data} now={now} go={go} />
       <div className="grid grid-cols-2 gap-1 border-y py-1.5 @xl:grid-cols-4">
         {stats.map(({ Icon, n, name, show }) => (
           <button
@@ -396,7 +444,7 @@ function Blockers({ data, go, now }: { data: Briefings; go: Navigate; now: numbe
             <Waypoints className="size-4 text-muted-foreground" />
             Feature trains
           </h2>
-          <Button variant="ghost" size="xs" className="-me-1.5" onClick={() => go("releases")}>
+          <Button variant="ghost" size="xs" className="-me-1.5" onClick={() => go("releases", "trains")}>
             Releases
             <ArrowRight />
           </Button>
@@ -409,7 +457,7 @@ function Blockers({ data, go, now }: { data: Briefings; go: Navigate; now: numbe
               <button
                 key={t.id}
                 type="button"
-                onClick={() => go("releases", members.length ? t.id : "")}
+                onClick={() => go("releases", members.length ? t.id : "trains")}
                 className="flex w-full flex-1 cursor-pointer items-center justify-between gap-3 py-2.5 text-left text-[13px] transition-colors hover:bg-muted/60"
               >
                 <span className="min-w-0 space-y-0.5">
@@ -454,7 +502,7 @@ function Blockers({ data, go, now }: { data: Briefings; go: Navigate; now: numbe
           {trains.length > 4 && (
             <button
               type="button"
-              onClick={() => go("releases")}
+              onClick={() => go("releases", "trains")}
               className="w-full cursor-pointer py-2 text-left text-xs text-muted-foreground hover:text-foreground"
             >
               +{trains.length - 4} more trains

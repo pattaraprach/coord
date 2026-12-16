@@ -34,6 +34,7 @@ export type Tracking = {
   key: string;
   stage: keyof typeof stages;
   receipt: number;
+  candidate?: string;
   report?: { reference: string; summary: string };
 };
 const names = {
@@ -200,6 +201,7 @@ export function Suggestions({
           {rows.map((item) => {
             const phase = status(item);
             const report = topic(item)?.report;
+            const candidate = topic(item)?.candidate;
             const sources = new Set(item.evidence.map((e) => e.receipt)).size;
             return (
               <DetailDialog
@@ -219,6 +221,7 @@ export function Suggestions({
                         {names[item.kind]}
                       </Badge>
                     )}
+                    {candidate && <span className="text-xs text-attention-ink">Possible {candidate}</span>}
                     {phase ? (
                       <span className="flex shrink-0 items-center gap-2">
                         {!!item.related.length && (
@@ -261,9 +264,9 @@ export function Suggestions({
                   <p className="text-xs text-muted-foreground">
                     {item.related.length
                       ? "Possible workboard matches · " + item.related.join(", ")
-                      : "No workboard match attached"}
+                      : candidate ? "Possible match · " + candidate + " · Needs confirmation" : "No workboard match attached"}
                   </p>
-                  <Evidence tasks={tasks.filter((task) => item.related.includes(task.id))} />
+                  <Evidence tasks={tasks.filter((task) => item.related.includes(task.id) || task.id === candidate)} />
                   {linked(item).map((link) => (
                     <div className="space-y-2 rounded-md bg-blocked-soft p-3" key={link.receipt}>
                       <p className="font-medium text-blocked-ink">

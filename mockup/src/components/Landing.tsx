@@ -1,4 +1,4 @@
-import { ReleaseUpdate } from "./ReleaseUpdate";
+import { ReleaseUpdate, useReportedTiming } from "./ReleaseUpdate";
 import { ArrowRight, Check, ChevronRight, CircleDashed, PackageOpen } from "lucide-react";
 import { landing } from "@/lib/landing";
 import { time, type Briefings, type Navigate } from "./Briefing";
@@ -9,6 +9,7 @@ function gateStatus(gate: ReturnType<typeof landing>["gates"][number], stale: bo
   if (!gate.pr) return gate.reported ? "Unverified" : "Pending";
   const id = "#" + gate.pr;
   if (gate.done) return id + " merged";
+  if (gate.reportedMerge) return id + " reported merged · awaiting sync";
   if (gate.missing) return id + " missing";
   if (stale) return id + " unverified";
   return id + (gate.blocked ? " blocked" : " merge pending");
@@ -25,8 +26,9 @@ export function Landing({
   go: Navigate;
   full?: boolean;
 }) {
-  if (!data.latest || data.unavailable) return <p role="alert">Release data unavailable. Waiting for the workboard.</p>;
   const { plan, stale, outdated, items, gates, invalid, delivered, production, atRisk } = landing(data, now);
+  const expected = useReportedTiming(data, plan, now);
+  if (!data.latest || data.unavailable) return <p role="alert">Release data unavailable. Waiting for the workboard.</p>;
   const candidate = items.filter((i) => i.scope === "candidate");
   const groups = {
     candidate: outdated ? "Last planned scope" : "Planned for this release",
@@ -40,23 +42,23 @@ export function Landing({
       ? "All tracked changes for " + plan?.name + " are live. No next release recorded."
       : outdated && plan
         ? "Last plan · " + plan.name + ". Reconfirm dates and scope."
-        : atRisk
+        : atRisk && !gates.some(g => g.blocked || g.missing)
           ? "Recheck the release target against the latest changes."
           : "";
   return (
-    <section aria-label="Release outlook" className="space-y-4">
-      <div className="flex flex-wrap items-start justify-between gap-3">
+    <section aria-label="Release outlook" className="space-y-2 sm:space-y-4">
+      <div className="flex flex-wrap items-start justify-between gap-1 sm:gap-3">
         <div>
           <div className="flex items-center gap-2 text-xs font-medium text-muted-foreground">
             <PackageOpen className="size-4" /> Next production release · Bangkok time
           </div>
           <h2 className="mt-1 text-2xl font-semibold tracking-tight">
-            {plan?.version && !delivered && (outdated ? "Last plan · " : "") + plan.version + " · "}{plan?.reported ? "Coordinator report" : plan && !outdated && candidate.length ? plan.name : "Scope not confirmed"}
+            {plan?.version && !delivered && (outdated ? "Last plan · " : "") + plan.version + " · "}{plan?.notes ? "Draft changes" : plan?.reported ? "Coordinator report" : plan && !outdated && candidate.length ? plan.name : "Scope not confirmed"}
           </h2>
         </div>
-        <div className="sm:text-right">
-          <div className="text-xs text-muted-foreground">{plan?.estimate && !plan.eta ? "Earliest production estimate" : "Production ETA"}</div>
-          <strong className="text-base tabular">{production}</strong>
+        <div className="max-w-sm sm:text-right">
+          <div className="text-xs text-muted-foreground">{expected && !outdated ? "Main’s estimate" : plan?.estimate && !plan.eta ? "Earliest production estimate" : "Production ETA"}</div>
+          <strong className="text-sm sm:text-base tabular">{expected && !outdated ? expected : production}</strong>
         </div>
       </div>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
@@ -75,6 +77,7 @@ export function Landing({
                 {plan.name} · {plan.source} · {time(Date.parse(plan.updated))}
               </p>
               <p>{plan.reason}</p>
+              {plan.estimate && <p>Earliest reported timing · {plan.estimate}{production !== plan.estimate && " · " + production}</p>}
               {plan.eta && <p>Recorded production target · {time(Date.parse(plan.eta))}</p>}
               {plan.scope.map((s, i) => (
                 <p key={i}>{s}</p>
@@ -94,7 +97,6 @@ export function Landing({
           </DetailDialog>
         )}
       </div>
-      <ReleaseUpdate data={data} plan={plan} />
       {(stale || warning) && (
         <p role="alert" className="text-sm text-attention-ink">
           {stale && "Tracker is stale. Showing last known work. "}
@@ -104,16 +106,17 @@ export function Landing({
       {plan && !delivered && (
         <div className="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-lg border bg-sidebar/50 px-4 py-3 text-sm">
           {gates.map((g, i) => (
-            <span key={i} className={"inline-flex items-center gap-2 " + (g.done ? "text-success-ink" : "")}>
+            <span key={i} className={"inline-flex items-center gap-2 " + (g.done ? "text-success-ink" : g.blocked || g.missing ? "text-attention-ink" : "")}>
               {g.done ? <Check className="size-4" /> : <CircleDashed className="size-4" />}
               {g.label} · {gateStatus(g, stale)}
             </span>
           ))}
         </div>
       )}
+      <ReleaseUpdate data={data} plan={plan} />
       {(["candidate", "later", "unassigned", "live"] as const).map((group) => {
         const list = items.filter((i) => i.scope === group);
-        if (!list.length) return null;
+        if (!list.length || (plan?.notes && (group === "unassigned" || group === "live"))) return null;
         return (
           <div key={group}>
             <div className="border-b pb-2 text-[13px] font-semibold">
@@ -188,7 +191,7 @@ export function Landing({
           </div>
         );
       })}
-      {!candidate.length && !delivered && (
+      {!candidate.length && !delivered && !plan?.notes && (
         <p className="text-sm text-muted-foreground">No confirmed production scope.</p>
       )}
       {!full && (

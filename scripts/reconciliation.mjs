@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { intakeReview } from './intake-review.mjs'
+import { candidateFor, intakeReview } from './intake-review.mjs'
 
 const hasGap = ({ stage }) => ['unmatched', 'missing', 'dropped'].includes(stage)
 
@@ -26,7 +26,9 @@ function stage(item, tasks, report) {
 }
 
 export function reconciliation(snapshot, briefing, links, stale) {
-  const review = intakeReview(snapshot, briefing?.tasks, links)
+  const fresh = briefing && !briefing.unavailable && !stale ? briefing.tasks : undefined
+  const candidate = candidateFor(snapshot, fresh)
+  const review = intakeReview(snapshot, fresh, links)
   const context = review.filter((row) => row.reason === 'context')
   const remaining = review
     .filter((row) => row.reason !== 'relay' && row.reason !== 'context')
@@ -50,6 +52,7 @@ export function reconciliation(snapshot, briefing, links, stale) {
         key: item.key,
         revision: item.revision,
         stage: stage(item, tasks, report),
+        candidate: report ? undefined : candidate(item),
         receipt: Math.min(...item.evidence.map((e) => e.receipt)),
         gaps,
         report
@@ -74,6 +77,7 @@ export function gapChecks(intake) {
     const { stage, receipt } = topic
     if (!hasGap(topic)) continue
     if (!gaps.has(receipt)) gaps.set(receipt, new Set())
+    if (topic.candidate) gaps.get(receipt).add('Possible match ' + topic.candidate)
     for (const gap of topic.gaps ?? []) gaps.get(receipt).add(gap)
     if (!revisions.has(receipt)) revisions.set(receipt, [])
     revisions.get(receipt).push(JSON.stringify([topic.source, topic.key, topic.revision, stage]))
@@ -98,7 +102,8 @@ export function gapChecks(intake) {
 
 export function intakeChecks(intake) {
   const rows = gapChecks(intake)
-  for (const { receipt, action, label } of intake.remaining) {
+  for (const { receipt, action: instruction, label, related } of intake.remaining) {
+    const action = (related?.length ? 'Check ' + related.join(', ') + '. ' : '') + instruction
     const gap = rows.get(receipt)
     if (gap) gap.action += ' ' + action
     else rows.set(receipt, { id: 'message/' + receipt, reason: label, action })

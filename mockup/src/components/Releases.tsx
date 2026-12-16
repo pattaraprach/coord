@@ -1,3 +1,4 @@
+import { landing } from "@/lib/landing";
 import { Landing } from "@/components/Landing";
 import { ChoiceDialog } from "./ChoiceDialog";
 import { MergeQueue } from "./MergeQueue";
@@ -6,6 +7,7 @@ import type { Journey } from "@/lib/snapshot";
 import { useMemo, useState } from "react";
 import {
   ArrowRight,
+  PackageOpen,
   CircleAlert,
   GitPullRequest,
   Layers3,
@@ -60,10 +62,11 @@ export function Releases({
   const rows = useMemo(() => (data ? releaseRows(data) : []), [data]);
   const trains = data?.releasePlan?.trains ?? [];
   const first = (Object.keys(filters) as Filter[]).find((key) => key === initial);
-  const [view, setView] = useState(data && !data.unavailable ? (first || initial ? "PRs" : "Trains") : "CI journey");
+  const hasDraft = !!(data && !data.unavailable && landing(data, Date.now()).plan?.notes);
+  const [view, setView] = useState(data && !data.unavailable ? (initial === "trains" ? "Trains" : first || initial ? "PRs" : hasDraft ? "Scope" : "Trains") : "CI journey");
   const [status, setStatus] = useState<Filter>(first ?? "All PRs");
   const [kind, setKind] = useState<string>("");
-  const [scope, setScope] = useState(first ? "" : initial);
+  const [scope, setScope] = useState(first || initial === "trains" ? "" : initial);
   const [term, setTerm] = useState("");
   function showGrid(filter: Filter = "All PRs", train = "") {
     setStatus(filter);
@@ -98,10 +101,10 @@ export function Releases({
   const header = (
     <div className="flex flex-wrap items-center justify-between gap-3">
       <h1 className="text-2xl font-semibold tracking-tight">Releases</h1>
-      <div className="flex gap-1 rounded-lg bg-muted p-1" role="group" aria-label="Release view">
-        {(["Trains", "Work type", "PRs", "CI journey"] as const).map((label) => {
+      <div className="flex flex-wrap gap-1 rounded-lg bg-muted p-1" role="group" aria-label="Release view">
+        {(["Scope", "Trains", "Work type", "PRs", "CI journey"] as const).filter(label => label !== "Scope" || hasDraft || view === "Scope").map((label) => {
           const active = view === label;
-          const Icon = { Trains: Layers3, "Work type": Shapes, PRs: GitPullRequest, "CI journey": Workflow }[label];
+          const Icon = { Scope: PackageOpen, Trains: Layers3, "Work type": Shapes, PRs: GitPullRequest, "CI journey": Workflow }[label];
           return (
             <Button
               key={label}
@@ -135,6 +138,8 @@ export function Releases({
         </p>
       </section>
     );
+  if (view === "Scope")
+    return <section className="min-w-0 space-y-5">{header}<Landing data={data} now={Date.now()} go={go} full /></section>;
   if (view === "Work type")
     return (
       <section className="min-w-0 space-y-5">
@@ -170,7 +175,7 @@ export function Releases({
   return (
     <section className="space-y-6">
       {header}
-      {view==="Trains" && <Landing data={data} now={Date.now()} go={go} full/>}
+      {view==="Trains" && !hasDraft && <Landing data={data} now={Date.now()} go={go} full/>}
       {data.releasePlan?.invalid && (
         <p role="alert" className="text-attention-ink">
           Could not read work-features.json. Only branch and task groups are available.

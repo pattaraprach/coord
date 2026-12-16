@@ -22,6 +22,11 @@ export function issueIdPattern() {
   return new RegExp(`^${issuePrefix().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[1-9]\\d*$`)
 }
 
+export function waitingPr(task) {
+  if (task.state !== 'waiting') return
+  return /^(#[1-9]\d*)(?:\s+(?:lands|merges)(?:;\s*then\s+.+)?)?$/i.exec(task.waits?.trim())?.[1]
+}
+
 export function referencePattern({ legacy = false } = {}) {
   const task = taskPrefix().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
   const issue = issuePrefix().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')

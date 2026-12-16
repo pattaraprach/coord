@@ -2,7 +2,7 @@ import { ArrowUpRight, PackageOpen } from "lucide-react";
 import { landing } from "@/lib/landing";
 import { time, type Briefings, type Navigate } from "../Briefing";
 import { DetailDialog } from "../DetailDialog";
-import { ReleaseUpdate } from "../ReleaseUpdate";
+import { ReleaseUpdate, useReportedTiming } from "../ReleaseUpdate";
 import { Landing } from "../Landing";
 import { Button } from "../ui/button";
 import { RailTimeline, type RailStep, type Tone } from "./RailTimeline";
@@ -43,6 +43,8 @@ export function ReleaseRail({ data, now, go }: { data: Briefings; now: number; g
       {details}
     </div>
   );
+  const { plan, stale, outdated, items, gates, delivered, production, atRisk, invalid } = landing(data, now);
+  const expected = useReportedTiming(data, plan, now);
   if (!data.latest || data.unavailable)
     return (
       <section aria-label="Next release" className="space-y-2">
@@ -52,7 +54,6 @@ export function ReleaseRail({ data, now, go }: { data: Briefings; now: number; g
         </p>
       </section>
     );
-  const { plan, stale, outdated, items, gates, delivered, production, atRisk, invalid } = landing(data, now);
   const scope = items.filter((i) => i.scope === "candidate" || (i.item?.scope === "candidate" && i.scope === "live"));
   const confirmed = !!plan && !outdated && scope.length > 0;
   const passed = gates.filter((g) => g.done).length;
@@ -82,6 +83,7 @@ export function ReleaseRail({ data, now, go }: { data: Briefings; now: number; g
       onOpen: task ? () => go("work", task.id) : undefined,
     };
   }) : [];
+  const blocker = gates.find(g => g.blocked || g.missing);
   const note = invalid
     ? "Could not read the release plan."
     : stale
@@ -89,7 +91,7 @@ export function ReleaseRail({ data, now, go }: { data: Briefings; now: number; g
       : outdated && plan
         ? "Plan is over 3h old. Reconfirm dates and scope."
         : atRisk
-          ? "Target at risk. Recheck against latest changes."
+          ? blocker?.pr ? "#" + blocker.pr + (blocker.missing ? " missing from tracker" : " blocked at the merge gate") : "Target at risk. Recheck against latest changes."
           : "";
   return (
     <section aria-label="Next release" className="space-y-2 sm:space-y-3">
@@ -99,9 +101,9 @@ export function ReleaseRail({ data, now, go }: { data: Briefings; now: number; g
           {delivered ? "All planned changes live" : plan?.version ? (outdated ? "Last plan · " : "") + plan.version : confirmed ? plan!.name : "Scope not confirmed"}
         </p>
         <p className="mt-1 flex flex-wrap gap-x-1.5 text-xs text-muted-foreground tabular">
-          <span>{plan?.estimate && !plan.eta ? "Earliest" : "ETA"}</span>
+          <span>{expected && !outdated ? "Main" : plan?.estimate && !plan.eta ? "Earliest" : "ETA"}</span>
           <strong className={"font-medium " + (atRisk || outdated ? "text-attention-ink" : "text-foreground")}>
-            {production}
+            {expected && !outdated ? expected : production}
           </strong>
         </p>
         {!!gates.length && (
@@ -116,7 +118,12 @@ export function ReleaseRail({ data, now, go }: { data: Briefings; now: number; g
           {note}
         </p>
       )}
-      {reportedSteps.length ? (
+      {plan?.reported && plan.notes ? (
+        <p className="border-t pt-2 text-xs leading-5 text-muted-foreground">
+          {gates.every(g => g.done) ? "Awaiting production evidence" :
+            "Pending · " + gates.filter(g => !g.done).map(g => g.pr ? "#" + g.pr + (g.reportedMerge ? " reported merged · awaiting sync" : "") : g.label).join(" → ")}
+        </p>
+      ) : reportedSteps.length ? (
         <RailTimeline steps={reportedSteps} label="Release prerequisites" />
       ) : steps.length ? (
         <RailTimeline steps={steps} label="Release scope" />

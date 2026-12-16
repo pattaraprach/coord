@@ -165,10 +165,51 @@ async function checkWorkers(page) {
 const board = await readFile(new URL('../mockup/dist-board/board.html', import.meta.url), 'utf8')
 const marker = '"COORD_BOARD_DATA"'
 assert.ok(board.includes(marker), 'Build the single-file board before running this check')
-const html = () => board.replace(marker, () => JSON.stringify(populatedOverview()).replaceAll('<', '\\u003c'))
+function draftSnapshot() {
+  const snapshot = populatedOverview()
+  const plan = snapshot.briefing.releaseWindow
+  plan.version = '2.1.0'
+  plan.reported = true
+  plan.items = []
+  plan.notes = {
+    hash: 'a'.repeat(40), previous: '2.0.1',
+    changes: Array.from({length: 9}, (_,i) => ({
+      group: i < 5 ? 'New' : 'Fixes', area: i % 2 ? 'Orders' : 'Invoices',
+      title: 'Warehouse change ' + i, detail: 'Keep the quantity in sync across warehouses.',
+      prs: [5101+i], earlier: i === 8
+    }))
+  }
+  return snapshot
+}
+
+async function checkScope(page) {
+  await page.setViewportSize({width:375, height:720})
+  await page.goto(page.url().split('?')[0] + '?draft')
+  await page.getByRole('group',{name:'Overview sections'}).getByRole('button',{name:/Release/}).click({timeout:3000})
+  await page.getByRole('button',{name:'See all 8 changes'}).click({timeout:3000})
+  const dialog = page.getByRole('dialog')
+  await dialog.getByRole('button',{name:'Next changes'}).click({timeout:3000})
+  await dialog.getByText('Warehouse change 7',{exact:true}).waitFor({timeout:3000})
+  await dialog.getByRole('button',{name:'Orders · 4'}).click()
+  if (await dialog.locator('li').count() !== 4) throw Error('Area pagination did not reset')
+  await dialog.getByRole('button',{name:'Earlier · 1'}).click()
+  await dialog.getByText('Warehouse change 8',{exact:true}).waitFor({timeout:3000})
+  await dialog.getByRole('button',{name:'All · 8',exact:true}).click()
+  await dialog.getByLabel('Find a release change').fill('#5103')
+  if (await dialog.locator('li').count() !== 1 || !(await dialog.innerText()).includes('Warehouse change 2'))
+    throw Error('Draft search did not isolate a single PR')
+  await page.keyboard.press('Escape')
+  await page.setViewportSize({width:1440, height:900})
+  await page.getByRole('button',{name:/^Releases/}).first().click()
+  await page.getByRole('button',{name:'Scope',exact:true,pressed:true}).waitFor({timeout:3000})
+  await page.getByRole('button',{name:'Trains',exact:true}).click()
+  if (await page.getByRole('region',{name:'Release outlook'}).count()) throw Error('Duplicate scope in trains')
+}
+
+const html = draft => board.replace(marker, () => JSON.stringify(draft ? draftSnapshot() : populatedOverview()).replaceAll('<', '\\u003c'))
 const server = createServer((req, res) => {
-  if (req.url !== '/') return res.writeHead(404).end()
-  res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(html())
+  if (!['/','/?draft'].includes(req.url)) return res.writeHead(404).end()
+  res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(html(req.url === '/?draft'))
 })
 const dir = await mkdtemp(join(tmpdir(), 'coord-themes-'))
 const cli = async (...args) => {
@@ -197,6 +238,8 @@ try {
     }
     await cli('run-code', checkPins.toString())
     await cli('run-code', checkWorkers.toString())
+    await cli('run-code', checkScope.toString())
+    console.log('Release filters, search, revision grouping and tabs passed')
     console.log('Worker roster, artwork persistence and reset passed')
   } finally {
     await cli('close')

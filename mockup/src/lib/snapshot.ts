@@ -56,6 +56,7 @@ export type Snapshot = {
   };
   operations?: {
     checkDelivery?: string;
+    stalled?: { id: string; reason: string; action: string; since: number; seen: number | null; observed: number }[];
     workers?: {
       host: string;
       at: number;

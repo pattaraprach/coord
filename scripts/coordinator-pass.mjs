@@ -25,12 +25,12 @@ function focus(db) {
       : 'unavailable'
   if (existsSync(digest)) {
     try {
-      const { total, groups } = checkList(digest, { all: true })
+      const { total, groups, escalated } = checkList(digest, { all: true })
       const first = Object.entries(groups)
         .sort((a, b) => priority(a) - priority(b))
         .slice(0, 4)
         .map(([reason, ids]) => [reason, ids.slice(0, 3)])
-      return { capture, overdueOrFlagged: total, first, detail: 'checks ID' }
+      return { capture, overdueOrFlagged: total, escalated, first, detail: escalated ? 'checks --stalled, checks ID' : 'checks ID' }
     } catch {
       return { capture, checks: 'unavailable' }
     }

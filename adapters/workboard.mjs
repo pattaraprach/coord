@@ -2,7 +2,7 @@ import { changeScope, evidence } from './change-scope.mjs'
 import { branchParents, readPlan, releasePlan, workKind } from './release-plan.mjs'
 import { DatabaseSync } from 'node:sqlite'
 import { statSync } from 'node:fs'
-import { referencePattern, taskIdPattern } from './identifiers.mjs'
+import { referencePattern, taskIdPattern, waitingPr } from './identifiers.mjs'
 
 function prState(pr) {
   if (pr.state === 'merged') {
@@ -68,6 +68,16 @@ export function reconcile(path, items, now, window) {
     const rows = db
       .prepare(`SELECT id,title,state,who,"next",waits,eta,touched${optional} FROM tasks ORDER BY touched DESC,id`)
       .all()
+    for (const task of rows) {
+      if (references.size) {
+        const title = (task.title ?? '').replace(/https?:\/\/\S+/gi, '').toUpperCase()
+        const matches = title.match(referencePattern()) ?? []
+        if (matches.some(ref => !ref.startsWith('#') && references.has(ref))) required.add(task.id)
+      }
+      const pr = waitingPr(task)
+      if (pr) references.add(pr)
+      else if (task.state === 'waiting' && task.waits?.trim()) required.add(task.waits.trim())
+    }
     const droppedNote = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='notes'").get()
       ? db.prepare('SELECT text FROM notes WHERE task=? ORDER BY at DESC LIMIT 1')
       : null
@@ -79,14 +89,6 @@ export function reconcile(path, items, now, window) {
       if (!perTask.has(pr.task)) perTask.set(pr.task, [])
       perTask.get(pr.task).push(pr)
       if (ancestors.has(pr.n) || pr.state === 'open' || references.has('#' + pr.n)) required.add(pr.task)
-    }
-    for (const task of rows) {
-      if (references.size) {
-        const title = (task.title ?? '').replace(/https?:\/\/\S+/gi, '').toUpperCase()
-        const matches = title.match(referencePattern()) ?? []
-        if (matches.some(ref => !ref.startsWith('#') && references.has(ref))) required.add(task.id)
-      }
-      if (task.state === 'waiting' && task.waits?.trim()) required.add(task.waits.trim())
     }
     const tasks = []
     const remaining = new Set(ids)

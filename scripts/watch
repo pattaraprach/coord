@@ -2,7 +2,7 @@
 import { outgoingFeed, policyFor, runContinuity } from './continuity.mjs'
 import { resolveSessions, sessions, sessionOptions } from '../adapters/paseo/coordinator.mjs'
 import { saveBoard, privateDirectory } from './board.mjs'
-import { publishChecks, checkStatus, recoveryChecks } from './check-digest.mjs'
+import { publishChecks, checkStatus, recoveryChecks, excludedLanes } from './check-digest.mjs'
 import { gateChecks, gateReview } from '../adapters/merge-train.mjs'
 import { hostChecks } from './host-health.mjs'
 import { observePlacement, pickSession, capacityWaits, placementChecks } from './placement.mjs'
@@ -249,7 +249,7 @@ async function cycle() {
           tasks: published.unavailable || staleTracker(published.modified) ? null : published.tasks
         })
         if (tracker.updated && process.env.COORD_CHECKS_PUSH === '1' && !options.once && !selection.missing) {
-          const excluded = (process.env.COORD_OTHER_LANES ?? '').split(',').map(lane=>lane.trim()).filter(Boolean)
+          const excluded = excludedLanes()
           const waits = (health.capacityWaits ?? []).filter(w => !excluded.includes(w.lane))
           publishChecks(
             db + '.briefings.sqlite',

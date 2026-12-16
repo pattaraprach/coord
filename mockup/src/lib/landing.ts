@@ -19,9 +19,14 @@ const schema = z.object({
   version: z.string().regex(/^\d+\.\d+\.\d+$/).optional(),
   decisionRef: short.optional(),
   reported: z.boolean().optional(),
+  olderDraft: z.boolean().optional(),
   notes: z.object({
     hash: z.string().regex(/^[a-f0-9]{40,64}$/),
-    changes: z.array(z.object({ group: short, title: short, prs: z.array(z.number().int().positive()) })).max(200),
+    previous: short.optional(),
+    changes: z.array(z.object({
+      group: short, title: short, area: short.optional(), detail: z.string().max(1200).optional(),
+      earlier: z.boolean().optional(), prs: z.array(z.number().int().positive()).min(1),
+    })).max(200),
   }).optional(),
   estimate: short.optional(),
   updated: timestamp,
@@ -29,7 +34,7 @@ const schema = z.object({
   eta: timestamp.optional(),
   reason: short,
   gates: z
-    .array(z.object({ label: short, done: z.boolean(), pr: z.number().int().positive().optional() }))
+    .array(z.object({ label: short, done: z.boolean(), reportedMerge: short.optional(), pr: z.number().int().positive().optional() }))
     .min(1)
     .max(10),
   items: z
@@ -193,6 +198,7 @@ export function landing(data: Briefings, now: number) {
       done: !stale && !!pr && merged(pr),
       missing: !!gate.pr && !pr,
       blocked: !!pr && !!progress([pr]).blocked,
+      reportedMerge: gate.reportedMerge,
       reported: !gate.pr && gate.done,
     };
   });
@@ -200,6 +206,16 @@ export function landing(data: Briefings, now: number) {
     candidates.some((i) => i.scope !== "live" && (i.blocked || i.missed || i.changed)) ||
     gates.some((g) => g.missing || g.blocked);
   const production = timing(plan?.eta, now, outdated || atRisk);
+  let estimate = plan?.estimate;
+  const after = /^(\d{1,2})h after #(\d+) merges$/.exec(estimate ?? "");
+  if (after && !outdated && gates.some(g => g.pr === Number(after[2]) && g.done)) {
+    const n = Number(after[2]);
+    const at = Date.parse(owners.get(n)?.prs.find(p => p.n === n)?.mergedAt ?? "");
+    if (Number.isFinite(at) && at <= now) {
+      const floor = Math.ceil((at + Number(after[1]) * hour) / 60000) * 60000;
+      estimate = floor > now ? timing(new Date(floor).toISOString(), now, false).text + " Bangkok" : "Window open · time unconfirmed";
+    }
+  }
   return {
     plan,
     stale,
@@ -210,7 +226,7 @@ export function landing(data: Briefings, now: number) {
     atRisk,
     production: delivered || (!candidates.length && !plan?.reported) ? "Not scheduled"
       : plan?.eta ? production.text
-      : plan?.estimate ? (outdated ? "Last estimate · " : "") + plan.estimate : "Not scheduled",
+      : estimate ? (outdated ? "Last estimate · " : "") + estimate : "Not scheduled",
     invalid: data.releaseWindow !== undefined && !plan,
   };
 }
@@ -228,4 +244,9 @@ export function releaseSignal(data: Briefings, plan: ReturnType<typeof landing>[
     return answer.history.filter(e => (e.stage === "progress" || e.stage === "proof") && e.detail.trim());
   }).sort((a, b) => b.at - a.at);
   return { notes, updates };
+}
+
+export function reportedTiming(latest: Report["history"][number] | undefined, now: number) {
+  if (!latest || latest.at > now || now - latest.at > 3 * hour) return;
+  return latest.detail.trim().match(/(?:^|[.!?]\s+)(Expected deploy(?:ment)? (?:around|at|by) (?:[01]\d|2[0-3]):[0-5]\d (?:\+07|Bangkok|UTC)(?: [^.!?\n]{1,80})?\.?)$/i)?.[1];
 }

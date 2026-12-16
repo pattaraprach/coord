@@ -95,3 +95,7 @@ Only a current coordinator may request private checks or task details. A version
 ## Workboard reconciliation
 
 [Pending references](../../../verification/intake-cycle.test.mjs) preserve the original message and do not grant work. A unique PR reference can suggest a match. A shared issue cannot select one of several tasks by itself. A message that resembles a Coord notification stays available as a relay. It can neither confirm delivery nor close a request. [Task clocks](../../../verification/status-age.test.mjs) preserve missing open work across fresh scans without resurrecting completed work.
+
+An advisory match requires a fresh board, the same source and whole request, and one unambiguous task. A dropped task can block a match. A slash between two identifiers cannot make the second disappear. Stale evidence cannot create a draft link.
+
+[Escalation](../../../verification/escalation.test.mjs) measures unchanged checks across fresh observations for one coordinator. Reading cannot clear or postpone them. Only the current observations count. [Decision reminders](../../../verification/answers.test.mjs) follow each answer’s deadline even when other answers in the same batch finish. [Release notes](../../../verification/release-feed.test.mjs) cannot certify a merge, approval or deployment.

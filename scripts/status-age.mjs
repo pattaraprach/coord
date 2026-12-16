@@ -24,7 +24,11 @@ function restoreMissing(scan, prior) {
 
 function observe(before, { tasks, readAt }, previousAt) {
   const limits = thresholds(JSON.parse(process.env.COORD_STATUS_THRESHOLDS ?? '{}'))
-  const index = new Map(tasks.map((t) => [t.id, t]))
+  const index = { tasks: new Map(), prs: new Map() }
+  for (const task of tasks) {
+    index.tasks.set(task.id, task)
+    for (const pr of task.prs ?? []) index.prs.set('#' + pr.n, pr)
+  }
   const after = new Map()
   for (const task of tasks) {
     const prior = before.get(task.id)

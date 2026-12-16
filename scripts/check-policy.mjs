@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { waitingPr } from '../adapters/identifiers.mjs'
 
 const defaults = {
   triage: [15, 30],
@@ -33,14 +34,18 @@ export function thresholds(overrides = {}) {
   return { ...defaults, ...overrides }
 }
 
+const priority = new Set(['now', 'resolved', 'approved', 'failure', 'queued', 'pickup'])
 const ownerHold = (task) => task?.state === 'waiting' && /^owner\s*:/i.test(task.waits?.trim() ?? '')
 
 export function check(task, clock, index, prior, now, limits) {
   const { state, waits } = task
-  const dependency = state === 'waiting' && index.get(waits?.trim())
+  const dependency = state === 'waiting' && index.tasks.get(waits?.trim())
+  const reference = waitingPr(task)
+  const prerequisite = index.prs.get(reference)
   const draft = clock.drafts[0]
   const name = draft && 'Draft #' + draft.n
   const conditions = []
+  const priorityDue = []
   const add = (key, reason, action, from, actor = 'coordinator') => {
     const [warn, red] = limits[key] ?? [0, 0]
     const since = from ?? prior?.conditions?.find((c) => c.reason === reason)?.since ?? now
@@ -48,6 +53,7 @@ export function check(task, clock, index, prior, now, limits) {
     if (['pickup', 'progress', 'resolved', 'approved', 'failure'].includes(key) || reason.startsWith('Worker '))
       condition.recheck = true
     conditions.push(condition)
+    if (priority.has(key) && condition.dueAt <= now) priorityDue.push(condition)
   }
   if (state === 'waiting-owner') {
     add(
@@ -75,6 +81,14 @@ export function check(task, clock, index, prior, now, limits) {
         dependency.id + ' marked ' + dependency.state,
         'Verify the prerequisite and advance or name the remaining blocker.'
       )
+    if (['merged on main', 'deployed'].includes(prerequisite?.state))
+      add(
+        'resolved',
+        reference + ' ' + prerequisite.state,
+        'Verify the prerequisite and any deployment requirement before advancing.'
+      )
+    if (prerequisite?.rawState === 'closed')
+      add('now', reference + ' closed without merge', 'Check for a replacement PR or record the remaining blocker.')
     if (draft && dependency && ownerHold(dependency))
       add(
         'now',
@@ -158,9 +172,5 @@ export function check(task, clock, index, prior, now, limits) {
     }
   }
   clock.conditions = conditions
-  const earliest = conditions.toSorted((a, b) => a.dueAt - b.dueAt)[0]
-  if (!earliest) return undefined
-  const linked = conditions.find((c) => c.reason.startsWith(name + ' · '))
-  if (linked && earliest.reason === name) return { ...earliest, reason: linked.reason, action: linked.action }
-  return earliest
+  return (priorityDue.length ? priorityDue : conditions).toSorted((a, b) => a.dueAt - b.dueAt)[0]
 }

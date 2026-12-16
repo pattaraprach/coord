@@ -1,3 +1,4 @@
+import { staleTracker } from './operations.mjs'
 import { execFileSync } from 'node:child_process'
 import { looksRelayed } from '../adapters/paseo/relay.mjs'
 import { reconcile } from '../adapters/workboard.mjs'
@@ -80,7 +81,9 @@ export function intakeCycle({ db, cli, workboard, selection, now = Date.now() })
   let tasks = []
   if (workboard) {
     try {
-      tasks = reconcile(workboard, [...snapshot.suggestions, requestedTasks(snapshot.messages)], now).tasks
+      const result = reconcile(workboard, [...snapshot.suggestions, requestedTasks(snapshot.messages)], now)
+      if (staleTracker(result.modified, now)) counts.failed = true
+      else tasks = result.tasks
     } catch {
       counts.failed = true
     }
