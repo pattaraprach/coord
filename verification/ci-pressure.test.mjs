@@ -65,7 +65,13 @@ test('green CI can still be expensive, changing memory values do not send repeat
   assert.match(sent[0], /ci\/build/)
   assert.equal(ciView(second, 'build', now + 181).hosts.build.state, 'unknown')
   assert.equal(tick(measure(), second).history.length, 1)
-  assert.equal(ciChecks(tick(measure(), second)).length, 0)
+  const recovered = tick(measure(), second)
+  assert.equal(ciView(recovered, 'build').hosts.build.state, 'clear')
+  assert.deepEqual(ciChecks(recovered), ciChecks(first))
+  const later = tick(measure(), recovered, now + 31 * 60)
+  assert.deepEqual(ciChecks(later, now + 31 * 60), ciChecks(first))
+  const expired = tick(measure(), later, now + 35 * 60)
+  assert.deepEqual(ciChecks(expired, now + 35 * 60), [])
 })
 
 test('separate small shards do not raise a duplicate alarm and one heavy suite can warn before the next run', () => {

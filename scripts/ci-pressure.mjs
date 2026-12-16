@@ -56,7 +56,7 @@ function summarize(sample, prior, at) {
   }
   const killed = slice && baseline?.epoch === slice.epoch && slice.kills > baseline.kills
   const killAt = killed ? at : prior?.killAt
-  if (killAt && at - killAt < 1800) flags.push('Recent CI out-of-memory kill')
+  if (killAt && at - killAt < 1800) flags.push('CI out-of-memory kill')
   return {
     at, ...sample, flags: [...new Set(flags)], state: flags.length || active >= 4096 ? 'defer-heavy' : 'clear',
     baseline: slice && { epoch: slice.epoch, kills: slice.kills }, killAt,
@@ -90,10 +90,23 @@ export function ciView(ci, host, now = Math.floor(Date.now() / 1000)) {
   return { units: 'MiB', hosts, recent: ci.history.filter((r) => !host || r.host === host).slice(0, 6) }
 }
 
-export function ciChecks(ci) {
+export function ciChecks(ci, now = Math.floor(Date.now() / 1000)) {
   if (!ci) return []
-  return Object.entries(ciView(ci).hosts).flatMap(([host, { flags }]) => flags.length ? [{
-    id: 'ci/' + host, reason: flags.join(' · '),
-    action: 'Check coord-feedback ci ' + host + '. Defer more heavy runs. Compare commits and test scope before retrying. Keep required checks.'
-  }] : [])
+  const checks = []
+  for (const [host, row] of Object.entries(ciView(ci, undefined, now).hosts)) {
+    const flags = new Set(row.flags)
+    for (const item of ci.history) {
+      if (item.host !== host || item.at > now || now - item.at >= 35 * 60) continue
+      for (const flag of item.flags) {
+        if (!['CI readings unavailable', 'Test inventory incomplete'].includes(flag)) flags.add(flag)
+      }
+    }
+    if (!flags.size) continue
+    checks.push({
+      id: 'ci/' + host,
+      reason: 'Recent CI · ' + [...flags].sort().join(' · '),
+      action: 'Check coord-feedback ci ' + host + ' for current state and recent incidents. Defer heavy runs while busy or unknown. Compare commits and test scope before retrying. Keep required checks.'
+    })
+  }
+  return checks
 }
