@@ -1,14 +1,16 @@
+import { sanitize } from '../adapters/interpret/input.mjs'
+import { looksRelayed } from '../adapters/paseo/relay.mjs'
 import { existsSync } from 'node:fs'
 import { checkList } from './check-digest.mjs'
 import { readHealth } from './operations.mjs'
-import { spawn } from 'node:child_process'
+import { spawn, execFileSync } from 'node:child_process'
 import { once } from 'node:events'
 import { boundCoordinator } from './handoff.mjs'
 import { connectTools } from './mcp-client.mjs'
 
 function priority([reason, ids]) {
   if (/^(CI failed |Reviewed draft |Unrouted decision|Repeated check )/.test(reason)) return 0
-  return ids.some((id) => id.startsWith('host/')) ? 1 : 2
+  return ids.some((id) => id.startsWith('host/') || id.startsWith('message/')) ? 1 : 2
 }
 
 function focus(db) {
@@ -92,5 +94,48 @@ export async function coordinatorPass(db, cmd, arg, offset) {
   } finally {
     child.stdin.end()
     await closed
+  }
+}
+
+export async function messageCheck(db, task) {
+  const [, id] = /^message\/([1-9]\d*)$/.exec(task) ?? []
+  if (!id || !Number.isSafeInteger(Number(id))) throw Error('Invalid message reference')
+  const { bin, session, generation } = boundCoordinator(db)
+  const view = await coordinatorPass(db, 'resume')
+  if (view.state !== 'active' || view.generation !== generation) throw Error('Accept the handoff before reviewing')
+  const snapshot = JSON.parse(
+    execFileSync(bin, [db, 'board'], {
+      encoding: 'utf8',
+      timeout: 10000,
+      maxBuffer: 8 * 1024 * 1024,
+      stdio: 'pipe'
+    })
+  )
+  const message = snapshot.messages.find((m) => m.id === Number(id))
+  if (!message || looksRelayed(message)) throw Error('Message unavailable. Refresh checks.')
+  const topics = snapshot.suggestions.filter(
+    (s) => s.source === message.source && s.evidence.some((e) => e.receipt === message.id)
+  )
+  const current = boundCoordinator(db)
+  if (current.session !== session || current.generation !== generation) throw Error('Coordinator changed')
+  const text = sanitize(message.text)
+  return {
+    text:
+      text === null
+        ? '[sensitive content withheld]'
+        : text.length > 600
+          ? text.slice(0, 300) + ' … ' + text.slice(-300)
+          : text,
+    truncated: text !== null && text.length > 600,
+    topics: topics
+      .slice(0, 6)
+      .map((s) => ({
+        key: sanitize(s.key)?.slice(0, 80),
+        revision: s.revision,
+        title: sanitize(s.title)?.slice(0, 120),
+        context: s.depends ? sanitize(s.depends)?.slice(0, 320) : undefined,
+        related: s.related.slice(0, 12)
+      })),
+    total: topics.length
   }
 }

@@ -388,3 +388,44 @@ test('feedback requires the selected Paseo session and an unchanged briefing bef
   assert.deepEqual(read(next, 'ready', current.checkpoint), { state: 'active', generation: 2 })
   assert.equal(read(next, 'resume').state, 'active')
 })
+
+test('only active Main can read one flagged message and a change of coordinator fences the prior reader', async (t) => {
+  const db = database(t)
+  const path = db + '.id'
+  const first = '40000000-0000-0000-0000-000000000001'
+  const second = '40000000-0000-0000-0000-000000000002'
+  const feedback = (id, ...args) =>
+    spawnSync(process.execPath, ['scripts/answer-feedback.mjs', db + '.answers.sqlite', ...args], {
+      env: { ...process.env, PASEO_AGENT_ID: id },
+      encoding: 'utf8'
+    })
+  const { prepareHandoff } = await import('../scripts/handoff.mjs')
+  const { publishChecks } = await import('../scripts/check-digest.mjs')
+  for (const [index, text] of ['Fix the settings panel', 'token=private', 'Unrelated work'].entries()) {
+    run(cli, [db, 'capture'], { source: 'owner/test', position: index + 1, id: String(index + 1), text })
+  }
+  writeFileSync(path, first, { mode: 0o600 })
+  prepareHandoff(db, { path, server: 'srv_test', pinned: [] }, cli)
+  const scan = { latest: { readAt: Date.now(), coordinatorChecks: [] }, tasks: [] }
+  publishChecks(
+    db + '.briefings.sqlite',
+    first,
+    scan,
+    [1, 2].map((n) => ({ id: 'message/' + n, reason: 'Unclassified message' }))
+  )
+  const read = (id) => feedback(id, 'checks', 'message/1')
+  assert.notEqual(read(first).status, 0)
+  const { checkpoint } = JSON.parse(feedback(first, 'resume').stdout)
+  assert.equal(feedback(first, 'ready', checkpoint).status, 0)
+  const active = read(first)
+  assert.equal(active.status, 0, active.stderr)
+  assert.equal(JSON.parse(active.stdout).message.text, 'Fix the settings panel')
+  assert.doesNotMatch(active.stdout, /Unrelated work/)
+  const sensitive = feedback(first, 'checks', 'message/2')
+  assert.equal(sensitive.status, 0, sensitive.stderr)
+  assert.doesNotMatch(sensitive.stdout, /private/)
+  assert.notEqual(feedback(first, 'checks', 'message/3').status, 0)
+  assert.notEqual(read(second).status, 0)
+  writeFileSync(path, second)
+  assert.notEqual(read(first).status, 0)
+})

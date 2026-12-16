@@ -36,8 +36,8 @@ export function Operations({ data: { alerts, intake, handoff, checkDelivery }, r
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="text-sm font-semibold">Needs attention</h2>
         {!!intake.pending && (
-          <Button variant="ghost" size="sm" onClick={() => go("messages")}>
-            {intake.pending} pending · {intake.relays} relayed · {intake.unresolved} unresolved
+          <Button variant="ghost" size="sm" onClick={() => go("messages", intake.unresolved ? "unlinked" : "")}>
+            {intake.pending - intake.relays} direct · {intake.unresolved} need sorting
           </Button>
         )}
       </div>

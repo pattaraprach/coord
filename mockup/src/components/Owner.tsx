@@ -28,7 +28,7 @@ type Inspection = { version: number; unresolved: string[]; original_text: string
 export type Action =
   | { kind: "link"; id: number; suggestion: Suggestion }
   | { kind: "capture" }
-  | { kind: "resolve"; id: number; suggestion?: Suggestion; attach?: number }
+  | { kind: "resolve"; id: number; suggestion?: Suggestion; attach?: number; quote?: string }
   | { kind: "review"; request: Request; result: Result; proof?: Submission }
   | { kind: "history"; id: number };
 type Owner = { open: (action: Action) => void; files?: (id: string) => void; message?: (id: number) => void };
@@ -205,7 +205,7 @@ export function OwnerDialog({
                     required
                     rows={3}
                     defaultValue={
-                      suggestion?.evidence.find((e) => e.receipt === action.id)?.quote ?? detail?.unresolved[0]
+                      action.quote ?? suggestion?.evidence.find((e) => e.receipt === action.id)?.quote ?? detail?.unresolved[0]
                     }
                   />
                 </label>

@@ -55,6 +55,10 @@ if (cmd === 'checks' || cmd === 'seen') {
     digest,
     cmd === 'checks' ? { task: id === '--all' ? undefined : id, all: id === '--all' } : { seen: id }
   )
+  if (cmd === 'checks' && id?.startsWith('message/')) {
+    const { messageCheck } = await import('./coordinator-pass.mjs')
+    result.message = await messageCheck(dashboard, id)
+  }
   if (cmd === 'checks' && (!id || id === '--all')) {
     const rows = roster(readHealth(dashboard))
     if (rows.length) result.workers = fleetSummary(rows)

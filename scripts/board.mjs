@@ -1,3 +1,4 @@
+import { intakeChecks } from './reconciliation.mjs'
 import { roster } from './worker-roster.mjs'
 import { operations, readHealth } from './operations.mjs'
 import { requestedTasks, workReferences } from './intake-review.mjs'
@@ -79,5 +80,5 @@ export function saveBoard(db, snapshot, workboard, selection) {
   } finally {
     rmSync(temp, { force: true })
   }
-  return view.briefing
+  return view.briefing && { ...view.briefing, intakeChecks: intakeChecks(view.operations.intake) }
 }

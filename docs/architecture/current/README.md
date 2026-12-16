@@ -30,6 +30,8 @@ The [coordinator selector](../../../adapters/paseo/coordinator.mjs) reads a trus
 
 The [owner view](../../../mockup/src/board.tsx) reads a private snapshot. Putting transcript text in the shared status response would expose it to every MCP client. Instead the [CLI](../../../src/main.rs) alone exposes `board`. Requests selects messages awaiting review and current deliverables. Work evaluates waits. The [publisher](../../../scripts/board.mjs) only combines the resulting view with the compiled template. The synthetic demo has a separate entry point.
 
+[Reconciliation](../../../scripts/reconciliation.mjs) derives one private view from current suggestions and the project tracker. The owner board and coordinator check list use the same exceptions. [Intake review](../../../scripts/intake-review.mjs) checks quote coverage. The tracker reader includes older matches for explicit PR and issue references before filtering. Requests retains exclusive authority over confirmation and scope.
+
 ## Worker execution
 
 [Work](../../../crates/intake/src/work/readiness.rs) publishes eligibility for an exact request revision and deliverable. [Execution](../../../crates/intake/src/execution/dispatch/mod.rs) owns dispatch control, queue, attempts and action replay. Its [capacity module](../../../crates/intake/src/execution/dispatch/capacity.rs) owns host readings and checks reservations in the same SQLite transaction. Fleet remains a responsibility inside Execution. The trusted [worker](../../../scripts/worker.mjs) can veto pickup. Only [Requests](../../../crates/intake/src/requests/review.rs) can accept evidence, after checking a referenced submission through Execution.

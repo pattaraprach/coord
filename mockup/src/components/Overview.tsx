@@ -413,7 +413,7 @@ export function Briefing({
           {report.unmatched} unmatched requests
         </Button>
         <Button variant="ghost" size="sm" onClick={() => go("messages", "unlinked")}>
-          {pending} unlinked messages
+          {pending} to sort
         </Button>
         {!!report.dropped.length && (
           <DetailDialog

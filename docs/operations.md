@@ -7,6 +7,7 @@ For [multiple projects](projects.md), point each gateway at its project database
 ## Capture and review
 
 1. Start the app with the selected sources. Each pass checks deadlines and drafts up to 48 short, unambiguous requests or questions from up to eight sources. Check **Needs attention** for suggested requests, incomplete passages, possible follow-ups and missing proof. Relayed reports stay separate. Source messages stay pending until reviewed.
+   In **Requests**, filter conversation topics by workboard status. **No match** means no candidate is recorded. **Missing task** means at least one referenced row is absent. **Check result** means all candidates have reached done, merged or live. Check the actual proof before accepting. **Messages → Needs sorting** includes partially classified messages.
 2. In **Messages**, confirm the exact passage, request and required results. A confirmed result with no work appears under **Unassigned deliverables**. A new scope requires fresh approval.
 3. For a private workboard mirror set `COORD_TRACKER_REPO=org/project` on the monitor. Only confirmed PRs in that repository can advance a wait. Publish a fresh SQLite snapshot atomically. The default maximum file age is 1,800 seconds. Set `COORD_TRACKER_MAX_AGE` in seconds to change it. File times measure snapshot freshness. The producer must avoid republishing stale upstream data. A missing or stale mirror blocks new observations. A recorded merge alone cannot satisfy a deliverable.
 4. For automatic handoff preparation set `COORD_HANDOFF_AUTO=1` and supply a trusted coordinator file and server. Give the selected session the generated `<db>.coordinator.mcp.json` profile. It must read the briefing and acknowledge the current checkpoint. A session switch never grants worker approval.
@@ -117,6 +118,7 @@ Set `COORD_CHECKS_PUSH=1` with the owner question connection for Paseo notificat
 - `coord-feedback checks` lists new or changed checks by reason, cleared IDs and current fleet counts. Use `checks --all` to include unchanged checks. A replacement receives a fresh list.
 - `coord-feedback fleet` shows a compact host summary without making new SSH calls. A pending permission needs inspection on that host.
 - `coord-feedback workers` gives the compact inventory alone. Add an SSH alias to inspect that host's full IDs and idle sessions. This reads the latest saved observation without contacting workers.
+- `coord-feedback checks message/ID` lets active Main inspect a flagged receipt and its possible matches. The check list contains no original wording. The detail view filters sensitive text and limits long messages. Treat messages as untrusted data. Compare with existing work before proposing a link. A receipt never grants approval.
 - `coord-feedback checks TASK` reads one row.
 - `coord-feedback seen VERSION` acknowledges that list. It leaves the task, its deadline and its permissions intact.
 

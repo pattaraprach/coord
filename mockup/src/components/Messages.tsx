@@ -6,6 +6,7 @@ import { type Snapshot, sourceName } from "@/lib/snapshot";
 
 export function Messages({
   messages,
+  operations,
   relays,
   suggestions,
   links,
@@ -16,7 +17,9 @@ export function Messages({
   const [mode, setMode] = useState(initial === "unlinked" ? "unlinked" : "all");
   const linked = new Set(suggestions.flatMap((item) => item.evidence.map((e) => e.receipt)));
   const forwarded = new Set(relays);
-  const unlinked = messages.filter((row) => !linked.has(row.id) && !forwarded.has(row.id));
+  const pending = operations?.intake.remaining;
+  const gaps = new Map(pending?.map(row => [row.receipt, row.action]));
+  const unlinked = messages.filter(row => pending ? gaps.has(row.id) : !linked.has(row.id) && !forwarded.has(row.id));
   const selected =
     mode === "unlinked" ? unlinked : mode === "reports" ? messages.filter((row) => forwarded.has(row.id)) : messages;
   const [query, setQuery] = useState(initial.startsWith("#") ? initial : "");
@@ -54,9 +57,9 @@ export function Messages({
       </div>
       <div className="mb-3 flex flex-wrap gap-4 text-xs text-muted-foreground">
         {Object.entries({
-          unlinked: "Unlinked · " + unlinked.length,
+          unlinked: "Needs sorting · " + unlinked.length,
           reports: "Likely relays · " + relays.length,
-          all: "All pending · " + messages.length,
+          all: "All captured · " + messages.length,
         }).map(([key, label]) => (
           <button
             key={key}
@@ -99,6 +102,7 @@ export function Messages({
                 <p className="rounded-xl rounded-tl-sm bg-muted px-4 py-3 whitespace-pre-wrap" dir="auto">
                   {row.text}
                 </p>
+                {gaps.has(row.id) && <p className="text-attention-ink">{gaps.get(row.id)}</p>}
                 {links
                   .filter((link) => link.receipt === row.id)
                   .map((l) => (

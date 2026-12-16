@@ -16,12 +16,16 @@ function references(text) {
 
 export function requestedTasks(messages) {
   const related = new Set()
+  const referencesToFind = new Set()
   for (const message of messages) {
     if (looksRelayed(message)) continue
     const taskId = taskIdPattern()
-    for (const ref of references(message.text)) if (taskId.test(ref)) related.add(ref)
+    for (const ref of references(message.text)) {
+      if (taskId.test(ref)) related.add(ref)
+      else referencesToFind.add(ref)
+    }
   }
-  return { related: [...related] }
+  return { related: [...related], references: [...referencesToFind] }
 }
 
 function taskIndex(tasks) {
@@ -85,6 +89,23 @@ function simpleKind(text) {
     return 'request'
 }
 
+function covers(text, quotes) {
+  if (!quotes) return false
+  if (quotes.includes(text)) return true
+  const spans = []
+  for (const quote of quotes) {
+    const start = text.indexOf(quote)
+    if (start < 0 || !quote.trim() || start !== text.lastIndexOf(quote)) continue
+    spans.push([start, start + quote.length])
+  }
+  let end = 0
+  for (const [start, through] of spans.sort((a, b) => a[0] - b[0])) {
+    if (start > end && text.slice(end, start).trim()) return false
+    end = Math.max(end, through)
+  }
+  return end > 0 && !text.slice(end).trim()
+}
+
 function classify(message, quotes, touched, link, index) {
   const receipt = message.id
   const related = []
@@ -92,7 +113,7 @@ function classify(message, quotes, touched, link, index) {
   if (looksRelayed(message)) return row('relay', 'Check the sender before treating this report as an ask.')
   if (message.reviewed || touched)
     return row('review', 'Review the remaining passage without changing earlier decisions.')
-  if (quotes?.some((quote) => quote === message.text)) return
+  if (covers(message.text, quotes)) return
   const text = message.text.trim()
   if (text.length > 8192)
     return row('review', 'Check the complete message in sections before grouping outcomes.')

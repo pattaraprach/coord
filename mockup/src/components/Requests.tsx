@@ -10,7 +10,7 @@ export function Requests({ requests, work, history, messages, links, dispatch }:
   return (
     <section aria-labelledby="requests">
       <h2 id="requests" className="mb-3 font-semibold">
-        Requests <span className="ml-1 text-muted-foreground">{requests.length}</span>
+        Confirmed requests <span className="ml-1 text-muted-foreground">{requests.length}</span>
       </h2>
       {!requests.length && (
         <p className="text-[13px] text-muted-foreground">

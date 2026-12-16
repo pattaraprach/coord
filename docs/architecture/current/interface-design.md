@@ -115,3 +115,7 @@ Resuming at the old event number could skip new requests. Replaying every messag
 Editing the role table directly would skip the briefing and allow an old process to accept the wrong generation. The local helper opens the same bound tools as a new session. It reads the briefing again on the accepting connection and rejects an outdated checkpoint. The [rotation tests](../../../verification/rotation.test.mjs) switch sessions and replay an earlier acceptance.
 
 A new receipt for each host measurement would repeatedly wake the coordinator. The monitor publishes only changed warning conditions to the digest. The [digest tests](../../../verification/check-digest.test.mjs) vary memory and disk readings while a permission stays pending.
+
+## Reconciliation across receipts and work
+
+Writing a request whenever a tracker title matches would let a reference to an old fix authorize new scope. Instead, derive a [tracking view](../../../scripts/reconciliation.mjs) from the durable suggestion revisions and current tracker. Keep collisions, missing tasks and dropped candidates visible. The same gap has one receipt ID across scans. A closed candidate prompts a result check. Only the existing owner workflow can confirm a request or accept evidence.

@@ -13,7 +13,7 @@ With `coord_read` and `coord_write`, send `{"workflow":"name","input":{...}}`. O
 
 In a running Paseo session without native Coord tools, use `~/Applications/coord-feedback`. On startup, handoff or compaction run `resume`. Read `list` for unresolved owner answers and `checks --all` for current issues. Use `resume SECTION OFFSET` only for missing context. A candidate runs `ready CHECKPOINT` with the reviewed overview's checkpoint, then confirms `active` with `resume`. Re-read after a conflict. Never set the session identity yourself. These commands use the same coordinator binding and transfer rules as the native tools.
 
-On later passes use `checks` for changes since `seen VERSION`. Read `checks ID` only for the items that need detail. Save the receipt after processing the changes. A cleared check does not mean the work is complete. `fleet` reads host capacity and pending permission counts. `workers HOST` identifies sessions for a targeted inspection. A stale or unknown sample cannot establish capacity or permission status.
+On later passes use `checks` for changes since `seen VERSION`. Read `checks ID` only for the items that need detail. For `message/ID` read `checks message/ID` after activation. Compare prior reports and work before acting. A proposed match, chat approval or reported result cannot authorize work or close it. Save the receipt after processing the changes. A cleared check does not mean the work is complete. `fleet` reads host capacity and pending permission counts. `workers HOST` identifies sessions for a targeted inspection. A stale or unknown sample cannot establish capacity or permission status.
 
 With native tools, follow these steps.
 

@@ -1,4 +1,4 @@
-import type { Suggestion, FollowUp } from "@/components/Suggestions";
+import type { Suggestion, FollowUp, Tracking } from "@/components/Suggestions";
 import type { Request } from "@/components/Owner";
 import type { Briefings } from "@/components/Briefing";
 export type Feed = {
@@ -69,7 +69,13 @@ export type Snapshot = {
     }[];
     handoff?: { state: string };
     alerts: { id: string; kind: string; action: string; actor: string; detail: string }[];
-    intake: { pending: number; relays: number; unresolved: number };
+    intake: {
+      pending: number;
+      relays: number;
+      unresolved: number;
+      remaining?: { receipt: number; action: string }[];
+      topics?: Tracking[];
+    };
   };
   ciJourney?: Journey;
   rotation?: {

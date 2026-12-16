@@ -221,15 +221,16 @@ function Board() {
   const { page, filter } = view;
   const { briefing, feeds, requests, messages, suggestions, links, work, relays } = data;
   const seen = new Set([...relays, ...suggestions.flatMap((t) => t.evidence.map((e) => e.receipt))]);
-  const pending = messages.filter((m) => !seen.has(m.id)).length;
+  const intake = data.operations?.intake;
+  const pending = intake?.unresolved ?? messages.filter((m) => !seen.has(m.id)).length;
   const counts = {
     overview: 0,
     questions: desk.questions.filter(q=>q.kind==="q").length,
     files: 0,
     work: briefing?.latest?.nextSteps.length,
     releases: briefing?.tasks.flatMap((t) => t.prs).filter((pr) => pr.rawState === "open").length,
-    requests: requests.filter((r) => !["fulfilled", "cancelled"].includes(r.status)).length,
-    messages: messages.length,
+    requests: (intake?.topics?.length ?? 0) + requests.filter((r) => !["fulfilled", "cancelled"].includes(r.status)).length,
+    messages: pending,
   };
   const overdue = work.filter((w) => w.due).length;
   const monitor = data.monitor;
@@ -410,7 +411,7 @@ function Board() {
             {page === "files" && <FeatureFiles key={filter} token={key} filter={filter} tasks={briefing?.tasks} />}
             {page === "requests" && (
               <>
-                <Requests {...data} />
+                {(requests.length > 0 || !suggestions.length) && <Requests {...data} />}
                 {data.history.some((h) => h.reason) && (
                   <DetailDialog
                     title="Messages reviewed as no work"
@@ -430,6 +431,7 @@ function Board() {
                   initial={filter}
                   links={links}
                   tasks={briefing?.tasks ?? []}
+                  tracking={intake?.topics}
                   items={suggestions}
                   messages={messages}
                 />

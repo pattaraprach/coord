@@ -27,7 +27,7 @@ test('task and issue prefixes select one project vocabulary and reject unsafe va
   assert.equal(issueIdPattern().test('PLAN-8'), true)
   assert.equal(issueIdPattern().test('ERP-8'), false)
   assert.deepEqual(requestedTasks([{ source: 'test', text: 'Fix OPS-42; see PLAN-8 and W7' }]), {
-    related: ['OPS-42']
+    related: ['OPS-42'], references: ['PLAN-8']
   })
   assert.deepEqual(
     intakeReview(

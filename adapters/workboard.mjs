@@ -51,6 +51,7 @@ export function reconcile(path, items, now) {
   const plan = readPlan(path)
   const required = new Set(plan.roots.flatMap((root) => [root.id, ...root.entries.map((e) => e.task)]))
   const ids = new Set(items.flatMap((item) => item.related))
+  const references = new Set(items.flatMap((item) => item.references ?? []))
   const db = new DatabaseSync(path, { readOnly: true, timeout: 3000 })
   try {
     db.exec('PRAGMA query_only=ON; BEGIN')
@@ -69,9 +70,14 @@ export function reconcile(path, items, now) {
     for (const pr of prs) {
       if (!perTask.has(pr.task)) perTask.set(pr.task, [])
       perTask.get(pr.task).push(pr)
-      if (ancestors.has(pr.n) || pr.state === 'open') required.add(pr.task)
+      if (ancestors.has(pr.n) || pr.state === 'open' || references.has('#' + pr.n)) required.add(pr.task)
     }
     for (const task of rows) {
+      if (references.size) {
+        const title = (task.title ?? '').replace(/https?:\/\/\S+/gi, '').toUpperCase()
+        const matches = title.match(referencePattern()) ?? []
+        if (matches.some(ref => !ref.startsWith('#') && references.has(ref))) required.add(task.id)
+      }
       if (task.state === 'waiting' && task.waits?.trim()) required.add(task.waits.trim())
     }
     const tasks = []

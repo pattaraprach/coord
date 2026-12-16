@@ -1,6 +1,6 @@
 import { hostChecks } from './host-health.mjs'
 import { roster } from './worker-roster.mjs'
-import { intakeReview } from './intake-review.mjs'
+import { intakeChecks, reconciliation } from './reconciliation.mjs'
 import { readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 
@@ -146,17 +146,12 @@ export function operations(db, snapshot, briefing, links) {
         )
     }
   }
-  const review = intakeReview(snapshot, briefing?.tasks, links)
-  const unresolved = new Set(review.map((r) => r.receipt))
-  for (const message of snapshot.messages) {
-    if (!unresolved.has(message.id))
-      add('suggested requests', '#' + message.id, 'owner', 'Check the suggestion against the complete message.')
-  }
-  const pending = snapshot.messages.length
-  const relays = review.filter((r) => r.reason === 'relay').length
-  for (const row of review) {
-    if (row.reason !== 'relay')
-      add('message review', '#' + row.receipt, 'owner', row.action, row.related.join(' · '))
+  const intake = reconciliation(snapshot, briefing, links, briefing && staleTracker(briefing.modified))
+  const remaining = new Map(intake.remaining.map(row => [row.receipt, row]))
+  for (const check of intakeChecks(intake)) {
+    const receipt = Number(check.id.split('/')[1])
+    const row = remaining.get(receipt)
+    add(row ? 'message review' : 'suggested requests', '#' + receipt, 'coordinator', check.action, row?.related.join(' · '))
   }
   for (const task of briefing?.tasks ?? []) {
     if (briefing.latest?.coordinatorChecks?.some((check) => check.id === task.id)) continue
@@ -182,6 +177,6 @@ export function operations(db, snapshot, briefing, links) {
     checkDelivery: health.checkDelivery,
     workers,
     alerts,
-    intake: { pending, relays, unresolved: review.length - relays }
+    intake
   }
 }

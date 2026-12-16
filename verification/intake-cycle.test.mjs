@@ -307,3 +307,101 @@ test('work cards link pending messages by exact unique references without granti
   assert.equal(snapshot.requests.length, 0)
   assert.equal(snapshot.work.length, 0)
 })
+
+test('multiple exact passages can account for one message without losing a remaining ask', (t) => {
+  const { add, invoke, cycle, board } = fixture(t)
+  const cases = ['Fix A.\nTest B.', 'Fix A. Test B. Send evidence.', 'Fix A. Fix A.', 'Fix A. Test B.']
+  add(cases)
+  const evidence = (receipt, quote) => ({ receipt, quote, role: 'ask' })
+  invoke('suggest', {
+    source,
+    items: [
+      {
+        key: 'fix',
+        revision: 1,
+        kind: 'request',
+        title: 'Fix A',
+        outcomes: ['A'],
+        evidence: [1, 2, 3, 4].map((id) => evidence(id, 'Fix A.'))
+      },
+      {
+        key: 'test',
+        revision: 1,
+        kind: 'request',
+        title: 'Test B',
+        outcomes: ['B'],
+        evidence: [evidence(1, 'Test B.'), evidence(2, 'Test B.'), evidence(4, 'A. Test B.')]
+      }
+    ]
+  })
+  assert.equal(cycle().covered, 2)
+  assert.deepEqual(
+    intakeReview(board(), [])
+      .map((r) => r.receipt)
+      .sort(),
+    [2, 3]
+  )
+  assert.equal(cycle().saved, 0)
+  assert.equal(board().requests.length, 0)
+})
+
+test('lookup includes older closed matches and keeps collisions ambiguous before board filtering', (t) => {
+  const { db, add, cycle, board } = fixture(t)
+  const work = new DatabaseSync(db + '.work')
+  work.exec(`UPDATE tasks SET title='ERP-99 Older profile' WHERE id='W43';
+    INSERT INTO prs(n,state,task) VALUES(216,'merged','W43')`)
+  work.close()
+  add(['Review #216', 'Check ERP-99'])
+  assert.equal(cycle().saved, 1)
+  assert.deepEqual(
+    board().suggestions.map((s) => s.related),
+    [['W43']]
+  )
+  assert.equal(cycle().unresolved, 1)
+})
+
+test('reconciliation routes gaps, separates stale and dropped matches and never infers proof', async (t) => {
+  const { reconciliation, intakeChecks } = await import('../scripts/reconciliation.mjs')
+  const { add, board, cycle } = fixture(t)
+  add(['Fix W42', 'Compare checkout previews.', 'And this?', '[mac-permit] Allow it'])
+  cycle()
+  const snapshot = board()
+  const briefing = { tasks: [{ id: 'W42', state: 'building' }] }
+  const view = () => reconciliation(snapshot, briefing, [], false)
+  const tracked = () => view().topics.find((row) => row.receipt === 1)
+  assert.equal(tracked().stage, 'tracked')
+  assert.equal(view().relays, 1)
+  assert.deepEqual(
+    view().remaining.map((row) => row.receipt),
+    [3]
+  )
+  assert.deepEqual(
+    intakeChecks(view()).map((row) => row.id),
+    ['message/2', 'message/3']
+  )
+  briefing.tasks[0].state = 'merged'
+  assert.equal(tracked().stage, 'proof')
+  assert.equal(
+    reconciliation(snapshot, briefing, [], true).topics.find((row) => row.receipt === 1).stage,
+    'unavailable'
+  )
+  briefing.tasks[0].state = 'dropped'
+  assert.equal(intakeChecks(view())[0].reason, 'Dropped match')
+  briefing.tasks = []
+  assert.equal(tracked().stage, 'missing')
+  assert.equal(board().requests.length, 0)
+  assert.equal(board().work.length, 0)
+})
+
+test('two unmatched asks from one message share a check and revising either resurfaces it', async () => {
+  const { intakeChecks } = await import('../scripts/reconciliation.mjs')
+  const topic = { source, key: 'first', receipt: 1, stage: 'unmatched', revision: 1 }
+  const next = { ...topic, key: 'second', stage: 'dropped' }
+  const report = (...topics) => intakeChecks({ topics, remaining: [] })
+  const initial = report(topic, next)
+  assert.equal(initial.length, 1)
+  assert.equal(initial[0].reason, 'Dropped match')
+  assert.deepEqual(report(next, topic), initial)
+  assert.notEqual(report({ ...topic, revision: 2 }, next)[0].revision, initial[0].revision)
+  assert.ok(!JSON.stringify(initial).includes(source))
+})

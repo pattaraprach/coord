@@ -80,7 +80,7 @@ export function intakeCycle({ db, cli, workboard, selection, now = Date.now() })
   let tasks = []
   if (workboard) {
     try {
-      tasks = reconcile(workboard, [requestedTasks(snapshot.messages)], now).tasks
+      tasks = reconcile(workboard, [...snapshot.suggestions, requestedTasks(snapshot.messages)], now).tasks
     } catch {
       counts.failed = true
     }

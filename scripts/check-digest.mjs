@@ -21,7 +21,7 @@ function withDigest(path, fn) {
   }
 }
 
-export function publishChecks(path, target, briefing, hosts = [], handoff, excluded = []) {
+export function publishChecks(path, target, briefing, extraChecks = [], handoff, excluded = []) {
   const observed = briefing.latest?.readAt
   const checks = briefing.latest?.coordinatorChecks
   if (!target || !Number.isSafeInteger(observed)) return
@@ -42,7 +42,7 @@ export function publishChecks(path, target, briefing, hosts = [], handoff, exclu
       return { id, reason, dueAt, action, who, state, title, next, waits, agent, lane }
     })
     .sort((a, b) => a.dueAt - b.dueAt || a.id.localeCompare(b.id))
-  items.push(...hosts)
+  items.push(...extraChecks)
   if (handoff?.state === 'candidate' && handoff.session?.split('/').at(-1) === target) {
     items.push({
       id: 'handoff/' + handoff.generation,
