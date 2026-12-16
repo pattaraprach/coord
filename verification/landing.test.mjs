@@ -4,7 +4,7 @@ import { writeFileSync } from 'node:fs'
 import { dirname,join } from 'node:path'
 import { database } from './mcp-fixture.mjs'
 import { releaseWindow } from '../adapters/release-window.mjs'
-import { landing } from '../mockup/src/lib/landing.ts'
+import { landing, releaseSignal } from '../mockup/src/lib/landing.ts'
 
 const now=Date.parse('2026-12-16T20:00:00+07:00')
 const plan={name:'December',updated:'2026-12-16T19:55:00+07:00',source:'Test',reason:'Repair first',
@@ -115,4 +115,27 @@ test('past dates, stale data and newer pushes never show a current production es
   const changed = landing(input, now)
   assert.match(changed.items[0].estimate, /Last target/)
   assert.match(changed.production, /Last target/)
+})
+
+test('explicit release updates keep corrections ahead of older estimates without approving a gate', () => {
+  const input = fixture()
+  input.releaseWindow = { ...plan, version:'1.2.3', decisionRef:'D1', estimate:'About 2h after #3 merges' }
+  const view = landing(input, now)
+  const event = (at, detail) => ({at, stage:'progress', detail})
+  const {updates} = releaseSignal(input, view.plan, [
+    {ref:'D1',history:[event(1, 'first'),event(2,'correction'),{at:3,stage:'ack',detail:'received'}]},
+    {ref:'D2',history:[event(4,'unrelated')]}
+  ])
+  assert.deepEqual(updates.map(e=>e.detail), ['correction','first'])
+  assert.equal(view.production, 'About 2h after #3 merges')
+  assert.equal(view.gates[0].done,false)
+  assert.equal(view.delivered,false)
+  assert.match(landing(input,now + 4*3600000).production,/Last estimate/)
+})
+test('open release notes surface a version without an approved plan or a matching decision', () => {
+  const input={tasks:[{prs:[
+    {n:1,title:'Release notes 1.2.4 (draft)',rawState:'open'},
+    {n:2,title:'Release notes 1.2.3',rawState:'merged'},
+    {n:3,title:'Fix release notes 2.0.0',rawState:'open'}]}]}
+  assert.deepEqual(releaseSignal(input,null,[]),{notes:[{n:1,version:'1.2.4'}],updates:[]})
 })

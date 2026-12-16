@@ -1,3 +1,4 @@
+import { PinnedWork } from "./overview/PinnedWork";
 import { useState } from "react";
 import {
   ArrowRight,
@@ -102,12 +103,13 @@ function BriefingLog({ data }: { data: Briefings }) {
         </Button>
       }
     >
+      <p className="mb-3 text-xs text-muted-foreground">Scheduled {data.hours?.map(h => String(h).padStart(2, "0") + ":00").join(" · ")} Bangkok. Each report uses the first successful check in its interval.</p>
       {data.history.length ? (
         <Timeline>
           {data.history.map((r, i) => (
             <TimelineItem key={r.slot} step={i + 1}>
               <TimelineHeader>
-                <TimelineDate>{time(r.readAt)}</TimelineDate>
+                <TimelineDate>{time(r.slot)}</TimelineDate>
                 <TimelineTitle>
                   {r.nextSteps.length} open · {r.blockers.length} blocked PRs
                 </TimelineTitle>
@@ -115,8 +117,12 @@ function BriefingLog({ data }: { data: Briefings }) {
               <TimelineIndicator />
               {i + 1 < data.history.length && <TimelineSeparator />}
               <TimelineContent>
+                <p className="mb-2 text-xs text-muted-foreground">
+                  {r.comparedAt ? time(r.comparedAt) + " → " : "First snapshot · "}{time(r.readAt)}
+                  {r.readAt - r.slot >= 60000 && " · captured " + duration(r.readAt - r.slot) + " late"}
+                </p>
                 <DetailDialog
-                  title={"Briefing · " + time(r.readAt)}
+                  title={"Briefing · " + time(r.slot) + " Bangkok"}
                   trigger={
                     <Button variant="outline" size="sm">
                       Read briefing
@@ -136,13 +142,13 @@ function BriefingLog({ data }: { data: Briefings }) {
   );
 }
 
-const panel = "coord-panel min-w-0 p-4 sm:p-5";
+const panel = "coord-panel min-w-0 p-3 sm:p-5";
 const head = "flex items-center justify-between gap-2 border-b pb-2.5";
 const title = "flex items-center gap-2 text-sm font-semibold";
 
 function SummaryPanel({ data, now, go }: { data: Snapshot; now: number; go: Navigate }) {
   const briefing = data.briefing!;
-  const report = briefing.latest!;
+  const report = { ...briefing.latest!, ...briefing.sinceSaved };
   const rows = releaseRows(briefing);
   const owners = briefing.tasks.filter((t) => t.state === "waiting-owner");
   const stuck = rows.filter(blocked);
@@ -156,12 +162,28 @@ function SummaryPanel({ data, now, go }: { data: Snapshot; now: number; go: Navi
   ];
   const ms = now * 1000;
   return (
-    <section aria-label="Summary" className={panel + " space-y-3.5"}>
+    <section aria-label="Summary" className={panel + " space-y-2 sm:space-y-3.5"}>
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground tabular">
-          <Clock3 className="size-3.5" /> {time(report.readAt)} · {ms >= briefing.next ? "Overdue since" : "Next briefing"}{" "}
-          {time(briefing.next)} Bangkok
-        </p>
+        <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs text-muted-foreground tabular">
+          <span className="hidden sm:inline">Bangkok</span>
+          {briefing.hours?.map(hour => {
+            const today = new Date(ms + 7 * 3600000);
+            const slot = Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate(), hour - 7);
+            const saved = briefing.history.find(r => r.slot === slot);
+            const label = String(hour).padStart(2, "0") + ":00";
+            if (saved) return (
+              <DetailDialog key={hour} title={"Briefing · " + time(slot) + " Bangkok"} trigger={
+                <button className="inline-flex items-center gap-1 py-1 font-medium text-primary hover:underline" title={"Saved " + time(saved.readAt)}>
+                  <CircleCheck className="hidden size-3 text-progress-ink sm:inline" />{label}
+                </button>
+              }>
+                <HistoryEntry report={saved} />
+              </DetailDialog>
+            );
+            return <span key={hour} className={slot <= ms ? "text-attention-ink" : undefined}>{label}{slot <= ms && " unsaved"}</span>;
+          })}
+          <span className="hidden sm:inline">· {ms >= briefing.next ? "Overdue since" : "Next"} {time(briefing.next)}</span>
+        </div>
         <BriefingLog data={briefing} />
       </div>
       {ms - report.modified > 1800000 && (
@@ -293,6 +315,7 @@ function SummaryPanel({ data, now, go }: { data: Snapshot; now: number; go: Navi
           )}
         </span>
       </div>
+      <PinnedWork data={briefing} />
     </section>
   );
 }
@@ -326,7 +349,7 @@ function NeedsYou({ data, go }: { data: Briefings; go: Navigate }) {
   );
 }
 
-function Blockers({ data, go }: { data: Briefings; go: Navigate }) {
+function Blockers({ data, go, now }: { data: Briefings; go: Navigate; now: number }) {
   const rows = releaseRows(data);
   const stuck = rows.filter(blocked);
   const trains = (data.releasePlan?.trains ?? [])
@@ -416,7 +439,14 @@ function Blockers({ data, go }: { data: Briefings; go: Navigate }) {
                       );
                     })}
                   </span>
-                  {t.stages.length} stages
+                  <span>{t.stages.length} stages</span>
+                  {t.updatedAt ? (
+                    <time dateTime={new Date(t.updatedAt).toISOString()} title={"Updated " + time(t.updatedAt) + " Bangkok"}
+                      className="inline-flex items-center justify-end gap-1 whitespace-nowrap">
+                      <Clock3 className="size-3" /><span className="sr-only">Updated </span>
+                      {t.updatedAt > now * 1000 ? "Just now" : duration(now * 1000 - t.updatedAt) + " ago"}
+                    </time>
+                  ) : <span>Time unknown</span>}
                 </span>
               </button>
             );
@@ -485,13 +515,13 @@ export function Dashboard({ data, now, go }: { data: Snapshot; now: number; go: 
               <NeedsYou data={briefing} go={go} />
             </div>
             <div className={shown("blockers")}>
-              <Blockers data={briefing} go={go} />
+              <Blockers data={briefing} go={go} now={now} />
             </div>
           </div>
         </div>
-        <aside aria-label="Release outlook" className={shown("release") + " " + panel + " space-y-6"}>
+        <aside aria-label="Release outlook" className={shown("release") + " " + panel + " space-y-3 sm:space-y-6"}>
           <ReleaseRail data={briefing} now={now * 1000} go={go} />
-          <div className="border-t pt-5">
+          <div className="border-t pt-3 sm:pt-5">
             <MergeTrainRail rows={rows} go={go} />
           </div>
         </aside>

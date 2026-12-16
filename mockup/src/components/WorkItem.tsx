@@ -1,3 +1,4 @@
+import { PinButton } from "./Pins";
 import { WorkLinks } from "@/questions/WorkLinks";
 import {
   Bug,
@@ -178,12 +179,15 @@ export function WorkDetail({ task, data }: { task: Task; data: Briefings }) {
         {task.agent && " · " + task.agent.host + " · " + task.agent.status + " · " + task.agent.id}
         {task.eta && " · ETA " + task.eta}
       </p>
+      <div className="flex flex-wrap gap-2">
+        <PinButton id={task.id} />
       {files && (
         <Button variant="outline" size="sm" onClick={() => files(task.id)}>
           <Images />
           Find mockups & plans
         </Button>
       )}
+      </div>
       {owner?.message && receipts.length > 0 && (
         <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
           Possible source messages

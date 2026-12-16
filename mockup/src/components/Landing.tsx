@@ -1,3 +1,4 @@
+import { ReleaseUpdate } from "./ReleaseUpdate";
 import { ArrowRight, Check, ChevronRight, CircleDashed, PackageOpen } from "lucide-react";
 import { landing } from "@/lib/landing";
 import { time, type Briefings, type Navigate } from "./Briefing";
@@ -50,11 +51,11 @@ export function Landing({
             <PackageOpen className="size-4" /> Next production release · Bangkok time
           </div>
           <h2 className="mt-1 text-2xl font-semibold tracking-tight">
-            {plan && !outdated && candidate.length ? plan.name : "Scope not confirmed"}
+            {plan?.version && !delivered && (outdated ? "Last plan · " : "") + plan.version + " · "}{plan?.reported ? "Coordinator report" : plan && !outdated && candidate.length ? plan.name : "Scope not confirmed"}
           </h2>
         </div>
         <div className="sm:text-right">
-          <div className="text-xs text-muted-foreground">Production ETA</div>
+          <div className="text-xs text-muted-foreground">{plan?.estimate && !plan.eta ? "Earliest production estimate" : "Production ETA"}</div>
           <strong className="text-base tabular">{production}</strong>
         </div>
       </div>
@@ -93,6 +94,7 @@ export function Landing({
           </DetailDialog>
         )}
       </div>
+      <ReleaseUpdate data={data} plan={plan} />
       {(stale || warning) && (
         <p role="alert" className="text-sm text-attention-ink">
           {stale && "Tracker is stale. Showing last known work. "}

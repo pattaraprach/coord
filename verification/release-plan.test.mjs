@@ -57,6 +57,8 @@ test('ordered stages include old and planned work, each PR appears once, indepen
   assert.deepEqual(readFileSync(file), before)
   const [named, branch] = releasePlan.trains
   assert.equal(named.title, 'Billing')
+  assert.equal(named.updatedAt, Date.parse('2025-01-01'))
+  assert.equal(branch.updatedAt, null)
   assert.deepEqual(
     named.stages.map((s) => s.label),
     ['Billing', 'Build', 'Old member', 'Benchmark', 'W9', 'Review changes']
@@ -112,4 +114,13 @@ test('overlapping train declarations flag ambiguity and never count the same PR 
   assert.equal(releasePlan.overlap, true)
   const ids = releasePlan.trains.flatMap((t) => t.stages.flatMap((s) => s.prs))
   assert.equal(new Set(ids).size, ids.length)
+})
+
+test('owner pins keep their own order apart from unpinned train roots', (t) => {
+  const { plan, read } = fixture(t)
+  writeFileSync(plan, JSON.stringify({ pins: ['W7', 'W1', 'W7', 'missing'], stacks: { W2: [] } }))
+  const { releasePlan, tasks } = read()
+  assert.deepEqual(releasePlan.pins, ['W7', 'W1', 'missing'])
+  assert.ok(releasePlan.trains.some(t => t.id === 'W2'))
+  assert.ok(tasks.some(t => t.id === 'W7'))
 })

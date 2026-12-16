@@ -39,8 +39,8 @@ export type Stage = {
   issueUrl?: string;
   prs: number[];
 };
-export type Train = { id: string; title: string; source: "plan" | "branch" | "task"; stages: Stage[] };
-export type ReleasePlan = { trains: Train[]; invalid: boolean; overlap: boolean };
+export type Train = { updatedAt?: number | null; id: string; title: string; source: "plan" | "branch" | "task"; stages: Stage[] };
+export type ReleasePlan = { pins?: string[]; trains: Train[]; invalid: boolean; overlap: boolean };
 export type Release = Pull & { task: Task; train?: Train; history: Change[] };
 
 export const open = (pr: Pull) => pr.rawState === "open";

@@ -12,3 +12,13 @@ Record [release intent](handoff.md#record-release-intent-once) beside the projec
 The [outlook](../mockup/src/lib/landing.ts) labels past targets and flags plans older than three hours. A fresh tracker still updates PR status under an old plan. A new push, a blocked change or a missing PR link can put the date in doubt sooner. After 30 minutes without a tracker update, the view stops confirming merges and deployments. A missing plan leaves observed changes visible without assigning them to a release.
 
 Run `node --test verification/landing.test.mjs verification/release-history.test.mjs` for the synthetic status changes and tracker retention checks.
+
+### Follow Main’s release reports
+
+Point `COORD_RELEASE_LEDGER` at the project’s local TSV ledger. Optionally set `COORD_RELEASE_CHECKOUT` to its local Git checkout. The [reader](../adapters/release-feed.mjs) uses the last MiB of complete rows within 48 hours. A newer Main announcement supersedes older intent. Explicit scope only carries across matching versions. An unavailable configured ledger makes the report unavailable.
+
+- A `main->all` PLAN starting with `Release 1.2.3` selects a version. Add `(decision Q1.2)` to link its recorded progress. The owner view shows updates for that reference in reverse time order.
+- A matching PASS such as `Release 1.2.3 waits #11, notes #12, then full backend check.` supplies reported dependencies. A later `Release 1.2.3: deploy at least 2 h after #11 merges.` supplies a conditional estimate. Other wording can leave an estimate unknown. PR status always comes from the tracker.
+- Draft highlights come from the matching local `origin/coord/release-1.2.3` revision under `src/content/releases/1.2.3.md`. Only grouped, bold list titles with PR references are shown. No network fetch or model call runs. A stale local ref can lag edits, so the dialog identifies the revision. Open release note PRs can surface a version even without a matching PLAN.
+
+These reports have no authority to change work, approve a release or attest to deployment. Exercise the boundary with `node --test verification/release-feed.test.mjs verification/landing.test.mjs`.

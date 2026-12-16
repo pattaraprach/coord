@@ -34,7 +34,7 @@ function populatedOverview() {
     }
   })
   const trains = titles.map((title, i) => ({
-    title, id: 'train-' + i, source: 'plan',
+    title, id: 'train-' + i, source: 'plan', updatedAt: at * 1000 - 3600000,
     stages: tasks.slice(i * 9, i * 9 + 9).map(t => ({
       task: t.id, label: t.title, state: t.state, prs: [t.prs[0].n],
     })),
@@ -58,8 +58,8 @@ function populatedOverview() {
     requests: [], feeds: [{ source: 'Fixture', signal: 'running', observed_at: at, position: 142, activity_at: at }],
     operations: { workers, alerts: [], intake: { pending: 0, relays: 0, unresolved: 0 } },
     briefing: {
-      latest, tasks, next: now + 3600000, history: [{ ...latest, slot: now }], modified: now,
-      unavailable: false, releasePlan: { trains, invalid: false, overlap: false },
+      latest, tasks, hours:[9,12,15,18], next: now + 3600000, history: [{ ...latest, slot: now }], modified: now,
+      unavailable: false, releasePlan: { pins: ['W1001','W1002','W1003','W1004'], trains, invalid: false, overlap: false },
       releaseWindow: {
         name: 'Delivery scheduling and warehouse capacity', updated, source: 'Test', reason: 'Review pending',
         gates: [{ label: 'Resolve conflicts', pr: 5101, done: false }, { label: 'Approval', done: false }],
@@ -110,6 +110,20 @@ async function measure(page, width, height) {
   return { skins, rows: results.map(({ skin, ...row }) => row) }
 }
 
+async function checkPins(page) {
+  const section = page.getByRole('region', {name:'Pinned work'})
+  const task = section.getByRole('button',{name:/W1001/})
+  await task.click({timeout:2500})
+  await page.getByRole('button',{name:'Unpin',exact:true}).click({timeout:2500})
+  await page.keyboard.press('Escape')
+  await page.reload()
+  await section.getByRole('button',{name:'Pinned 3'}).click({timeout:2500})
+  await page.getByRole('button',{name:'Restore workboard pins'}).click({timeout:2500})
+  await page.keyboard.press('Escape')
+  await task.waitFor({timeout:2500})
+  await page.getByRole('group',{name:'Overview sections'}).getByRole('button',{name:/Blockers/}).click({timeout:2500})
+  await page.getByText('1h ago',{exact:false}).first().waitFor({timeout:2500})
+}
 async function checkWorkers(page) {
   await page.emulateMedia({ reducedMotion: 'no-preference' })
   await page.reload()
@@ -181,6 +195,7 @@ try {
           failures.push(w + 'px: ' + JSON.stringify(row))
       }
     }
+    await cli('run-code', checkPins.toString())
     await cli('run-code', checkWorkers.toString())
     console.log('Worker roster, artwork persistence and reset passed')
   } finally {

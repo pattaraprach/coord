@@ -27,13 +27,16 @@ export function Summary() {
   const reviews = questions.filter(q => q.kind === "look").length;
   if (data.checked && !error && !todo.length && !reviews && !pending.length) return null;
   return (
-    <button className="flex w-full min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-left text-[13px] hover:underline"
+    <button className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 text-left text-xs text-foreground hover:underline"
       onClick={() => open(flags[0]?.ref || todo[0]?.ref || "")}>
       <MessageCircle className="size-4" />
-      <span className="font-medium">{data.checked ? todo.length + " decisions · " + reviews + " reviews · " + pending.length + " in follow-up" : "Checking questions…"}</span>
+      <span className="font-medium">{data.checked ? [
+        todo.length && todo.length + (todo.length === 1 ? " decision" : " decisions"),
+        reviews && reviews + (reviews === 1 ? " review" : " reviews"),
+        pending.length && pending.length + " in follow-up",
+      ].filter(Boolean).join(" · ") || "Questions" : "Checking questions…"}</span>
       {!!flags.length && <span className="text-attention-ink">{flags.length} to check</span>}
       {error && <span role="alert" className="text-exception-ink">{error}</span>}
-      <ArrowRight className="size-4" />
     </button>
   );
 }

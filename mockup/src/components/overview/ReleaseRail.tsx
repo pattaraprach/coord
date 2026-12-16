@@ -2,6 +2,7 @@ import { ArrowUpRight, PackageOpen } from "lucide-react";
 import { landing } from "@/lib/landing";
 import { time, type Briefings, type Navigate } from "../Briefing";
 import { DetailDialog } from "../DetailDialog";
+import { ReleaseUpdate } from "../ReleaseUpdate";
 import { Landing } from "../Landing";
 import { Button } from "../ui/button";
 import { RailTimeline, type RailStep, type Tone } from "./RailTimeline";
@@ -64,13 +65,23 @@ export function ReleaseRail({ data, now, go }: { data: Briefings; now: number; g
   }));
   if (scope.length > 4)
     steps.push({ key: "more", title: "+" + (scope.length - 4) + " more in scope", tone: "pending" });
-  if (confirmed)
+  if (confirmed && !plan?.estimate)
     steps.push({
       key: "prod",
       title: "Production",
       detail: production,
       tone: delivered ? "done" : atRisk || production.startsWith("Past target") ? "blocked" : "unknown",
     });
+  const reportedSteps: RailStep[] = plan?.reported ? gates.map((g, i) => {
+    const task = g.pr ? data.tasks.find(t => t.prs.some(p => p.n === g.pr)) : undefined;
+    const pr = task?.prs.find(p => p.n === g.pr);
+    return {
+      key: String(i), title: g.pr ? "#" + g.pr + " · " + (pr?.title ?? g.label) : g.label,
+      tone: g.done ? "done" : g.blocked || g.missing ? "blocked" : stale ? "unknown" : "pending",
+      detail: g.missing ? "No current PR record" : stale ? "Last report" : pr?.state ?? "Awaiting evidence",
+      onOpen: task ? () => go("work", task.id) : undefined,
+    };
+  }) : [];
   const note = invalid
     ? "Could not read the release plan."
     : stale
@@ -81,30 +92,33 @@ export function ReleaseRail({ data, now, go }: { data: Briefings; now: number; g
           ? "Target at risk. Recheck against latest changes."
           : "";
   return (
-    <section aria-label="Next release" className="space-y-3">
+    <section aria-label="Next release" className="space-y-2 sm:space-y-3">
       {head}
       <div>
         <p className="text-[15px] font-semibold leading-tight tracking-tight [overflow-wrap:anywhere]">
-          {confirmed ? plan!.name : delivered ? "All planned changes live" : "Scope not confirmed"}
+          {delivered ? "All planned changes live" : plan?.version ? (outdated ? "Last plan · " : "") + plan.version : confirmed ? plan!.name : "Scope not confirmed"}
         </p>
         <p className="mt-1 flex flex-wrap gap-x-1.5 text-xs text-muted-foreground tabular">
-          <span>ETA</span>
+          <span>{plan?.estimate && !plan.eta ? "Earliest" : "ETA"}</span>
           <strong className={"font-medium " + (atRisk || outdated ? "text-attention-ink" : "text-foreground")}>
             {production}
           </strong>
         </p>
         {!!gates.length && (
           <p className="mt-0.5 text-xs text-muted-foreground tabular">
-            {passed} of {gates.length} gates passed{plan && " · plan " + time(Date.parse(plan.updated))}
+            {passed} of {gates.length} {plan?.reported ? "checks verified" : "gates passed"}{plan && " · plan " + time(Date.parse(plan.updated))}
           </p>
         )}
       </div>
+      <ReleaseUpdate data={data} plan={plan} compact />
       {note && (
         <p role="status" className="text-xs leading-4 text-attention-ink">
           {note}
         </p>
       )}
-      {steps.length ? (
+      {reportedSteps.length ? (
+        <RailTimeline steps={reportedSteps} label="Release prerequisites" />
+      ) : steps.length ? (
         <RailTimeline steps={steps} label="Release scope" />
       ) : (
         <p className="text-xs text-muted-foreground">No confirmed production scope.</p>

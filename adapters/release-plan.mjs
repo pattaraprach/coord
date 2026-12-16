@@ -33,7 +33,7 @@ export function readPlan(path) {
       id,
       entries: Object.hasOwn(stacks, id) ? stacks[id] : []
     }))
-    return { roots, overrides }
+    return { roots, overrides, pins: [...new Set(pins)] }
   } catch (error) {
     if (error.code === 'ENOENT') return { roots: [] }
     if (error instanceof SyntaxError || error.code) return { roots: [], invalid: true }
@@ -158,6 +158,16 @@ export function releasePlan(tasks, plan) {
     trains.push({ id: task.id, title: task.title, source: 'task', stages })
   }
   for (const train of trains) {
+    let latest = 0
+    for (const stage of train.stages) {
+      const task = byTask.get(stage.task)
+      if (task) latest = Math.max(latest, Date.parse(task.touched) || Date.parse(task.created) || 0)
+      for (const n of stage.prs) {
+        const { pr } = byPR.get(n)
+        latest = Math.max(latest, Date.parse(pr.pushed) || 0, Date.parse(pr.mergedAt) || 0)
+      }
+    }
+    train.updatedAt = latest || null
     if (train.source !== 'plan') continue
     for (const stage of train.stages) {
       for (const n of stage.prs) {
@@ -169,5 +179,5 @@ export function releasePlan(tasks, plan) {
       }
     }
   }
-  return { trains, invalid: !!plan.invalid, overlap }
+  return { trains, pins: plan.pins ?? [], invalid: !!plan.invalid, overlap }
 }

@@ -1,3 +1,4 @@
+import { reportedWindow } from '../adapters/release-feed.mjs'
 import { releaseWindow } from '../adapters/release-window.mjs'
 import { topicReports } from './topic-reports.mjs'
 import { assignedAgent } from './worker-roster.mjs'
@@ -9,16 +10,17 @@ import { reconcile } from '../adapters/workboard.mjs'
 import { releaseJourneys } from './release-history.mjs'
 
 const hour = 3600000
+const hours = [9, 12, 15, 18]
 export function schedule(now) {
   const bangkok = new Date(now + 7 * hour)
   const day = Date.UTC(bangkok.getUTCFullYear(), bangkok.getUTCMonth(), bangkok.getUTCDate()) - 7 * hour
-  const times = [-6, 9, 12, 15, 18, 33].map(n => day + n * hour)
+  const times = [hours.at(-1) - 24, ...hours, hours[0] + 24].map(n => day + n * hour)
   const next = times.findIndex(time => time > now)
   return { slot: times[next - 1], next: times[next] }
 }
 
-function summarize(current, prior, requests) {
-  const { tasks, missing, readAt, modified } = current
+function interval(current, prior) {
+  const { tasks, missing } = current
   if (prior?.coverage !== current.coverage) prior = null
   const old = new Map(prior?.tasks.map(task => [task.id, task]))
   const comparable = task => JSON.stringify(task, (k, v) => k === 'created' ? undefined : v)
@@ -29,6 +31,12 @@ function summarize(current, prior, requests) {
     if (!currentIds.has(task.id)) changed.push({ id: task.id, before: task.state,
       state: missing.includes(task.id) ? 'missing from workboard' : 'left view' })
   }
+  return { comparedAt: prior?.readAt ?? null, changed }
+}
+
+function summarize(current, prior, requests) {
+  const { tasks, missing, readAt, modified } = current
+  const currentIds = new Set(tasks.map(task => task.id))
   const prs = tasks.flatMap(task => task.prs)
   const byState = state => prs.filter(pr => pr.state === state).map(pr => pr.n)
   const needsAttention = tasks.filter(task => task.quiet || ['waiting-owner','untriaged'].includes(task.state)
@@ -38,7 +46,7 @@ function summarize(current, prior, requests) {
       || (b.touched ?? '').localeCompare(a.touched ?? '') || a.id.localeCompare(b.id))
     .map(({ id, title, next, who, waits, state, quiet }) => ({ id, title, next, who, waits, state, quiet }))
   return {
-    readAt, modified, missing, dropped: tasks.filter(t => t.state === 'dropped').map(({id, title, note}) => ({id, title, note})), comparedAt: prior?.readAt ?? null, changed, needsAttention, nextSteps,
+    readAt, modified, missing, dropped: tasks.filter(t => t.state === 'dropped').map(({id, title, note}) => ({id, title, note})), ...interval(current, prior), needsAttention, nextSteps,
     coverage: current.coverage, total: tasks.length, counts: Object.fromEntries([...new Set(nextSteps.map(t => t.state))].sort()
       .map(state => [state, nextSteps.filter(t => t.state === state).length])),
     unmatched: requests.filter(s => s.kind === 'request' && !s.related.some(id => currentIds.has(id) && !missing.includes(id))).length,
@@ -56,7 +64,8 @@ export function briefings(dbPath, workboard, suggestions, now = Date.now(), work
     const reports = topicReports(db, suggestions)
     const pending = suggestions.filter(s => !reports.some(r =>
       r.source === s.source && r.key === s.key && r.revision === s.revision))
-    const window = releaseWindow(workboard)
+    const window = reportedWindow(releaseWindow(workboard), now, process.env.COORD_RELEASE_LEDGER,
+      process.env.COORD_RELEASE_CHECKOUT)
     let current
     try {
       current = reconcile(workboard, suggestions, now, window)
@@ -68,6 +77,7 @@ export function briefings(dbPath, workboard, suggestions, now = Date.now(), work
     }
     const clocks = current && statusClocks(db, current)
     let latest = null
+    let sinceSaved
     const journeys = current ? releaseJourneys(db, current) : {}
     if (current) {
       delete current.presentIds
@@ -85,6 +95,8 @@ export function briefings(dbPath, workboard, suggestions, now = Date.now(), work
         db.prepare('DELETE FROM briefings WHERE slot < ?').run(slot - 14 * 24 * hour)
         db.exec('COMMIT')
       }
+      const saved = db.prepare('SELECT snapshot FROM briefings WHERE slot = ?').get(slot)
+      if (saved) sinceSaved = interval(current, JSON.parse(saved.snapshot))
     }
     const history = db.prepare('SELECT slot,summary FROM briefings ORDER BY slot DESC LIMIT 8').all()
       .map(row => ({ slot: row.slot, ...JSON.parse(row.summary) }))
@@ -101,7 +113,7 @@ export function briefings(dbPath, workboard, suggestions, now = Date.now(), work
       }
     }
     return {
-      next, latest, unavailable: !current, history, journeys, releasePlan, reports, releaseWindow: current ? window : undefined,
+      hours, next, latest, sinceSaved, unavailable: !current, history, journeys, releasePlan, reports, releaseWindow: current ? window : undefined,
       tasks, modified: current?.modified ?? null
     }
   } finally {

@@ -1,9 +1,10 @@
+import { PinProvider } from "./components/Pins";
 import { WorkerStrip } from "@/components/WorkerStrip";
 import { DialogClose } from "@/components/ui/dialog";
 import { Answers, useAnswers } from "@/questions/state";
 import { Questions, Summary } from "@/questions/Questions";
 import { Island } from "@/questions/Island";
-import { CircleHelp, Activity, Ellipsis } from "lucide-react";
+import { CircleHelp, Activity, Ellipsis, Clock3 } from "lucide-react";
 import { ProjectSwitcher, Fleet } from "./components/ProjectSwitcher";
 import { FeatureFiles } from "./components/FeatureFiles";
 import { type Feed, type Snapshot, time, sourceName, words } from "./lib/snapshot";
@@ -229,6 +230,8 @@ function Board() {
   const intake = data.operations?.intake;
   const pending = intake?.unresolved ?? messages.filter((m) => !seen.has(m.id)).length;
   const handoff = handoffAction(data.operations?.handoff?.state, data.rotation) || data.operations?.continuity?.problem;
+  const trial = enabled && (page === "overview" || page === "questions") && data.questionsUntil &&
+    data.questionsUntil <= (now + 3 * 3600) * 1000 ? data.questionsUntil : null;
   const counts = {
     overview: 0,
     questions: desk.questions.filter(q=>q.kind==="q").length,
@@ -277,6 +280,7 @@ function Board() {
     </>
   );
   return (
+    <PinProvider key={workspace?.current ?? "local"} project={workspace?.current ?? "local"} defaults={briefing?.releasePlan?.pins}>
     <Answers.Provider value={enabled?desk:null}>
     <OwnerContext.Provider value={key ? { open, files: (id) => go("files", id), message: (id) => go("messages", "#" + id) } : null}>
       <div className="coord-shell min-h-dvh md:grid md:grid-cols-[200px_minmax(0,1fr)]">
@@ -352,15 +356,33 @@ function Board() {
           </div>
         </aside>
         <main className="min-w-0 pb-16 md:pb-0">
-          <header className="coord-top flex h-14 items-center justify-between gap-3 border-b px-5 text-xs text-muted-foreground md:px-8">
+          <header className="coord-top flex min-h-14 flex-wrap items-center justify-between gap-x-4 gap-y-1 border-b px-4 py-2 text-xs text-muted-foreground md:px-6">
             <span className="text-sm font-semibold text-foreground">{pages.find(([id]) => id === page)?.[1]}</span>
-            <div className="flex items-center gap-2">
+            <div className={"order-last flex min-w-0 basis-full flex-wrap items-center gap-x-4 gap-y-1 empty:hidden xl:order-none xl:basis-auto xl:ml-2" + (queued ? " xl:max-w-[calc(50%-18rem)]" : "")}>
+              {enabled && page === "overview" && <Summary />}
+              {page === "overview" && handoff && (
+                <button className="flex items-center gap-1 text-left text-exception-ink hover:underline" onClick={() => go("operations")}>
+                  <Activity className="size-3.5 shrink-0" />{handoff}
+                </button>
+              )}
+            </div>
+            <div className="ml-auto flex items-center gap-2">
+              {trial && (
+                <DetailDialog title="Mac decision sync" trigger={
+                  <button className="flex items-center gap-1 text-attention-ink hover:underline">
+                    <Clock3 className="size-3.5" />
+                    {trial <= now * 1000 ? "Sync paused" : "Sync until " + new Date(trial).toLocaleTimeString("en-GB", { timeZone:"Asia/Bangkok", hour:"2-digit", minute:"2-digit" })}
+                  </button>
+                }>
+                  <p>Decision sync, sending and reminders {trial <= now * 1000 ? "paused" : "pause"} at {time(trial / 1000)} for this Mac trial.</p>
+                </DetailDialog>
+              )}
               {stale(data.checked_at, now) && (
                 <Badge size="sm" variant="warning-light">
                   Stale
                 </Badge>
               )}
-              <span className={queued ? "tabular max-xl:sr-only" : "tabular max-sm:sr-only"}>{data.checked_at ? "Checked " + time(data.checked_at) : "No checks yet"}</span>
+              <span className={queued ? "sr-only" : "tabular max-xl:sr-only"}>{data.checked_at ? "Checked " + time(data.checked_at) : "No checks yet"}</span>
               <Button
                 size="icon-sm"
                 variant="ghost"
@@ -374,15 +396,6 @@ function Board() {
           </header>
           {enabled&&<Island/>}
           <div className={"coord-page " + page}>
-            {enabled && data.questionsUntil && (page==="questions" || page==="overview") &&
-              data.questionsUntil <= (now + 3*3600)*1000 && (
-              <p role="status" className="text-sm text-attention-ink">
-                {data.questionsUntil <= now*1000
-                  ? "Decision sync, sending and reminders paused at "
-                  : "Decision sync, sending and reminders pause at "}
-                {time(data.questionsUntil/1000)} · Mac trial
-              </p>
-            )}
             {monitor?.missing && (
               <p role="alert" className="text-exception-ink">
                 Coordinator ID unavailable. Conversation capture is paused for this source. Check the handoff file.
@@ -401,8 +414,6 @@ function Board() {
             {enabled&&page==="questions"&&<Questions/>}
             {page === "overview" && (
               <>
-                {handoff && <button className="block text-left text-sm text-exception-ink underline" onClick={() => go("operations")}>{handoff}</button>}
-                {enabled && <Summary />}
                 <Dashboard data={data} now={now} go={go} />
                 <WorkerStrip data={data} now={now} />
                 {!briefing && <Button variant="outline" onClick={() => go("requests")}>Requests · {counts.requests} open</Button>}
@@ -492,6 +503,7 @@ function Board() {
       )}
     </OwnerContext.Provider>
     </Answers.Provider>
+    </PinProvider>
   );
 }
 createRoot(document.getElementById("root")!).render(<Board />);

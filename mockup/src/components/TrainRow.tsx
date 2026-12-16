@@ -1,3 +1,4 @@
+import { time } from "./Briefing";
 import { DetailDialog } from "./DetailDialog";
 import { ArrowRight, Maximize2, Files, GitBranch, GitPullRequest } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -35,6 +36,7 @@ export function TrainRow({ train, rows, onInspect, onFiles }: TrainRowProps) {
               </span>
               <span className="block mt-1 [overflow-wrap:anywhere] text-xs text-muted-foreground" title={action}>
                 {train.id} · {action}
+                <span className="block">{train.updatedAt ? "Updated " + time(train.updatedAt) + " Bangkok" : "Update time unknown"}</span>
               </span>
             </span>
             <span className="hidden shrink-0 sm:block">
@@ -73,6 +75,9 @@ export function TrainRow({ train, rows, onInspect, onFiles }: TrainRowProps) {
             : train.source === "task"
               ? "Same work item"
               : "Linked by target branch"}
+        </p>
+        <p className="mb-2 text-xs text-muted-foreground">
+          {train.updatedAt ? "Latest task edit, push or merge · " + time(train.updatedAt) + " Bangkok" : "Update time unknown"}
         </p>
         <p className="mb-2 font-medium">{action}</p>
         <ol className="divide-y">

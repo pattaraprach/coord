@@ -16,6 +16,14 @@ const itemSchema = z.object({
 });
 const schema = z.object({
   name: short,
+  version: z.string().regex(/^\d+\.\d+\.\d+$/).optional(),
+  decisionRef: short.optional(),
+  reported: z.boolean().optional(),
+  notes: z.object({
+    hash: z.string().regex(/^[a-f0-9]{40,64}$/),
+    changes: z.array(z.object({ group: short, title: short, prs: z.array(z.number().int().positive()) })).max(200),
+  }).optional(),
+  estimate: short.optional(),
   updated: timestamp,
   source: short,
   eta: timestamp.optional(),
@@ -176,7 +184,7 @@ export function landing(data: Briefings, now: number) {
   }
 
   const candidates = items.filter((i) => i.item?.scope === "candidate");
-  const delivered = !!candidates.length && candidates.every((i) => i.scope === "live");
+  const delivered = !plan?.reported && !!candidates.length && candidates.every((i) => i.scope === "live");
   const gates = (plan?.gates ?? []).map((gate) => {
     const pr = gate.pr ? owners.get(gate.pr)?.prs.find((p) => p.n === gate.pr) : undefined;
     return {
@@ -200,7 +208,24 @@ export function landing(data: Briefings, now: number) {
     items,
     delivered,
     atRisk,
-    production: delivered || !plan?.eta || !candidates.length ? "Not scheduled" : production.text,
+    production: delivered || (!candidates.length && !plan?.reported) ? "Not scheduled"
+      : plan?.eta ? production.text
+      : plan?.estimate ? (outdated ? "Last estimate · " : "") + plan.estimate : "Not scheduled",
     invalid: data.releaseWindow !== undefined && !plan,
   };
+}
+
+type Report = { ref: string; history: { at: number; stage: string; detail: string }[] };
+
+export function releaseSignal(data: Briefings, plan: ReturnType<typeof landing>["plan"], history: Report[]) {
+  const notes = data.tasks.flatMap(t => t.prs.flatMap(pr => {
+    if (pr.rawState !== "open") return [];
+    const version = /^release notes\s+v?(\d+\.\d+\.\d+)(?=\s|$)/i.exec(pr.title ?? "")?.[1];
+    return version ? [{ version, n: pr.n }] : [];
+  }));
+  const updates = history.flatMap(answer => {
+    if (answer.ref !== plan?.decisionRef) return [];
+    return answer.history.filter(e => (e.stage === "progress" || e.stage === "proof") && e.detail.trim());
+  }).sort((a, b) => b.at - a.at);
+  return { notes, updates };
 }

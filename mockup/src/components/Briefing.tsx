@@ -57,6 +57,8 @@ export type Briefings = {
   unavailable: boolean;
   latest: Summary | null;
   history: (Summary & { slot: number })[];
+  sinceSaved?: Pick<Summary, "changed" | "comparedAt">;
+  hours?: number[];
   next: number;
   tasks: Task[];
   modified: number | null;
