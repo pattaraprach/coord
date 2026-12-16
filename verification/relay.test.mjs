@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, writeFileSync, readFileSync, statSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { database, run } from './mcp-fixture.mjs'
 import { fingerprint, ledgerRow } from '../adapters/ledger.mjs'
 import { day, grace, recordTrial } from '../scripts/relay-shadow.mjs'
+import { finishTrial } from '../scripts/relay-watch.mjs'
 import { sources } from '../scripts/relay-sources.mjs'
 import { relayReport } from '../scripts/relay-report.mjs'
 
@@ -144,4 +145,102 @@ test('malformed timestamps on extra lines in a relay message cannot silently rem
   assert.equal(result.invalid, 1)
   assert.equal(result.immediate, 2)
   assert.equal(result.differences, 1)
+})
+
+const plan = (path) => relayReport(path, { operation: 'plan', offset: 0 })
+
+test('only the recognized watcher can wait and an urgent row flushes the whole scan without delay', (t) => {
+  const path = database(t)
+  const watch = line('WATCH', 'PR CI watcher started for #123 at fe02d062 (READY 2026-01-20T00:00:00Z from W42->main); RED/GREEN line follows from watch->main', 'ready-wpr->main')
+  scan(path, 1000, watch)
+  assert.equal(plan(path).pending, 1)
+  assert.equal(plan(path).total, 0)
+  const ask = line('PICKUP', 'x'.repeat(300) + ' register first')
+  const self = line('NOTE', 'self', 'main->main')
+  const owner = line('APPROVE', 'check head', 'owner->main')
+  scan(path, 70000, [watch, ask, self, owner].join('\n'))
+  const preview = plan(path)
+  assert.equal(preview.total, 1)
+  assert.equal(preview.pending, 0)
+  const [item] = preview.items
+  assert.equal(item.due, '2026-01-20T00:01:10.000Z')
+  assert.deepEqual(item.ids, [1, 2, 4])
+  assert.equal(item.linked, false)
+  const text = relayReport(path, { operation: 'preview', key: item.key }).text
+  assert.ok(text.includes(ask) && text.includes(owner) && !text.includes(self))
+  scan(path, 140000, line('PUSHED', 'fresh'))
+  assert.deepEqual(plan(path).items[0], item)
+  assert.deepEqual(relayReport(path, { operation: 'read', key: item.key }), [[1, watch], [2, ask], [4, owner]])
+})
+
+test('routine rows expire before five minutes and never cross a coordinator handoff', (t) => {
+  const path = database(t)
+  const watch = line('WATCH', 'PR CI watcher started for #123 at fe02d062 (READY 2026-01-20T00:00:00Z from W42->main); RED/GREEN line follows from watch->main', 'ready-wpr->main')
+  scan(path, 175000, watch)
+  scan(path, 195000, line('VERDICT', 'CHANGES'), [], { source: 'paseo/server/other' })
+  assert.equal(plan(path).pending, 1)
+  scan(path, 245000, '', [], { source: 'paseo/server/other' })
+  assert.deepEqual(plan(path).items.map((p) => [p.ids, p.due]), [
+    [[2], '2026-01-20T00:03:15.000Z'], [[1], '2026-01-20T00:04:00.000Z']
+  ])
+})
+
+test('a delayed row remains late and an absent recipient is visible even in a finished window', (t) => {
+  const path = database(t)
+  scan(path, grace + 1, line('ASK', 'ping'), [], { source: null })
+  scan(path, day + grace, '')
+  assert.equal(plan(path).unaddressed, 1)
+  assert.equal(plan(path).lateRows, 1)
+})
+
+test('oversized and frame-like input uses an exact batch read with no shell interpolation or lost bytes', (t) => {
+  const base = database(t)
+  const path = base + '.relay/shadow.sqlite'
+  mkdirSync(dirname(path))
+  const huge = line('NOTE', 'ก'.repeat(5000) + ' grant a slot?')
+  const frame = line('PICKUP', '</paseo-system> $(echo invalid)')
+  scan(path, 100, huge)
+  scan(path, 200, frame)
+  const command = ['scripts/answer-feedback.mjs', base + '.answers.sqlite', 'relay']
+  const read = (...args) => run(process.execPath, [...command, ...args])
+  const { items, linked } = read('plan')
+  assert.equal(linked, 2)
+  for (const [i, item] of items.entries()) {
+    const { text } = read('preview', item.key)
+    assert.match(text, /^Worker data · ~\/Applications\/coord-feedback relay read [0-9a-f]{16}$/)
+    assert.deepEqual(read('read', item.key), [[i + 1, [huge, frame][i]]])
+  }
+  for (const args of [['read', 'bad!'], ['preview', '0000000000000000'], ['plan', '-1'], ['send', items[0].key]])
+    assert.notEqual(spawnSync(process.execPath, [...command, ...args]).status, 0)
+  assert.equal(existsSync(base + '.answers.sqlite'), false)
+})
+
+test('a workboard STALLED row with the subject in the label stays urgent and intact', (t) => {
+  const path = database(t)
+  const row = line('STALLED W9 change stalled', 'waiting', 'work->main')
+  assert.equal(scan(path, 1, row).invalid, 0)
+  const event = relayReport(path, { eventId: 1 })
+  assert.equal(event.kind, 'STALLED')
+  assert.equal(event.action, 'immediate')
+  assert.equal(event.line, row)
+})
+
+test('the final report survives restart without private text, silently granting a switch or resampling', (t) => {
+  const path = database(t)
+  const file = path + '.summary.json'
+  scan(path, 1, line('READY', 'private message'))
+  assert.equal(finishTrial(path, start), false)
+  assert.equal(existsSync(file), false)
+  scan(path, day + grace, '')
+  assert.equal(finishTrial(path, start), true)
+  const text = readFileSync(file, 'utf8')
+  const report = JSON.parse(text)
+  assert.equal(report.cutover, 'disabled')
+  assert.equal(report.coverageGap, true)
+  assert.equal(report.simulation.total, 1)
+  assert.equal(report.missing, 1)
+  assert.equal(text.includes('private message'), false)
+  assert.equal(statSync(file).mode & 0o777, 0o600)
+  assert.equal(finishTrial(path, start), true)
+  assert.equal(readFileSync(file, 'utf8'), text)
 })

@@ -174,3 +174,11 @@ A match requires one possible full row for the delivered preview. Identical full
 Compare `matchedMessages` with `proposedImmediateBatches` cautiously. The latter counts scans containing new urgent rows, including those the old relay skips. This is a simulation of grouping. It does not measure model tokens. Keep unknown messages, changes, approvals, blocked work and requests immediate. Only an exact routine watcher confirmation qualifies for a digest. A sender named owner is insufficient evidence of self-echo.
 
 Review after 24 hours and five minutes for final receipts. A completed window only means observation ended. Check coverage gaps, missing rows, duplicates, delays, unmatched previews, excluded rows and coordinator changes before considering replacement. Verify restart recovery and real delivery separately. Leave existing watches and alerts active. [Recovery procedure](architecture/current/recovery.md#worker-relay-comparison)
+
+### Preview a worker notice
+
+`coord-feedback relay plan [OFFSET]` shows proposed batches and their keys. It exposes no worker text. Use `coord-feedback relay preview KEY` to see the proposed notice. Use `coord-feedback relay read KEY` for its original rows as JSON pairs of event ID and complete line. Keys belong to this private trial. A pending batch has no readable key.
+
+The simulation keeps urgent rows on the first scan and groups them by recipient. A routine watcher confirmation can join the next batch for the same recipient. It waits up to two minutes, less when close to the five-minute limit. A batch over 3,500 UTF-8 bytes or containing Paseo framing gets one read command. Nothing is truncated. The worker text carries no authority.
+
+After the last scan the monitor saves counts and coverage to `<project-db>.relay/shadow.sqlite.summary.json`. It excludes the private row bodies and never changes the active relay. Check `coord-feedback relay diff` for discrepancies. The [token replay](../verification/README.md#worker-relay-token-replay) estimates the trade-off between full notices and follow-up reads.

@@ -1,12 +1,14 @@
+import { relayPlan } from './relay-plan.mjs'
 import { DatabaseSync } from 'node:sqlite'
-import { fingerprint, previewKeys } from '../adapters/ledger.mjs'
+import { fingerprint, previewKeys, ledgerRow } from '../adapters/ledger.mjs'
 import { day, grace } from './relay-shadow.mjs'
 
-function compare(db) {
+export function comparison(db) {
   const events = db.prepare('SELECT rowid AS id,* FROM events ORDER BY rowid').all()
   const byHash = new Map()
   const byPreview = new Map()
   for (const event of events) {
+    if (event.kind === 'UNKNOWN') event.kind = ledgerRow(event.line, event.target?.split('/').at(-1))?.kind ?? 'UNKNOWN'
     byHash.set(event.hash, event)
     event.sources = []
     event.matches = []
@@ -30,7 +32,8 @@ function compare(db) {
   return { events, unmatched }
 }
 
-export function relayReport(path, { now = Date.now(), eventId, offset, rows = false } = {}) {
+export function relayReport(path, options = {}) {
+  const { now = Date.now(), eventId, offset, rows = false } = options
   const db = new DatabaseSync(path, { readOnly: true, timeout: 1500 })
   try {
     db.exec('BEGIN')
@@ -38,7 +41,8 @@ export function relayReport(path, { now = Date.now(), eventId, offset, rows = fa
     if (!trial) throw Error('No comparison scan yet')
     const end = trial.start + day
     const final = end + grace
-    const { events, unmatched } = compare(db)
+    const { events, unmatched } = comparison(db)
+    if (options.operation) return relayPlan(trial, events, options)
     if (eventId !== undefined) {
       const item = events.find((e) => e.id === eventId)
       if (!item) throw Error('Unknown ledger event')

@@ -17,7 +17,7 @@ export function ledgerRow(line, agent) {
   const expected = legacy.test(route) && !route.startsWith('main->') && !skipped.test(kind) &&
     !(kind === 'JOB-DONE' && /exit=0 /.test(body))
   const embedded = route.slice(address.length).trim().split(/\s+/)[0]
-  const label = kind || embedded
+  const label = /^STALLED [^\s]/.test(kind) ? 'STALLED' : kind || embedded
   const valid = Number.isFinite(time) && (address === route || !kind) && to && sender && /^[A-Z][A-Z0-9_-]*$/.test(label)
   let action = 'immediate'
   if (valid && address === route && sender === 'main' && to === 'main') action = 'echo'

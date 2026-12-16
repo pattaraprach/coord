@@ -20,6 +20,7 @@ if (!cmd || ['--help', '-h', 'help'].includes(cmd)) {
       'coord-feedback show BATCH [REF]',
       'coord-feedback fleet',
       'coord-feedback relay [diff [OFFSET]|rows [OFFSET]|EVENT_ID]',
+      'coord-feedback relay plan [OFFSET] | preview KEY | read KEY',
       'coord-feedback workers [HOST]',
       'coord-feedback checks [--all|TASK]',
       'coord-feedback reported message/ID TOPIC REVISION REFERENCE "result summary"',
@@ -49,14 +50,24 @@ if (cmd === 'reported') {
 }
 if (cmd === 'relay') {
   const { relayReport } = await import('./relay-report.mjs')
-  const page = id === 'diff' || id === 'rows'
-  if (!dashboard || dashboard === path || note.length || (!page && ref !== undefined) ||
-      (id && !page && !/^[1-9]\d{0,9}$/.test(id)) || (ref && !/^\d{1,9}$/.test(ref)))
-    throw Error('Use relay, relay diff|rows [OFFSET] or relay EVENT_ID')
+  const page = ['rows', 'diff', 'plan'].includes(id)
+  const batch = ['read', 'preview'].includes(id)
+  const valid = page ? /^\d{1,9}$/.test(ref ?? '0') : batch ? /^[0-9a-f]{16}$/.test(ref ?? '')
+    : ref === undefined && (id === undefined || /^[1-9]\d{0,9}$/.test(id))
+  if (!dashboard || dashboard === path || note.length || !valid)
+    throw Error('Use relay [diff|rows|plan [OFFSET] | preview|read KEY | EVENT_ID]')
   const file = dashboard + '.relay/shadow.sqlite'
   if (!existsSync(file)) throw Error('No relay comparison yet')
-  const options = page ? { rows: id === 'rows', offset: Number(ref ?? 0) } : id ? { eventId: Number(id) } : {}
-  console.log(JSON.stringify(relayReport(file, options)))
+  const options = {}
+  if (page) options.offset = Number(ref ?? 0)
+  if (batch || id === 'plan') options.operation = id
+  if (batch) options.key = ref
+  if (id === 'rows') options.rows = true
+  if (!page && !batch && id) options.eventId = Number(id)
+  const output = JSON.stringify(relayReport(file, options))
+  await new Promise((resolve, reject) =>
+    process.stdout.write(output + '\n', (error) => (error ? reject(error) : resolve()))
+  )
   process.exit(0)
 }
 if (cmd === 'fleet') {

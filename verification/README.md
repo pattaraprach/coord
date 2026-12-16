@@ -53,3 +53,20 @@ Keep SQL ownership mandatory. Use Coherence when changing the capture path. The 
 ## Handoff checks a bounded transfer
 
 [Handoff](models/Handoff.tla) explores three generations and up to two changes to the work. [Unfenced](models/Unfenced.cfg) allows a retired generation to write. [Unchecked](models/Unchecked.cfg) accepts an outdated briefing. Both controls must violate their respective invariants. The [MCP tests](rotation.test.mjs) check real SQLite transactions and process failure. Tear’s `handoff` test exercises colliding and repeated connections through the CLI.
+
+## Worker relay token replay
+
+Use a private copy or the active read-only comparison database. Install [tiktoken](https://github.com/openai/tiktoken) in a separate Python environment. Set `COORD_TOKEN_PYTHON` to that Python executable and warm the encoding cache before the replay.
+
+```sh
+"$COORD_TOKEN_PYTHON" -I -c 'import tiktoken; tiktoken.get_encoding("o200k_base")'
+node verification/relay-cost.mjs "$DB.relay/shadow.sqlite"
+node verification/relay-cost.mjs "$DB.relay/shadow.sqlite" 65
+node verification/relay-cost.mjs "$DB.relay/shadow.sqlite" 120
+```
+
+The default uses observed scan times. The optional seconds simulate ideal polling from posted times, without network delay or outages. Rows with missing or pretrial timestamps cannot support that simulation. The script reads the private ledger locally and outputs only aggregate counts. It never contacts an LLM. The first encoding load can download the vocabulary.
+
+Compare the same uniquely matched rows first. Count one modelled Paseo envelope per message. For the old relay, count the matched preview fragments and one full line per clipped row. For the proposed relay, count the inline batch or its pointer, read command and full result. The half-volume case uses half the old full-read tokens. The break-even percentage is the share of that reread volume needed for the inline approach to save input tokens. `allRows` includes rows omitted by the current filter. Unmatched previews stay in the delivery audit.
+
+Message IDs and wrapper text are approximations. Model output, other tool framing, caching, unrelated content in mixed messages and the number of real rereads are unknown. Do not infer billed usage or delivery reliability from the replay.
