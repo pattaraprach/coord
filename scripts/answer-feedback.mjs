@@ -19,6 +19,7 @@ if (!cmd || ['--help', '-h', 'help'].includes(cmd)) {
       'coord-feedback list',
       'coord-feedback show BATCH [REF]',
       'coord-feedback fleet',
+      'coord-feedback relay [diff [OFFSET]|rows [OFFSET]|EVENT_ID]',
       'coord-feedback workers [HOST]',
       'coord-feedback checks [--all|TASK]',
       'coord-feedback reported message/ID TOPIC REVISION REFERENCE "result summary"',
@@ -44,6 +45,18 @@ if (cmd === 'reported') {
   if (!dashboard || dashboard === path || note.length !== 3) throw Error('Use reported message/ID TOPIC REVISION REFERENCE "result summary"')
   const { reportTopic } = await import('./coordinator-pass.mjs')
   console.log(JSON.stringify(await reportTopic(dashboard, id, ref, ...note)))
+  process.exit(0)
+}
+if (cmd === 'relay') {
+  const { relayReport } = await import('./relay-report.mjs')
+  const page = id === 'diff' || id === 'rows'
+  if (!dashboard || dashboard === path || note.length || (!page && ref !== undefined) ||
+      (id && !page && !/^[1-9]\d{0,9}$/.test(id)) || (ref && !/^\d{1,9}$/.test(ref)))
+    throw Error('Use relay, relay diff|rows [OFFSET] or relay EVENT_ID')
+  const file = dashboard + '.relay/shadow.sqlite'
+  if (!existsSync(file)) throw Error('No relay comparison yet')
+  const options = page ? { rows: id === 'rows', offset: Number(ref ?? 0) } : id ? { eventId: Number(id) } : {}
+  console.log(JSON.stringify(relayReport(file, options)))
   process.exit(0)
 }
 if (cmd === 'fleet') {

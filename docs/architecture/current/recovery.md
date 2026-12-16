@@ -82,3 +82,9 @@ Retry a read with the previous completed version. Keep the prior set while a sou
 ## Native wake across a restart
 
 Reuse the same local notification identity and project database location. A changed target gets a separate message identity. Registration uses a stable project key. A failed check before transmission permits another attempt. Once a send has started, a timeout or lost reply stays uncertain. Check the coordinator timeline before intervention. An accepted queue entry, a read receipt and proof of the work are separate facts. See [setup](../../operations.md#native-paseo-notifications) and [rejection cases](../../../verification/signal.test.mjs).
+
+## Worker relay comparison
+
+Restart the board with its original database, start time and host set. Each committed scan saves source fingerprints, first sightings and the conversation cursor together. Unchanged copies skip parsing. A failed read retains prior sightings and marks the source stale. A gap longer than five minutes remains visible after recovery. Missing the final scan delays completion until the monitor returns. Preserve the comparison directory when investigating a gap. A fresh trial needs a separate directory and fixed start time.
+
+If the monitor stops or a database write fails, check the last scan time and coverage in [the local report](../../operations.md#worker-relay-comparison). Resolve clock or host errors before starting a new window. Never turn off the working relay on the strength of a completed comparison. [Rejection tests](../../../verification/relay.test.mjs)

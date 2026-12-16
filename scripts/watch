@@ -60,6 +60,7 @@ if (config.path || config.pinned.length) {
 }
 const url = 'ws://127.0.0.1:' + port + '/ws'
 const now = () => Math.floor(Date.now() / 1000)
+let comparison
 
 function run(file, args, input, timeout = 20000) {
   const child = spawnSync(file, args, {
@@ -147,6 +148,15 @@ async function cycle() {
       publishHealth(db, health)
       const snapshot = run(cli, [db, 'board'])
       const published = saveBoard(db, snapshot, workboard, selection)
+      if (!options.once && process.env.COORD_RELAY_START && !comparison) {
+        const target = selection.coordinator
+        const feed = results.find((result) => result.source === target)
+        const healthy = !!feed && !feed.backlog && !['unavailable', 'sync_failed', 'gap'].includes(feed.state)
+        comparison = import('./relay-watch.mjs')
+          .then(({ compareRelay }) => compareRelay(db, target, snapshot.messages, healthy))
+          .catch(() => process.stderr.write('Relay comparison failed. Check the private trial and its sources.\n'))
+          .finally(() => { comparison = null })
+      }
       if (published) {
         health.coordinator_checks_due = published.latest?.coordinatorChecks?.length
         const tracker = run(cli, [db, 'admin'], {

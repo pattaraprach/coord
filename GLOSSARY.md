@@ -171,3 +171,13 @@ Active warnings and red checks visible to a coordinator for one project. Each ta
 **Answer batch**
 
 One explicit send of one or more answers to the current coordinator. A draft is excluded. The batch shares one delivery attempt. Each answer has its own acknowledgement, progress and evidence. Verifying one answer leaves its siblings open.
+
+### Worker relay comparison
+
+**Ledger row**
+
+One distinct line addressed to the coordinator. Copies of that exact line across worker and local files share one event reference.
+
+**Relay receipt**
+
+A preview observed in the coordinator conversation that matches exactly one ledger row. It shows what reached the conversation. Work completion needs separate proof.

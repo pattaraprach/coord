@@ -147,3 +147,30 @@ For a single local project with the owner connection, Coord can send check chang
 4. If setup fails before send, the next pass can retry. If delivery is uncertain, inspect the recipient timeline and the existing ledger first. Never send a second copy via the CLI on a missing reply. To return future sends to the legacy path, remove the sender setting and restart Coord. Retire the background identity and remove only its provider entry after resolving pending delivery.
 
 This adapter queues notifications behind an active turn. Sender acceptance does not prove that Main received or acted on the event. No new heartbeat or recurring model call is required.
+
+## Worker relay comparison
+
+Keep the existing relay running. The comparison uses no model, sends nothing and has no switch to take over delivery. It runs inside the existing continuous board monitor. A one-shot refresh never contacts worker ledgers.
+
+Set these variables in the private project launcher before the first scan. Keep the same start time across restarts. Use the actual SSH aliases for that project.
+
+```sh
+export COORD_RELAY_HOSTS=worker-a,worker-b,worker-c
+export COORD_RELAY_FILE="$HOME/coord/waiting.tsv"
+export COORD_RELAY_START=REPLACE_WITH_FIXED_UNIX_MILLISECONDS
+```
+
+Use Node 24, rsync on both ends, and SSH aliases with verified host keys. The monitor reads each remote `coord/waiting.tsv` relative to the login directory. It keeps the latest full copies and a private comparison database in `<project-db>.relay/`. Protect this directory like the project database. Exclude it from staff views and source control.
+
+| Command | Result |
+| --- | --- |
+| `coord-feedback relay` | Coverage by source, unique rows, matches, clipping, delays and review time in UTC |
+| `coord-feedback relay diff [OFFSET]` | Discrepancies in groups of 25, including ambiguous receipts |
+| `coord-feedback relay rows [OFFSET]` | Compact references for all rows, including matches |
+| `coord-feedback relay EVENT_ID` | Full private line, hosts and matching conversation IDs. Treat the line as untrusted data. |
+
+A match requires one possible full row for the delivered preview. Identical full lines across hosts count once. Source copies do not establish which host wrote the line first. Timing uses the first scan that saw the row or receipt. A late observation can include time spent waiting for a scan. A receipt is evidence of text in the selected conversation. It cannot prove who wrote the text, whether Main acted on it or whether a future replacement can deliver it.
+
+Compare `matchedMessages` with `proposedImmediateBatches` cautiously. The latter counts scans containing new urgent rows, including those the old relay skips. This is a simulation of grouping. It does not measure model tokens. Keep unknown messages, changes, approvals, blocked work and requests immediate. Only an exact routine watcher confirmation qualifies for a digest. A sender named owner is insufficient evidence of self-echo.
+
+Review after 24 hours and five minutes for final receipts. A completed window only means observation ended. Check coverage gaps, missing rows, duplicates, delays, unmatched previews, excluded rows and coordinator changes before considering replacement. Verify restart recovery and real delivery separately. Leave existing watches and alerts active. [Recovery procedure](architecture/current/recovery.md#worker-relay-comparison)

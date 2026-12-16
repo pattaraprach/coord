@@ -27,7 +27,7 @@ for name in paseo interpret; do
   cp adapters/"$name"/*.mjs adapters/"$name"/package*.json "$dir/"
   npm ci --prefix "$dir" --omit=dev --ignore-scripts --no-audit --no-fund
 done
-cp adapters/question-source.mjs adapters/owner-questions.py adapters/change-scope.mjs adapters/issue-links.mjs adapters/work-title.mjs adapters/identifiers.mjs adapters/artifacts.mjs adapters/merge-train.mjs adapters/ci-journey.mjs adapters/workboard.mjs adapters/release-plan.mjs "$stage/adapters/"
+cp adapters/question-source.mjs adapters/owner-questions.py adapters/change-scope.mjs adapters/issue-links.mjs adapters/work-title.mjs adapters/identifiers.mjs adapters/ledger.mjs adapters/artifacts.mjs adapters/merge-train.mjs adapters/ci-journey.mjs adapters/workboard.mjs adapters/release-plan.mjs "$stage/adapters/"
 cp -R mockup/src mockup/tsconfig.json mockup/package*.json mockup/*.html mockup/vite.config.ts "$stage/mockup/"
 npm ci --prefix "$stage/mockup" --ignore-scripts --no-audit --no-fund
 npm run build --prefix "$stage/mockup"
