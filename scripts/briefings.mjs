@@ -64,9 +64,9 @@ export function briefings(dbPath, workboard, suggestions, now = Date.now()) {
       const baseline = db.prepare('SELECT snapshot FROM briefings WHERE slot < ? ORDER BY slot DESC LIMIT 1').get(slot)
       latest = summarize(current, baseline && JSON.parse(baseline.snapshot), suggestions)
       if (clocks) latest.coordinatorChecks = [...clocks]
-        .filter(([,clock]) => clock.check?.dueAt <= now)
-        .sort((a,b) => a[1].check.dueAt - b[1].check.dueAt)
-        .map(([id,{check}]) => ({ id, ...check }))
+        .filter(([, clock]) => clock.check?.actor !== 'owner' && clock.check?.dueAt <= now)
+        .sort((a, b) => a[1].check.dueAt - b[1].check.dueAt)
+        .map(([id, { check }]) => ({ id, ...check }))
       if (!prior || prior.slot < slot) {
         db.exec('BEGIN IMMEDIATE')
         db.prepare('INSERT INTO briefings SELECT ?,?,? WHERE NOT EXISTS (SELECT 1 FROM briefings WHERE slot>=?)')

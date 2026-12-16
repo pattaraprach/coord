@@ -19,6 +19,7 @@ export type Change = {
   live: string | null;
 };
 export type Pull = Omit<Change, "at"> & {
+  evidence?: { scope?: { checks?: string[] }; unmatched?: boolean; invalid?: boolean };
   n: number;
   title?: string;
   rawState: string;

@@ -80,42 +80,36 @@ test('a ready job with no pickup remains overdue for a day, then a bound worker 
     candidate: { generation: term }
   } = command('admin', { kind: 'nominate', session: 'session-one', expected: 0 })
   const coordinator = await connect(t, db, '--coordinator', 'session-one', String(term))
-  const before = body(await coordinator.call('coord_resume'))
+  const before = body(await coordinator.call('coord_read', { workflow: 'resume' }))
   assert.equal(before.sections.assignments.total, 1)
   dispatch({ ...sample(), host, slots: 1 })
   const { attempt, generation } = dispatch({ kind: 'claim', action: 'first', worker, host }).assignment
-  refused(await coordinator.call('coord_ready', { checkpoint: before.checkpoint }))
-  const fresh = body(await coordinator.call('coord_resume'))
-  body(await coordinator.call('coord_ready', { checkpoint: fresh.checkpoint }))
+  refused(await coordinator.call('coord_write', { workflow: 'ready', input: { checkpoint: before.checkpoint } }))
+  const fresh = body(await coordinator.call('coord_read', { workflow: 'resume' }))
+  body(await coordinator.call('coord_write', { workflow: 'ready', input: { checkpoint: fresh.checkpoint } }))
   const wrong = await connect(t, db, '--attempt', 'wrong', String(attempt), String(generation))
-  refused(await wrong.call('coord_assignment'))
-  refused(await wrong.call('coord_pickup', { action: 'pickup' }))
+  refused(await wrong.call('coord_read', { workflow: 'assignment' }))
+  refused(await wrong.call('coord_write', { workflow: 'pickup', input: { action: 'pickup' } }))
   const client = await connect(t, db, '--attempt', worker, String(attempt), String(generation))
-  assert.deepEqual(client.names, [
-    'coord_assignment',
-    'coord_pickup',
-    'coord_progress',
-    'coord_result',
-    'coord_status'
-  ])
-  assert.equal(body(await client.call('coord_assignment')).id, work.id)
-  refused(await client.call('coord_pickup', { action: 'take', attempt: 50 }))
-  assert.equal(body(await client.call('coord_pickup', { action: 'take' })).state, 'running')
+  assert.deepEqual(client.names, ['coord_read', 'coord_write'])
+  assert.equal(body(await client.call('coord_read', { workflow: 'assignment' })).id, work.id)
+  refused(await client.call('coord_write', { workflow: 'pickup', input: { action: 'take', attempt: 50 } }))
+  assert.equal(body(await client.call('coord_write', { workflow: 'pickup', input: { action: 'take' } })).state, 'running')
   const progress = { action: 'partial', text: 'Loaded sample' }
-  body(await client.call('coord_progress', progress))
-  refused(await client.call('coord_progress', { ...progress, action: 'heartbeat' }))
+  body(await client.call('coord_write', { workflow: 'progress', input: progress }))
+  refused(await client.call('coord_write', { workflow: 'progress', input: { ...progress, action: 'heartbeat' } }))
   coordinator.child.kill()
   const successor = command('admin', { kind: 'nominate', session: 'session-two', expected: term })
   const next = await connect(t, db, '--coordinator', 'session-two', String(successor.candidate.generation))
-  const current = body(await next.call('coord_resume'))
+  const current = body(await next.call('coord_read', { workflow: 'resume' }))
   assert.equal(current.sections.assignments.items[0].text, progress.text)
-  body(await next.call('coord_ready', { checkpoint: current.checkpoint }))
+  body(await next.call('coord_write', { workflow: 'ready', input: { checkpoint: current.checkpoint } }))
   const proof = { action: 'submit', text: 'Result attached', sha256: 'a'.repeat(64), environment: 'lab' }
-  const result = body(await client.call('coord_result', proof))
+  const result = body(await client.call('coord_write', { workflow: 'result', input: proof }))
   assert.equal(result.state, 'result')
-  refused(await client.call('coord_assignment'))
-  assert.deepEqual(body(await client.call('coord_result', proof)), result)
-  refused(await client.call('coord_result', { ...proof, sha256: 'b'.repeat(64) }))
+  refused(await client.call('coord_read', { workflow: 'assignment' }))
+  assert.deepEqual(body(await client.call('coord_write', { workflow: 'result', input: proof })), result)
+  refused(await client.call('coord_write', { workflow: 'result', input: { ...proof, sha256: 'b'.repeat(64) } }))
   assert.equal(status().hosts[0].reserved, 0)
   assert.equal(board().requests[0].status, 'open')
   assert.equal(run(cli, [db, 'dispatch', String(result.deadline + 1)], { kind: 'status' }).queue[0].due, true)
@@ -238,15 +232,16 @@ test('restore fences uncertain work and old updates without pausing the live sou
   const session = 'old-main'
   run(cli, [db, 'admin'], { kind: 'nominate', session, expected: 0 })
   const main = await connect(t, db, '--coordinator', session, '1')
-  body(await main.call('coord_ready', { checkpoint: body(await main.call('coord_resume')).checkpoint }))
+  const { checkpoint } = body(await main.call('coord_read', { workflow: 'resume' }))
+  body(await main.call('coord_write', { workflow: 'ready', input: { checkpoint } }))
   const target = join(dir, 'backup')
   assert.equal(call('backup', [db, target]).status, 0)
   assert.equal(status().paused, false)
   const copy = join(target, 'coord.sqlite')
   const onCopy = (data) => run(cli, [copy, 'dispatch'], data)
-  assert.equal(body(await main.call('coord_resume')).state, 'active')
+  assert.equal(body(await main.call('coord_read', { workflow: 'resume' })).state, 'active')
   const old = await connect(t, copy, '--coordinator', session, '1')
-  refused(await old.call('coord_resume'))
+  refused(await old.call('coord_read', { workflow: 'resume' }))
   assert.equal(
     run(cli, [copy, 'admin'], { kind: 'nominate', session: 'fresh', expected: 1 }).candidate.generation,
     2
@@ -285,7 +280,7 @@ test('an existing session receives one restricted worker profile and a missing p
   assert.equal(claim.state, 'claimed')
   const profile = JSON.parse(readFileSync(claim.profile, 'utf8')).mcpServers.coord
   const worker = await rpc(t, spawn(profile.command, profile.args))
-  assert.equal(body(await worker.call('coord_assignment')).id, work.id)
+  assert.equal(body(await worker.call('coord_read', { workflow: 'assignment' })).id, work.id)
   const bound = await cycle(config, () => metrics)
   assert.equal(bound.attempt, claim.attempt)
   const expiry = status().queue[0].deadline
@@ -321,8 +316,8 @@ test('the session transport rejects forged bindings and passes MCP through to th
     assert.equal(call('worker-mcp.mjs', [db, host, worker], undefined, { SSH_ORIGINAL_COMMAND: cmd }).status, 1)
   }
   const client = await rpc(t, spawn(process.execPath, ['scripts/worker-mcp.mjs', db, host, worker], { env }))
-  assert.equal(body(await client.call('coord_assignment')).id, work.id)
-  assert.equal(body(await client.call('coord_pickup', { action: 'start' })).state, 'running')
+  assert.equal(body(await client.call('coord_read', { workflow: 'assignment' })).id, work.id)
+  assert.equal(body(await client.call('coord_write', { workflow: 'pickup', input: { action: 'start' } })).state, 'running')
 })
 test('changed input is declined before pickup and a replayed acknowledgement cannot repeat effects', async (t) => {
   const { config, sample, status, dir } = setup(t)

@@ -24,8 +24,8 @@ function denied(server, id) {
   assert.equal(result.status, 1, result.stderr?.toString())
   assert.equal(result.stdout.length, 0)
 }
-const resume = async (agent) => body(await agent.call('coord_resume'))
-const ready = (agent, overview) => agent.call('coord_ready', { checkpoint: overview.checkpoint })
+const resume = async (agent) => body(await agent.call('coord_read', { workflow: 'resume' }))
+const ready = (agent, overview) => agent.call('coord_write', { workflow: 'ready', input: { checkpoint: overview.checkpoint } })
 
 test('publishing a new selection recovers missing work after coordinator death and fences older clients', async (t) => {
   const db = database(t)
@@ -37,7 +37,7 @@ test('publishing a new selection recovers missing work after coordinator death a
   const a = entry(initial)
   assert.equal(a.env, undefined)
   const old = await launch(t, a, first)
-  assert.deepEqual(old.names, ['coord_note', 'coord_ready', 'coord_resume', 'coord_status'])
+  assert.deepEqual(old.names, ['coord_read', 'coord_write'])
   const empty = await resume(old)
   assert.equal(empty.sections.requests.total, 0)
   assert.equal(body(await ready(old, empty)).active.generation, 1)
@@ -61,7 +61,7 @@ test('publishing a new selection recovers missing work after coordinator death a
   assert.equal(view.rotation.active.generation, 1)
   assert.ok(view.sections.requests.items[0].missing.includes('Follow-up benchmark'))
   assert.ok(Buffer.byteLength(JSON.stringify(view)) < 14000)
-  refused(await candidate.call('coord_note', { id: 'early', kind: 'risk', text: 'premature' }))
+  refused(await candidate.call('coord_write', { workflow: 'note', input: { id: 'early', kind: 'risk', text: 'premature' } }))
   const reporter = await connect(t, db, '--reporter', 'qa')
   const result = { id: 'update', position: 1, text: 'Benchmark still missing' }
   const receipt = body(await reporter.call('coord_report', result))
@@ -72,8 +72,8 @@ test('publishing a new selection recovers missing work after coordinator death a
   const accepted = body(await ready(candidate, current))
   assert.equal(accepted.active.generation, 2)
   assert.deepEqual(body(await ready(candidate, current)), accepted)
-  refused(await cached.call('coord_resume'))
-  refused(await cached.call('coord_note', { id: 'retired', kind: 'risk', text: 'retired' }))
+  refused(await cached.call('coord_read', { workflow: 'resume' }))
+  refused(await cached.call('coord_write', { workflow: 'note', input: { id: 'retired', kind: 'risk', text: 'retired' } }))
   const restart = await launch(t, entry(prepare(db)), second)
   const recovered = await resume(restart)
   assert.equal(recovered.state, 'active')
@@ -172,6 +172,6 @@ test('watch prepares and repairs only opted-in bindings while the Paseo feed is 
   assert.equal(view.generation, 2)
   assert.equal(view.rotation.active.generation, 1)
   body(await ready(b, view))
-  refused(await a.call('coord_resume'))
+  refused(await a.call('coord_read', { workflow: 'resume' }))
   assert.equal(scan(true), 'active')
 })

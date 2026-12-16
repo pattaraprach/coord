@@ -1,3 +1,4 @@
+import { thresholds } from './check-policy.mjs'
 import {
   existsSync,
   lstatSync,
@@ -17,6 +18,7 @@ const idPattern = /^[a-z][a-z0-9-]{0,47}$/
 const optionalPaths = ['issueCatalog', 'coordinatorFile', 'reports', 'handoff', 'briefs', 'ciBudget', 'ciJournal', 'trainDir']
 const allowedProjectKeys = new Set([
   'id',
+  'statusThresholds',
   'name',
   'repositories',
   'taskPrefix',
@@ -108,6 +110,7 @@ function projectConfig(value) {
   if (value.coordinatorServer && !value.coordinatorFile) fail(`Project ${value.id} needs coordinatorFile`)
   if (value.port !== undefined && (!Number.isInteger(value.port) || value.port < 1 || value.port > 65535))
     fail(`Invalid port in ${value.id}`)
+  thresholds(value.statusThresholds)
   return { ...value, repositories }
 }
 
@@ -242,6 +245,7 @@ export function projectEnvironment(project, workspaceInfo, original = process.en
   }
   for (const [property, key] of Object.entries(mappings))
     if (project[property] !== undefined) env[key] = project[property]
+  if (project.statusThresholds) env.COORD_STATUS_THRESHOLDS = JSON.stringify(thresholds(project.statusThresholds))
   env.COORD_REPOSITORIES = JSON.stringify(project.repositories)
   if (project.taskPrefix !== undefined) env.COORD_TASK_PREFIX = project.taskPrefix
   if (project.issuePrefix !== undefined) env.COORD_ISSUE_PREFIX = project.issuePrefix

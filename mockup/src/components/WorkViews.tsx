@@ -88,7 +88,9 @@ export function Tracker({ data, initial }: { data: Briefings; initial: string })
     .filter(
       (t) =>
         filter === "all" ||
-        (filter === "coordinator" && (t.clock?.check?.dueAt ?? Infinity) <= (data.latest?.readAt ?? 0)) ||
+        (filter === "coordinator" &&
+          t.clock?.check?.actor !== "owner" &&
+          (t.clock?.check?.dueAt ?? Infinity) <= (data.latest?.readAt ?? 0)) ||
         (filter === "open" ? open.has(t.id) : filter === "blocked" ? !!blocker(t) : filter === t.state),
     )
     .filter((t) =>

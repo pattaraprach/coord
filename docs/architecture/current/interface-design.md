@@ -87,3 +87,9 @@ Passing a project ID to a common work API requires every caller and query to sco
 ## A poll arrives during a handoff
 
 Putting elapsed minutes in the saved tracker would change the checkpoint while a candidate reads it. Calculating separate thresholds in each client lets the board disagree with the coordinator. Instead, briefing reconciliation supplies the first observation and absolute check time once. Execution computes minutes at the latest fresh observation after hashing the saved rows. The [rotation test](../../../verification/rotation.test.mjs) crosses a minute boundary and accepts the original checkpoint.
+
+## Find eight checks among 157 tasks
+
+[Cloudflare](https://blog.cloudflare.com/code-mode-mcp/) lets a model discover operations and compose them in an isolated runtime. [Anthropic](https://www.anthropic.com/engineering/code-execution-with-mcp) describes filtering intermediate results before they reach the model. A general execution endpoint would need a sandbox, explicit capability bindings and resource limits for each call.
+
+Coord has a small set of recurring decisions. The server runs prewritten workflows behind one read tool and one write tool. Execution checks authority and limits the reply before serialization. The client can retrieve one task, keep a version for the next pass or load a full handoff when responsibility changes. A single named write keeps its original retry and approval rules.

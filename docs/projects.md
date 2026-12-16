@@ -49,3 +49,39 @@ For project-scoped issue lookup, configure the [verified It’s a Plan catalog](
 2. Include every repository already recorded in the copy. Run `--once`, verify history and confirm dispatch is paused. Regenerate coordinator and worker profiles for the new path. Reconcile uncertain jobs before resuming each restored project. Never run the original and the copy against the same hosts.
 3. To add projects or repositories, stop the group, extend the manifest, then rerun it. Membership only grows. A missing registered database, a partial membership update or a stale host reading prevents new grants on the affected fleet or host. Restore missing data before restarting. Keep `workspace.registry.json` and the manifest with the private backups.
 4. Stop all writers before a coordinated backup or restore. Keep the workspace together on one machine. Reconcile actual worker activity against all restored reservations before resuming. A backup can predate a live worker. Do not delete a member or clear its holds to make room.
+
+## Follow-up policy
+
+Set `statusThresholds` on a project, for example `{"review":[20,45],"owner":[180,1440]}`. A standalone process accepts the same JSON via `COORD_STATUS_THRESHOLDS`. Each pair represents warning and red thresholds in whole minutes. The second value must be later. Omitted entries use [the defaults](../scripts/check-policy.mjs).
+
+| Key | Observation | Warning | Red |
+|---|---|---:|---:|
+| triage | Untriaged | 15 | 30 |
+| pickup | Tracker state `waiting-worker` | 15 | 30 |
+| review | In review | 30 | 60 |
+| draft | Open draft in review, ready or waiting | 90 | 180 |
+| approved | Draft with approval recorded for the current revision | 5 | 15 |
+| queued | CI explicitly queued | 15 | 30 |
+| failure | CI failure | 10 | 20 |
+| resolved | Exact prerequisite marked merged, done or live | 5 | 15 |
+| owner | Waiting for the owner | 180 | 1440 |
+
+A waiting draft without a recorded hold, a waiting task whose hold starts with `owner:`, a draft directly tied to such a task and a repeated check need immediate attention. A repeat may be required. Confirm the reason. Missing or skipped checks do not establish queue time. Worker dispatch and execution deadlines remain independent.
+
+### Optional PR evidence
+
+The read-only workboard adapter accepts `head_sha` and a JSON `coord_evidence` field on `prs`. Both the full lowercase revision and the evidence’s `head` must agree. Set `approvedHead` only from actual approval evidence. Source notes carry no authority. Coord never runs a command named in this data.
+
+```json
+{
+  "head":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "approvedHead":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "files":["auth/permissions.ts"],
+  "modules":["accounts"],
+  "highRisk":true,
+  "selected":["required","permissions"],
+  "runs":[{"id":"run-12","name":"permissions","inputs":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}]
+}
+```
+
+Supply complete changed paths, affected modules and names of checks selected by the repository. Size estimates describe the largest open PR, from XS for small documentation or style changes to XL above 40 files or three modules. Sensitive paths and explicit risk independently raise attention. Missing evidence leaves scope unknown. Two distinct run IDs with the same check name and input digest flag a repeat. Include code, configuration, environment and test inputs in that digest. Keep existing CI selection and mandatory gates in the repository.

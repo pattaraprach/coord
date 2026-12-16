@@ -9,13 +9,15 @@ export type NextStep = {
   quiet: boolean;
 };
 export type Issue = { identifier: string; url: string; startDate?: string; dueDate?: string };
-type CoordinatorCheck = { reason: string; action: string; dueAt: number };
+type CoordinatorCheck = { actor?: string; warnAt?: number; reason: string; action: string; dueAt: number };
 export type Task = NextStep & {
+  scope?: { size: string; risk: string; selected?: number };
   clock?: {
     since: number;
     history: { state: string; since: number; until: number }[];
     drafts: { n: number; since: number }[];
     check?: CoordinatorCheck;
+    conditions?: CoordinatorCheck[];
   };
   display?: { kind: string; title: string };
   issues?: Issue[];

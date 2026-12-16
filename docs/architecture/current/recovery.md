@@ -62,3 +62,7 @@ Stop new grants across the workspace. Keep local records readable and flag unava
 Keep the private briefing SQLite file with its project. Reconciliation commits the observation watermark and the current clocks together. An earlier scan cannot overwrite a later one. On a busy clock writer, retry on the next scan. Until then the board can lack timing. A stale source supplies no current checks. When the source returns, a matching task state keeps its first observation. Changes during the gap remain unknown.
 
 Without saved clocks, seed only from available fresh observations in that project's briefing archive. Without a matching observation, start at the new scan. Retain the six most recent prior intervals for each visible task. Never use task creation, last edit, a linked issue or the last push as a substitute for a transition.
+
+## Lost workflow reply
+
+Retry a read with the previous completed version. Keep the prior set while a source is unavailable. If a page conflicts or the comparison version is gone, fetch the current set from the start. Replace the local set only after all pages arrive. No checkpoint, approval or launch changes during these reads.

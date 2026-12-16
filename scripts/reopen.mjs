@@ -9,6 +9,7 @@ export function reopen(key, port, args) {
     args,
     process.env.COORD_BIN ?? null,
     process.env.COORD_TRACKER_MAX_AGE,
+    process.env.COORD_STATUS_THRESHOLDS,
     process.env.COORD_HANDOFF_AUTO,
     process.env.COORD_TRACKER_REPO,
     process.env.COORD_REPOSITORIES,

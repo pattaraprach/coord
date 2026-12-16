@@ -58,12 +58,15 @@ pub(super) async fn read(db: &mut SqliteConnection) -> Result<Tracker, AppError>
 }
 
 fn due(task: &Value, observed: i64) -> Option<i64> {
+    if task["clock"]["check"]["actor"] == "owner" {
+        return None;
+    }
     task["clock"]["check"]["dueAt"]
         .as_i64()
         .filter(|at| (1..=observed).contains(at))
 }
 
-fn age(task: &Value, observed: i64) -> Option<i64> {
+pub(super) fn age(task: &Value, observed: i64) -> Option<i64> {
     task["clock"]["since"]
         .as_i64()
         .filter(|ms| (1..=observed).contains(ms))

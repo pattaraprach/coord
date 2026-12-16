@@ -83,3 +83,7 @@ A project owns its repository allowlist, local work IDs, messages, approvals, ch
 ## Follow-up clocks
 
 A state change resets the task interval. The same open draft keeps its own interval across review, ready and waiting. No note, timestamp edit or later poll can restart either interval. A missing task in a successful scan breaks continuity. [Clock tests](../../../verification/status-age.test.mjs) cover reentry, stale feeds and older reads. [Handoff tests](../../../verification/rotation.test.mjs) check that old rows cannot create fresh warnings and shared status contains no reasons.
+
+## Workflow isolation
+
+Only a current coordinator may request private checks or task details. A version cannot accept a nomination. Old pages cannot be combined with a new version. A missing source cannot clear an item. See the [workflow rejection cases](../../../verification/workflows.test.mjs). [Timing tests](../../../verification/status-age.test.mjs) reject mismatched approvals and duplicate observations of one CI run.

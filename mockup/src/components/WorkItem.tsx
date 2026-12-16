@@ -119,6 +119,12 @@ function Timing({ task, data }: { task: Task; data: Briefings }) {
           {h.until === h.since ? " · seen once" : " → " + time(h.until) + " · " + duration(h.until - h.since)}
         </p>
       ))}
+      {task.scope && (
+        <p>
+          Largest change · {task.scope.size} · Risk {task.scope.risk}
+          {task.scope.selected !== undefined && " · " + task.scope.selected + " checks selected by repository CI"}
+        </p>
+      )}
       {clock.drafts.map((d) => (
         <p key={d.n}>
           Draft #{d.n} · first seen {duration(now - d.since)} ago across tracked statuses
@@ -126,12 +132,21 @@ function Timing({ task, data }: { task: Task; data: Briefings }) {
       ))}
       {check && (
         <div className="space-y-1 rounded-lg bg-muted px-3 py-2">
-          <p className="font-medium text-attention-ink">Coordinator · {check.reason}</p>
+          <p className="font-medium text-attention-ink">
+            {check.actor === "owner" ? "Owner" : "Coordinator"} · {check.reason}
+          </p>
           <p>
             Check due {time(check.dueAt)}
             {now - check.dueAt >= 60000 && " · " + duration(now - check.dueAt) + " late"}
           </p>
           <p>{check.action}</p>
+          {clock.conditions
+            ?.filter((c) => c.reason !== check.reason && (c.warnAt ?? c.dueAt) <= now)
+            .map((c) => (
+              <p className="text-xs" key={c.reason}>
+                {c.reason} · {time(c.dueAt)}
+              </p>
+            ))}
         </div>
       )}
       {dependency && (
@@ -170,6 +185,12 @@ export function WorkDetail({ task, data }: { task: Task; data: Briefings }) {
           <p className="text-xs text-muted-foreground">
             {p.branch} → {p.base || "Unknown target"}
           </p>
+          {p.evidence?.scope?.checks?.length ? (
+            <p className="text-xs">CI · {p.evidence.scope.checks.join(", ")}</p>
+          ) : null}
+          {(p.evidence?.invalid || p.evidence?.unmatched) && (
+            <p className="text-xs text-attention-ink">Check evidence unavailable for this revision.</p>
+          )}
         </div>
       ))}
       {!!events.length && (
@@ -241,10 +262,14 @@ export function WorkItem({
                 {reason && <span className="text-exception-ink">{reason}</span>}
                 {task.quiet && <span className="text-attention-ink">Quiet 12h</span>}
               </span>
-              {check && now && now >= check.dueAt && (
-                <span className="block text-xs text-attention-ink">
-                  {check.reason} · Coordinator check{" "}
-                  {now - check.dueAt < 60000 ? "due now" : duration(now - check.dueAt) + " late"}
+              {check && now && now >= (check.warnAt ?? check.dueAt) && (
+                <span className={"block text-xs " + (now >= check.dueAt ? "text-exception-ink" : "text-attention-ink")}>
+                  {check.reason} · {check.actor === "owner" ? "Owner" : "Coordinator"} check{" "}
+                  {now < check.dueAt
+                    ? "due in " + duration(check.dueAt - now)
+                    : now - check.dueAt < 60000
+                      ? "due now"
+                      : duration(now - check.dueAt) + " late"}
                 </span>
               )}
             </span>

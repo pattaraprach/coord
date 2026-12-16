@@ -3,6 +3,7 @@ pub(crate) use submission::Submission;
 mod dispatch;
 pub use dispatch::dispatch;
 pub(crate) use dispatch::{overview, schedule};
+mod exceptions;
 mod handoffs;
 mod resume;
 mod tracker;
@@ -23,6 +24,7 @@ const DEFAULT_EXPIRY: i64 = 24 * 3600;
 /// Identity fixed by the trusted process launcher for one coordinator connection.
 #[derive(Clone, Debug)]
 pub struct Coordinator {
+    history: std::sync::Arc<tokio::sync::Mutex<exceptions::History>>,
     session: String,
     generation: i64,
 }
@@ -31,6 +33,7 @@ impl Coordinator {
     /// Bind the session and generation once. Every operation checks them against durable state.
     pub fn bind(session: String, generation: i64) -> Self {
         Self {
+            history: std::sync::Arc::default(),
             session,
             generation,
         }

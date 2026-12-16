@@ -1,50 +1,8 @@
 import { staleTracker } from './operations.mjs'
-
-const followUp = 3 * 3600000
-const ownerHold = (task) => task?.state === 'waiting' && /^owner\s*:/i.test(task.waits?.trim() ?? '')
-
-function check(task, clock, index, previous, now) {
-  const { state, waits } = task
-  const draft = clock.drafts[0]
-  const name = draft && 'Draft #' + draft.n
-  const dependency = state === 'waiting' && index.get(waits?.trim())
-  const immediate = (reason, action) => ({
-    reason,
-    action,
-    dueAt: Math.min(previous?.reason === reason ? previous.dueAt : now, draft ? draft.since + followUp : now)
-  })
-  if (ownerHold(task))
-    return immediate(
-      'Unrouted decision',
-      'Resolve within scope or move one question and recommendation to Needs you.'
-    )
-  if (dependency && ['done', 'merged', 'live'].includes(dependency.state))
-    return immediate(
-      dependency.id + ' marked ' + dependency.state,
-      'Verify the prerequisite and advance or name the remaining blocker.'
-    )
-  if (draft && dependency && ownerHold(dependency))
-    return immediate(
-      name + ' · decision on ' + dependency.id,
-      'Check the linked hold and resolve the decision once for both tasks.'
-    )
-  if (draft && state === 'waiting' && !waits?.trim())
-    return immediate(name + ' · no recorded hold', 'Verify review and scope. Advance or record the exact hold.')
-  if (draft)
-    return {
-      reason: name,
-      dueAt: draft.since + followUp,
-      action: 'Verify review and hold. Advance within scope or name the blocker, next actor and recheck time.'
-    }
-  if (state === 'review' || state === 'untriaged')
-    return {
-      reason: state === 'review' ? 'Review' : 'Triage',
-      dueAt: clock.since + followUp,
-      action: 'Check the next action and assign a responsible person.'
-    }
-}
+import { check, thresholds } from './check-policy.mjs'
 
 function observe(before, { tasks, readAt }, previousAt) {
+  const limits = thresholds(JSON.parse(process.env.COORD_STATUS_THRESHOLDS ?? '{}'))
   const index = new Map(tasks.map((t) => [t.id, t]))
   const after = new Map()
   for (const task of tasks) {
@@ -68,7 +26,21 @@ function observe(before, { tasks, readAt }, previousAt) {
       }
       clock.drafts.sort((a, b) => a.since - b.since || a.n - b.n)
     }
-    clock.check = check(task, clock, index, prior?.check, readAt)
+    clock.reviews = Object.fromEntries(
+      (task.prs ?? [])
+        .filter(
+          (pr) =>
+            pr.rawState === 'open' &&
+            pr.draft &&
+            pr.evidence?.approved &&
+            !['waiting-owner', 'done', 'live', 'merged', 'parked', 'dropped'].includes(task.state)
+        )
+        .map((pr) => {
+          const last = prior?.reviews?.[pr.n]
+          return [pr.n, last?.head === pr.evidence.head ? last : { head: pr.evidence.head, since: readAt }]
+        })
+    )
+    clock.check = check(task, clock, index, prior, readAt, limits)
     after.set(task.id, clock)
   }
   return after

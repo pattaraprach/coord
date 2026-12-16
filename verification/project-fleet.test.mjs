@@ -134,14 +134,14 @@ test('matching local IDs do not share a coordinator, receipt, grant or worker pr
   for (const p of [a, b]) {
     p.invoke('admin', { kind: 'nominate', session: 'same-id', expected: 0 })
     const m = await connect(t, p.db, '--coordinator', 'same-id', '1')
-    const page = body(await m.call('coord_resume'))
+    const page = body(await m.call('coord_read', { workflow: 'resume' }))
     assert.equal(page.project, p.project)
     assert.equal(page.sections.requests.items[0].title, p.project)
     clients.push({ m, page })
   }
   const [{ page: other }, { m, page }] = clients
-  refused(await m.call('coord_ready', { checkpoint: other.checkpoint }))
-  body(await m.call('coord_ready', { checkpoint: page.checkpoint }))
+  refused(await m.call('coord_write', { workflow: 'ready', input: { checkpoint: other.checkpoint } }))
+  body(await m.call('coord_write', { workflow: 'ready', input: { checkpoint: page.checkpoint } }))
   assert.equal(a.invoke('rotation').active, null)
   await assert.rejects(
     cycle({ project: 'alpha', db: b.db, host: 'worker-host', worker: 'test', slots: 1, jobs: [] }, () => ({
@@ -202,8 +202,8 @@ test('the restricted SSH bridge rejects a different project even with the right 
     assert.equal(spawnSync(process.execPath, args, { env: env(wrong), timeout: 5000 }).status, 1)
   }
   const mcp = await client(t, spawn(process.execPath, args, { env: env(' alpha') }))
-  assert.equal(body(await mcp.call('coord_assignment')).project, 'alpha')
-  assert.equal(body(await mcp.call('coord_pickup', { action: 'start' })).state, 'running')
+  assert.equal(body(await mcp.call('coord_read', { workflow: 'assignment' })).project, 'alpha')
+  assert.equal(body(await mcp.call('coord_write', { workflow: 'pickup', input: { action: 'start' } })).state, 'running')
   assert.equal(b.status().queue[0].state, 'queued')
   assert.equal(b.status().hosts[0].reserved, 1)
 })

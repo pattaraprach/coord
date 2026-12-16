@@ -60,8 +60,10 @@ Use `rotate_after` and `expires_after` in the nomination to change the default 8
 
 ## Coordinator checks
 
-The workboard monitor needs both `--board` and `--workboard`. Each fresh scan records observed status changes, even between scheduled briefings. The clock runs through the night. The three-hour threshold applies to review, triage and open drafts in review, ready or waiting. An explicit owner wait, a parked task or a closed task has no coordinator timer.
+The monitor needs `--board --workboard <path>`. Fresh observations accumulate through the night. The [project settings](projects.md#follow-up-policy) give the thresholds. A reminder never changes work, starts a model, approves a release or bypasses CI.
 
-A waiting task needs immediate follow-up when its entire dependency field names a task marked merged, done or live, or when the field begins with `owner:`. A waiting draft with an empty hold or a direct link to such an owner question also needs a check. Free text elsewhere cannot prove review, release authority or a closed dependency. A reminder stays visible while its condition persists. A scan never launches a worker or changes a pull request.
+The coordinator and each assigned worker receive two MCP tools. `coord_read` runs a named query. `coord_write` validates a single role-bound command. `status` returns shared monitor data. Only a coordinator can read the private exception set. The reporter keeps `coord_report` and `coord_status`. The observer keeps `coord_status`. For a client pinned to the older tool names launch its MCP process with `COORD_MCP_LEGACY=1` and the matching older instructions.
 
-`coord_status` returns `coordinator_checks_due` when timing is available. `coord_resume({})` returns the total and up to five oldest checks with offsets into `tracker`. Tracker rows provide `minutes_in_status` and, when due, `minutes_late` at `tracker_observed_ms`. A missing check summary means timing is unknown. See the [coordinator procedure](../skills/coord/SKILL.md#coordinator).
+Follow the [coordinator procedure](../skills/coord/SKILL.md#coordinator). The overview alone establishes the local checkpoint needed for transfer. The checks workflow reads the latest tracker directly. Its version only identifies a set of alerts. One row per task shows the earliest deadline and up to four other active reasons. Rows contain untrusted text. They may include owner waits. Shared status counts only overdue coordinator checks.
+
+The connection caches three versions of task fingerprints. Missing history produces a fresh result with `reset`. A lost connection cannot lose durable work. A missed interval can hide a transient alert that resolved before the next read. The board and saved briefings remain the history of observations.

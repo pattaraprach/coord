@@ -60,3 +60,7 @@ Coord and ERP can each approve W1. Coord claims the final slot. If pickup times 
 At 09:00 a scan finds a draft in review. At 10:00 it sees the same draft waiting on another task. At 11:59 a note changes the title. At noon the check is due. The task has two hours in waiting and the draft has three hours across both states. Using the last edit would hide the wait. Moving a task to an explicit owner decision ends this coordinator check. A later return to review starts a new interval.
 
 If a single named prerequisite is marked complete, the coordinator checks what remains immediately. A merge may still require deployment. Only the owner or existing authorization can permit the next step. See the [counterexamples](../../../verification/status-age.test.mjs).
+
+## Repeated scans without new work
+
+A fresh scan moves a review from warning to red. The active coordinator receives the change once per completed comparison. A minute later the same review is still overdue. The unchanged set produces no rows. After an outage, only a successful fresh observation can clear it. A new coordinator reads the current set independently of its predecessor’s last read.

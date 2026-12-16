@@ -1,0 +1,103 @@
+const defaults = {
+  triage: [15, 30],
+  pickup: [15, 30],
+  review: [30, 60],
+  draft: [90, 180],
+  approved: [5, 15],
+  queued: [15, 30],
+  failure: [10, 20],
+  resolved: [5, 15],
+  owner: [180, 1440]
+}
+
+export function thresholds(overrides = {}) {
+  if (!overrides || typeof overrides !== 'object' || Array.isArray(overrides))
+    throw Error('Expected status thresholds')
+  for (const [key, value] of Object.entries(overrides)) {
+    if (
+      !Object.hasOwn(defaults, key) ||
+      !Array.isArray(value) ||
+      value.length !== 2 ||
+      !value.every(Number.isSafeInteger) ||
+      value[0] < 0 ||
+      value[1] <= value[0] ||
+      value[1] > 525600
+    )
+      throw Error('Invalid status threshold for ' + key)
+  }
+  return { ...defaults, ...overrides }
+}
+
+const ownerHold = (task) => task?.state === 'waiting' && /^owner\s*:/i.test(task.waits?.trim() ?? '')
+
+export function check(task, clock, index, prior, now, limits) {
+  const { state, waits } = task
+  const dependency = state === 'waiting' && index.get(waits?.trim())
+  const draft = clock.drafts[0]
+  const name = draft && 'Draft #' + draft.n
+  const conditions = []
+  const add = (key, reason, action, from, actor = 'coordinator') => {
+    const [warn, red] = limits[key] ?? [0, 0]
+    const since = from ?? prior?.conditions?.find((c) => c.reason === reason)?.since ?? now
+    conditions.push({ reason, action, actor, since, warnAt: since + warn * 60000, dueAt: since + red * 60000 })
+  }
+  if (state === 'waiting-owner') {
+    add(
+      'owner',
+      'Owner decision',
+      'Keep the decision with the owner. Check for an answer before asking again.',
+      clock.since,
+      'owner'
+    )
+  } else if (!['merged', 'live', 'done', 'parked', 'dropped'].includes(state)) {
+    if (ownerHold(task))
+      add('now', 'Unrouted decision', 'Resolve within scope or move one question and recommendation to Needs you.')
+    if (dependency && ['done', 'merged', 'live'].includes(dependency.state))
+      add(
+        'resolved',
+        dependency.id + ' marked ' + dependency.state,
+        'Verify the prerequisite and advance or name the remaining blocker.'
+      )
+    if (draft && dependency && ownerHold(dependency))
+      add(
+        'now',
+        name + ' · decision on ' + dependency.id,
+        'Check the linked hold and resolve the decision once for both tasks.'
+      )
+    if (draft && state === 'waiting' && !waits?.trim())
+      add('now', name + ' · no recorded hold', 'Verify review and scope. Advance or record the exact hold.')
+    if (draft)
+      add(
+        'draft',
+        name,
+        'Verify review and hold. Advance within scope or name the blocker, next actor and recheck time.',
+        draft.since
+      )
+    if (state === 'review')
+      add('review', 'Review', 'Check the review outcome and assign the next action.', clock.since)
+    if (state === 'untriaged') add('triage', 'Triage', 'Check scope and assign a responsible person.', clock.since)
+    if (state === 'waiting-worker')
+      add('pickup', 'Worker pickup', 'Confirm assignment and capacity before retrying.', clock.since)
+    for (const pr of task.prs ?? []) {
+      if (pr.rawState !== 'open') continue
+      const id = '#' + pr.n
+      if (pr.checks === 'queued') add('queued', 'CI queued ' + id, 'Check runner availability before retrying.')
+      if (pr.checks === 'failure') add('failure', 'CI failed ' + id, 'Identify the failed check and its owner.')
+      if (pr.draft && pr.evidence?.approved)
+        add(
+          'approved',
+          'Reviewed draft ' + id,
+          'Check current approval and authorization. Advance or name the hold.',
+          clock.reviews[pr.n].since
+        )
+      if (pr.evidence?.repeat)
+        add('now', 'Repeated check ' + id, 'Check why the same inputs ran again before scheduling more work.')
+    }
+  }
+  clock.conditions = conditions
+  const earliest = conditions.toSorted((a, b) => a.dueAt - b.dueAt)[0]
+  if (!earliest) return undefined
+  const linked = conditions.find((c) => c.reason.startsWith(name + ' · '))
+  if (linked && earliest.reason === name) return { ...earliest, reason: linked.reason, action: linked.action }
+  return earliest
+}

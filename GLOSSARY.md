@@ -147,3 +147,7 @@ Time between the first and latest observations of the same task state. An edit, 
 **Coordinator check**
 
 A reminder for the active coordinator to resolve a wait or explain the next action. Lateness measures the time past the follow-up threshold. It says nothing about promised delivery, worker performance or permission to release.
+
+**Exception set**
+
+Active warnings and red checks visible to a coordinator for one project. Each task appears once. A version identifies the set of actionable facts. A changed minute count alone leaves the version unchanged. A cleared check only means its condition no longer appears.

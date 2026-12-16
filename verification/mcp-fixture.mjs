@@ -46,8 +46,9 @@ export async function client(t, child) {
   })
   assert.ok(init.result.capabilities.tools)
   send({ method: 'notifications/initialized' })
-  const names = (await rpc('tools/list', {})).result.tools.map((tool) => tool.name).sort()
-  return { child, names, call: (name, args = {}) => rpc('tools/call', { name, arguments: args }) }
+  const tools = (await rpc('tools/list', {})).result.tools
+  const names = tools.map((tool) => tool.name).sort()
+  return { child, tools, names, call: (name, args = {}) => rpc('tools/call', { name, arguments: args }) }
 }
 
 const refused = (r) => assert.ok(r.error || r.result.isError)

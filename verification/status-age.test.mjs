@@ -47,7 +47,7 @@ test('review survives restarts, edits and stale scans, separate draft check span
   assert.deepEqual(scan(5 * hour).latest.coordinatorChecks, [])
   source.exec("UPDATE tasks SET state='review'")
   const reopened = scan(6 * hour).tasks[0].clock
-  assert.equal(reopened.check.dueAt, start + 9 * hour)
+  assert.equal(reopened.check.dueAt, start + 7 * hour)
   assert.equal(reopened.since, start + 6 * hour)
   source.exec("UPDATE prs SET draft=0; UPDATE tasks SET state='done',touched='2026-12-14T19:00Z'")
   assert.deepEqual(scan(10 * hour).latest.coordinatorChecks, [])
@@ -61,8 +61,9 @@ test('a draft held behind an owner question or a finished predecessor needs a co
   assert.deepEqual(queue.map((c) => c.reason).sort(), ['Draft #101 · decision on W2', 'Unrouted decision'])
   source.exec("UPDATE tasks SET state='merged',touched='2026-11-01' WHERE id='W2'")
   const done = scan(hour)
-  assert.equal(done.latest.coordinatorChecks[0].reason, 'W2 marked merged')
-  assert.equal(done.latest.coordinatorChecks[0].dueAt, start + hour)
+  assert.deepEqual(done.latest.coordinatorChecks, [])
+  assert.equal(done.tasks.find((t) => t.id === 'W1').clock.check.reason, 'W2 marked merged')
+  assert.equal(done.tasks.find((t) => t.id === 'W1').clock.check.dueAt, start + hour + 15 * 60000)
   source.exec("UPDATE tasks SET waits='W2 plus external review' WHERE id='W1'")
   assert.deepEqual(scan(hour + 1).latest.coordinatorChecks, [])
   source.exec("UPDATE tasks SET waits='' WHERE id='W1'")
@@ -80,9 +81,63 @@ test('legacy snapshot supplies first sighting but a missing task breaks continui
   db.close()
   const next = scan(15 * hour)
   assert.equal(next.tasks[0].clock.since, start)
-  assert.equal(next.history[0].coordinatorChecks[0].dueAt, start + 3 * hour)
+  assert.equal(next.history[0].coordinatorChecks[0].dueAt, start + hour)
   source.exec('DELETE FROM tasks')
   assert.deepEqual(scan(16 * hour).tasks, [])
   source.exec("INSERT INTO tasks VALUES ('W1','Back','review',NULL,NULL,NULL,NULL,NULL)")
   assert.equal(scan(17 * hour).tasks[0].clock.since, start + 17 * hour)
+})
+
+test('queued, failed, skipped and owner-held checks have independent thresholds', (t) => {
+  const { source, scan } = setup(t)
+  source.exec("UPDATE tasks SET state='building'; UPDATE prs SET checks='queued',draft=0")
+  const queued = scan(0).tasks[0].clock.check
+  assert.equal(queued.warnAt, start + 15 * 60000)
+  assert.equal(queued.dueAt, start + 30 * 60000)
+  assert.equal(scan(30 * 60000).latest.coordinatorChecks[0].reason, 'CI queued #101')
+  source.exec("UPDATE prs SET checks='failure'")
+  assert.equal(scan(hour).tasks[0].clock.check.dueAt, start + hour + 20 * 60000)
+  source.exec("UPDATE prs SET checks='skipped'")
+  assert.equal(scan(2 * hour).tasks[0].clock.check, undefined)
+  source.exec("UPDATE tasks SET state='waiting-owner'")
+  assert.equal(scan(3 * hour).tasks[0].clock.check.actor, 'owner')
+  const overdue = scan(27 * hour)
+  assert.deepEqual(overdue.latest.coordinatorChecks, [])
+  assert.equal(overdue.tasks[0].clock.check.dueAt, start + 27 * hour)
+})
+
+test('only exact revision evidence can shorten a draft check or identify a repeated run', (t) => {
+  const { source, scan } = setup(t)
+  source.exec('ALTER TABLE prs ADD COLUMN head_sha; ALTER TABLE prs ADD COLUMN coord_evidence')
+  const head = 'a'.repeat(40)
+  const record = {
+    head,
+    approvedHead: head,
+    files: ['auth/permissions.ts'],
+    modules: ['accounts'],
+    selected: ['required', 'permissions']
+  }
+  const save = (sha) =>
+    source.prepare('UPDATE prs SET head_sha=?,coord_evidence=?').run(sha, JSON.stringify(record))
+  save('b'.repeat(40))
+  const unknown = scan(0).tasks[0]
+  assert.equal(unknown.scope, undefined)
+  assert.equal(unknown.clock.check.reason, 'Review')
+  save(head)
+  const reviewed = scan(60000).tasks[0]
+  assert.deepEqual(reviewed.scope, { size: 'S', risk: 'elevated', selected: 2 })
+  assert.equal(reviewed.clock.check.reason, 'Reviewed draft #101')
+  assert.equal(reviewed.clock.check.dueAt, start + 16 * 60000)
+  assert.equal(scan(16 * 60000).latest.coordinatorChecks.length, 1)
+  const run = { name: 'required', id: '1', inputs: 'f'.repeat(64) }
+  record.runs = [run, run, { ...run, id: '2', inputs: 'e'.repeat(64) }]
+  save(head)
+  assert.equal(scan(17 * 60000).tasks[0].prs[0].evidence.repeat, false)
+  record.runs.push({ ...run, id: '3' })
+  save(head)
+  const repeated = scan(18 * 60000).tasks[0]
+  assert.ok(
+    repeated.clock.conditions.some((c) => c.reason === 'Repeated check #101' && c.dueAt === start + 18 * 60000)
+  )
+  assert.equal(repeated.clock.check.dueAt, start + 16 * 60000)
 })

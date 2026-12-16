@@ -174,3 +174,13 @@ test('workspace proxy selects only allowlisted project paths and requires worksp
   assert.equal(traversal.statusCode, 404)
   traversal.resume()
 })
+
+test('check intervals are project-local and invalid boundaries fail before startup',t=>{
+ const {manifest,write}=fixture(t,[{...alpha,statusThresholds:{review:[2,1]}}])
+ assert.throws(()=>loadWorkspace(manifest),/threshold/)
+ write([{...alpha,statusThresholds:{typo:[5,20]}}])
+ assert.throws(()=>loadWorkspace(manifest),/threshold/)
+ const a=projectEnvironment({...alpha,statusThresholds:{review:[10,30]}},{},{})
+ assert.deepEqual(JSON.parse(a.COORD_STATUS_THRESHOLDS).review,[10,30])
+ assert.equal(projectEnvironment(beta,{},a).COORD_STATUS_THRESHOLDS,undefined)
+})

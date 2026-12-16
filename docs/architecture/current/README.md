@@ -126,3 +126,7 @@ See [technology choices](stack.md) for candidates and acceptance tests. Use one 
 ## Workboard timing
 
 [Briefing reconciliation](../../../scripts/status-age.mjs) owns observed task intervals and follow-up deadlines in the project’s private briefing database. The UI, monitor and [handoff](../../../crates/intake/src/execution/tracker.rs) read the same deadlines. Execution checks source freshness and exposes only a count through shared status. Existing work grants and delivery deadlines remain independent.
+
+## Workflow reads
+
+[Execution](../../../crates/intake/src/execution/exceptions.rs) authorizes exception and task reads against the current term. It retains three compact indexes per connection for repeatable comparisons. The [MCP host](../../../src/mcp.rs) routes named workflows through the existing role bindings. The [workboard adapter](../../../adapters/change-scope.mjs) summarizes optional head-specific evidence. Each project owns its [timing policy](../../projects.md#follow-up-policy). Repository CI still owns verification selection.

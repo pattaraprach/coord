@@ -1,3 +1,4 @@
+import { changeScope, evidence } from './change-scope.mjs'
 import { branchParents, readPlan, releasePlan, workKind } from './release-plan.mjs'
 import { DatabaseSync } from 'node:sqlite'
 import { statSync } from 'node:fs'
@@ -31,6 +32,7 @@ function readTask(task, prs, now, parents, plan) {
     merge: pr.merge,
     pushed: pr.pushed,
     mergedAt: pr.merged_at,
+    evidence: evidence(pr),
     parent: parents.get(pr.n),
     ...workKind(task, pr, plan)
   }))
@@ -42,7 +44,7 @@ function readTask(task, prs, now, parents, plan) {
     !['waiting', 'waiting-owner', 'dropped', 'live', 'done', 'parked', 'merged'].includes(task.state) &&
     last > 0 &&
     now - last > 12 * 3600000
-  return { ...task, quiet, prs: changes }
+  return { ...task, quiet, prs: changes, scope: changeScope(changes) }
 }
 
 export function reconcile(path, items, now) {
