@@ -49,14 +49,21 @@ function recordRows(db, { body, host }, target, at, start, baseline, initial) {
 
 function recordDeliveries(db, messages, target, at, prior, start) {
   const insert = db.prepare('INSERT OR IGNORE INTO received VALUES(?,?,?,?,?)')
-  let high = prior?.target === target ? prior.high : 0
+  const former = new Map(db.prepare(`
+    SELECT target, COALESCE((SELECT MAX(receipt) FROM received WHERE source = target), 0) AS high
+    FROM (SELECT DISTINCT target FROM events WHERE target != ?)
+  `).all(target).map((row) => [row.target, row.high]))
+  const floor = prior?.target === target ? prior.high : 0
+  let high = floor
   for (const { id, source, text } of messages) {
-    if (source !== target || id <= (prior?.target === target ? prior.high : 0)) continue
-    high = Math.max(id, high)
+    if (source === target) {
+      if (id <= floor) continue
+      high = Math.max(id, high)
+    } else if (!former.has(source) || id <= former.get(source)) continue
     if (!text.includes('[ledger] ')) continue
     for (const [part, preview] of previews(text).entries()) {
       const time = Date.parse(preview.split('\t', 1)[0])
-      if (time < start || ((!prior || prior.target !== target) && !Number.isFinite(time))) continue
+      if (time < start || ((source !== target || prior?.target !== target) && !Number.isFinite(time))) continue
       if (time >= start + day) continue
       insert.run(source, id, part, at, preview)
     }

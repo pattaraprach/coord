@@ -4,6 +4,7 @@ import test from 'node:test'
 import { body, cli, connect, database, run } from './mcp-fixture.mjs'
 import {
   policyFor,
+  outgoingFeed,
   requestReplacement,
   runContinuity,
   continuityView,
@@ -281,4 +282,97 @@ test('queues wait for a free session and expired approvals need a new owner requ
   requestReplacement(h.db, h.rotation, h.input, now + 32 * minute)
   await h.poll(now + 33 * minute)
   assert.equal(h.notices.length, 1)
+})
+
+test('account switch accepts only the pinned predecessor and keeps the requested provider for the successor', async (t) => {
+  const { db } = harness(t)
+  const old = '12345678-1234-1234-1234-123456789def'
+  const id = '12345678-1234-1234-1234-123456789abc'
+  const profile = { workspaceId: 'w', cwd: '/demo', model: 'm', status: 'idle', currentModeId: 'default' }
+  const policy = {
+    adapter: 'paseo',
+    legacy: { id: 'clock', name: 'Main', cron: '5 * * * *', timezone: 'UTC' },
+    provider: 'claude-m',
+    modeId: 'bypassPermissions',
+    model: 'm',
+    workspace: 'w',
+    cwd: '/demo',
+    previous: { id: old, provider: 'old', model: 'm' }
+  }
+  for (const overrides of [{ provider: 'demo' }, { modeId: 'typo' }]) {
+    assert.throws(
+      () =>
+        projectRuntime({
+          db,
+          policy: { ...policy, ...overrides },
+          config: { server: 'srv_demo', path: db + '.id' },
+          port: 1,
+          sender: old,
+          connect: () => assert.fail()
+        }),
+      /permission mode/
+    )
+  }
+  const agents = new Map([[old, { ...profile, id: old, provider: 'old' }]])
+  const connect = () => ({
+    connect: async () => {},
+    close: async () => {},
+    listHosts: async () => ({ self: { serverId: 'srv_demo' } }),
+    fetchAgent: async (key) => ({ agent: agents.get(key) }),
+    createAgent: async (opts) =>
+      agents.set(opts.agentId, {
+        ...profile,
+        id: opts.agentId,
+        labels: opts.labels,
+        provider: opts.config.provider,
+        currentModeId: opts.config.modeId
+      })
+  })
+  const rt = projectRuntime({
+    db,
+    policy,
+    config: { server: 'srv_demo', path: db + '.id' },
+    port: 1,
+    sender: old,
+    connect
+  })
+  const prefix = 'paseo/srv_demo/'
+  assert.equal(await rt.idle(prefix + old), true)
+  agents.get(old).status = 'running'
+  assert.equal(await rt.idle(prefix + old), false)
+  agents.get(old).provider = 'wrong'
+  await assert.rejects(rt.idle(prefix + old))
+  assert.equal(await rt.create(id), prefix + id)
+  assert.equal(agents.get(id).provider, 'claude-m')
+  assert.equal(agents.get(id).currentModeId, 'bypassPermissions')
+  agents.get(id).currentModeId = 'default'
+  await assert.rejects(rt.create(id), /permission mode/)
+  await assert.rejects(
+    rt.select({ generation: 1, previous: prefix + old, successor: prefix + id, operation: id }),
+    /permission mode/
+  )
+  agents.get(id).currentModeId = 'bypassPermissions'
+  agents.get(id).provider = 'old'
+  await assert.rejects(rt.idle(prefix + id))
+  await assert.rejects(rt.create(id))
+})
+
+test('the outgoing feed drains across restart, then leaves the monitor without changing selection', async (t) => {
+  const h = harness(t)
+  const feed = { source: h.previous, observed_at: now / 1000 }
+  const previous = (at = now) => outgoingFeed(h.db, h.successor, [feed], at)
+  h.request()
+  assert.equal(previous(), undefined)
+  await h.poll()
+  assert.equal(previous(), h.previous)
+  assert.equal(outgoingFeed(h.db, 'unrelated', [feed], now), undefined)
+  h.accept()
+  await h.poll()
+  assert.equal(previous(now + 10 * minute), h.previous)
+  feed.observed_at += 125
+  assert.equal(previous(now + 11 * minute), undefined)
+  feed.backlog = true
+  assert.equal(previous(now + 12 * minute), h.previous)
+  assert.equal(previous(now + 31 * minute), undefined)
+  assert.equal(h.rotation.active.session, h.successor)
 })

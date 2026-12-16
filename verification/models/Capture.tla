@@ -46,6 +46,11 @@ CursorOnly == Next \/ /\ cursor < Limit
                       /\ cursor' = cursor + 1
                       /\ UNCHANGED <<seen, pending, count>>
 
+\* The final receipt from the old session must never advance the new cursor.
+SharedCursor == Next \/ /\ cursor = 0
+                        /\ cursor' = Limit
+                        /\ UNCHANGED <<seen, pending, count>>
+
 TypeOK == /\ seen \subseteq Positions
           /\ pending \subseteq Positions
           /\ cursor \in 0..Limit

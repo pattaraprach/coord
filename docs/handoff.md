@@ -22,9 +22,13 @@ The running monitor must have automatic handoff enabled and a configured notific
 }
 ```
 
-Set `mirror` only for a host using `~/coord-run/coord-id`. The adapter starts the successor with default permissions. Keep the project settings fixed during transfer. The owner API accepts only the displayed policy fingerprint and current generation. It cannot specify a prompt, runtime, credentials, session or host. The monitor never runs this workflow in `--once` mode.
+Set `mirror` only for a host using `~/coord-run/coord-id`. For a Claude Main that can use tools without interactive prompts, set `"modeId": "bypassPermissions"` in the private policy. Omit it to use default permissions. Coord checks the mode after creation and again before moving the routes. This setting applies only to the new Main. Worker settings and project approvals stay separate.
+
+For an account change, set `previous` to the outgoing session’s exact `id`, `provider` and `model`. Include its `generation` and a `noteDirectory` such as `~/coord-mac` to point the successor at `coord-handoff-<generation>.md`. Keep the project settings fixed during transfer. The owner API accepts only the displayed policy fingerprint and current generation. It cannot specify a prompt, runtime, credentials, session or host. The monitor never runs this workflow in `--once` mode.
 
 [Coord](../scripts/continuity.mjs) owns requests, rotation checks and pass receipts. The project clock uses UTC minutes since epoch with the configured offset. An adapter implements session inspection, recoverable creation, routing, wake delivery and legacy timer retirement. [Runtime tests](../verification/successor.test.mjs) exercise the same workflow with a simulated runtime against real Coord checkpoints. The [Paseo adapter](../adapters/paseo/continuity.mjs) is the first live connector. Another runtime needs its own connector and authenticated session binding.
+
+During automatic handoff the monitor also reads the outgoing session from its saved position. It stops after a complete read at least two minutes after activation. Recovery attempts stop after 30 minutes in a phase. The relay comparison keeps receipts separate by session. A delayed observation stays visible even when the message was delivered on time.
 
 Keep `<db>.continuity.sqlite` with the running project across process restarts. The frozen backup excludes this operational file. After restoring a backup, reconcile live sessions, routes and timers before enabling a new transfer. A stopped monitor cannot wake a coordinator. External tools and manually started sessions remain outside Coord's authority.
 

@@ -269,6 +269,23 @@ export async function runContinuity(db, rotation, runtime, now = Date.now()) {
   }
 }
 
+export function outgoingFeed(db, coordinator, feeds, now = Date.now()) {
+  if (!coordinator || !existsSync(file(db))) return
+  return transaction(db, (_, row) => {
+    if (!row || row.successor !== coordinator || row.previous === coordinator) return
+    const prior = feeds.find((feed) => feed.source === row.previous)
+    if (!prior || now - row.changed > 30 * minute) return
+    if (
+      row.phase === 'active' &&
+      !prior.backlog &&
+      prior.observed_at * 1000 >= row.changed + 2 * minute &&
+      !['gap', 'unavailable'].includes(prior.state)
+    )
+      return
+    return row.previous
+  })
+}
+
 export function passStatus(db, generation) {
   if (!existsSync(file(db))) return
   const view = continuityView(db)

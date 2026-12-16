@@ -8,7 +8,9 @@ import { nativeSender } from './signal.mjs'
 const transfer = fileURLToPath(new URL('../../scripts/transfer.py', import.meta.url))
 
 export function projectRuntime({ db, config, port, policy, publish, sender, connect = createHostClient }) {
-  const { cwd, provider, model, thinking, workspace, mirror, legacy } = policy
+  const { cwd, provider, model, thinking, workspace, mirror, legacy, modeId = 'default' } = policy
+  if (modeId !== 'default' && !(modeId === 'bypassPermissions' && /^claude(?:-|$)/.test(provider)))
+    throw Error('Unsupported coordinator permission mode')
   if (
     policy.adapter !== 'paseo' ||
     !legacy?.id ||
@@ -46,14 +48,14 @@ export function projectRuntime({ db, config, port, policy, publish, sender, conn
       await client.close()
     }
   }
-  function valid(agent, id) {
+  function valid(agent, id, expected = policy) {
     return (
       agent?.id === id &&
       agent.workspaceId === workspace &&
       agent.cwd === cwd &&
       !agent.archivedAt &&
-      agent.provider === provider &&
-      agent.model === model
+      agent.provider === expected.provider &&
+      agent.model === expected.model
     )
   }
   function free(agent) {
@@ -65,10 +67,10 @@ export function projectRuntime({ db, config, port, policy, publish, sender, conn
       !valid(agent, operation) ||
       agent.labels?.coordTransfer !== operation ||
       agent.lastUserMessageAt ||
-      !free(agent) ||
-      agent.currentModeId !== 'default'
+      !free(agent)
     )
       throw Error('Successor not ready')
+    if (agent.currentModeId !== modeId) throw Error('Unexpected coordinator permission mode')
     return prefix + operation
   }
   async function timers(client) {
@@ -85,7 +87,8 @@ export function projectRuntime({ db, config, port, policy, publish, sender, conn
       const id = identity(session)
       return local(async (c) => {
         const agent = (await c.fetchAgent(id))?.agent
-        if (!valid(agent, id)) throw Error('Unexpected project coordinator')
+        const expected = policy.previous?.id === id ? policy.previous : policy
+        if (!valid(agent, id, expected)) throw Error('Unexpected project coordinator')
         return free(agent)
       })
     },
@@ -102,7 +105,7 @@ export function projectRuntime({ db, config, port, policy, publish, sender, conn
               cwd,
               model,
               thinkingOptionId: thinking,
-              modeId: 'default',
+              modeId,
               title: 'Main coordinator'
             },
             labels: { coordTransfer: operation }
@@ -146,13 +149,23 @@ export function projectRuntime({ db, config, port, policy, publish, sender, conn
     },
     async wake(session, { kind, generation, key }) {
       const cmd = '~/Applications/coord-feedback'
+      const note = policy.previous?.generation === generation - 1 && policy.previous.noteDirectory
+      const context =
+        note && /^~\/[a-zA-Z0-9_-]+$/.test(note)
+          ? ' Read ' +
+            note +
+            '/coord-handoff-' +
+            (generation - 1) +
+            '.md as context before ready. Reconcile the ledger from its last position and preserve all owner holds.'
+          : ''
       const text =
         kind === 'resume'
           ? '[Coord handoff #' +
             generation +
             '] You are the nominated successor. Run ' +
             cmd +
-            ' resume, list, checks --all. Review blockers and unresolved work, then ready CHECKPOINT and confirm active with resume. No orders before activation. Coord owns the pass timer. Do not create a heartbeat. Wait for the pass notice.'
+            ' resume, list, checks --all. Review blockers and unresolved work, then ready CHECKPOINT and confirm active with resume. No orders before activation. Coord owns the pass timer. Do not create a heartbeat. Wait for the pass notice.' +
+            context
           : '[Coord pass #' +
             generation +
             '] Confirm active with ' +

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { policyFor, runContinuity } from './continuity.mjs'
+import { outgoingFeed, policyFor, runContinuity } from './continuity.mjs'
 import { resolveSessions, sessions, sessionOptions } from '../adapters/paseo/coordinator.mjs'
 import { saveBoard, privateDirectory } from './board.mjs'
 import { publishChecks, checkStatus, recoveryChecks } from './check-digest.mjs'
@@ -102,7 +102,20 @@ async function cycle() {
   const { targets } = selection
   const feeds = targets.length ? run(cli, [db, 'status']).feeds : []
   const results = []
-  for (const target of targets) {
+  const reads = [...targets]
+  if (!options.once && process.env.COORD_HANDOFF_AUTO === '1' && config.server) {
+    let previous
+    try {
+      previous = outgoingFeed(db, selection.coordinator, feeds)
+    } catch {
+      process.stderr.write('Cannot check outgoing coordinator feed. Check the transfer record.\n')
+    }
+    if (previous?.startsWith('paseo/' + config.server + '/') && !targets.some((t) => t.source === previous)) {
+      const agent = previous.split('/')[2]
+      if (/^[a-f0-9-]{36}$/.test(agent)) reads.push({ server: config.server, agent, source: previous })
+    }
+  }
+  for (const target of reads) {
     const prior = feeds.find((f) => f.source === target.source)
     let page
     try {

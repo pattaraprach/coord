@@ -270,3 +270,20 @@ test('only complete routine status templates can batch and late requests in any 
   assert.ok(relayReport(path, { operation: 'preview', key }).text.includes(blocker))
   assert.deepEqual(relayReport(path, { operation: 'read', key }), [[1, free], [2, running], [3, taken], [4, blocker]])
 })
+
+test('the last predecessor batch can arrive after rotation without advancing the successor cursor', (t) => {
+  const path = database(t)
+  const old = line('RED', 'screen check')
+  const latest = line('GO', 'assigned', 'pp->main', start + 2000)
+  const source = 'paseo/server/next'
+  scan(path, 1000, old)
+  const rows = old + '\n' + latest
+  const latePage = [receipt(999, old), receipt(700, latest, 'paseo/server/unrelated')]
+  const first = scan(path, 3000, rows, latePage, { source })
+  assert.equal(first.matched, 1)
+  assert.equal(first.awaiting, 1)
+  const final = scan(path, 4000, rows, [...latePage, receipt(1, latest, source)], { source })
+  assert.equal(final.matched, 2)
+  assert.equal(final.repeated, 0)
+  assert.equal(final.differences, 0)
+})

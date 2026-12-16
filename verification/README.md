@@ -10,6 +10,8 @@ Run `scripts/test-models` from the repository root. It builds the local CLI and 
 
 [The trace check](check.mjs) starts with an empty inbox. It starts a fresh CLI process for each delivery and read. Delivering `1, 3, 3, 2` must give cumulative acknowledgements `1, 1, 1, 3`. The check compares the replies with the persisted inbox and verifies the trace against the specification. Changing the second acknowledgement in the trace to 3 must fail. A second trace commits a seven-event page with two messages. The model tracks the two receipt positions. The CLI separately checks timeline progress through event seven. [CursorOnly](models/CursorOnly.cfg) deliberately advances a cursor without saving a message and must violate `NoSkippedReceipt`.
 
+[SharedCursor](models/SharedCursor.cfg) applies the outgoing session’s high position to a fresh feed. It must violate `NoSkippedReceipt`. The [relay test](relay.test.mjs) exercises two independent cursors during a handoff.
+
 The page trace also changes the epoch after two matching messages and saves a third with identical text. [ShortReplay](models/ShortReplay.cfg) counts one saved message twice and must violate `OneReceiptPerEvent`. The model abstracts content equality as the number of matching positions. [Adapter and CLI tests](reconnect.test.mjs) check real text and pagination.
 
 The finite trace covers one execution. [Tear and the recovery tests](../docs/architecture/current/invariants.md) still own overlapping processes, termination during a transaction, malformed inputs and resolution conflicts.
@@ -55,7 +57,7 @@ Keep SQL ownership mandatory. Use Coherence when changing the capture path. The 
 
 [Handoff](models/Handoff.tla) explores three generations and up to two changes to the work. [Unfenced](models/Unfenced.cfg) allows a retired generation to write. [Unchecked](models/Unchecked.cfg) accepts an outdated briefing. Both controls must violate their respective invariants. The [MCP tests](rotation.test.mjs) check real SQLite transactions and process failure. Tear’s `handoff` test exercises colliding and repeated connections through the CLI.
 
-[Successor](models/Successor.tla) checks one approved replacement and one pass across a restart. [Another](models/Another.cfg) permits two identities. [Overlap](models/Overlap.cfg) permits concurrent timers. [Forget](models/Forget.cfg) loses the pass claim. Each must violate its own invariant. [Runtime cases](successor.test.mjs) use a temporary SQLite database and local simulated connectors without a paid launch.
+[Successor](models/Successor.tla) checks one approved replacement and one pass across a restart. [SkipMode](models/SkipMode.cfg) binds a session with the wrong permission mode. [Another](models/Another.cfg) permits two identities. [Overlap](models/Overlap.cfg) permits concurrent timers. [Forget](models/Forget.cfg) loses the pass claim. Each must violate its own invariant. [Runtime cases](successor.test.mjs) use a temporary SQLite database and local simulated connectors without a paid launch.
 
 ## Worker relay token replay
 
