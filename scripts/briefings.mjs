@@ -21,9 +21,9 @@ function summarize(current, prior, requests) {
   const comparable = task => JSON.stringify(task, (k, v) => k === 'created' ? undefined : v)
   const changed = prior ? tasks.filter(task => comparable(task) !== comparable(old.get(task.id)))
     .map(task => ({ id: task.id, before: old.get(task.id)?.state ?? 'new to view', state: task.state })) : []
-  const linked = new Set(tasks.map(task => task.id))
+  const currentIds = new Set(tasks.map(task => task.id))
   for (const task of prior?.tasks ?? []) {
-    if (!linked.has(task.id)) changed.push({ id: task.id, before: task.state,
+    if (!currentIds.has(task.id)) changed.push({ id: task.id, before: task.state,
       state: missing.includes(task.id) ? 'missing from workboard' : 'left view' })
   }
   const prs = tasks.flatMap(task => task.prs)
@@ -38,7 +38,7 @@ function summarize(current, prior, requests) {
     readAt, modified, missing, dropped: tasks.filter(t => t.state === 'dropped').map(({id, title, note}) => ({id, title, note})), comparedAt: prior?.readAt ?? null, changed, needsAttention, nextSteps,
     coverage: current.coverage, total: tasks.length, counts: Object.fromEntries([...new Set(nextSteps.map(t => t.state))].sort()
       .map(state => [state, nextSteps.filter(t => t.state === state).length])),
-    unmatched: requests.filter(s => s.kind === 'request' && !s.related.some(id => linked.has(id))).length,
+    unmatched: requests.filter(s => s.kind === 'request' && !s.related.some(id => currentIds.has(id) && !missing.includes(id))).length,
     merged: byState('merged on main'), dependent: byState('merged on branch'),
     deployed: byState('deployed'), blockers: [...byState('failed checks'), ...byState('conflict')],
     drafts: byState('draft'), unknownBase: byState('unknown base'), openChecksPassed: byState('checks passed')
@@ -60,6 +60,7 @@ export function briefings(dbPath, workboard, suggestions, now = Date.now()) {
     let latest = null
     const journeys = current ? releaseJourneys(db, current) : {}
     if (current) {
+      delete current.presentIds
       const prior = db.prepare('SELECT slot FROM briefings ORDER BY slot DESC LIMIT 1').get()
       const baseline = db.prepare('SELECT snapshot FROM briefings WHERE slot < ? ORDER BY slot DESC LIMIT 1').get(slot)
       latest = summarize(current, baseline && JSON.parse(baseline.snapshot), suggestions)

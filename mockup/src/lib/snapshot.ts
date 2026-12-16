@@ -51,9 +51,10 @@ export type Snapshot = {
   dispatch?: {
     fleet_unavailable?: boolean;
     queue: Submission[];
-    hosts: { host: string; observed_at: number; slots: number; reserved: number; fresh: boolean }[];
+    hosts: { host: string; observed_at: number; cpu_idle?: number; free_mb?: number; slots: number; reserved: number; fresh: boolean }[];
   };
   operations?: {
+    checkDelivery?: string;
     handoff?: { state: string };
     alerts: { id: string; kind: string; action: string; actor: string; detail: string }[];
     intake: { pending: number; relays: number; unresolved: number };

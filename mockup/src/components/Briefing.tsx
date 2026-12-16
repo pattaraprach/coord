@@ -49,6 +49,7 @@ export type Summary = {
   openChecksPassed: number[];
 };
 export type Briefings = {
+  references?: Record<string, number[]>;
   releasePlan?: ReleasePlan;
   journeys?: Record<string, Change[]>;
   unavailable: boolean;

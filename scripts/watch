@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 import { resolveSessions, sessions, sessionOptions } from '../adapters/paseo/coordinator.mjs'
 import { saveBoard, privateDirectory } from './board.mjs'
+import { publishChecks, checkStatus } from './check-digest.mjs'
+import { observeHosts } from './host-observer.mjs'
 import { intakeCycle } from './intake-cycle.mjs'
 import { prepareHandoff } from './handoff.mjs'
 import { publishHealth, staleTracker } from './operations.mjs'
@@ -71,7 +73,7 @@ function run(file, args, input, timeout = 20000) {
   return JSON.parse(child.stdout)
 }
 
-function cycle() {
+async function cycle() {
   let tick = run(cli, [db, 'tick', String(now())])
   const selection = resolveSessions(config)
   if (selection.missing) process.stderr.write('Coordinator pointer unavailable. Check the file and ID.\n')
@@ -117,7 +119,11 @@ function cycle() {
       cleared: [...tick.cleared, ...updated.cleared]
     }
   }
-  const health = { intake, observations, handoff: { state: handoff.state }, at: now() }
+  const observers =
+    process.env.COORD_OBSERVE_HOSTS && !options.once
+      ? await observeHosts(process.env.COORD_OBSERVE_HOSTS, (reading) => run(cli, [db, 'dispatch'], reading))
+      : undefined
+  const health = { intake, observers, observations, handoff: { state: handoff.state }, at: now() }
   const failed = intake.failed || observations.failed || ['missing', 'refused'].includes(handoff.state)
   const { checked_at, due, opened, cleared } = tick
   const status = run(cli, [db, 'status'])
@@ -132,11 +138,22 @@ function cycle() {
       const published = saveBoard(db, run(cli, [db, 'board']), workboard, selection)
       if (published) {
         health.coordinator_checks_due = published.latest?.coordinatorChecks?.length
-        run(cli, [db, 'admin'], {
+        const tracker = run(cli, [db, 'admin'], {
           kind: 'tracker',
           observed: published.latest?.readAt ?? Date.now(),
           tasks: published.unavailable || staleTracker(published.modified) ? null : published.tasks
         })
+        if (tracker.updated && process.env.COORD_CHECKS_PUSH === '1' && !options.once && !selection.missing) {
+          publishChecks(
+            db + '.briefings.sqlite',
+            selection.coordinator?.split('/').at(-1),
+            published.unavailable || staleTracker(published.modified)
+              ? { latest: { readAt: Date.now() } }
+              : published
+          )
+          health.checkDelivery = checkStatus(db + '.briefings.sqlite', selection.coordinator?.split('/').at(-1))
+          publishHealth(db, health)
+        }
       }
       if (published?.unavailable || (published && staleTracker(published.modified))) {
         process.stderr.write('Workboard unavailable or stale. Check the read-only source.\n')
@@ -167,7 +184,7 @@ function cycle() {
 
 do {
   try {
-    const ok = cycle()
+    const ok = await cycle()
     if (!ok && options.once) process.exitCode = 1
   } catch {
     process.stderr.write('Coord check failed. Verify the executable, database access and saved cursor.\n')

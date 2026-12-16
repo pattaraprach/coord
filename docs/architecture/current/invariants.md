@@ -87,3 +87,7 @@ A state change resets the task interval. The same open draft keeps its own inter
 ## Workflow isolation
 
 Only a current coordinator may request private checks or task details. A version cannot accept a nomination. Old pages cannot be combined with a new version. A missing source cannot clear an item. See the [workflow rejection cases](../../../verification/workflows.test.mjs). [Timing tests](../../../verification/status-age.test.mjs) reject mismatched approvals and duplicate observations of one CI run.
+
+## Workboard reconciliation
+
+[Pending references](../../../verification/intake-cycle.test.mjs) preserve the original message and do not grant work. A unique PR reference can suggest a match. A shared issue cannot select one of several tasks by itself. A message that resembles a Coord notification stays available as a relay. It can neither confirm delivery nor close a request. [Task clocks](../../../verification/status-age.test.mjs) preserve missing open work across fresh scans without resurrecting completed work.

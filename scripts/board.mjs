@@ -1,5 +1,5 @@
 import { operations } from './operations.mjs'
-import { requestedTasks } from './intake-review.mjs'
+import { requestedTasks, workReferences } from './intake-review.mjs'
 import { ciJourney } from '../adapters/ci-journey.mjs'
 import { relatedTopics } from './related.mjs'
 import { followUps, handoffLeads } from './follow-ups.mjs'
@@ -24,6 +24,7 @@ export function ownerView(db, snapshot, workboard, selection) {
         requestedTasks(snapshot.messages)
       ])
     : null
+  if (briefing) briefing.references = workReferences(snapshot, briefing.tasks)
   const links = followUps(snapshot, briefing?.tasks)
   const monitor = selection && {
     coordinator: selection.coordinator,

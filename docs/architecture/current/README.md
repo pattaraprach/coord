@@ -138,3 +138,9 @@ The private, single-project owner host is the only entry point for a batch. The 
 The source adapter checks the revision of every row in the batch and writes only ordinary answers. An approval report uses a separate choice from the original GitHub action. Writing that action from an owner claim would let a stale review authorize a new commit. The [read-only GitHub check](../../../scripts/github-review.mjs) records a snapshot in the ledger. GitHub alone owns PR approval. Main rechecks the current head before acting.
 
 The server excludes questions from static snapshots and does not enable this adapter in the multi-project proxy. See the [operations guide](../../operations.md) and [recovery tests](../../../verification/answers.test.mjs).
+
+## Workboard continuity
+
+[Status clocks](../../../scripts/status-age.mjs) keep the last open identity with the task clock. A fresh scan distinguishes an omitted closed row from a missing open row. Missing work remains visible until the source accounts for it. Only explicit task references and unique issue or PR matches are proposed alongside the original messages. These observations never create a request, approval or assignment.
+
+The [check digest](../../../scripts/check-digest.mjs) owns the current notice and receipt in the private briefing database. The monitor publishes checks only after Execution saves the tracker observation. The owner answer connection supplies a validated recipient. The [host observer](../../../scripts/host-observer.mjs) supplies readings with zero slots through the existing dispatch interface. Execution retains capacity and launch authority.

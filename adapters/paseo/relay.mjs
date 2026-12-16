@@ -4,5 +4,7 @@ export function looksRelayed({ source, text }) {
   const body = text.trimStart()
   return /^(?:\[pat-dev jobs: \d+ messages?\]\s+)?--- \[pat-dev \d{8}T\d{6}\]\s+\[[\w-]+\]/.test(body)
     || /^\[(?:runner24-watch|mac-permit|outbox-bridge|coord-followup)\]\s/.test(body)
+    || /^\[Coord(?: alpha)? · (?:owner decisions|unresolved handoff|follow-up)\]\s/.test(body)
+    || /^\[Coord alpha\] \d+ overdue workboard checks\./.test(body)
     || /^<paseo-system(?:\s|>)/.test(body)
 }

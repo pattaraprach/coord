@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs'
+import { notifyChecks } from './check-digest.mjs'
 import { reviewReports } from './github-review.mjs'
 import { answersAt, uuid } from './answer-store.mjs'
 import { questionSource, present } from '../adapters/question-source.mjs'
@@ -57,6 +58,13 @@ export function questionService(path, io) {
       await deliver(store, io, target)
       if (stopped) return
       await follow(store, io, target)
+      if (!stopped && !io.expired?.() && target === io.recipient() && io.checks) {
+        try {
+          await notifyChecks(io.checks, target, io.send)
+        } catch {
+          console.warn('Workboard check notification uncertain. Inspect the check list before retrying.')
+        }
+      }
     } catch {
       error = io.expired?.()
         ? 'Mac trial ended. Sending is disabled.'
@@ -120,6 +128,7 @@ export function configuredQuestions(db, config) {
     recipient: () => readFileSync(config.path, 'utf8').trim(),
     send: steer,
     review: reviewReports,
+    checks: process.env.COORD_CHECKS_PUSH === '1' ? db + '.briefings.sqlite' : undefined,
     feedback: '~/Applications/coord-feedback',
     expired: () => !!until && Date.now() >= until,
     generate: process.env.COORD_QUESTIONS_LOCAL_AI === '1' ? withLocalModel : null

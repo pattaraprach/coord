@@ -166,7 +166,9 @@ function Timing({ task, data }: { task: Task; data: Briefings }) {
 
 export function WorkDetail({ task, data }: { task: Task; data: Briefings }) {
   const events = activity(task, data);
-  const files = useContext(OwnerContext)?.files;
+  const owner = useContext(OwnerContext);
+  const files = owner?.files;
+  const receipts = data.references?.[task.id] ?? [];
   return (
     <div className="space-y-4 pb-2">
       <p className="text-xs text-muted-foreground">
@@ -178,6 +180,16 @@ export function WorkDetail({ task, data }: { task: Task; data: Briefings }) {
           <Images />
           Find mockups & plans
         </Button>
+      )}
+      {owner?.message && receipts.length > 0 && (
+        <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+          Possible source messages
+          {receipts.map(id => (
+            <Button key={id} variant="outline" size="sm" onClick={() => owner.message?.(id)}>
+              #{id}
+            </Button>
+          ))}
+        </div>
       )}
       <Timing task={task} data={data} />
       <Issues task={task} />

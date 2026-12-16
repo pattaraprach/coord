@@ -1,0 +1,102 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { checkList, notifyChecks, publishChecks } from '../scripts/check-digest.mjs'
+import { observeHosts } from '../scripts/host-observer.mjs'
+import { cli, database, run } from './mcp-fixture.mjs'
+
+const now = 1800000000000
+function scan(readAt = now, ids = ['W5']) {
+  return {
+    latest: {
+      readAt,
+      coordinatorChecks: ids.map((id) => ({ id, reason: 'Triage', dueAt: now - 10000, action: 'Check' }))
+    },
+    tasks: ids.map((id) => ({ id, title: 'Private title', who: 'Main', next: 'Check', state: 'untriaged' }))
+  }
+}
+
+test('durable checks coalesce through restart, require the current version and follow the recipient', async (t) => {
+  const path = database(t)
+  const sent = []
+  const send = async (target, text) => sent.push({ target, text })
+  publishChecks(path, 'first', scan())
+  await Promise.all([notifyChecks(path, 'first', send, now), notifyChecks(path, 'first', send, now)])
+  const list = checkList(path, { now })
+  assert.deepEqual(list.groups, { Triage: ['W5'] })
+  assert.equal(list.delivery, 'sent')
+  assert.equal(sent.length, 1)
+  assert.doesNotMatch(sent[0].text, /Private title/)
+  assert.equal(checkList(path, { now, task: 'W5' }).title, 'Private title')
+  checkList(path, { now, seen: list.version })
+  publishChecks(path, 'first', scan(now + 1000))
+  assert.equal(checkList(path, { now: now + 1000 }).seen, true)
+  publishChecks(path, 'first', scan(now + 2000, ['W5', 'W7']))
+  assert.throws(() => checkList(path, { now: now + 2000, seen: list.version }))
+  await notifyChecks(path, 'first', send, now + 2000)
+  assert.equal(sent.length, 1)
+  publishChecks(path, 'first', scan(now + 1800000, ['W5', 'W7']))
+  await notifyChecks(path, 'first', send, now + 1800000)
+  assert.equal(sent.length, 2)
+  publishChecks(path, 'second', scan(now + 1800001, ['W7']))
+  await notifyChecks(path, 'first', send, now + 1800001)
+  await notifyChecks(path, 'second', send, now + 1800001)
+  assert.deepEqual(
+    sent.map((x) => x.target),
+    ['first', 'first', 'second']
+  )
+  publishChecks(path, 'second', scan(now + 1800002, []))
+  assert.equal(checkList(path, { now: now + 1800002 }).total, 0)
+})
+
+test('stale scans and ambiguous send receipts never trigger a blind repeat', async (t) => {
+  const path = database(t)
+  let sends = 0
+  const send = async () => {
+    sends++
+    throw Error('lost receipt')
+  }
+  publishChecks(path, 'main', scan())
+  await notifyChecks(path, 'main', send, now + 180000)
+  assert.equal(sends, 0)
+  await assert.rejects(notifyChecks(path, 'main', send, now))
+  publishChecks(path, 'main', scan(now + 3600000))
+  await notifyChecks(path, 'main', send, now + 3600000)
+  assert.equal(sends, 1)
+  assert.equal(checkList(path, { now: now + 3600000 }).delivery, 'uncertain')
+  publishChecks(path, 'main', { latest: { readAt: now + 3600001 } })
+  assert.throws(() => checkList(path, { now: now + 3600001 }), /unavailable/)
+})
+
+test('observer publishes CPU and memory through dispatch with no launch slots and fails closed', async (t) => {
+  const db = database(t)
+  const dispatch = (data) => run(cli, [db, 'dispatch'], data)
+  const stats = 'cpu 10 0 10 80 0 0 0 0\ncpu 15 0 15 95 0 0 0 0\nMemAvailable: 2048000 kB'
+  const seen = await observeHosts('lab,lab,busy,offline', dispatch, async (h) => {
+    if (h === 'offline') throw Error()
+    return h === 'lab' ? stats : 'incomplete'
+  })
+  assert.deepEqual(seen, { configured: 3, failed: ['busy', 'offline'] })
+  const { hosts, queue } = dispatch({ kind: 'status' })
+  assert.equal(hosts.length, 1)
+  assert.equal(hosts[0].free_mb, 2000)
+  assert.equal(hosts[0].cpu_idle, 60)
+  assert.equal(hosts[0].slots, 0)
+  assert.deepEqual(queue, [])
+  await assert.rejects(observeHosts('-bad', dispatch, async () => stats))
+})
+
+test('clearing a subset needs no new wake-up and an older scan cannot undo an outage', async (t) => {
+  const path = database(t)
+  let sends = 0
+  const send = async () => {
+    sends++
+  }
+  publishChecks(path, 'main', scan(now, ['W1', 'W2']))
+  await notifyChecks(path, 'main', send, now)
+  publishChecks(path, 'main', scan(now + 3600000, ['W2']))
+  await notifyChecks(path, 'main', send, now + 3600000)
+  assert.equal(sends, 1)
+  publishChecks(path, 'main', { latest: { readAt: now + 3605000 } })
+  publishChecks(path, 'main', scan(now + 3604000))
+  assert.throws(() => checkList(path, { now: now + 3606000 }), /stale/)
+})

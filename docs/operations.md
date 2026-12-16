@@ -92,8 +92,23 @@ Set `COORD_QUESTIONS_UNTIL` to a Unix timestamp in milliseconds for a trial cuto
 Use Questions to select answers. Review the list before Send now. Closing a tab can discard unsent selections. The private ledger at `<db>.answers.sqlite` holds sent decisions across restarts. Back it up with the main database. Keep local access restricted to the owner account. The feedback helper runs as that account. For the default Mac database, symlink `~/Applications/coord-feedback` to the bundle's `scripts/coord-feedback`. For other paths use Node 24 with `scripts/answer-feedback.mjs <db>.answers.sqlite` followed by the same arguments.
 
 - `list` shows outstanding decisions after a handoff.
+- `show BATCH [REF]` retrieves the complete decision text. The message includes one row per answer, with reference, lane, decision, subject and optional note. Large messages point to the saved batch.
 - `ack BATCH all` acknowledges the complete message. A single reference may replace `all`.
 - `progress BATCH REF "what changed"` reports progress.
 - `proof BATCH REF "what to check"` leaves verification to the owner.
 
 The source refreshes about every 45 seconds. During the trial a missing acknowledgement after 15 minutes or missing progress after 30 minutes triggers a flag and a follow-up. A new coordinator receives unresolved work. A failed source transaction retries with the same content. A lost Paseo receipt stays uncertain. Check the actual recipient history and message ID before taking any further action. A coordinator who received the message can acknowledge it without a duplicate send.
+
+## Watch existing work without taking over dispatch
+
+The recurring monitor uses the same workboard and project database. Open tasks keep a check even without an estimate. In the absence of a more specific check, missing assignments or actions are due in 30 minutes, builds in two hours, plans in three and waits in six. These are review intervals, not delivery promises. Override `triage`, `progress`, `planning` and `waiting` with [project thresholds](projects.md#follow-up-policy). An explicit ISO 8601 deadline with a time zone can bring a check forward.
+
+Set `COORD_OBSERVE_HOSTS` to comma-separated trusted Linux SSH aliases. The recurring monitor samples CPU idle time and available memory in parallel. It writes zero-slot readings under reserved `observed-` names. Leave these names out of worker bindings. A failed sample surfaces as unavailable. Real workers retain their own admission checks. Remove the setting to stop sampling.
+
+Set `COORD_CHECKS_PUSH=1` with the owner question connection for Paseo notifications. A fresh check list goes only to the selected Main after the two coordinator pointers agree. The trial cutoff stops notifications. A new recipient can receive the current list immediately. Changed checks for the same recipient wait at least 30 minutes between notices. Clearing checks alone causes no new notice. A lost receipt stays uncertain. Inspect the recipient history before intervention.
+
+- `coord-feedback checks` lists overdue IDs by reason with the current version.
+- `coord-feedback checks TASK` reads one row.
+- `coord-feedback seen VERSION` acknowledges that list. It leaves the task, its deadline and its permissions intact.
+
+A list older than three minutes is unavailable. Keep the prior checks during outages. Use [coordinator handoff](handoff.md) for nomination and activation. Reading or acknowledging the list cannot transfer authority.

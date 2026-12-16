@@ -1,5 +1,10 @@
+import { createHash } from 'node:crypto'
+
 const defaults = {
   triage: [15, 30],
+  progress: [60, 120],
+  waiting: [180, 360],
+  planning: [60, 180],
   pickup: [15, 30],
   review: [30, 60],
   draft: [90, 180],
@@ -50,6 +55,7 @@ export function check(task, clock, index, prior, now, limits) {
       'owner'
     )
   } else if (!['merged', 'live', 'done', 'parked', 'dropped'].includes(state)) {
+    if (state === 'missing') add('now', 'Missing from workboard', task.next, clock.since)
     if (ownerHold(task))
       add('now', 'Unrouted decision', 'Resolve within scope or move one question and recommendation to Needs you.')
     if (dependency && ['done', 'merged', 'live'].includes(dependency.state))
@@ -92,6 +98,52 @@ export function check(task, clock, index, prior, now, limits) {
         )
       if (pr.evidence?.repeat)
         add('now', 'Repeated check ' + id, 'Check why the same inputs ran again before scheduling more work.')
+    }
+    if (state !== 'missing') {
+      const marker = createHash('sha256')
+        .update(
+          JSON.stringify([state, task.next, task.waits, (task.prs ?? []).map((p) => [p.n, p.pushed, p.rawState])])
+        )
+        .digest('hex')
+      clock.activity = { marker, since: prior?.activity?.marker === marker ? prior.activity.since : now }
+      if (!conditions.length) {
+        if (!task.who?.trim() || !task.next?.trim())
+          add(
+            'triage',
+            !task.who?.trim() ? 'Missing assignee' : 'Missing next action',
+            'Name the next actor and action. Check existing work before assigning.'
+          )
+        else if (state === 'waiting')
+          add(
+            'waiting',
+            'Waiting without progress',
+            'Verify the dependency and set the next check.',
+            clock.activity.since
+          )
+        else if (state === 'planned')
+          add(
+            'planning',
+            'Plan awaiting pickup',
+            'Check scope, priority and available capacity.',
+            clock.activity.since
+          )
+        else
+          add(
+            'progress',
+            'No observed progress',
+            'Check for output or a blocker. Do not start a duplicate worker.',
+            clock.activity.since
+          )
+      }
+      const eta = task.eta?.trim()
+      if (/^\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d)?(Z|[+-]\d\d:\d\d)$/.test(eta) && Number.isFinite(Date.parse(eta))) {
+        add(
+          'now',
+          'Recorded deadline',
+          'Confirm delivery or record a blocker and a revised estimate.',
+          Date.parse(eta)
+        )
+      }
     }
   }
   clock.conditions = conditions

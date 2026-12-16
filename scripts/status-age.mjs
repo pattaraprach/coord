@@ -1,6 +1,27 @@
 import { staleTracker } from './operations.mjs'
 import { check, thresholds } from './check-policy.mjs'
 
+const ended = new Set(['merged', 'live', 'done', 'dropped', 'parked'])
+
+function restoreMissing(scan, prior) {
+  if (!scan.presentIds) return
+  for (const [id, old] of prior.clocks) {
+    if (!old.open || scan.presentIds.has(id)) continue
+    scan.tasks.push({
+      ...old.open,
+      id,
+      state: 'missing',
+      prs: [],
+      quiet: false,
+      waits: null,
+      eta: null,
+      next: 'Check the source for a move, deletion or sync error before reassigning.',
+      missingSince: old.open.missingSince ?? scan.readAt
+    })
+    if (!scan.missing.includes(id)) scan.missing.push(id)
+  }
+}
+
 function observe(before, { tasks, readAt }, previousAt) {
   const limits = thresholds(JSON.parse(process.env.COORD_STATUS_THRESHOLDS ?? '{}'))
   const index = new Map(tasks.map((t) => [t.id, t]))
@@ -40,6 +61,9 @@ function observe(before, { tasks, readAt }, previousAt) {
           return [pr.n, last?.head === pr.evidence.head ? last : { head: pr.evidence.head, since: readAt }]
         })
     )
+    if (!ended.has(task.state)) {
+      clock.open = { title: task.title, who: task.who, missingSince: task.missingSince }
+    }
     clock.check = check(task, clock, index, prior, readAt, limits)
     after.set(task.id, clock)
   }
@@ -79,6 +103,7 @@ export function statusClocks(db, scan) {
     const prior = row
       ? { clocks: new Map(JSON.parse(row.body)), previousAt: row.observed }
       : backfill(db, scan.readAt)
+    restoreMissing(scan, prior)
     const clocks = observe(prior.clocks, scan, prior.previousAt)
     const body = JSON.stringify([...clocks])
     if (row?.observed === scan.readAt && row.body !== body) {
@@ -88,6 +113,10 @@ export function statusClocks(db, scan) {
     if (row?.body === body) db.prepare('UPDATE status_clocks SET observed=?').run(scan.readAt)
     else db.prepare('INSERT OR REPLACE INTO status_clocks VALUES(1,?,?)').run(scan.readAt, body)
     db.exec('COMMIT')
+    for (const clock of clocks.values()) {
+      delete clock.open
+      delete clock.activity
+    }
     return clocks
   } catch (error) {
     if (db.isTransaction) db.exec('ROLLBACK')

@@ -31,13 +31,38 @@ function taskIndex(tasks) {
     index.get(ref).add(id)
   }
   for (const task of tasks ?? []) {
-    if (!taskIdPattern().test(task.id)) continue
+    if (task.state === 'missing' || !taskIdPattern().test(task.id)) continue
     add(task.id, task.id)
     for (const pr of task.prs ?? []) add('#' + pr.n, task.id)
     const issueId = issueIdPattern()
     for (const ref of references(task.title ?? '')) if (issueId.test(ref)) add(ref, task.id)
   }
   return index
+}
+
+export function workReferences(snapshot, tasks) {
+  const index = taskIndex(tasks)
+  const receipts = new Map()
+  const link = (id, receipt) => {
+    if (!receipts.has(id)) receipts.set(id, new Set())
+    receipts.get(id).add(receipt)
+  }
+  const pending = new Set()
+  for (const message of snapshot.messages) {
+    if (looksRelayed(message)) continue
+    pending.add(message.id)
+    for (const ref of references(message.text)) {
+      const matches = index.get(ref)
+      if (matches?.size === 1) link([...matches][0], message.id)
+    }
+  }
+  for (const suggestion of snapshot.suggestions) {
+    for (const id of suggestion.related ?? []) {
+      if (!index.get(id)?.has(id)) continue
+      for (const {receipt} of suggestion.evidence) if (pending.has(receipt)) link(id,receipt)
+    }
+  }
+  return Object.fromEntries([...receipts].map(([id,values])=>[id,[...values].sort((a,b)=>b-a)]))
 }
 
 function simpleKind(text) {

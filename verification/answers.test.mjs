@@ -318,8 +318,14 @@ test('a GitHub review cannot be turned into a local approval, even by a direct P
     assert.equal(f.store.list().length, 0)
     f.store.enqueue(payload, items, f.target)
     await deliver(f.store, f.io, f.target)
-    const review = JSON.parse(f.sent[0].prompt.split('\n')[2]).find((row) => row.ref === 'X').githubReview
-    assert.equal(review.askedAtHead, 'abc12345')
+    const review = f.sent[0].prompt
+      .split('\n')
+      .slice(2)
+      .map((line) => JSON.parse(line))
+      .find(([ref]) => ref === 'X')
+      .at(-1)
+    assert.match(f.sent[0].prompt, /Verify GitHub HEAD/)
+    assert.equal(review.head, 'abc12345')
     assert.deepEqual(review.prs, ['82'])
     assert.equal(review.url, 'https://github.com/sample/widgets/pull/82')
     assert.equal(f.store.list().length, 2)
@@ -394,12 +400,15 @@ test('one report and one decision survive retry as one message, with a read-only
   const result = await service.act(payload)
   assert.deepEqual(queries, [['sample/widgets', ['82']]])
   assert.equal(f.sent.length, 1)
-  const rows = JSON.parse(f.sent[0].prompt.split('\n')[2])
+  const rows = f.sent[0].prompt
+    .split('\n')
+    .slice(2)
+    .map((line) => JSON.parse(line))
   assert.equal(rows.length, 2)
-  const report = rows.find((a) => a.ref === 'X')
-  assert.equal(report.meaning, 'I approved on GitHub')
-  assert.equal(report.note, 'I approved this morning.')
-  assert.match(report.githubReview.ownerReport, /approval by @owner on abc12345/)
+  const report = rows.find(([ref]) => ref === 'X')
+  assert.equal(report[2], 'I approved on GitHub')
+  assert.equal(report[4], 'I approved this morning.')
+  assert.match(report.at(-1).report, /approval by @owner on abc12345/)
   assert.equal(f.db.prepare("select status from items where ref='X'").get().status, 'open')
   assert.equal(f.db.prepare("select answer from items where ref='Y'").get().answer, "wait owner's note")
   assert.equal(result.questions.length, 0)
@@ -431,4 +440,22 @@ test('a changed report revision stops the entire batch before other source write
   assert.equal(f.sent.length, 0)
   assert.equal(f.store.get(f.id).state, 'conflict')
   assert.equal(f.db.prepare("select count(*) n from items where status='open'").get().n, 2)
+})
+
+test('oversized batches use one ID with a complete, retrievable decision record', async (t) => {
+  const f = fixture(t),
+    { items, payload } = await f.batch()
+  payload.answers[0].note = 'full note '.repeat(190)
+  f.store.enqueue(payload, items, f.target)
+  await deliver(f.store, f.io, f.target)
+  const text = f.sent[0].prompt
+  assert.ok(text.length < 260)
+  assert.equal(text.split(f.id).length, 2)
+  assert.match(text, /show BATCH/)
+  const answer = JSON.parse(
+    execFileSync(process.execPath, ['scripts/answer-feedback.mjs', f.path, 'show', f.id, payload.answers[0].ref], {
+      encoding: 'utf8'
+    })
+  )
+  assert.equal(answer.note, payload.answers[0].note.trim())
 })

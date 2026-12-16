@@ -22,7 +22,8 @@ export function Messages({
   const [query, setQuery] = useState(initial.startsWith("#") ? initial : "");
   const [limit, setLimit] = useState(30);
   const search = query.trim().toLowerCase();
-  const rows = search
+  const exact = initial === search && /^#\d+$/.test(search) && messages.find(row => "#" + row.id === search);
+  const rows = exact ? [exact] : search
     ? messages.filter(
         (row) =>
           row.text.toLowerCase().includes(search) ||

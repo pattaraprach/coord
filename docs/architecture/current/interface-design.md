@@ -99,3 +99,9 @@ Coord has a small set of recurring decisions. The server runs prewritten workflo
 Sending each click to an agent can interrupt it before the owner finishes editing. Saving an unversioned message and asking the recipient to parse it can apply an old answer to a revised question.
 
 The owner instead sends one batch of reference, revision, choice and note records. A repeated message ID must have identical content. A second ID cannot claim an already pending revision. The source checks all revisions before committing any. Delivery shares one receipt while progress and evidence belong to each answer.
+
+## A task vanishes between scans
+
+Replacing all clocks from displayed rows loses an open task when the source drops it. Retaining every omitted row instead produces false alarms for completed work outside the display window. Reconciliation compares prior open identities with the complete source ID set from the same read transaction. A missing row prompts investigation. Reappearance starts a new observed interval.
+
+A prompt per overdue task repeats context and wakes a coordinator on every scan. A versioned list lets one short notice point to current checks. A receipt acknowledges one version, while the workboard owns progress. The [replay tests](../../../verification/check-digest.test.mjs) cover lost delivery, changes, stale scans and replacement.

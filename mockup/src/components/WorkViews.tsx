@@ -11,6 +11,7 @@ import { Kanban, KanbanBoard, KanbanColumn, KanbanColumnContent } from "./reui/k
 
 const views = { Board: Columns3, Gantt: ChartGantt, List };
 const lanes: Record<string, string> = {
+  missing: "Missing from workboard",
   "waiting-owner": "Needs you",
   building: "Building",
   review: "In review",
@@ -81,6 +82,7 @@ export function Tracker({ data, initial }: { data: Briefings; initial: string })
   const groups = new Set([
     "open",
     "coordinator",
+    "unassigned",
     "all",
     "waiting-owner",
     "blocked",
@@ -94,6 +96,7 @@ export function Tracker({ data, initial }: { data: Briefings; initial: string })
     .filter(
       (t) =>
         filter === "all" ||
+        (filter === "unassigned" && open.has(t.id) && !t.who?.trim() && t.state !== "waiting-owner") ||
         (filter === "coordinator" &&
           t.clock?.check?.actor !== "owner" &&
           (t.clock?.check?.dueAt ?? Infinity) <= (data.latest?.readAt ?? 0)) ||
@@ -148,7 +151,7 @@ export function Tracker({ data, initial }: { data: Briefings; initial: string })
         />
       </div>
       <div className="flex flex-wrap items-center gap-1">
-        {["open", "coordinator", "waiting-owner", "blocked", "all"].map((g) => (
+        {["open", "coordinator", "unassigned", "waiting-owner", "blocked", "all"].map((g) => (
           <button
             key={g}
             className="cursor-pointer rounded-md px-2.5 py-1.5 text-xs font-medium text-muted-foreground capitalize hover:bg-muted aria-pressed:bg-foreground aria-pressed:text-background"

@@ -265,7 +265,7 @@ function Board() {
   );
   return (
     <Answers.Provider value={enabled?desk:null}>
-    <OwnerContext.Provider value={key ? { open, files: (id) => go("files", id) } : null}>
+    <OwnerContext.Provider value={key ? { open, files: (id) => go("files", id), message: (id) => go("messages", "#" + id) } : null}>
       <div className="min-h-dvh md:grid md:grid-cols-[220px_minmax(0,1fr)]">
         <aside className="border-b bg-sidebar md:sticky md:top-0 md:flex md:h-dvh md:flex-col md:overflow-auto md:border-r md:border-b-0">
           <div className="flex h-14 items-center justify-between px-5 md:h-16">
@@ -390,7 +390,7 @@ function Board() {
                     Review messages · {messages.length}
                   </Button>
                 )}
-                {workspace && <Fleet dispatch={data.dispatch} now={now} />}
+                {(workspace || !!data.dispatch?.hosts.length) && <Fleet dispatch={data.dispatch} now={now} />}
                 <div className="md:hidden">{sessions}</div>
               </>
             )}

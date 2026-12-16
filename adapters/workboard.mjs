@@ -90,6 +90,7 @@ export function reconcile(path, items, now) {
     )
     return {
       tasks,
+      presentIds: new Set(rows.map(row => row.id)),
       releasePlan: releasePlan(tasks, plan),
       missing: [...remaining].sort(),
       modified,

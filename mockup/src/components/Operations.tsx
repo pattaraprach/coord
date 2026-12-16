@@ -21,7 +21,7 @@ function handoffAction(state: string | undefined, rotation: Snapshot["rotation"]
   }
 }
 
-export function Operations({ data: { alerts, intake, handoff }, rotation, go }: Props) {
+export function Operations({ data: { alerts, intake, handoff, checkDelivery }, rotation, go }: Props) {
   const groups = new Map<string, Data["alerts"]>();
   for (const item of alerts) {
     const group = groups.get(item.kind);
@@ -62,6 +62,9 @@ export function Operations({ data: { alerts, intake, handoff }, rotation, go }: 
                     {kind === "submitted evidence" ? "Ready for review" : words(kind)}
                   </span>
                   <Badge variant="warning-light">{items.length}</Badge>
+                  {kind === "coordinator check" && checkDelivery && checkDelivery !== "clear" && (
+                    <span className="text-xs text-muted-foreground">Last notice · {checkDelivery}</span>
+                  )}
                   <span className="min-w-0 whitespace-normal text-muted-foreground">{items[0].action}</span>
                 </button>
               }

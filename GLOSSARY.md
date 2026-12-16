@@ -144,6 +144,10 @@ A nominated successor reads a briefing as a candidate. Acceptance makes it the a
 
 A fingerprint of the generation and all sections available for handoff, including rows beyond the overview. Acceptance requires the same checkpoint. A routine successful poll with unchanged facts preserves it.
 
+**Workboard check**
+
+A time to inspect a specific task and decide who acts next. Acknowledging the check records that the coordinator saw it. The work stays open until the source shows what changed.
+
 **Time in status**
 
 Time between the first and latest observations of the same task state. An edit, note or coordinator change keeps the clock running. The tracker may have changed between observations.

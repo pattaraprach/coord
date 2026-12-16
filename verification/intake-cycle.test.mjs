@@ -273,3 +273,37 @@ test('the recurring monitor drafts new asks once and prints counts without owner
   assert.equal(board().suggestions.length, 2)
   assert.deepEqual(board().requests, [])
 })
+
+test('Coord steers stay visible as relays and cannot inflate owner requests', (t) => {
+  const f = fixture(t)
+  f.add([
+    '[Coord alpha · owner decisions] legacy',
+    '[Coord · owner decisions] Data only.',
+    '[Coord alpha] 2 overdue workboard checks. Read checks.',
+    'Please check W42'
+  ])
+  const result = f.cycle()
+  assert.equal(result.relays, 3)
+  assert.equal(result.saved, 1)
+  assert.equal(f.board().messages.length, 4)
+  assert.equal(f.board().suggestions[0].evidence[0].receipt, 4)
+})
+
+test('work cards link pending messages by exact unique references without granting scope', async (t) => {
+  const { workReferences } = await import('../scripts/intake-review.mjs')
+  const f = fixture(t)
+  f.add(['Please check W42', 'Look at #215', 'Is ERP-99 ready?', '[Coord · owner decisions] W42'])
+  f.cycle()
+  const snapshot = f.board()
+  const tasks = [
+    { id: 'W42', title: 'ERP-99', prs: [{ n: 215 }] },
+    { id: 'W52', title: 'ERP-99' }
+  ]
+  assert.deepEqual(workReferences(snapshot, [tasks[0]]), { W42: [3, 2, 1] })
+  assert.deepEqual(workReferences(snapshot, tasks), { W42: [2, 1] })
+  const proposal = { related: ['W52'], evidence: [{ receipt: 3 }, { receipt: 4 }] }
+  assert.deepEqual(workReferences({ ...snapshot, suggestions: [proposal] }, tasks), { W42: [2, 1], W52: [3] })
+  assert.deepEqual(workReferences(snapshot, [{ ...tasks[0], state: 'missing' }]), {})
+  assert.equal(snapshot.requests.length, 0)
+  assert.equal(snapshot.work.length, 0)
+})

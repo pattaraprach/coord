@@ -60,17 +60,22 @@ export function Fleet({ dispatch, now }: { dispatch: Snapshot["dispatch"]; now: 
   const stale = hosts.filter((host) => host.expired).length;
   const reserved = hosts.reduce((sum, host) => sum + host.reserved, 0);
   const slots = hosts.reduce((sum, host) => sum + host.slots, 0);
+  const monitoring = slots === 0 && hosts.every((host) => host.host.startsWith("observed-"));
   return (
     <DetailDialog
-      title="Shared workers"
+      title={monitoring ? "Worker hosts · monitoring only" : "Shared workers"}
       trigger={
         <button
           type="button"
           className="flex flex-wrap items-center gap-1 rounded-md px-1 py-2 text-left text-[13px] cursor-pointer text-muted-foreground hover:bg-muted"
         >
-          <Server className="mx-1 inline size-4" aria-hidden /> Shared workers
+          <Server className="mx-1 inline size-4" aria-hidden /> {monitoring ? "Worker hosts" : "Shared workers"}
           <span className={stale ? "ml-2 text-attention-ink" : "ml-2 text-foreground tabular"}>
-            {stale ? `${stale} stale · capacity unknown` : `${reserved} of ${slots} reserved`}
+            {stale
+              ? `${stale} stale · capacity unknown`
+              : monitoring
+                ? hosts.length + " reporting · monitoring only"
+                : `${reserved} of ${slots} reserved`}
           </span>
           <Maximize2 className="ml-1 size-3.5" aria-hidden />
         </button>
@@ -79,16 +84,24 @@ export function Fleet({ dispatch, now }: { dispatch: Snapshot["dispatch"]; now: 
       <ul className="divide-y [&>li]:py-2">
         {hosts.map((host) => (
           <li key={host.host} className="flex flex-wrap justify-between gap-x-3">
-            <span className="min-w-0 [overflow-wrap:anywhere]">{host.host}</span>
+            <span className="min-w-0 [overflow-wrap:anywhere]">{host.host.replace(/^observed-/, "")}</span>
             <span className="tabular">
-              {host.reserved} reserved · {host.expired && "Reading expired · "}
-              {host.age >= 60 ? Math.floor(host.age / 60) + "m" : host.age + "s"} ago
+              {host.expired
+                ? "Reading expired"
+                : host.slots
+                  ? host.reserved + " reserved"
+                  : host.free_mb != null && host.cpu_idle != null
+                    ? (host.free_mb / 1024).toFixed(1) + " GiB available · " + host.cpu_idle + "% CPU idle"
+                    : "Monitoring only"}{" "}
+              · {host.age >= 60 ? Math.floor(host.age / 60) + "m" : host.age + "s"} ago
             </span>
           </li>
         ))}
       </ul>
       <p className="mt-2 text-muted-foreground">
-        All projects share these slots. Each worker also checks CPU and memory before starting.
+        {monitoring
+          ? "The existing scheduler controls launches. Coord has no launch slots."
+          : "All projects share these slots. Each worker also checks CPU and memory before starting."}
       </p>
     </DetailDialog>
   );

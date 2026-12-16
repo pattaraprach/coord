@@ -31,7 +31,7 @@ export type Action =
   | { kind: "resolve"; id: number; suggestion?: Suggestion; attach?: number }
   | { kind: "review"; request: Request; result: Result; proof?: Submission }
   | { kind: "history"; id: number };
-type Owner = { open: (action: Action) => void; files?: (id:string) => void };
+type Owner = { open: (action: Action) => void; files?: (id: string) => void; message?: (id: number) => void };
 export const OwnerContext = createContext<Owner | null>(null);
 export function OwnerButton({ action, children }: { action: Action; children: ReactNode }) {
   const owner = useContext(OwnerContext);

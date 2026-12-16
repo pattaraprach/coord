@@ -59,6 +59,14 @@ export function operations(db, snapshot, briefing, links) {
   } else if (briefing?.latest) {
     add('timing unavailable', 'tracker', 'operator', 'Retry the tracker scan before assessing waits.')
   }
+  for (const host of health.observers?.failed ?? []) {
+    add(
+      'host unavailable',
+      host,
+      'operator',
+      'Capacity unknown. Keep new work off this host until the next reading.'
+    )
+  }
   for (const host of hosts) {
     if (!host.fresh)
       add(
@@ -145,8 +153,11 @@ export function operations(db, snapshot, briefing, links) {
       add('message review', '#' + row.receipt, 'owner', row.action, row.related.join(' · '))
   }
   for (const task of briefing?.tasks ?? []) {
-    if (briefing.latest?.coordinatorChecks?.some(check => check.id === task.id)) continue
-    if (task.quiet || task.state === 'dropped' || (task.state === 'waiting' && !task.waits)) {
+    if (briefing.latest?.coordinatorChecks?.some((check) => check.id === task.id)) continue
+    if (
+      task.state === 'dropped' ||
+      (!task.clock?.check && (task.quiet || (task.state === 'waiting' && !task.waits)))
+    ) {
       add(
         'tracker follow-up',
         task.id,
@@ -160,5 +171,10 @@ export function operations(db, snapshot, briefing, links) {
       )
     }
   }
-  return { handoff: health.handoff, alerts, intake: { pending, relays, unresolved: review.length - relays } }
+  return {
+    handoff: health.handoff,
+    checkDelivery: health.checkDelivery,
+    alerts,
+    intake: { pending, relays, unresolved: review.length - relays }
+  }
 }
