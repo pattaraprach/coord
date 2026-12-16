@@ -64,6 +64,7 @@ Capture cannot prove that the source sent every message, or that an authorized i
 | H3 | A crash leaves the previous or the next generation in control. | Kill the process before and after commit. Reopen and prove only the durable holder can write. |
 | H4 | Worker identity survives a handoff. | Retry the same report after transfer and count one receipt. |
 | H5 | An unavailable source preserves the last successful work list with a warning. | Fail the source after a good scan and attempt an older update. |
+| H6 | An approved replacement uses one reserved identity across retries. The project clock waits for activation and retirement of the prior timer. A lost reply cannot trigger a duplicate pass in the same slot. | [Runtime tests](../../../verification/successor.test.mjs) race monitors and interrupt delivery. [Successor](../../../verification/models/Successor.tla) rejects overlapping clocks, lost claims and a second identity. |
 
 [Real MCP sessions](../../../verification/rotation.test.mjs) exercise these rules. The [Tear host](../../../tests/model/intake.rs) overlaps candidate connections and requires one generation per distinct fresh identity. [Handoff](../../../verification/models/Handoff.tla) covers H1 and H2 in a bounded model.
 

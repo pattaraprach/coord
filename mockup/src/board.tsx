@@ -380,10 +380,12 @@ function Board() {
                 {data.rotation && page === "overview" && (
                   <Rotation
                     rotation={data.rotation}
+                    operations={data.operations}
                     onRotate={
                       key
-                        ? async (generation) => {
-                            await api(key, "rotate", { generation });
+                        ? async (generation, policy) => {
+                            if (policy) await api(key, "replace", { generation, policy });
+                            else await api(key, "rotate", { generation });
                             await load(key);
                           }
                         : undefined

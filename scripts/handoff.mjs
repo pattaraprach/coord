@@ -1,3 +1,4 @@
+import { passStatus } from './continuity.mjs'
 import { heartbeat } from '../adapters/paseo/heartbeat.mjs'
 import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
@@ -151,5 +152,5 @@ export function handoffStatus(db, caller) {
     return { state: 'candidate', generation, selectedHere }
   if (active?.session !== session || active.generation !== generation || active.reason === 'expired' || candidate)
     return { state: 'check-selection', selectedHere }
-  return { state: 'active', generation, selectedHere, heartbeat: heartbeat(db, session, active.since) }
+  return { state: 'active', generation, selectedHere, heartbeat: passStatus(db, generation) ?? heartbeat(db, session, active.since) }
 }

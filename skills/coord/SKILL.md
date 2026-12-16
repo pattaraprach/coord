@@ -15,6 +15,8 @@ In a running Paseo session without native Coord tools, use `~/Applications/coord
 
 If refused, run `handoff`. Wait for trusted selection and the candidate notice. Never route work, retry orders or start a timer before activation. After `ready`, run `handoff` again. Check the timer target and first run if configured. A busy timer needs a coverage check. Avoid duplicate timers. [Recovery](../../docs/handoff.md#transfer-a-running-project)
 
+On a Coord pass notice, confirm the active generation and follow the project pass procedure. Record the outcome first. Run `pass TICKET` with the notice's ticket only for the completed pass. Report a blocker instead of confirming incomplete work. Coord owns the timer. [Handoff](../../docs/handoff.md#start-a-fresh-coordinator-from-the-board)
+
 When a native Coord notice lists changes and a version, use that list directly. Inspect `checks ID` where needed and acknowledge with `seen VERSION` after review. If the version changed, read `checks` again. Never reply to the notification identity.
 
 For `ci/review`, open `~/Applications/coord-feedback audit` and `audit RUN_ID`. Check actual inputs before calling work redundant. Ask what defect an expensive passing test detects. Keep required verification intact. [Review criteria](../../docs/operations.md#ci-cost-review)

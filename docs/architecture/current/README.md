@@ -44,6 +44,8 @@ The [monitor](../../../scripts/watch) reads the private workboard. The [observat
 
 [Execution](../../../crates/intake/src/execution/handoffs.rs) owns `coordinator_terms` and `coordinator_notes`. Its [tracker adapter](../../../crates/intake/src/execution/tracker.rs) stores the monitor’s last observation in `tracker_view`. The [resume projection](../../../crates/intake/src/execution/resume.rs) consumes published views from Requests and Work. Only a trusted launcher can nominate. The candidate can read private context. Only the active session and generation can add notes. [Protocol tests](../../../verification/rotation.test.mjs) check transfers and crashes.
 
+[Continuity](../../../scripts/continuity.mjs) owns the owner request, operation ID, monitor lease, pass slots and receipts in a private SQLite file beside the project. Execution alone grants the role. The [runtime adapter](../../../adapters/paseo/continuity.mjs) implements session and timer operations. The owner endpoint never accepts a target or a prompt.
+
 The [operator transfer](../../../scripts/transfer.py) updates trusted selection and its optional relay mirror. The [Paseo heartbeat reader](../../../adapters/paseo/heartbeat.mjs) supplies pass evidence to operations. Neither can accept a briefing. [Transfer tests](../../../verification/transfer.test.mjs) cover interrupted updates, stale selection and missed timers.
 
 ## Interpreting messages

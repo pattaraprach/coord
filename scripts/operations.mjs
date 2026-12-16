@@ -1,3 +1,4 @@
+import { continuityView } from './continuity.mjs'
 import { gateChecks } from '../adapters/merge-train.mjs'
 import { capacityWaits } from './placement.mjs'
 import { auditChecks } from './ci-audit.mjs'
@@ -57,8 +58,16 @@ export function operations(db, snapshot, briefing, links) {
     add('monitor', 'pr', 'operator', 'Reconcile missing or conflicting PR evidence.')
   if (health.handoff?.state === 'candidate')
     add('handoff', 'candidate', 'coordinator', 'Read the current briefing and accept the handoff.')
+  let continuity
+  try {
+    continuity = continuityView(db)
+  } catch {
+    add('handoff', 'settings', 'operator', 'Check private coordinator settings.')
+  }
+  if (continuity?.problem && continuity.problem !== 'Waiting for current pass')
+    add('handoff', 'transfer', 'operator', continuity.problem, continuity.phase)
   const heartbeat = health.handoff?.heartbeat
-  if (heartbeat && !['scheduled', 'running', 'succeeded'].includes(heartbeat.state))
+  if (heartbeat && heartbeat.source !== 'Coord' && !['scheduled', 'running', 'succeeded'].includes(heartbeat.state))
     add('handoff', 'heartbeat', 'operator', heartbeat.state === 'busy'
       ? 'Main was busy at the scheduled time. Confirm coverage before retrying.'
       : 'Check the pass timer and its target before starting another.', heartbeat.state)
@@ -195,6 +204,7 @@ export function operations(db, snapshot, briefing, links) {
   }
   return {
     handoff: health.handoff,
+    continuity,
     checkDelivery: health.checkDelivery,
     workers,
     alerts,

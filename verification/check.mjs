@@ -107,7 +107,11 @@ try {
   check('Handoff', 'Handoff', 0)
   check('Handoff', 'Unfenced', 12, 'CurrentWriter')
   check('Handoff', 'Unchecked', 12, 'CurrentBriefing')
-  if (reference) console.log('TLC confirmed all nineteen verdicts')
+  check('Successor', 'Successor', 0)
+  check('Successor', 'Overlap', 12, 'OneClock')
+  check('Successor', 'Forget', 12, 'OneWake')
+  check('Successor', 'Another', 12, 'OneReplacement')
+  if (reference) console.log('TLC confirmed all twenty-three verdicts')
   checkTrace()
 } finally {
   rmSync(dir, { recursive: true, force: true })

@@ -222,3 +222,29 @@ test('owner can flag a handoff but cannot choose an agent or bypass readiness ov
   assert.equal(rotation.active.session, 'demo')
   assert.equal(rotation.candidate, null)
 })
+
+test('only an authenticated owner can request one replacement from a private policy and live term', async t => {
+  const { path, cli } = fixture(t)
+  const { api } = await connect(t, path)
+  const { connect: coordinator, body } = await import('./mcp-fixture.mjs')
+  cli('admin', {kind:'nominate',session:'runtime/one',expected:0})
+  const a = await coordinator(t,path,'--coordinator','runtime/one','1')
+  const {checkpoint}=body(await a.call('coord_read',{workflow:'resume'}))
+  body(await a.call('coord_write',{workflow:'ready',input:{checkpoint}}))
+  assert.equal((await api('replace',{generation:1,policy:'test'})).status,409)
+  const config=path+'.continuity.json'
+  writeFileSync(config,JSON.stringify({label:'Demo',minutes:20,offset:5,workspace:'private-path'}),{mode:0o600})
+  const view=async()=> (await (await api('board')).json()).operations.continuity
+  const details=await view()
+  assert.equal(details.workspace,undefined)
+  const input={generation:1,policy:details.policy}
+  assert.equal((await api('replace',input,{Authorization:'Bearer bad'})).status,401)
+  assert.equal((await api('replace',{...input,session:'runtime/not-approved'})).status,409)
+  assert.equal((await api('replace',{...input,generation:3})).status,409)
+  assert.equal((await api('replace',{...input,policy:'stale'})).status,409)
+  assert.equal((await view()).phase,'available')
+  for (const result of await Promise.all([api('replace',input),api('replace',input)]))
+    assert.deepEqual(await result.json(),{queued:true,generation:1})
+  assert.equal((await view()).phase,'queued')
+  assert.equal(cli('rotation').candidate,null)
+})

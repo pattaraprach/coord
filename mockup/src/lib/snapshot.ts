@@ -67,7 +67,17 @@ export type Snapshot = {
       };
       agents?: { id: string; label: string | null; status: string; provider: string }[];
     }[];
-    handoff?: { state: string };
+    handoff?: { state: string; heartbeat?: {state: string; next?: string} };
+    continuity?: {
+      label: string;
+      minutes: number;
+      policy: string;
+      phase: string;
+      generation?: number;
+      problem?: string;
+      next?: number;
+      pass?: {state: string; sent: number; confirmed?: number};
+    };
     alerts: { id: string; kind: string; action: string; actor: string; detail: string }[];
     intake: {
       pending: number;

@@ -1,3 +1,4 @@
+import { requestReplacement } from './continuity.mjs'
 import { configuredQuestions } from './questions.mjs'
 import { fileReferences } from '../adapters/workboard.mjs'
 import { trainReader } from '../adapters/merge-train.mjs'
@@ -42,6 +43,7 @@ function call(db, command, input, id) {
 }
 
 function action(db, path, data) {
+  if (path === '/api/replace') return requestReplacement(db, call(db, 'rotation'), data)
   if (path === '/api/rotate' && Number.isSafeInteger(data.generation) && data.generation > 0) {
     return call(db, 'admin', { kind: 'signal', generation: data.generation, reason: 'owner' })
   }

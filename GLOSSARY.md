@@ -152,6 +152,10 @@ One numbered term for the main coordinator role. A runtime session can return un
 
 A nominated successor reads a briefing as a candidate. Acceptance makes it the active coordinator and ends the prior holder’s access in one transaction. Worker identities and owner decisions stay in place.
 
+**Replacement request**
+
+An owner instruction to start one fresh coordinator in a configured project. The successor must accept the latest briefing to receive authority.
+
 **Scheduled pass**
 
 A timer asks the active coordinator to check its work. A future run shows the timer is configured. A completed run is separate evidence from activation and from progress on individual tasks.

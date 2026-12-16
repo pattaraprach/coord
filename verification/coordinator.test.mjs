@@ -104,7 +104,7 @@ test('the launcher checks the published binding, pointer and generation on every
   assert.deepEqual(prepare(db), binding)
   const bundle = db + '.new-bundle'
   mkdirSync(bundle + '/scripts', { recursive: true })
-  for (const name of ['coordinator.mjs', 'handoff.mjs']) {
+  for (const name of ['coordinator.mjs', 'handoff.mjs', 'continuity.mjs']) {
     copyFileSync('scripts/' + name, bundle + '/scripts/' + name)
   }
   symlinkSync(resolve('adapters'), bundle + '/adapters')

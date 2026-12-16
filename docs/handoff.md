@@ -2,6 +2,32 @@
 
 A fresh coordinator can recover ongoing work even when its predecessor dies before writing a summary. Coord holds the work. The agent supplies only context missing from the records. Workers keep their reporting identities across transfers.
 
+## Start a fresh coordinator from the board
+
+In **Overview**, choose **Start fresh coordinator**. Confirm the model and cadence. This authorizes one new coordinator session and its recurring passes. It grants no worker, merge, release or deployment approval. **Request handoff** on an unconfigured project only records a request.
+
+1. Coord saves the current generation and a unique operation ID. It waits for an idle session. If it cannot provision within 30 minutes, confirm again to renew that same request.
+2. The trusted runtime reserves that identity, checks the project and updates the routes. Coord holds outgoing owner decisions while the route changes. The successor reads outstanding work, decisions and the current briefing. It alone can accept its checkpoint.
+3. After acceptance, Coord checks the previous timer and pauses only the exact configured one. The project clock drives the next pass. A session that is busy can finish first. The next poll uses the current time slot and skips missed slots.
+4. **Sent** means the runtime accepted the prompt. **Confirmed** means the active generation acknowledged that pass after recording it. Neither proves individual work complete. Check the ledger and the selected session for an unconfirmed pass. Never fix uncertainty by starting another session.
+
+The running monitor must have automatic handoff enabled and a configured notification sender. The private file `<db>.continuity.json` selects the local runtime. Use an owner-only regular file in the private project directory. The active adapter expects a local workspace, the model, the optional SSH mirror alias and the exact legacy schedule. Example values below are synthetic.
+
+```json
+{
+  "label": "Main coordinator", "minutes": 20, "offset": 5,
+  "adapter": "paseo", "workspace": "wks_example", "cwd": "/srv/example",
+  "provider": "claude", "model": "example-model", "thinking": "high",
+  "legacy": { "id": "example", "name": "Example main pass", "cron": "5,25,45 * * * *", "timezone": "UTC" }
+}
+```
+
+Set `mirror` only for a host using `~/coord-run/coord-id`. The adapter starts the successor with default permissions. Keep the project settings fixed during transfer. The owner API accepts only the displayed policy fingerprint and current generation. It cannot specify a prompt, runtime, credentials, session or host. The monitor never runs this workflow in `--once` mode.
+
+[Coord](../scripts/continuity.mjs) owns requests, rotation checks and pass receipts. The project clock uses UTC minutes since epoch with the configured offset. An adapter implements session inspection, recoverable creation, routing, wake delivery and legacy timer retirement. [Runtime tests](../verification/successor.test.mjs) exercise the same workflow with a simulated runtime against real Coord checkpoints. The [Paseo adapter](../adapters/paseo/continuity.mjs) is the first live connector. Another runtime needs its own connector and authenticated session binding.
+
+Keep `<db>.continuity.sqlite` with the running project across process restarts. The frozen backup excludes this operational file. After restoring a backup, reconcile live sessions, routes and timers before enabling a new transfer. A stopped monitor cannot wake a coordinator. External tools and manually started sessions remain outside Coord's authority.
+
 ## Choose the connection once
 
 Use the [Coord skill](../skills/coord/SKILL.md) in the coordinator profile. Keep the database, owner CLI and launcher under a trusted local account. The role includes private project details, evidence references and worker reports. Give the coordinator only its own stdio connection. A process running arbitrary commands as the database owner can bypass the tool restrictions. For remote hosts, run the command on the service host through a restricted transport. Keep SQLite on local disk.

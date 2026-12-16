@@ -1,3 +1,4 @@
+import { transitionPending } from './continuity.mjs'
 import { readFileSync } from 'node:fs'
 import { nativeSender } from '../adapters/paseo/signal.mjs'
 import { notifyChecks } from './check-digest.mjs'
@@ -56,6 +57,7 @@ export function questionService(path, io) {
       error = ''
       if (stopped) return
       generate()
+      if (io.holding?.()) return
       await deliver(store, io, target)
       if (stopped) return
       await follow(store, io, target)
@@ -131,6 +133,7 @@ export function configuredQuestions(db, config) {
     ? nativeSender({ db, sender, server: config.server, port: config.port ?? 6767, recipient, expired })
     : steer
   return questionService(db + '.answers.sqlite', {
+    holding: () => transitionPending(db),
     source: questionSource(host),
     recipient,
     send,

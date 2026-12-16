@@ -125,3 +125,7 @@ An unconditional dismissal by receipt could hide a second ask in the same messag
 ## A build host becomes available
 
 Launching from a waiting tracker row would turn stale text into spending authority. Sending every poll to a coordinator consumes attention and still races another coordinator. Keep external waits as change notifications. For approved work, reuse the existing claim under Execution and require a fresh pickup before the launcher proceeds. The local launcher serializes competing host checks with the same OS lock. A missing session receipt holds the existing attempt. See [placement tests](../../../verification/placement.test.mjs).
+
+## Coordinator replacement
+
+A send can fail after the runtime accepts it. With a session-owned timer, each successor must recreate the schedule and find out if the previous one still exists. With the [project clock](../../../scripts/continuity.mjs), one durable claim identifies each pass by generation and slot. Choose the project clock. A runtime change replaces the session connector. The claim, current role and work history remain with Coord. Ambiguous sends remain visible until confirmed. Only a proven failure before sending permits an automatic retry in that slot.

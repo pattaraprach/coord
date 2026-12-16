@@ -1,3 +1,4 @@
+import { passStatus } from './continuity.mjs'
 import { heartbeat } from '../adapters/paseo/heartbeat.mjs'
 import { recordReport } from './topic-reports.mjs'
 import { sanitize } from '../adapters/interpret/input.mjs'
@@ -49,7 +50,7 @@ function summary(view, db) {
     generation,
     checkpoint,
     tracker_available,
-    heartbeat: state === 'active' ? heartbeat(db, view.rotation.active.session, view.rotation.active.since) : undefined,
+    heartbeat: state === 'active' ? passStatus(db, generation) ?? heartbeat(db, view.rotation.active.session, view.rotation.active.since) : undefined,
     guidance,
     focus: focus(db),
     counts,
