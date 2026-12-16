@@ -1,3 +1,4 @@
+import { Landing } from "@/components/Landing";
 import { Answers, useAnswers } from "@/questions/state";
 import { Questions, Summary } from "@/questions/Questions";
 import { Island } from "@/questions/Island";
@@ -359,6 +360,7 @@ function Board() {
               </p>
             )}
             {enabled&&page==="questions"&&<Questions/>}
+            {page==="overview" && briefing && <Landing data={briefing} now={now*1000} go={go}/>}
             {enabled&&page==="overview"&&<Summary/>}
             {page === "overview" && (
               <>

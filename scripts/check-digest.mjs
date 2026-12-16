@@ -157,7 +157,7 @@ function checkNotice(row, db) {
   const command = '~/Applications/coord-feedback'
   const intro = '[Coord alpha] ' + items.length + ' work and host checks.'
   const safe = changed.every(({ id, reason }) =>
-    /^(W[0-9]+|(attempt|handoff|message)\/[0-9]+|(host|ci|capacity|gate)\/[a-zA-Z0-9_.-]+)$/.test(id) &&
+    /^(W[0-9]+|(attempt|handoff|message)\/[0-9]+|(host|ci|capacity|gate|permit)\/[a-zA-Z0-9_.-]+)$/.test(id) &&
     /^[a-zA-Z0-9 .#·_-]{1,96}$/.test(reason)
   ) && cleared.every((id) => /^[a-zA-Z0-9_./-]{1,80}$/.test(id))
   if (handoff) return intro + ' ' + command + ' resume, list, checks, then ready CHECKPOINT after review. Confirm active and check the pass timer with handoff. No new authority.'

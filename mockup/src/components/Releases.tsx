@@ -1,3 +1,4 @@
+import { Landing } from "@/components/Landing";
 import { ChoiceDialog } from "./ChoiceDialog";
 import { MergeQueue } from "./MergeQueue";
 import { CiJourney } from "./CiJourney";
@@ -167,6 +168,7 @@ export function Releases({
   return (
     <section className="space-y-6">
       {header}
+      {view==="Trains" && <Landing data={data} now={Date.now()} go={go} full/>}
       {data.releasePlan?.invalid && (
         <p role="alert" className="text-attention-ink">
           Could not read work-features.json. Only branch and task groups are available.

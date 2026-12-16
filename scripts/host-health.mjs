@@ -52,22 +52,24 @@ export function hostChecks(rows) {
   return rows.flatMap(({ host, status, health, agents = [], placement }) => {
     const flags = []
     if (status === 'stale' || status === 'unknown') flags.push('Inventory unknown')
-    if (placement?.active > placement?.cap) flags.push('Over worker cap')
+    const checks = []
+    if (status === 'ok' && placement?.active > placement?.cap)
+      checks.push({id:'capacity/' + host, reason:'Over worker cap',
+        action: placement.active + ' active, limit ' + placement.cap + '. Hold new launches. No permission needed.'})
     if (health?.lowDisk) flags.push('Low disk')
     if (health?.diskMiB === null) flags.push('Disk unknown')
     if (status === 'ok' && health?.permits === null) flags.push('Permissions unknown')
-    if (health?.permits > 0) flags.push('Permission pending')
+    if (status === 'ok' && health?.permits > 0)
+      checks.push({id:'permit/' + host, reason:'Paseo permission request',
+        action: health.permits + ' pending at last scan. Recheck permit ls on this host. Only act on a current request.'})
     if (agents.some((a) => !['running', 'idle'].includes(a.status))) flags.push('Worker needs attention')
-    return flags.length
-      ? [
-          {
+    if (flags.length) checks.unshift({
             id: 'host/' + host,
             reason: flags.join(' · '),
             action: 'Check fleet before assigning work. ' + (health?.lowDisk ? 'Disk is below ' + health.floorGiB + ' GiB. ' : '') +
               'No automatic approval or restart.'
-          }
-        ]
-      : []
+    })
+    return checks
   })
 }
 

@@ -52,6 +52,7 @@ export type Summary = {
 export type Briefings = {
   references?: Record<string, number[]>;
   releasePlan?: ReleasePlan;
+  releaseWindow?: unknown;
   journeys?: Record<string, Change[]>;
   unavailable: boolean;
   latest: Summary | null;

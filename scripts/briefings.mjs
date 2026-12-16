@@ -1,3 +1,4 @@
+import { releaseWindow } from '../adapters/release-window.mjs'
 import { topicReports } from './topic-reports.mjs'
 import { assignedAgent } from './worker-roster.mjs'
 import { statusClocks } from './status-age.mjs'
@@ -99,7 +100,7 @@ export function briefings(dbPath, workboard, suggestions, now = Date.now(), work
       }
     }
     return {
-      next, latest, unavailable: !current, history, journeys, releasePlan, reports,
+      next, latest, unavailable: !current, history, journeys, releasePlan, reports, releaseWindow: current ? releaseWindow(workboard) : undefined,
       tasks, modified: current?.modified ?? null
     }
   } finally {

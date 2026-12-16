@@ -120,3 +120,23 @@ The coordinator and each assigned worker receive two MCP tools. `coord_read` run
 Follow the [coordinator procedure](../skills/coord/SKILL.md#coordinator). The overview alone establishes the local checkpoint needed for transfer. The checks workflow reads the latest tracker directly. Its version only identifies a set of alerts. One row per task shows the earliest deadline and up to four other active reasons. Rows contain untrusted text. They may include owner waits. Shared status counts only overdue coordinator checks.
 
 The connection caches three versions of task fingerprints. Missing history produces a fresh result with `reset`. A lost connection cannot lose durable work. A missed interval can hide a transient alert that resolved before the next read. The board and saved briefings remain the history of observations.
+
+## Record release intent once
+
+The private Overview and Releases pages read `work-release.json` beside the workboard. The [release view](../mockup/src/lib/landing.ts) checks the plan and combines it with observed work on refresh. Keep the candidate scope, explicitly deferred work, owner gates and time estimates here when they change. A missing date stays unscheduled. Use ISO timestamps with an offset. Only the workboard can establish merge and deployment status. The board warns about plans older than three hours and tracker data older than 30 minutes.
+
+```json
+{
+  "name": "Search and pricing",
+  "source": "Release review",
+  "updated": "2026-12-16T20:00:00+07:00",
+  "reason": "Check the staging build before scheduling production.",
+  "gates": [{"label":"Merge repair","pr":12,"done":false},{"label":"Approval","done":false}],
+  "items": [
+    {"id":"W1","title":"Search filter","stage":"On staging","scope":"candidate","next":"Verify pricing"},
+    {"id":"W2","title":"Invoice print","stage":"In review","scope":"later","next":"Review changes","pr":15,"target":"merge","eta":"2026-12-16T22:00:00+07:00"}
+  ]
+}
+```
+
+A top-level `eta` refers to production. Each item can have its own `eta` and `target` of `merge`, `staging` or `production`. The UI keeps these estimates separate. The plan does not authorize a release.

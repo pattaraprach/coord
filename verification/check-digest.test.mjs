@@ -190,7 +190,11 @@ test('host warnings use measured floors and are no longer actionable after expir
     running: 0,
     permits: 1
   })
-  assert.equal(hostChecks([row])[0].reason, 'Low disk · Permission pending')
+  assert.deepEqual(hostChecks([row]).map(c=>c.id), ['host/dev','permit/dev'])
+  const full = { ...row, placement: { active: 6, cap: 5 } }
+  assert.deepEqual(hostChecks([full]).map(c=>c.id), ['host/dev','capacity/dev','permit/dev'])
+  assert.deepEqual(hostChecks([{...full,health:{ permits:0 }}]).map(c=>c.id), ['capacity/dev'])
+  assert.deepEqual(hostChecks([{...full,status:'stale'}]).map(c=>c.id), ['host/dev'])
   const stale = roster({ observers: { workers: [row] } }, 127)
   assert.deepEqual(fleetSummary(stale), { dev: { status: 'stale' } })
   for (const raw of ['invalid', '[null,-1]', '{}', '[12,0,"private"]']) {
@@ -209,7 +213,7 @@ test('one compact notification on handoff or newly pending permission, never on 
   await notifyChecks(path, 'new', send, now)
   assert.match(alerts[0], /ready CHECKPOINT/)
   assert.deepEqual(checkList(path, { now }).groups, {
-    'Permission pending': ['host/dev'],
+    'Paseo permission request': ['permit/dev'],
     'Handoff pending': ['handoff/3']
   })
   row.health = hostHealth('[42984,1]', 4020, 30, 40)
