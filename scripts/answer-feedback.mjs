@@ -1,3 +1,5 @@
+import { roster, workerList } from './worker-roster.mjs'
+import { readHealth } from './operations.mjs'
 import { checkList } from './check-digest.mjs'
 import { decisionText } from './answer-delivery.mjs'
 import { githubReview } from './github-review.mjs'
@@ -13,6 +15,7 @@ if (!cmd || ['--help', '-h', 'help'].includes(cmd)) {
       'Ordinary answers are in oq. Verify GitHub reports on the current head before reconciling oq.',
       'coord-feedback list',
       'coord-feedback show BATCH [REF]',
+      'coord-feedback workers [HOST]',
       'coord-feedback checks [TASK]',
       'coord-feedback seen VERSION',
       'coord-feedback ack BATCH REF|all',
@@ -23,11 +26,21 @@ if (!cmd || ['--help', '-h', 'help'].includes(cmd)) {
   process.exit(0)
 }
 if (!path || !existsSync(path)) throw Error('Answer store unavailable at ' + path)
+const dashboard = path.replace(/\.answers\.sqlite$/, '')
+if (cmd === 'workers') {
+  console.log(JSON.stringify(workerList(roster(readHealth(dashboard)), id)))
+  process.exit(0)
+}
 if (cmd === 'checks' || cmd === 'seen') {
   const digest = path.replace(/\.answers\.sqlite$/, '.briefings.sqlite')
   if (digest === path || !existsSync(digest)) throw Error('Workboard checks unavailable')
   if (cmd === 'seen' && !id) throw Error('Supply the version from coord-feedback checks')
-  console.log(JSON.stringify(checkList(digest, cmd === 'checks' ? { task: id } : { seen: id })))
+  const result = checkList(digest, cmd === 'checks' ? { task: id } : { seen: id })
+  if (cmd === 'checks' && !id) {
+    const rows = roster(readHealth(dashboard))
+    if (rows.length) result.workers = workerList(rows)
+  }
+  console.log(JSON.stringify(result))
   process.exit(0)
 }
 const store = answersAt(path)

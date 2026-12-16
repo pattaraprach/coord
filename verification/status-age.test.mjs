@@ -162,3 +162,25 @@ test('a missing owner, a slipped deadline and a quiet build each keep a check th
   source.exec('DELETE FROM tasks')
   assert.deepEqual(scan(6 * hour).tasks, [])
 })
+
+test('matched idle session on a building task raises a pickup check without declaring completion', (t) => {
+  const { source, history } = setup(t)
+  source.exec("UPDATE tasks SET state='building',who='WFIX1'")
+  const read = (ms, status) => {
+    const now = start + ms
+    utimesSync(history + '.source', 1, now / 1000)
+    return briefings(history, history + '.source', [], now, [
+      {
+        host: 'lab',
+        status: 'ok',
+        agents: [{ id: 'aabbccdd-aabb-ddcc-aabb-123412341234', label: 'WFIX1', status }]
+      }
+    ])
+  }
+  assert.equal(read(0, 'running').tasks[0].agent.host, 'lab')
+  assert.equal(read(1000, 'idle').latest.coordinatorChecks.length, 0)
+  const overdue = read(1000 + hour / 2, 'idle')
+  assert.equal(overdue.latest.coordinatorChecks[0].reason, 'Worker aabbccdd idle')
+  assert.equal(overdue.tasks[0].state, 'building')
+  assert.deepEqual(read(2000 + hour / 2, 'running').latest.coordinatorChecks, [])
+})

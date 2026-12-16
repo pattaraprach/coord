@@ -1,4 +1,5 @@
-import { operations } from './operations.mjs'
+import { roster } from './worker-roster.mjs'
+import { operations, readHealth } from './operations.mjs'
 import { requestedTasks, workReferences } from './intake-review.mjs'
 import { ciJourney } from '../adapters/ci-journey.mjs'
 import { relatedTopics } from './related.mjs'
@@ -15,14 +16,17 @@ const marker = '"COORD_BOARD_DATA"'
 const tag = '<script id="snapshot" type="application/json">'
 
 export function ownerView(db, snapshot, workboard, selection) {
+  const workers = roster(readHealth(db))
   const relays = snapshot.messages.filter(looksRelayed).map((row) => row.id)
   const retained = snapshot.history.filter((h) => h.related?.length)
   const briefing = workboard
-    ? briefings(db + '.briefings.sqlite', workboard, [
-        ...snapshot.suggestions,
-        ...retained,
-        requestedTasks(snapshot.messages)
-      ])
+    ? briefings(
+        db + '.briefings.sqlite',
+        workboard,
+        [...snapshot.suggestions, ...retained, requestedTasks(snapshot.messages)],
+        Date.now(),
+        workers
+      )
     : null
   if (briefing) briefing.references = workReferences(snapshot, briefing.tasks)
   const links = followUps(snapshot, briefing?.tasks)

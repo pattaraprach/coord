@@ -75,7 +75,9 @@ test('observer publishes CPU and memory through dispatch with no launch slots an
     if (h === 'offline') throw Error()
     return h === 'lab' ? stats : 'incomplete'
   })
-  assert.deepEqual(seen, { configured: 3, failed: ['busy', 'offline'] })
+  assert.equal(seen.configured, 3)
+  assert.deepEqual(seen.failed, ['busy', 'offline'])
+  assert.ok(seen.workers.every((w) => w.status === 'unknown'))
   const { hosts, queue } = dispatch({ kind: 'status' })
   assert.equal(hosts.length, 1)
   assert.equal(hosts[0].free_mb, 2000)
@@ -99,4 +101,49 @@ test('clearing a subset needs no new wake-up and an older scan cannot undo an ou
   publishChecks(path, 'main', { latest: { readAt: now + 3605000 } })
   publishChecks(path, 'main', scan(now + 3604000))
   assert.throws(() => checkList(path, { now: now + 3606000 }), /stale/)
+})
+
+test('worker inventory distinguishes running from idle, unreachable, stale and no Paseo', async (t) => {
+  const { roster, workerList, assignedAgent } = await import('../scripts/worker-roster.mjs')
+  const data = 'cpu 10 0 10 80 0 0 0 0\ncpu 15 0 15 95 0 0 0 0\nMemAvailable: 2048000 kB\n'
+  const id = 'aabbccdd-aabb-ddcc-aabb-123412341234'
+  const idle = 'eeff0000-abba-ccee-ddaa-012345678912'
+  const stats = JSON.stringify([
+    [id, 'WFIX1', 'running', 'codex'],
+    [idle, 'WIDLE', 'idle', 'claude']
+  ])
+  const observers = await observeHosts(
+    'dev,other,ci,offline',
+    () => {},
+    async (host) => {
+      if (host === 'offline') throw Error()
+      return data + { dev: stats, other: '[]', ci: 'unavailable' }[host]
+    }
+  )
+  const rows = roster({ observers })
+  const list = workerList(rows)
+  assert.deepEqual(list.dev, { running: ['WFIX1 aabbccdd'], idle: 1 })
+  assert.deepEqual(list.other, { running: [], idle: 0 })
+  assert.equal(list.ci, 'no-cli')
+  assert.equal(list.offline, 'unknown')
+  assert.equal(workerList(rows, 'dev').agents[1].id, idle)
+  assert.equal(assignedAgent('WIDLE', rows).status, 'idle')
+  assert.equal(assignedAgent('WFIX1 aabbccdd', rows).host, 'dev')
+  assert.equal(assignedAgent('WFIX', rows), undefined)
+  assert.equal(assignedAgent('WFIX1 11112222', rows), undefined)
+  assert.equal(assignedAgent('WFIX1', rows.concat(rows)), undefined)
+  assert.equal(workerList(roster({ observers }, rows[0].at + 121)).dev, 'stale')
+  assert.throws(() => workerList([]))
+})
+
+test('unreadable Paseo never produces an empty worker list or leaks titles', async () => {
+  const { parseRoster, workerList } = await import('../scripts/worker-roster.mjs')
+  for (const raw of [
+    'error',
+    'null',
+    '{}',
+    '[["aabbccdd-aabb-ddcc-aabb-123412341234","private title","running","codex"]]'
+  ]) {
+    assert.deepEqual(workerList([parseRoster('dev', raw, 50)]), { dev: 'unknown' })
+  }
 })

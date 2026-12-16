@@ -173,6 +173,7 @@ export function WorkDetail({ task, data }: { task: Task; data: Briefings }) {
     <div className="space-y-4 pb-2">
       <p className="text-xs text-muted-foreground">
         {task.id} · {stateLabel(task.state)} · {task.who || "Unassigned"}
+        {task.agent && " · " + task.agent.host + " · " + task.agent.status + " · " + task.agent.id}
         {task.eta && " · ETA " + task.eta}
       </p>
       {files && (

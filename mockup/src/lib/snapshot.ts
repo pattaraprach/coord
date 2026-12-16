@@ -55,6 +55,12 @@ export type Snapshot = {
   };
   operations?: {
     checkDelivery?: string;
+    workers?: {
+      host: string;
+      at: number;
+      status: string;
+      agents?: { id: string; label: string | null; status: string; provider: string }[];
+    }[];
     handoff?: { state: string };
     alerts: { id: string; kind: string; action: string; actor: string; detail: string }[];
     intake: { pending: number; relays: number; unresolved: number };

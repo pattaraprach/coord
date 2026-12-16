@@ -44,7 +44,49 @@ export function ProjectSwitcher({ workspace, interactive }: { workspace: Workspa
   );
 }
 
-export function Fleet({ dispatch, now }: { dispatch: Snapshot["dispatch"]; now: number }) {
+type Roster = NonNullable<NonNullable<Snapshot["operations"]>["workers"]>[number];
+function WorkerList({ row, now }: { row: Roster; now: number }) {
+  if (now - row.at >= 120 || row.status !== "ok") {
+    return (
+      <p className="w-full text-xs text-muted-foreground">
+        {row.status === "no-cli" ? "Capacity only · Paseo unavailable" : "Worker status unknown"}
+      </p>
+    );
+  }
+  const agents = row.agents ?? [];
+  const idle = agents.filter((a) => a.status === "idle").length;
+  const visible = agents.filter((a) => a.status !== "idle");
+  return (
+    <div className="w-full space-y-1.5 pt-1 text-xs">
+      <p className="text-muted-foreground">
+        {agents.filter((a) => a.status === "running").length} running · {idle} idle
+      </p>
+      {visible.map((a) => (
+        <div key={a.id} className="flex items-center gap-2">
+          <span
+            className={
+              a.status === "running" ? "size-2 rounded-full bg-progress" : "size-2 rounded-full bg-attention"
+            }
+          />
+          <b>{a.label ?? a.id.slice(0, 8)}</b>
+          <span className="text-muted-foreground">
+            {a.label && a.id.slice(0, 8)} {a.provider}
+          </span>
+          <span className="ml-auto">{a.status}</span>
+        </div>
+      ))}
+    </div>
+  );
+}
+export function Fleet({
+  dispatch,
+  workers = [],
+  now,
+}: {
+  dispatch: Snapshot["dispatch"];
+  workers?: Roster[];
+  now: number;
+}) {
   if (!dispatch || dispatch.fleet_unavailable || !dispatch.hosts.length) {
     return (
       <p className="text-[13px] text-muted-foreground">
@@ -52,6 +94,10 @@ export function Fleet({ dispatch, now }: { dispatch: Snapshot["dispatch"]; now: 
       </p>
     );
   }
+  const running = workers
+    .filter((w) => w.status === "ok" && now - w.at < 120)
+    .reduce((n, w) => n + (w.agents?.filter((a) => a.status === "running").length ?? 0), 0);
+  const unknown = workers.some((w) => now - w.at >= 120 || w.status === "unknown");
   const hosts = dispatch.hosts.map((host) => ({
     ...host,
     age: Math.max(0, now - host.observed_at),
@@ -74,7 +120,9 @@ export function Fleet({ dispatch, now }: { dispatch: Snapshot["dispatch"]; now: 
             {stale
               ? `${stale} stale · capacity unknown`
               : monitoring
-                ? hosts.length + " reporting · monitoring only"
+                ? workers.length
+                  ? running + " running" + (unknown ? " · partial" : "")
+                  : hosts.length + " reporting · monitoring only"
                 : `${reserved} of ${slots} reserved`}
           </span>
           <Maximize2 className="ml-1 size-3.5" aria-hidden />
@@ -95,6 +143,11 @@ export function Fleet({ dispatch, now }: { dispatch: Snapshot["dispatch"]; now: 
                     : "Monitoring only"}{" "}
               · {host.age >= 60 ? Math.floor(host.age / 60) + "m" : host.age + "s"} ago
             </span>
+            {workers
+              .filter((w) => "observed-" + w.host === host.host)
+              .map((row) => (
+                <WorkerList key={row.host} row={row} now={now} />
+              ))}
           </li>
         ))}
       </ul>

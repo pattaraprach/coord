@@ -365,6 +365,7 @@ function Board() {
                     {overdue} checks due
                   </Button>
                 )}
+                {(workspace || !!data.dispatch?.hosts.length) && <Fleet dispatch={data.dispatch} workers={data.operations?.workers} now={now} />}
                 {briefing && (
                   <Briefing data={briefing} now={now * 1000} go={go} links={links.length} pending={pending} />
                 )}
@@ -390,7 +391,6 @@ function Board() {
                     Review messages · {messages.length}
                   </Button>
                 )}
-                {(workspace || !!data.dispatch?.hosts.length) && <Fleet dispatch={data.dispatch} now={now} />}
                 <div className="md:hidden">{sessions}</div>
               </>
             )}

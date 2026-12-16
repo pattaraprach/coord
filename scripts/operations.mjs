@@ -1,3 +1,4 @@
+import { roster } from './worker-roster.mjs'
 import { intakeReview } from './intake-review.mjs'
 import { readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
@@ -13,7 +14,7 @@ export function publishHealth(db, health) {
   }
 }
 
-function readHealth(db) {
+export function readHealth(db) {
   if (!db) return {}
   try {
     return JSON.parse(readFileSync(db + '.monitor.json', 'utf8'))
@@ -174,6 +175,7 @@ export function operations(db, snapshot, briefing, links) {
   return {
     handoff: health.handoff,
     checkDelivery: health.checkDelivery,
+    workers: roster(health),
     alerts,
     intake: { pending, relays, unresolved: review.length - relays }
   }

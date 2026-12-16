@@ -1,3 +1,4 @@
+import { assignedAgent } from './worker-roster.mjs'
 import { statusClocks } from './status-age.mjs'
 import { issueLinks } from '../adapters/issue-links.mjs'
 import { displayWork } from '../adapters/work-title.mjs'
@@ -45,7 +46,7 @@ function summarize(current, prior, requests) {
   }
 }
 
-export function briefings(dbPath, workboard, suggestions, now = Date.now()) {
+export function briefings(dbPath, workboard, suggestions, now = Date.now(), workers = []) {
   const db = new DatabaseSync(dbPath, { timeout: 3000 })
   try {
     db.exec('CREATE TABLE IF NOT EXISTS briefings (slot INTEGER PRIMARY KEY, snapshot TEXT NOT NULL, summary TEXT NOT NULL)')
@@ -53,6 +54,9 @@ export function briefings(dbPath, workboard, suggestions, now = Date.now()) {
     let current
     try {
       current = reconcile(workboard, suggestions, now)
+      for(const task of current.tasks) {
+        if(['building','waiting-worker','review'].includes(task.state)) task.agent=assignedAgent(task.who, workers)
+      }
     } catch {
       current = null
     }

@@ -55,6 +55,14 @@ export function check(task, clock, index, prior, now, limits) {
       'owner'
     )
   } else if (!['merged', 'live', 'done', 'parked', 'dropped'].includes(state)) {
+    if (state === 'building' && task.agent && task.agent.status !== 'running') {
+      const idle = task.agent.status === 'idle'
+      add(
+        idle ? 'pickup' : 'now',
+        'Worker ' + task.agent.id + ' ' + task.agent.status,
+        'Check the worker report and unblock or update the task before considering a retry.'
+      )
+    }
     if (state === 'missing') add('now', 'Missing from workboard', task.next, clock.since)
     if (ownerHold(task))
       add('now', 'Unrouted decision', 'Resolve within scope or move one question and recommendation to Needs you.')

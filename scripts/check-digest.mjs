@@ -32,8 +32,8 @@ export function publishChecks(path, target, briefing) {
   const byId = new Map(briefing.tasks.map((t) => [t.id, t]))
   const items = checks
     .map(({ id, reason, dueAt, action }) => {
-      const { who, state, title, next, waits } = byId.get(id)
-      return { id, reason, dueAt, action, who, state, title, next, waits }
+      const { who, state, title, next, waits, agent } = byId.get(id)
+      return { id, reason, dueAt, action, who, state, title, next, waits, agent }
     })
     .sort((a, b) => a.dueAt - b.dueAt || a.id.localeCompare(b.id))
   const body = JSON.stringify(items)

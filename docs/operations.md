@@ -103,11 +103,12 @@ The source refreshes about every 45 seconds. During the trial a missing acknowle
 
 The recurring monitor uses the same workboard and project database. Open tasks keep a check even without an estimate. In the absence of a more specific check, missing assignments or actions are due in 30 minutes, builds in two hours, plans in three and waits in six. These are review intervals, not delivery promises. Override `triage`, `progress`, `planning` and `waiting` with [project thresholds](projects.md#follow-up-policy). An explicit ISO 8601 deadline with a time zone can bring a check forward.
 
-Set `COORD_OBSERVE_HOSTS` to comma-separated trusted Linux SSH aliases. The recurring monitor samples CPU idle time and available memory in parallel. It writes zero-slot readings under reserved `observed-` names. Leave these names out of worker bindings. A failed sample surfaces as unavailable. Real workers retain their own admission checks. Remove the setting to stop sampling.
+Set `COORD_OBSERVE_HOSTS` to comma-separated trusted Linux SSH aliases. The recurring monitor samples CPU idle time, available memory and live Paseo sessions in parallel. The Linux hosts need Python 3, `timeout` and `paseo` in `~/.local/bin` or on PATH for worker inventory. Each session contributes its ID, worker label, provider and status. Full titles, prompts, directories and logs stay on the host. A missing CLI leaves capacity visible. A failed read means unknown. Readings expire after 120 seconds. It writes zero-slot readings under reserved `observed-` names. Leave these names out of worker bindings. A failed sample surfaces as unavailable. Real workers retain their own admission checks. Remove the setting to stop sampling.
 
 Set `COORD_CHECKS_PUSH=1` with the owner question connection for Paseo notifications. A fresh check list goes only to the selected Main after the two coordinator pointers agree. The trial cutoff stops notifications. A new recipient can receive the current list immediately. Changed checks for the same recipient wait at least 30 minutes between notices. Clearing checks alone causes no new notice. A lost receipt stays uncertain. Inspect the recipient history before intervention.
 
-- `coord-feedback checks` lists overdue IDs by reason with the current version.
+- `coord-feedback checks` lists overdue IDs by reason with the current version and current worker counts and names.
+- `coord-feedback workers` gives the compact inventory alone. Add an SSH alias to inspect that host's full IDs and idle sessions. This reads the latest saved observation without contacting workers.
 - `coord-feedback checks TASK` reads one row.
 - `coord-feedback seen VERSION` acknowledges that list. It leaves the task, its deadline and its permissions intact.
 
