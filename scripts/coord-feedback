@@ -1,0 +1,11 @@
+#!/bin/zsh
+set -eu
+umask 077
+dir="$HOME/Library/Application Support/Coord"
+for candidate in "${commands[node]:-}" "$HOME"/.nvm/versions/node/v*/bin/node(NOn) /opt/homebrew/bin/node /usr/local/bin/node; do
+  if [[ -x "$candidate" ]] && "$candidate" -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 24 ? 0 : 1)' 2>/dev/null; then
+    exec "$candidate" --disable-warning=ExperimentalWarning "${0:A:h}/answer-feedback.mjs" "$dir/coord.sqlite.answers.sqlite" "$@"
+  fi
+done
+print -u2 "Coord feedback needs Node 24 or newer. Checked PATH, nvm and Homebrew."
+exit 1

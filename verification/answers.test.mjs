@@ -275,3 +275,12 @@ test('offline answers are held when a coordinator rotates before source confirma
   assert.equal(f.store.list()[0].stage, 'conflict')
   assert.equal((await f.source({})).items.length, 2)
 })
+
+test('feedback distinguishes an empty queue from an unavailable database and explains usage', (t) => {
+  const f = fixture(t)
+  const call = (...args) =>
+    execFileSync(process.execPath, ['scripts/answer-feedback.mjs', ...args], { stdio: 'pipe', encoding: 'utf8' })
+  assert.match(call(f.path), /coord-feedback progress BATCH REF/)
+  assert.deepEqual(JSON.parse(call(f.path, 'list')), { openBatches: 0, openAnswers: 0, database: f.path })
+  assert.throws(() => call(f.path + '.missing', 'list'))
+})

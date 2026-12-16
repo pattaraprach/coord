@@ -87,7 +87,7 @@ Start the authenticated single-project app with its existing coordinator file an
 
 Set `COORD_QUESTIONS_UNTIL` to a Unix timestamp in milliseconds for a trial cutoff. Source polling, sending and reminders stop at the cutoff. With `COORD_QUESTIONS_LOCAL_AI=1`, install Gemma 4 in local Ollama first. The on-demand model runs on loopback port 11573. The original choices remain usable when inference is unavailable. The authenticated app caches explanations per revision and does not run generated code.
 
-Use Questions to select answers. Review the list before Send now. Closing a tab can discard unsent selections. The private ledger at `<db>.answers.sqlite` holds sent decisions across restarts. Back it up with the main database. Keep local access restricted to the owner account. The feedback helper runs as that account. Point `~/Applications/coord-feedback` to Node 24 running `scripts/answer-feedback.mjs <db>.answers.sqlite` with the caller's arguments.
+Use Questions to select answers. Review the list before Send now. Closing a tab can discard unsent selections. The private ledger at `<db>.answers.sqlite` holds sent decisions across restarts. Back it up with the main database. Keep local access restricted to the owner account. The feedback helper runs as that account. For the default Mac database, symlink `~/Applications/coord-feedback` to the bundle's `scripts/coord-feedback`. For other paths use Node 24 with `scripts/answer-feedback.mjs <db>.answers.sqlite` followed by the same arguments.
 
 - `list` shows outstanding decisions after a handoff.
 - `ack BATCH all` acknowledges the complete message. A single reference may replace `all`.
