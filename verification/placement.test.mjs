@@ -171,3 +171,12 @@ test('one reviewer can wait for capacity while another is already reviewing', ()
   item.waits = ''
   assert.deepEqual(waits(), [])
 })
+
+test('a parallel capacity clause preserves other blockers and rejects ambiguous instructions', () => {
+  const task = { id: 'W7', state: 'building', waits: 'Pending witness; capacity V7' }
+  assert.equal(capacityWaits([task], [])[0].title, 'V7')
+  assert.equal(task.waits, 'Pending witness; capacity V7')
+  for (const waits of ['No capacity V7', 'capacity V7; capacity V8', 'pending; capacity V7 if needed']) {
+    assert.deepEqual(capacityWaits([{ ...task, waits }], []), [])
+  }
+})

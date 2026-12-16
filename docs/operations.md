@@ -255,3 +255,11 @@ Use the existing private project launcher with `COORD_TRACKER_REPO=owner/reposit
 The monitor polls asynchronously every 15 minutes while the app runs. One-shot refreshes do not access GitHub. It examines the latest 100 run and artifact entries per poll and caps each enrichment category at eight requests. Artifact downloads have a 12 MiB total budget per normal poll, a 5 MiB per-file cap and digest verification. The normalized SQLite cache retains up to 14 days. High-volume periods, outages, unsupported report types, truncated comparisons or expired artifacts can leave gaps. Check the coverage numbers before drawing conclusions. Zero comparable samples means the baseline is unavailable.
 
 The current project adapter understands the ERP job names, affected and merge plans, backend timing JSON, aggregate memory reports and optional TRX reports. Other workflows may have less coverage. Planning and final gate jobs do not count as repeated tests. The action digest uses one `ci/review` entry for recent findings. Details stay in the local report. [Recovery](architecture/current/recovery.md#ci-cost-review)
+
+## Gate review
+
+Enable `COORD_GATE_REVIEW=1` with one trusted train host or directory and the associated tracker repository. Each regular monitor pass reads the train, held list and `ready-gate-fail.seen` together. It checks open PR numbers and full head revisions through GitHub CLI. This adapter accepts up to 100 open PRs. Incomplete data, stale readings or unavailable sources produce a visibility warning. Preserve outstanding investigations until readings return.
+
+A `gate/PR` check means the gate recorded a failure for this exact open head and the train shows no matching queued or held entry. It does not establish whether someone has since supplied missing evidence. A new finding bypasses the routine notification cooldown. Confirm the original reason and latest result before taking action. The monitor has no permission to enqueue, waive checks or merge.
+
+Capacity signals also work during parallel review or implementation. A single explicit capacity clause can share the waits field with another prerequisite when separated by a semicolon. A capacity opening leaves that other prerequisite in place.

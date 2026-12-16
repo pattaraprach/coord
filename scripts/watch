@@ -2,6 +2,7 @@
 import { resolveSessions, sessions, sessionOptions } from '../adapters/paseo/coordinator.mjs'
 import { saveBoard, privateDirectory } from './board.mjs'
 import { publishChecks, checkStatus, recoveryChecks } from './check-digest.mjs'
+import { gateChecks, gateReview } from '../adapters/merge-train.mjs'
 import { hostChecks } from './host-health.mjs'
 import { observePlacement, pickSession, capacityWaits, placementChecks } from './placement.mjs'
 import { roster } from './worker-roster.mjs'
@@ -157,6 +158,8 @@ async function cycle() {
         health.audit = options.once ? readHealth(db).audit :
           observeAudit(db, process.env.COORD_TRACKER_REPO, process.env.COORD_CI_REVIEW_WORKFLOW)
       }
+      if (process.env.COORD_GATE_REVIEW === '1')
+        health.gates = options.once ? readHealth(db).gates : await gateReview(process.env)
       const launcher = process.env.COORD_PLACEMENT
       if (!options.once && launcher) {
         try {
@@ -205,7 +208,15 @@ async function cycle() {
             published.unavailable || staleTracker(published.modified)
               ? { latest: { readAt: Date.now() } }
               : published,
-            [...placementChecks(waits), ...ciChecks(health.ci), ...auditChecks(health.audit), ...hostChecks(observers?.workers ?? []), ...published.intakeChecks, ...recoveryChecks(snapshot.dispatch)],
+            [
+              ...gateChecks(health.gates, published.tasks, excluded),
+              ...placementChecks(waits),
+              ...ciChecks(health.ci),
+              ...auditChecks(health.audit),
+              ...hostChecks(observers?.workers ?? []),
+              ...published.intakeChecks,
+              ...recoveryChecks(snapshot.dispatch)
+            ],
             handoff,
             excluded
           )

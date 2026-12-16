@@ -21,7 +21,9 @@ For a `ci/HOST` alert, run `~/Applications/coord-feedback ci HOST`. Defer new he
 
 On later passes use `checks` for changes since `seen VERSION`. Read `checks ID` only for the items that need detail. For `message/ID` read `checks message/ID` after activation. Compare prior reports and work before acting. A proposed match, chat approval or reported result cannot authorize work or close it. Save the receipt after processing the changes. A cleared check does not mean the work is complete. `fleet` reads host capacity and pending permission counts. `workers HOST` identifies sessions for a targeted inspection. A stale or unknown sample cannot establish capacity or permission status.
 
-For a worker blocked only by capacity, keep `building` or `review` while other workers continue. Otherwise use `waiting`. Set `waits` to `capacity WT1` or `capacity WT1 on HOST` with the actual title and fleet alias. Preserve other blockers. Check `queue` at handoff. When capacity opens, verify approval and existing sessions before one launch attempt. Record the returned ID. An uncertain reply requires reconciliation. Never start a retry loop.
+For a worker blocked only by capacity, keep `building` or `review` while other workers continue. Otherwise use `waiting`. Set `waits` to `capacity WT1` or `capacity WT1 on HOST` with the actual title and fleet alias. Separate a parallel capacity wait from other blockers with a semicolon. Check `queue` at handoff. When capacity opens, verify approval and existing sessions before one launch attempt. Record the returned ID. An uncertain reply requires reconciliation. Never start a retry loop.
+
+For `gate/PR`, inspect the recorded failure and newer evidence at that head. Confirm admission from the train entry or merge. Watcher completion alone cannot prove admission.
 
 If an unlinked request already has a result outside the workboard, use [reported](../../docs/operations.md) with the exact topic revision, reference and short outcome. Leave a missing or dropped tracker row visible until the tracker changes. A reported result still needs verification.
 

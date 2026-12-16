@@ -1,3 +1,4 @@
+import { gateChecks } from '../adapters/merge-train.mjs'
 import { capacityWaits } from './placement.mjs'
 import { auditChecks } from './ci-audit.mjs'
 import { ciChecks } from './ci-pressure.mjs'
@@ -64,6 +65,8 @@ export function operations(db, snapshot, briefing, links) {
   } else if (briefing?.latest) {
     add('timing unavailable', 'tracker', 'operator', 'Retry the tracker scan before assessing waits.')
   }
+  for (const check of gateChecks(health.gates, briefing?.tasks))
+    add('gate review', check.id, 'coordinator', check.action, check.reason)
   for (const check of auditChecks(health.audit)) add('CI review', check.id, 'coordinator', check.action, check.reason)
   for (const check of ciChecks(health.ci)) add('CI pressure', check.id, 'coordinator', check.action, check.reason)
   const workers = roster(health)

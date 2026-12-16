@@ -62,7 +62,9 @@ export function capacityWaits(tasks, rows) {
   const waits = []
   for (const t of tasks ?? []) {
     if (!['waiting', 'waiting-worker', 'building', 'review'].includes(t.state)) continue
-    const match = /^capacity ([A-Z][A-Z0-9_-]{1,31}[a-z]?)(?: on ([\w.-]+))?$/.exec(t.waits?.trim() ?? '')
+    const clauses = (t.waits ?? '').split(';').map(part => part.trim()).filter(part => part.startsWith('capacity '))
+    if (clauses.length !== 1) continue
+    const match = /^capacity ([A-Z][A-Z0-9_-]{1,31}[a-z]?)(?: on ([\w.-]+))?$/.exec(clauses[0])
     if (!match) continue
     const [, title, target] = match
     const found = candidates.some(r => r.agents.some(a => a.label === title))

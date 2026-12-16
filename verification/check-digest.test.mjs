@@ -350,3 +350,19 @@ test('a new capacity opening wakes main during a routine cooldown, just once per
   assert.equal(sent.length, 3)
   assert.match(sent[1], /WT1 capacity available/)
 })
+
+test('gate failure bypasses the routine cooldown once for that specific revision', async t => {
+  const path = database(t)
+  const sent = []
+  const send = async (target, text) => sent.push(text)
+  for (const [i, head] of ['', 'aaaaaaaa', 'aaaaaaaa', 'bbbbbbbb'].entries()) {
+    const at = now + i * 1000
+    const extra = head ? [{ id: 'gate/5', reason: 'Gate refusal recorded #5 ' + head, head }] : []
+    publishChecks(path, 'main', scan(at), extra)
+    await notifyChecks(path, 'main', send, at)
+    checkList(path, { now: at, seen: checkList(path, { now: at }).version })
+  }
+  assert.equal(sent.length, 3)
+  assert.match(sent[1], /#5 aaaaaaaa/)
+  assert.match(sent[2], /#5 bbbbbbbb/)
+})
