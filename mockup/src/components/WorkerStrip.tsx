@@ -8,7 +8,7 @@ import { Badge } from "./reui/badge";
 type Host = NonNullable<NonNullable<Snapshot["operations"]>["workers"]>[number];
 
 function activeRoster(hosts: Host[], now: number, data: Snapshot) {
-  const fresh = hosts.filter((host) => host.status === "ok" && host.agents && now >= host.at && now - host.at < 120);
+  const fresh = hosts.filter((host) => host.status === "ok" && host.agents && host.at - now <= 30 && now - host.at <= 240);
   const rawAgents: RosterAgent[] = fresh.flatMap(({ host, agents }) =>
     (agents ?? []).map((agent) => ({ ...agent, host })),
   );
@@ -21,7 +21,7 @@ function activeRoster(hosts: Host[], now: number, data: Snapshot) {
 }
 
 export function WorkerStrip({ data, now }: { data: Snapshot; now: number }) {
-  const hosts = data.operations?.workers;
+  const hosts = data.operations?.workers?.filter((host) => host.status !== "no-cli");
   if (!hosts?.length) return null;
   const { running, idle, other, unknown } = activeRoster(hosts, now, data);
   const unavailable = unknown.length === hosts.length;

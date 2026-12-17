@@ -25,6 +25,11 @@ const newest = (list: (Semver | null)[]) =>
 
 export function releaseVersion(title: string | undefined): Semver | null {
   if (!title || !/release/i.test(title)) return null;
+  return parseVersion(title);
+}
+
+function parseVersion(title?: string | null) {
+  if (!title) return null;
   return newest([...title.matchAll(semverPattern)].map((m): Semver => [Number(m[1]), Number(m[2]), Number(m[3])]));
 }
 
@@ -73,8 +78,23 @@ export function cockpit(data: Briefings, openGates: string[] = []) {
       };
     })
     .sort((a, b) => b.at - a.at);
+  const production = data.production;
+  const version = parseVersion(production?.version) ?? parseVersion(production?.message);
+  const sha = production?.sha;
+  if (sha) {
+    const index = deploys.findIndex((d) => d.sha === sha);
+    const matched = index < 0 ? null : deploys.splice(index, 1)[0];
+    const semver = version ?? matched?.semver ?? null;
+    deploys.unshift({
+      sha,
+      semver,
+      version: semver && format(semver),
+      at: at(production.at ?? undefined) || matched?.at || 0,
+      items: matched?.items ?? [],
+    });
+  }
   const current: Deploy | undefined = deploys[0];
-  const liveVersion = newest(deploys.map((d) => d.semver));
+  const liveVersion = version ?? newest(deploys.map((d) => d.semver));
   const cutoff = current?.at ?? 0;
   const merged = all
     .filter(({ pr }) => pr.state === "merged on main")

@@ -52,6 +52,12 @@ export type Summary = {
   openChecksPassed: number[];
 };
 export type Briefings = {
+  production?: {
+    version?: string | null;
+    sha?: string | null;
+    at?: string | null;
+    message?: string | null;
+  } | null;
   references?: Record<string, number[]>;
   releasePlan?: ReleasePlan;
   releaseWindow?: unknown;
