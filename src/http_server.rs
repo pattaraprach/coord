@@ -262,11 +262,11 @@ where
         listener,
         build_router(state).merge(crate::bus_api::bus_router(bus)),
     )
-        .with_graceful_shutdown(async move {
-            shutdown.await;
-            shutdown_bus.shutdown();
-        })
-        .await?;
+    .with_graceful_shutdown(async move {
+        shutdown.await;
+        shutdown_bus.shutdown();
+    })
+    .await?;
     Ok(ExitCode::SUCCESS)
 }
 
