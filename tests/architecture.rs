@@ -6,7 +6,18 @@ fn allowed(package: &str, dependency: &str) -> bool {
     match package {
         "coord" => matches!(
             dependency,
-            "coord-intake" | "tokio" | "rmcp" | "serde" | "serde_json" | "axum" | "clap"
+            "coord-intake"
+                | "tokio"
+                | "tokio-stream"
+                | "etcetera"
+                | "hex"
+                | "sha2"
+                | "uuid"
+                | "rmcp"
+                | "serde"
+                | "serde_json"
+                | "axum"
+                | "clap"
         ),
         "coord-intake" => matches!(
             dependency,
@@ -16,9 +27,11 @@ fn allowed(package: &str, dependency: &str) -> bool {
                 | "sqlx"
                 | "sha2"
                 | "tokio"
+                | "tokio-tungstenite"
                 | "futures-util"
                 | "hex"
                 | "thiserror"
+                | "uuid"
         ),
         "coord-domain" => matches!(
             dependency,
