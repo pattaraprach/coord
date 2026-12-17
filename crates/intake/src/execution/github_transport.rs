@@ -589,6 +589,7 @@ pub(super) async fn sync_github_workboard_inner<C: GitHubClient>(
     let new_tasks_created = reconciled.new_tasks_created;
     let tasks_promoted_merged = reconciled.tasks_promoted_merged;
     let tasks_marked_closed_pr = reconciled.tasks_marked_closed_pr;
+    let duplicate_tasks_retired = reconciled.duplicate_tasks_retired;
     let batch = build_sync_batch(repo.clone(), attempt_at_ms, open_pr_limit, reconciled)?;
 
     let mut conn = db::open_writer(path).await?;
@@ -608,6 +609,7 @@ pub(super) async fn sync_github_workboard_inner<C: GitHubClient>(
     summary["new_tasks_created"] = json!(new_tasks_created);
     summary["tasks_promoted_merged"] = json!(tasks_promoted_merged);
     summary["tasks_marked_closed_pr"] = json!(tasks_marked_closed_pr);
+    summary["duplicate_tasks_retired"] = json!(duplicate_tasks_retired);
     attach_production_head(path, &repo, client, &mut summary).await;
     Ok(summary)
 }
@@ -653,8 +655,94 @@ async fn attach_production_head<C: GitHubClient>(
     };
     match store_production_head(path, repo, &head).await {
         Ok(()) => summary["production"] = json!(head),
-        Err(err) => summary["production_error"] = json!(err.message()),
+        Err(err) => {
+            summary["production_error"] = json!(err.message());
+            return;
+        }
     }
+    match mark_prs_named_by_head(path, repo, &head).await {
+        Ok(marked) if !marked.is_empty() => summary["production_prs_marked_live"] = json!(marked),
+        Ok(_) => {}
+        Err(err) => summary["production_pr_mark_error"] = json!(err.message()),
+    }
+}
+
+/// Mark merged PRs that the production head message names (`... (#3024)`) live at that head.
+///
+/// A direct hotfix or release commit on the production branch has no deploy record, so the PRs
+/// it names would otherwise stay merged-but-not-live. Only tracked merged PRs with no `live`
+/// value are touched; untracked numbers are skipped. Returns the PR numbers marked.
+async fn mark_prs_named_by_head(
+    path: &str,
+    repo: &str,
+    head: &ProductionHead,
+) -> Result<Vec<i64>, AppError> {
+    let named = pr_numbers_in(&head.message);
+    if named.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut conn = db::open_writer(path).await?;
+    db::begin_immediate(&mut conn).await?;
+    match mark_named_merged_prs(&mut conn, repo, head, &named).await {
+        Ok(marked) => {
+            db::commit(&mut conn).await?;
+            Ok(marked)
+        }
+        Err(err) => {
+            db::rollback(&mut conn).await?;
+            Err(err)
+        }
+    }
+}
+
+async fn mark_named_merged_prs(
+    conn: &mut sqlx::SqliteConnection,
+    repo: &str,
+    head: &ProductionHead,
+    named: &[i64],
+) -> Result<Vec<i64>, AppError> {
+    let mut pr_numbers: Vec<i64> = workboard_sync::load_unpromoted_merged_prs(conn, repo)
+        .await?
+        .into_iter()
+        .map(|(n, _)| n)
+        .filter(|n| named.contains(n))
+        .collect();
+    pr_numbers.sort_unstable();
+    if pr_numbers.is_empty() {
+        return Ok(pr_numbers);
+    }
+    let input = DeployMarkInput {
+        project: repo.to_owned(),
+        sha: head.sha.chars().take(8).collect(),
+        pr_numbers: pr_numbers.clone(),
+        at_iso: head.at.clone(),
+    };
+    workboard_sync::mark_deployed(conn, input).await?;
+    Ok(pr_numbers)
+}
+
+/// PR numbers written as `#NNNN` in a commit message, deduplicated in order of appearance.
+fn pr_numbers_in(message: &str) -> Vec<i64> {
+    let mut numbers: Vec<i64> = Vec::new();
+    let mut rest = message;
+    while let Some(idx) = rest.find('#') {
+        let before = rest[..idx].chars().next_back();
+        let after = &rest[idx + 1..];
+        let digits_len = after.bytes().take_while(u8::is_ascii_digit).count();
+        let (digits, tail) = after.split_at(digits_len);
+        let bounded_before = before.is_none_or(|ch| !ch.is_alphanumeric());
+        let bounded_after = tail.chars().next().is_none_or(|ch| !ch.is_alphanumeric());
+        if bounded_before
+            && bounded_after
+            && let Ok(n) = digits.parse::<i64>()
+            && n > 0
+            && !numbers.contains(&n)
+        {
+            numbers.push(n);
+        }
+        rest = after;
+    }
+    numbers
 }
 
 async fn fetch_production_head<C: GitHubClient>(
@@ -940,5 +1028,25 @@ async fn record_sync_failure_tx(
             db::rollback(&mut conn).await?;
             Err(err)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::pr_numbers_in;
+
+    #[test]
+    fn reads_pr_numbers_from_release_and_hotfix_messages() {
+        assert_eq!(
+            pr_numbers_in(
+                "Release 0.26.3: assigned airport rep card shows one border and whole language names (#3024)"
+            ),
+            vec![3024]
+        );
+        assert_eq!(
+            pr_numbers_in("Hotfix (#3001, #3002) and #3001 again"),
+            vec![3001, 3002]
+        );
+        assert!(pr_numbers_in("Release 0.26.4 a#12 #12b # #0").is_empty());
     }
 }

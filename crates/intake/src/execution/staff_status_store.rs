@@ -51,6 +51,8 @@ struct StaffTaskRow {
 struct StaffPrRow {
     n: i64,
     task: String,
+    title: String,
+    branch: String,
     state: String,
     draft: i64,
     checks: String,
@@ -83,6 +85,7 @@ struct TaskPrSummary {
     live_status: LiveStatus,
     latest_pushed_secs: Option<i64>,
     pr_numbers: Vec<i64>,
+    pr_text: Vec<String>,
 }
 
 impl Default for TaskPrSummary {
@@ -94,6 +97,7 @@ impl Default for TaskPrSummary {
             live_status: LiveStatus::NotLive,
             latest_pushed_secs: None,
             pr_numbers: Vec::new(),
+            pr_text: Vec::new(),
         }
     }
 }
@@ -391,7 +395,7 @@ async fn fetch_tasks(conn: &mut SqliteConnection) -> Result<Vec<StaffTaskRow>, A
 
 async fn fetch_prs(conn: &mut SqliteConnection) -> Result<Vec<StaffPrRow>, AppError> {
     let rows = sqlx::query_as::<_, StaffPrRow>(
-        "SELECT n, task, state, draft, checks, pushed, live \
+        "SELECT n, task, title, branch, state, draft, checks, pushed, live \
          FROM tracker_prs \
          WHERE project = 'royalsilkholidays/rsh-erp' \
            AND task != '' \
@@ -439,6 +443,11 @@ fn summarize_prs(rows: Vec<StaffPrRow>) -> PrLookup {
             .or_insert_with(|| task_id.to_owned());
         let entry = by_task.entry(task_id.to_owned()).or_default();
         entry.pr_numbers.push(row.n);
+        entry.pr_text.extend(
+            [row.title, row.branch]
+                .into_iter()
+                .filter(|text| !text.trim().is_empty()),
+        );
         if let Some(pushed_secs) = parse_touched_secs(&row.pushed) {
             entry.latest_pushed_secs = Some(
                 entry
@@ -973,6 +982,10 @@ fn join_inputs(
             let matched_copy = matching_copy(&task, copy_map);
             let cached_title = matched_copy.map(|copy| copy.staff_title.clone());
             let cached_update = matched_copy.map(|copy| copy.staff_update.clone());
+            let (pr_numbers, linked_pr_text) = pr_summary.map_or_else(
+                || (Vec::new(), Vec::new()),
+                |summary| (summary.pr_numbers.clone(), summary.pr_text.clone()),
+            );
             RawStaffTaskInput {
                 title: task.title,
                 state: task.state,
@@ -986,6 +999,9 @@ fn join_inputs(
                 playbook_step,
                 cached_title,
                 cached_update,
+                task_id: task.id,
+                pr_numbers,
+                linked_pr_text,
             }
         })
         .collect()
@@ -1045,6 +1061,20 @@ mod tests {
         }
     }
 
+    fn open_pr_row(n: i64, task: &str, pushed: &str) -> StaffPrRow {
+        StaffPrRow {
+            n,
+            task: task.to_owned(),
+            title: "Transfer menu fix".to_owned(),
+            branch: "main-transfer-menu".to_owned(),
+            state: "open".to_owned(),
+            draft: 0,
+            checks: "success".to_owned(),
+            pushed: pushed.to_owned(),
+            live: String::new(),
+        }
+    }
+
     fn sample_agent(id_prefix: &str, label: &str, status: &str) -> ObservedAgent {
         ObservedAgent {
             id_prefix: (!id_prefix.is_empty()).then(|| id_prefix.to_ascii_lowercase()),
@@ -1089,15 +1119,7 @@ mod tests {
                 "building",
             ),
         ];
-        let pr_lookup = summarize_prs(vec![StaffPrRow {
-            n: 2910,
-            task: "W1536".to_owned(),
-            state: "open".to_owned(),
-            draft: 0,
-            checks: "success".to_owned(),
-            pushed: "2026-12-17T03:55:00Z".to_owned(),
-            live: String::new(),
-        }]);
+        let pr_lookup = summarize_prs(vec![open_pr_row(2910, "W1536", "2026-12-17T03:55:00Z")]);
         let playbooks = index_playbooks(
             vec![StaffPlaybookRow {
                 pr_number: Some(2910),
