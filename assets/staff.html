@@ -1885,7 +1885,7 @@
     border: none;
     border-radius: 0;
     filter: drop-shadow(0 24px 48px rgba(6, 24, 44, 0.56));
-    animation: modalPopIn 0.24s cubic-bezier(0.22, 1.15, 0.36, 1) both;
+    animation: modalPopIn 0.2s cubic-bezier(0.22, 1, 0.36, 1) both;
   }
 
   html[data-theme="simple"] .modal-frame {
@@ -4300,17 +4300,62 @@
     }
   }
 
+  function isScrollableModalTarget(target, deltaY) {
+    var frame = el.modalFrame;
+    if (!frame || !frame.contains(target)) {
+      return false;
+    }
+    if (frame.scrollHeight <= frame.clientHeight + 1) {
+      return false;
+    }
+    if (deltaY < 0 && frame.scrollTop <= 0) {
+      return false;
+    }
+    if (deltaY > 0 && frame.scrollTop + frame.clientHeight >= frame.scrollHeight - 1) {
+      return false;
+    }
+    return true;
+  }
+
+  function onModalWheel(event) {
+    if (!state.openItemId) {
+      return;
+    }
+    if (!isScrollableModalTarget(event.target, event.deltaY)) {
+      event.preventDefault();
+    }
+  }
+
+  function onModalTouchMove(event) {
+    if (!state.openItemId) {
+      return;
+    }
+    if (!el.modalFrame || !el.modalFrame.contains(event.target) || el.modalFrame.scrollHeight <= el.modalFrame.clientHeight + 1) {
+      event.preventDefault();
+    }
+  }
+
+  function onModalScrollKey(event) {
+    if (!state.openItemId) {
+      return;
+    }
+    var keys = { PageUp: 1, PageDown: 1, Home: 1, End: 1, ArrowUp: 1, ArrowDown: 1, " ": 1 };
+    if (!keys[event.key]) {
+      return;
+    }
+    var frame = el.modalFrame;
+    if (!frame || frame.scrollHeight <= frame.clientHeight + 1) {
+      event.preventDefault();
+    }
+  }
+
   function lockPageScroll() {
     if (state.scrollLocked) {
       return;
     }
-    var docEl = document.documentElement;
-    var clientWidthBefore = docEl.clientWidth;
-    docEl.style.overflow = "hidden";
-    var scrollbarGap = docEl.clientWidth - clientWidthBefore;
-    if (scrollbarGap > 0) {
-      docEl.style.paddingRight = scrollbarGap + "px";
-    }
+    window.addEventListener("wheel", onModalWheel, { passive: false });
+    window.addEventListener("touchmove", onModalTouchMove, { passive: false });
+    window.addEventListener("keydown", onModalScrollKey);
     state.scrollLocked = true;
   }
 
@@ -4318,9 +4363,9 @@
     if (!state.scrollLocked) {
       return;
     }
-    var docEl = document.documentElement;
-    docEl.style.overflow = "";
-    docEl.style.paddingRight = "";
+    window.removeEventListener("wheel", onModalWheel);
+    window.removeEventListener("touchmove", onModalTouchMove);
+    window.removeEventListener("keydown", onModalScrollKey);
     state.scrollLocked = false;
   }
 
