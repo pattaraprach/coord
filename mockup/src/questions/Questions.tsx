@@ -1,9 +1,12 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import {
   ExternalLink,
   ArrowRight,
   Check,
+  CircleCheck,
   Eye,
+  History,
+  Hourglass,
   MessageCircle,
   Undo2,
   Lightbulb,
@@ -11,31 +14,31 @@ import {
   ChevronLeft,
   Inbox,
 } from "lucide-react";
+import { Badge } from "@/components/reui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import "./questions.css";
 import { type Question, useDesk, options } from "./state";
 import { Visual } from "./Visual";
 import { DecisionBrief, decisionFiles } from "./DecisionBrief";
-import { Timeline, status } from "./Timeline";
+import { Timeline } from "./Timeline";
+import { actionable, rowId, triage, type Decision, type Tab } from "./triage";
+import { CoordinatorQueue } from "./CoordinatorQueue";
+import { HistoryGrid } from "./HistoryGrid";
 
 export function Summary() {
   const { questions, history, open, error, data, queue } = useDesk();
-  const todo = questions.filter((q) => q.kind === "q" && !queue.includes(q));
-  const pending = history.filter((a) => !a.receiptOnly && !["verified", "conflict"].includes(a.stage));
-  const flags = pending.filter((a) => a.flag || a.stage === "proof");
-  const reviews = questions.filter(q => q.kind === "look").length;
-  if (data.checked && !error && !todo.length && !reviews && !pending.length) return null;
+  const { decide, coordinator } = triage(questions, history);
+  const todo = decide.filter((d) => d.kind !== "question" || !queue.includes(d.q));
+  if (data.checked && !error && !todo.length) return null;
   return (
     <button className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 text-left text-xs text-foreground hover:underline"
-      onClick={() => open(flags[0]?.ref || todo[0]?.ref || "")}>
+      onClick={() => open(todo[0]?.id ?? "")}>
       <MessageCircle className="size-4" />
-      <span className="font-medium">{data.checked ? [
-        todo.length && todo.length + (todo.length === 1 ? " decision" : " decisions"),
-        reviews && reviews + (reviews === 1 ? " review" : " reviews"),
-        pending.length && pending.length + " in follow-up",
-      ].filter(Boolean).join(" · ") || "Questions" : "Checking questions…"}</span>
-      {!!flags.length && <span className="text-attention-ink">{flags.length} to check</span>}
+      <span className="font-medium">
+        {data.checked ? (todo.length ? todo.length + (todo.length === 1 ? " decision for you" : " decisions for you") : "Questions") : "Checking questions…"}
+      </span>
+      {!!coordinator.length && <span className="text-muted-foreground">{coordinator.length} with coordinator</span>}
       {error && <span role="alert" className="text-exception-ink">{error}</span>}
     </button>
   );
@@ -46,9 +49,7 @@ function Decide({ q }: { q: Question }) {
   const d = get(q),
     picked = queue.includes(q);
   const [note, expand] = useState(!!d.note);
-  const next =
-    questions.find((x) => x.kind === "q" && !queue.includes(x) && !get(x).saved && x.ref !== q.ref) ??
-    questions.find((x) => x.kind === "look" && x.ref !== q.ref && !queue.includes(x) && !get(x).saved);
+  const next = questions.find((x) => actionable(x) && !queue.includes(x) && !get(x).saved && x.ref !== q.ref);
   const files = decisionFiles(q, catalog?.items);
   const choices = options(q);
   const reporting = !!q.external?.report && d.key === q.external.report;
@@ -66,11 +67,7 @@ function Decide({ q }: { q: Question }) {
           ))}
       </div>
       <DecisionBrief q={q} files={files} token={token} />
-      {q.kind === "later" ? (
-        <p>Parked for later.</p>
-      ) : !choices.length ? (
-        <p>Waiting for the coordinator to supply choices.</p>
-      ) : !valid(q) ? (
+      {!valid(q) ? (
         <p role="alert">The question or recipient changed. Check the held draft above.</p>
       ) : (
         <>
@@ -187,42 +184,91 @@ function Decide({ q }: { q: Question }) {
     </section>
   );
 }
-export function Questions() {
-  const {
-    data,
-    error,
-    stale,
-    remove,
-    drafts,
-    questions,
-    history,
-    queue,
-    open,
-    selected,
-    busy,
-    submit,
-    list,
-    toggle,
-  } = useDesk();
-  const [text, search] = useState("");
-  const [later, show] = useState(false);
-  const [past, showPast] = useState(false);
-  const groups = ["Decisions", "Follow-up", "Reviews", "Later", "History"];
-  const rows = [
-    ...questions.map((q) => ({ q, group: q.kind === "q" ? 0 : q.kind === "look" ? 2 : 3, record: undefined })),
-    ...history.map((h) => ({
-      q: h.question,
-      group: h.receiptOnly || ["verified", "conflict"].includes(h.stage) ? 4 : 1,
-      record: h,
-    })),
+const tabs: { id: Tab; label: string; Icon: typeof Inbox }[] = [
+  { id: "decide", label: "Needs your decision", Icon: Inbox },
+  { id: "coordinator", label: "Waiting on coordinator", Icon: Hourglass },
+  { id: "history", label: "History", Icon: History },
+];
+
+function DecisionList({ items, current, text }: { items: Decision[]; current?: Decision; text: string }) {
+  const { open, queue, drafts } = useDesk();
+  const needle = text.toLowerCase();
+  const shown = items.filter((d) => (d.q.title + " " + d.q.ref + " " + d.q.body).toLowerCase().includes(needle));
+  const groups: [string, Decision[]][] = [
+    ["Decisions", shown.filter((d) => d.kind === "question" && d.q.kind === "q")],
+    ["Reviews", shown.filter((d) => d.kind === "question" && d.q.kind === "look")],
+    ["Check follow-ups", shown.filter((d) => d.kind === "followup")],
   ];
-  const id = (r: (typeof rows)[number]) => (r.record ? r.record.batch + "/" + r.q.ref : r.q.ref);
-  const current =
-    rows.find((r) => id(r) === selected) ??
-    rows.find((r) => r.q.ref === selected) ??
-    rows.find((r) => r.group === 0) ??
-    rows.find((r) => r.group === 2) ??
-    rows.find((r) => r.group === 1);
+  return groups.map(([group, parts]) =>
+    parts.length ? (
+      <section key={group}>
+        <h2 className="question-group mb-2 flex flex-wrap items-center gap-2 text-sm tabular-nums">
+          {group} <span className="text-muted-foreground">{parts.length}</span>
+        </h2>
+        {parts.map((d) => (
+          <button
+            key={d.id}
+            aria-current={current?.id === d.id ? "true" : undefined}
+            className="mb-1 block w-full cursor-pointer space-y-1 rounded-lg p-2.5 text-left hover:bg-muted aria-[current=true]:bg-accent aria-[current=true]:text-foreground"
+            onClick={() => open(d.id)}
+          >
+            <span className="flex gap-2">
+              {d.q.kind === "look" ? <Eye className="mt-0.5 size-4 shrink-0" /> : null}
+              <span className="line-clamp-2 text-sm leading-snug font-medium text-pretty [overflow-wrap:anywhere]">{d.q.title}</span>
+            </span>
+            <span className="block text-xs leading-normal tabular-nums text-muted-foreground [overflow-wrap:anywhere]">
+              {d.q.ref} ·{" "}
+              {d.kind === "followup"
+                ? d.row.flag || "Evidence ready · verify"
+                : queue.includes(d.q)
+                  ? "Ready to send"
+                  : drafts[d.q.ref]
+                    ? "Draft"
+                    : d.q.updated.slice(0, 5)}
+            </span>
+          </button>
+        ))}
+      </section>
+    ) : null,
+  );
+}
+
+function CaughtUp({ waiting, show }: { waiting: number; show: () => void }) {
+  return (
+    <div className="flex flex-col items-center gap-3 rounded-xl border border-dashed px-6 py-14 text-center">
+      <CircleCheck className="size-8 text-progress-ink" aria-hidden />
+      <p className="text-base font-medium text-balance">You’re all caught up — no decisions waiting on you right now.</p>
+      {waiting > 0 && (
+        <Button variant="ghost" size="sm" onClick={show}>
+          {waiting} {waiting === 1 ? "item is" : "items are"} with the coordinator
+          <ArrowRight />
+        </Button>
+      )}
+    </div>
+  );
+}
+
+export function Questions() {
+  const { data, error, stale, remove, drafts, questions, history, selected, busy, submit, list, toggle } = useDesk();
+  const [text, search] = useState("");
+  const { decide, coordinator, past } = useMemo(() => triage(questions, history), [questions, history]);
+  const bucket = (id: string): Tab | undefined =>
+    decide.some((d) => d.id === id || d.q.ref === id)
+      ? "decide"
+      : coordinator.some((w) => w.id === id || w.ref === id)
+        ? "coordinator"
+        : past.some((r) => rowId(r) === id || r.ref === id)
+          ? "history"
+          : undefined;
+  const [tab, setTab] = useState<Tab>(() => bucket(selected) ?? "decide");
+  const [seen, setSeen] = useState(selected);
+  if (seen !== selected) {
+    setSeen(selected);
+    const target = bucket(selected);
+    if (target && target !== tab) setTab(target);
+  }
+  const counts: Record<Tab, number> = { decide: decide.length, coordinator: coordinator.length, history: past.length };
+  const current = decide.find((d) => d.id === selected) ?? decide.find((d) => d.q.ref === selected) ?? decide[0];
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -262,77 +308,55 @@ export function Questions() {
             </Button>
           </div>
         ))}
-      <div className="grid min-w-0 items-start gap-6 md:grid-cols-[minmax(180px,26%)_minmax(0,1fr)]">
-        <aside className={(list ? "block" : "hidden") + " min-w-0 space-y-4 md:block"}>
-          <Input placeholder="Find a question" value={text} onChange={(e) => search(e.target.value)} />
-          {groups.map((group, i) => {
-            const parts = rows.filter(
-              (r) =>
-                r.group === i &&
-                (r.q.title + " " + r.q.ref + " " + r.q.body).toLowerCase().includes(text.toLowerCase()),
-            );
-            if (!parts.length) return null;
-            const collapsed = (i === 3 && !later) || (i === 4 && !past);
-            return (
-              <section key={group}>
-                <h2 className="question-group mb-2 flex flex-wrap items-center gap-2 text-sm tabular-nums">
-                  {group} <span className="text-muted-foreground">{parts.length}</span>
-                  {i >= 3 && !text && (
-                    <button
-                      className="ml-auto cursor-pointer text-xs font-medium text-primary"
-                      aria-expanded={!collapsed}
-                      onClick={() => (i === 3 ? show(!later) : showPast(!past))}
-                    >
-                      {collapsed ? "Show all" : "Hide"}
-                    </button>
-                  )}
-                </h2>
-                {(!collapsed || text) &&
-                  parts.map((r) => (
-                    <button
-                      key={id(r)}
-                      aria-current={current === r ? "true" : undefined}
-                      className="mb-1 block w-full cursor-pointer space-y-1 rounded-lg p-2.5 text-left hover:bg-muted aria-[current=true]:bg-accent aria-[current=true]:text-foreground"
-                      onClick={() => open(id(r))}
-                    >
-                      <span className="flex gap-2">
-                        {i === 2 ? <Eye className="mt-0.5 size-4 shrink-0" /> : null}
-                        <span className="line-clamp-2 text-sm leading-snug font-medium text-pretty [overflow-wrap:anywhere]">{r.q.title}</span>
-                      </span>
-                      <span
-                        className={
-                          "block text-xs leading-normal tabular-nums [overflow-wrap:anywhere] " + (r.record?.flag ? "text-exception-ink" : "text-muted-foreground")
-                        }
-                      >
-                        {r.q.ref} ·{" "}
-                        {r.record
-                          ? status(r.record)
-                          : queue.includes(r.q)
-                            ? "Ready to send"
-                            : drafts[r.q.ref]
-                              ? "Draft"
-                              : r.q.updated.slice(0, 5)}
-                      </span>
-                    </button>
-                  ))}
-              </section>
-            );
-          })}
-        </aside>
-        <div className={(list ? "hidden" : "block") + " min-w-0 md:block"}>
-          <Button className="mb-3 md:hidden" size="sm" variant="outline" onClick={() => toggle(true)}>
-            <ChevronLeft />
-            Question list
-          </Button>
-          {current?.record ? (
-            <Timeline row={current.record} />
-          ) : current ? (
-            <Decide q={current.q} key={current.q.ref} />
-          ) : (
-            <p>{data.checked ? "No open questions." : "Loading questions…"}</p>
-          )}
-        </div>
+      <div role="tablist" aria-label="Question views" className="flex flex-wrap gap-1 rounded-lg bg-muted p-1">
+        {tabs.map(({ id, label, Icon }) => (
+          <button
+            key={id}
+            type="button"
+            role="tab"
+            aria-selected={tab === id}
+            onClick={() => setTab(id)}
+            className="inline-flex flex-1 cursor-pointer items-center justify-center gap-2 rounded-md px-3 py-1.5 text-sm font-medium whitespace-nowrap text-muted-foreground transition-colors hover:text-foreground aria-selected:bg-background aria-selected:text-foreground aria-selected:shadow-sm"
+          >
+            <Icon className="size-4 max-sm:hidden" aria-hidden />
+            {label}
+            <Badge
+              size="sm"
+              variant={id === "decide" && counts.decide ? "warning-light" : "secondary"}
+              className="tabular-nums"
+            >
+              {counts[id]}
+            </Badge>
+          </button>
+        ))}
       </div>
+      {tab === "coordinator" ? (
+        <CoordinatorQueue items={coordinator} />
+      ) : tab === "history" ? (
+        <HistoryGrid rows={past} focus={selected} />
+      ) : !data.checked ? (
+        <p>Loading questions…</p>
+      ) : !decide.length ? (
+        <CaughtUp waiting={coordinator.length} show={() => setTab("coordinator")} />
+      ) : (
+        <div className="grid min-w-0 items-start gap-6 md:grid-cols-[minmax(180px,26%)_minmax(0,1fr)]">
+          <aside className={(list ? "block" : "hidden") + " min-w-0 space-y-4 md:block"}>
+            {decide.length > 5 && <Input placeholder="Find a question" value={text} onChange={(e) => search(e.target.value)} />}
+            <DecisionList items={decide} current={current} text={text} />
+          </aside>
+          <div className={(list ? "hidden" : "block") + " min-w-0 md:block"}>
+            <Button className="mb-3 md:hidden" size="sm" variant="outline" onClick={() => toggle(true)}>
+              <ChevronLeft />
+              Question list
+            </Button>
+            {current?.kind === "followup" ? (
+              <Timeline row={current.row} />
+            ) : (
+              current && <Decide q={current.q} key={current.q.ref} />
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

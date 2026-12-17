@@ -4,6 +4,7 @@ import { DialogClose } from "@/components/ui/dialog";
 import { Answers, useAnswers } from "@/questions/state";
 import { Questions, Summary } from "@/questions/Questions";
 import { Island } from "@/questions/Island";
+import { triage } from "@/questions/triage";
 import { CircleHelp, Activity, Ellipsis, Clock3 } from "lucide-react";
 import { ProjectSwitcher, Fleet } from "./components/ProjectSwitcher";
 import { FeatureFiles } from "./components/FeatureFiles";
@@ -257,7 +258,7 @@ function Board() {
     data.questionsUntil <= (now + 3 * 3600) * 1000 ? data.questionsUntil : null;
   const counts = {
     overview: 0,
-    questions: desk.questions.filter(q=>q.kind==="q").length,
+    questions: triage(desk.questions, desk.history).decide.length,
     files: 0,
     work: briefing?.latest?.nextSteps.length,
     releases: briefing?.tasks.flatMap((t) => t.prs).filter((pr) => pr.rawState === "open").length,

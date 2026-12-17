@@ -13,7 +13,9 @@ import {
   Layers3,
   Shapes,
   Workflow,
+  Rocket,
 } from "lucide-react";
+import { ReleaseCockpit } from "./ReleaseCockpit";
 import { Button } from "@/components/ui/button";
 import { TrainRow } from "./TrainRow";
 import { Input } from "@/components/ui/input";
@@ -64,7 +66,9 @@ export function Releases({
   const first = (Object.keys(filters) as Filter[]).find((key) => key === initial);
   const releaseView = data && !data.unavailable ? landing(data, Date.now()) : null;
   const hasDraft = !!(releaseView && !releaseView.delivered && releaseView.plan?.notes);
-  const [view, setView] = useState(data && !data.unavailable ? (initial === "trains" ? "Trains" : first || initial ? "PRs" : hasDraft ? "Scope" : "Trains") : "CI journey");
+  const [view, setView] = useState(
+    data && !data.unavailable ? (initial === "trains" ? "Trains" : first || initial ? "PRs" : "Next release") : "CI journey",
+  );
   const [status, setStatus] = useState<Filter>(first ?? "All PRs");
   const [kind, setKind] = useState<string>("");
   const [scope, setScope] = useState(first || initial === "trains" ? "" : initial);
@@ -103,9 +107,9 @@ export function Releases({
     <div className="flex flex-wrap items-center justify-between gap-3">
       <h1 className="text-2xl font-semibold tracking-tight">Releases</h1>
       <div className="flex flex-wrap gap-1 rounded-lg bg-muted p-1" role="group" aria-label="Release view">
-        {(["Scope", "Trains", "Work type", "PRs", "CI journey"] as const).filter(label => label !== "Scope" || hasDraft || view === "Scope").map((label) => {
+        {(["Next release", "Scope", "Trains", "Work type", "PRs", "CI journey"] as const).filter(label => label !== "Scope" || hasDraft || view === "Scope").map((label) => {
           const active = view === label;
-          const Icon = { Scope: PackageOpen, Trains: Layers3, "Work type": Shapes, PRs: GitPullRequest, "CI journey": Workflow }[label];
+          const Icon = { "Next release": Rocket, Scope: PackageOpen, Trains: Layers3, "Work type": Shapes, PRs: GitPullRequest, "CI journey": Workflow }[label];
           return (
             <Button
               key={label}
@@ -137,6 +141,17 @@ export function Releases({
         <p role="alert" className="text-muted-foreground">
           {data ? "Workboard unavailable. Release status is unknown." : "Connect a workboard to see release evidence."}
         </p>
+      </section>
+    );
+  if (view === "Next release")
+    return (
+      <section className="min-w-0 space-y-5">
+        {header}
+        <ReleaseCockpit
+          data={data}
+          openGates={releaseView?.gates.filter((g) => !g.done && !g.reported).map((g) => g.label) ?? []}
+          onOpenPrs={() => showGrid("Open")}
+        />
       </section>
     );
   if (view === "Scope")

@@ -14,9 +14,11 @@ import {
   Waypoints,
   MessageCircle,
   TriangleAlert,
+  Ghost,
 } from "lucide-react";
 import { time, type Briefings, type Navigate, type Summary } from "./Briefing";
 import type { Snapshot } from "@/lib/snapshot";
+import { ownerWaits, staleAfterDays, useAskedTasks } from "@/lib/owner-wait";
 import { ReleaseRail } from "./overview/ReleaseRail";
 import { MergeTrainRail } from "./overview/MergeTrainRail";
 import { Button } from "./ui/button";
@@ -219,7 +221,8 @@ function SummaryPanel({ data, now, go }: { data: Snapshot; now: number; go: Navi
   const briefing = data.briefing!;
   const report = { ...briefing.latest!, ...briefing.sinceSaved };
   const rows = releaseRows(briefing);
-  const owners = briefing.tasks.filter((t) => t.state === "waiting-owner" && !t.decisionReview);
+  const asked = useAskedTasks();
+  const waits = ownerWaits(briefing.tasks, now * 1000, asked);
   const stuck = rows.filter(blocked);
   const changes = report.changed.filter((c) => c.before !== c.state);
   const stats = [
@@ -261,8 +264,8 @@ function SummaryPanel({ data, now, go }: { data: Snapshot; now: number; go: Navi
       )}
       <div className="space-y-1">
         <h1 className="text-balance text-[clamp(1.375rem,2.1vw,1.75rem)] font-semibold leading-tight tracking-tight">
-          {owners.length
-            ? owners.length + (owners.length === 1 ? " task waiting on you" : " tasks waiting on you")
+          {waits.active.length
+            ? waits.active.length + (waits.active.length === 1 ? " task waiting on you" : " tasks waiting on you")
             : "Nothing waiting on you"}
           <span className="text-muted-foreground"> · </span>
           <span className={stuck.length ? "text-exception-ink" : "text-muted-foreground"}>
@@ -352,8 +355,9 @@ function SummaryPanel({ data, now, go }: { data: Snapshot; now: number; go: Navi
   );
 }
 
-function NeedsYou({ data, go }: { data: Briefings; go: Navigate }) {
-  const owners = data.tasks.filter((t) => t.state === "waiting-owner" && !t.decisionReview);
+function NeedsYou({ data, go, now }: { data: Briefings; go: Navigate; now: number }) {
+  const asked = useAskedTasks();
+  const { active, stale } = ownerWaits(data.tasks, now * 1000, asked);
   return (
     <section aria-label="Needs you" className={panel + " h-full"}>
       <div className={head}>
@@ -362,20 +366,30 @@ function NeedsYou({ data, go }: { data: Briefings; go: Navigate }) {
           Needs you
         </h2>
         <Button size="xs" variant="ghost" className="-me-1.5" onClick={() => go("work", "waiting-owner")}>
-          All {owners.length}
+          {active.length} waiting on you
           <ArrowRight />
         </Button>
       </div>
-      {owners.length ? (
+      {active.length ? (
         <div className="divide-y">
-          {owners.slice(0, 3).map((task, index) => (
-            <div key={task.id} className={index === 2 ? "hidden sm:block" : undefined}>
-              <WorkItem task={task} data={data} decision />
+          {active.slice(0, 3).map((w, index) => (
+            <div key={w.task.id} className={index === 2 ? "hidden sm:block" : undefined}>
+              <WorkItem task={w.task} data={data} decision wait={w} />
             </div>
           ))}
         </div>
       ) : (
-        <p className="py-4 text-sm text-muted-foreground">No owner action recorded by the tracker.</p>
+        <p className="py-4 text-sm text-muted-foreground">Nothing is waiting on you right now.</p>
+      )}
+      {stale.length > 0 && (
+        <button
+          type="button"
+          className="mt-1 flex w-full cursor-pointer items-center gap-1.5 border-t pt-2.5 text-left text-xs text-muted-foreground hover:text-foreground hover:underline"
+          onClick={() => go("work", "waiting-owner")}
+        >
+          <Ghost className="size-3.5" aria-hidden />
+          {stale.length} stale {stale.length === 1 ? "ghost" : "ghosts"} marked Needs you · closed PRs or untouched &gt;{staleAfterDays}d · coordinator cleanup
+        </button>
       )}
     </section>
   );
@@ -503,6 +517,7 @@ type Tab = "needs" | "blockers" | "release";
 /** Owner overview: summary, then what needs the owner beside what blocks release, with a release rail. */
 export function Dashboard({ data, now, go }: { data: Snapshot; now: number; go: Navigate }) {
   const [tab, setTab] = useState<Tab>("needs");
+  const asked = useAskedTasks();
   const briefing = data.briefing;
   if (!briefing || !briefing.latest || briefing.unavailable)
     return (
@@ -514,8 +529,9 @@ export function Dashboard({ data, now, go }: { data: Snapshot; now: number; go: 
       </section>
     );
   const rows = releaseRows(briefing);
+  const waiting = ownerWaits(briefing.tasks, now * 1000, asked).active.length;
   const tabs: [Tab, string, number | null][] = [
-    ["needs", "Needs you", briefing.tasks.filter((t) => t.state === "waiting-owner" && !t.decisionReview).length],
+    ["needs", "Needs you", waiting],
     ["blockers", "Blockers", rows.filter(blocked).length],
     ["release", "Release", null],
   ];
@@ -544,7 +560,7 @@ export function Dashboard({ data, now, go }: { data: Snapshot; now: number; go: 
           </div>
           <div className="grid min-w-0 gap-4 @[60rem]:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)]">
             <div className={shown("needs")}>
-              <NeedsYou data={briefing} go={go} />
+              <NeedsYou data={briefing} go={go} now={now} />
             </div>
             <div className={shown("blockers")}>
               <Blockers data={briefing} go={go} now={now} />

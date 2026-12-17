@@ -33,6 +33,8 @@ import { OwnerContext } from "./Owner";
 import { Button } from "./ui/button";
 import { DetailDialog } from "./DetailDialog";
 import { blocked, conflict, failed } from "@/lib/releases";
+import type { OwnerWait } from "@/lib/owner-wait";
+import { WaitBadge } from "./WaitBadge";
 
 const icons: Record<string, typeof Bug> = {
   Bug,
@@ -322,11 +324,13 @@ export function WorkItem({
   data,
   compact = false,
   decision = false,
+  wait,
 }: {
   task: Task;
   data: Briefings;
   compact?: boolean;
   decision?: boolean;
+  wait?: OwnerWait;
 }) {
   const desk = useContext(Answers);
   if (compact) return <BoardCard task={task} data={data} />;
@@ -360,7 +364,8 @@ export function WorkItem({
               )}
               <span className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
                 <span>{task.id}</span>
-                {!decision && <span className="capitalize">{task.decisionReview ? "Answer recorded · " + task.decisionReview.ref : stateLabel(task.state)}</span>}
+                {wait && <WaitBadge wait={wait} />}
+                {!decision && !wait && <span className="capitalize">{task.decisionReview ? "Answer recorded · " + task.decisionReview.ref : stateLabel(task.state)}</span>}
                 {task.clock && now && (
                   <span
                     title={"First seen in this status " + time(task.clock.since) + " Bangkok"}
