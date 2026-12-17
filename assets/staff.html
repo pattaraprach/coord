@@ -1150,7 +1150,24 @@
     border: 1px solid #e7e5e0;
     box-shadow: none;
     border-radius: 10px;
-    padding: 6px 11px;
+    padding: 8px 11px;
+  }
+
+  html[data-theme="simple"] .worker-chip canvas {
+    display: none;
+  }
+
+  html[data-theme="simple"] .worker-chip::before {
+    content: "";
+    width: 8px;
+    height: 8px;
+    border-radius: 999px;
+    flex: 0 0 auto;
+    background: #a8a29e;
+  }
+
+  html[data-theme="simple"] .worker-chip.is-working::before {
+    background: #16a34a;
   }
 
   .worker-meta {
@@ -4203,6 +4220,7 @@ export function player(canvas, role, initial, readout) {
       }
       const entry = crew.get(key);
       entry.chip.style.order = seen.size;
+      entry.chip.classList.toggle("is-working", Boolean(worker.working));
       entry.bird.set(mode);
       entry.activity.textContent = worker.activity;
       entry.label.textContent = role[0].toUpperCase()+role.slice(1)+" · "+(worker.working?"Working":"Idle");
