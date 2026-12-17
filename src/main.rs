@@ -1,6 +1,7 @@
 //! Local CLI and MCP host. The intake crate owns validation, transactions and all decisions.
 mod http_server;
 mod mcp;
+mod owner;
 mod staff_server;
 
 use std::io::{self, IsTerminal as _, Write};
@@ -83,6 +84,7 @@ fn arg_subcommands() -> Vec<ClapCommand> {
         watch_subcommand(),
         serve_subcommand(),
         serve_staff_subcommand(),
+        staff_copy_subcommand(),
         ClapCommand::new("feedback")
             .about("Run native coord-feedback operations")
             .arg(flag_path("monitor-json"))
@@ -166,7 +168,7 @@ fn serve_subcommand() -> ClapCommand {
             Arg::new("port")
                 .long("port")
                 .value_parser(value_parser!(u16))
-                .default_value("6767"),
+                .default_value("7840"),
         )
         .arg(flag_path("monitor-json"))
         .arg(flag_path("owner-key-file"))
@@ -194,6 +196,37 @@ fn serve_staff_subcommand() -> ClapCommand {
                 .value_name("HOST")
                 .action(ArgAction::Append),
         )
+}
+
+fn staff_copy_subcommand() -> ClapCommand {
+    ClapCommand::new("staff-copy")
+        .about("Manage cached plain-English staff status titles and updates")
+        .subcommand_required(true)
+        .subcommand(
+            ClapCommand::new("set")
+                .about("Set sanitized plain-English title and latest update for a task")
+                .arg(
+                    Arg::new("task-id")
+                        .value_name("TASK_ID")
+                        .required(true)
+                        .help("Tracker task ID (for example W1526)"),
+                )
+                .arg(
+                    Arg::new("title")
+                        .long("title")
+                        .value_name("TITLE")
+                        .required(true)
+                        .help("Plain-English staff title"),
+                )
+                .arg(
+                    Arg::new("update")
+                        .long("update")
+                        .value_name("UPDATE")
+                        .required(true)
+                        .help("Plain-English latest update blurb"),
+                ),
+        )
+        .subcommand(ClapCommand::new("list").about("List cached plain-English staff status copy"))
 }
 
 fn check_rules_subcommand() -> ClapCommand {
@@ -297,6 +330,7 @@ async fn dispatch_command(
         "work" => coord_intake::work_cli(path, &var_args(m), now()?).await,
         "oq" => coord_intake::oq_cli(path, &var_args(m), now()?).await,
         "followup" => coord_intake::followup_cli(path, &var_args(m), now()?).await,
+        "staff-copy" => run_staff_copy(path, m).await?,
         "launchd-plist" => coord_intake::launchd_plist(&read_stdin()?),
         "gh-sync" => coord_intake::gh_sync(path, req_str(m, "repo")?, now()?).await,
         "gh-deployed" => {
@@ -347,7 +381,10 @@ async fn run_watch(db_path: &str, m: &ArgMatches) -> io::Result<ExitCode> {
 }
 
 async fn run_serve(db_path: &str, m: &ArgMatches) -> io::Result<ExitCode> {
-    let port = m.get_one::<u16>("port").copied().unwrap_or(6767);
+    let port = m
+        .get_one::<u16>("port")
+        .copied()
+        .unwrap_or(http_server::DEFAULT_PORT);
     let owner_key_path = m
         .get_one::<String>("owner-key-file")
         .cloned()
@@ -643,6 +680,24 @@ async fn run_observe_hosts(
     Ok(coord_intake::observe_fleet(config, prior, now()?).await)
 }
 
+async fn run_staff_copy(db_path: &str, m: &ArgMatches) -> io::Result<coord_intake::Reply> {
+    let (sub_name, sub_m) = m
+        .subcommand()
+        .ok_or_else(|| io::Error::other("missing staff-copy subcommand"))?;
+    match sub_name {
+        "set" => {
+            let task_id = req_str(sub_m, "task-id")?;
+            let title = req_str(sub_m, "title")?;
+            let update = req_str(sub_m, "update")?;
+            Ok(coord_intake::staff_copy_set(db_path, task_id, title, update, now()?).await)
+        }
+        "list" => Ok(coord_intake::staff_copy_list(db_path).await),
+        other => Err(io::Error::other(format!(
+            "unknown staff-copy subcommand: {other}"
+        ))),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{build_cli, extract_feedback_args, req_i64, req_str, var_args};
@@ -655,6 +710,8 @@ mod tests {
             "mcp",
             "watch",
             "serve",
+            "serve-staff",
+            "staff-copy",
             "feedback",
             "dispatch",
             "admin",
@@ -849,5 +906,52 @@ mod tests {
             let (_, sub) = parsed.subcommand().unwrap();
             assert_eq!(req_i64(sub, key).unwrap(), -1);
         }
+    }
+
+    #[test]
+    fn staff_copy_set_and_list_subcommands_parse_cleanly() {
+        let set_m = build_cli()
+            .try_get_matches_from([
+                "coord",
+                "a.db",
+                "staff-copy",
+                "set",
+                "W1526",
+                "--title",
+                "Transfer vehicle selection",
+                "--update",
+                "The team is updating package transfer vehicle choices now.",
+            ])
+            .unwrap();
+        let (cmd, sub) = set_m.subcommand().unwrap();
+        assert_eq!(cmd, "staff-copy");
+        let (sub_cmd, inner) = sub.subcommand().unwrap();
+        assert_eq!(sub_cmd, "set");
+        assert_eq!(req_str(inner, "task-id").unwrap(), "W1526");
+        assert_eq!(
+            req_str(inner, "title").unwrap(),
+            "Transfer vehicle selection"
+        );
+        assert_eq!(
+            req_str(inner, "update").unwrap(),
+            "The team is updating package transfer vehicle choices now."
+        );
+
+        let list_m = build_cli()
+            .try_get_matches_from(["coord", "a.db", "staff-copy", "list"])
+            .unwrap();
+        let (cmd2, sub2) = list_m.subcommand().unwrap();
+        assert_eq!(cmd2, "staff-copy");
+        assert_eq!(sub2.subcommand().unwrap().0, "list");
+    }
+
+    #[test]
+    fn serve_defaults_to_port_7840() {
+        let m = build_cli()
+            .try_get_matches_from(["coord", "a.db", "serve"])
+            .unwrap();
+        let (cmd, sub) = m.subcommand().unwrap();
+        assert_eq!(cmd, "serve");
+        assert_eq!(sub.get_one::<u16>("port").copied(), Some(7840));
     }
 }

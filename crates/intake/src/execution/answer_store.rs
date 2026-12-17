@@ -1,4 +1,5 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 
 use coord_domain::{
     AnswerFlag, AnswerStage, MAX_ANSWER_NOTE_CHARS, MAX_ANSWERS_PER_BATCH, ReceiptMode,
@@ -8,9 +9,18 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use super::{AppError, SqliteConnection};
+use crate::{
+    Reply, db,
+    error::{AppError, CommandReply},
+};
+
+use super::SqliteConnection;
 
 const SEVEN_DAYS_MS: i64 = 7 * 86_400_000;
+const MIN_NOTICE_SCHEMA_VERSION: i64 = 16;
+const MAX_NOTICE_BATCH_LEN: usize = 128;
+const MAX_NOTICE_TOKEN_LEN: usize = 256;
+const MAX_NOTICE_STATE_LEN: usize = 64;
 
 /// Payload to enqueue an owner answer batch atomically into `coord.sqlite`.
 #[derive(Debug, Deserialize, Serialize)]
@@ -95,6 +105,14 @@ struct StoredEventRow {
     stage: String,
     at: i64,
     detail: String,
+}
+
+#[derive(sqlx::FromRow, Serialize)]
+struct StoredNoticeRow {
+    batch: String,
+    token: String,
+    at: i64,
+    state: String,
 }
 
 #[derive(Serialize)]
@@ -207,7 +225,7 @@ pub(super) async fn enqueue_batch(
     sqlx::query(
         "INSERT INTO answer_events (batch, ref, stage, at, detail) \
          SELECT ?, json_extract(value, '$.ref'), 'recording', ?, \
-                'Saved on this Mac. Checking the source revision.' \
+                'Saved locally. Checking the source revision.' \
          FROM json_each(?)",
     )
     .bind(&input.id)
@@ -296,13 +314,14 @@ pub(super) async fn retarget_batch(
     }))
 }
 
-/// List either one batch's answers or all active/recent answers in 2 SQL statements (zero N+1).
+/// List either one batch's answers or all active/recent answers in at most 3 SQL statements (zero N+1).
 pub(super) async fn list_answers(
     db: &mut SqliteConnection,
     batch_filter: Option<&str>,
     now_ms: i64,
 ) -> Result<Value, AppError> {
     let (rows, events) = load_answer_rows_and_events(db, batch_filter, now_ms).await?;
+    let notices = load_answer_notices(db, batch_filter, &rows).await?;
     let mut history_by_key: BTreeMap<(String, String), Vec<Value>> = BTreeMap::new();
     for ev in events {
         history_by_key
@@ -319,7 +338,149 @@ pub(super) async fn list_answers(
         .iter()
         .map(|row| build_answer_view(row, &mut history_by_key, now_ms))
         .collect();
-    Ok(json!({ "answers": items }))
+    Ok(json!({ "answers": items, "notices": notices }))
+}
+
+/// Record or update an answer delivery notice in `answer_notices` idempotently.
+pub async fn record_answer_notice(
+    db_path: &str,
+    batch: &str,
+    token: &str,
+    state: &str,
+    now_secs: i64,
+) -> Reply {
+    save_answer_notice(db_path, batch, token, state, now_secs)
+        .await
+        .into()
+}
+
+/// List all delivery notices recorded for one answer batch from `coord.sqlite` (read-only).
+pub async fn list_answer_notices(db_path: &str, batch: &str) -> Reply {
+    read_answer_notices(db_path, batch).await.into()
+}
+
+fn validate_notice_field<'a>(
+    raw: &'a str,
+    max_len: usize,
+    label: &str,
+) -> Result<&'a str, AppError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > max_len {
+        return Err(AppError::Invalid(format!("invalid {label}")));
+    }
+    Ok(trimmed)
+}
+
+async fn save_answer_notice(
+    db_path: &str,
+    batch: &str,
+    token: &str,
+    state: &str,
+    now_secs: i64,
+) -> Result<CommandReply, AppError> {
+    if now_secs < 0 {
+        return Err(AppError::Invalid(
+            "expected nonnegative Unix seconds".into(),
+        ));
+    }
+    let clean_batch = validate_notice_field(batch, MAX_NOTICE_BATCH_LEN, "notice batch")?;
+    let clean_token = validate_notice_field(token, MAX_NOTICE_TOKEN_LEN, "notice token")?;
+    let clean_state = validate_notice_field(state, MAX_NOTICE_STATE_LEN, "notice state")?;
+
+    let mut conn = db::open_writer(db_path).await?;
+    db::begin_immediate(&mut conn).await?;
+    let result = sqlx::query(
+        "INSERT INTO answer_notices (batch, token, at, state) \
+         VALUES (?, ?, ?, ?) \
+         ON CONFLICT(batch, token) DO UPDATE SET \
+             at = excluded.at, \
+             state = excluded.state \
+         WHERE answer_notices.state <> excluded.state \
+            OR answer_notices.at <> excluded.at",
+    )
+    .bind(clean_batch)
+    .bind(clean_token)
+    .bind(now_secs)
+    .bind(clean_state)
+    .execute(&mut conn)
+    .await;
+    match result {
+        Ok(outcome) => {
+            db::commit(&mut conn).await?;
+            CommandReply::ok(&json!({
+                "saved": true,
+                "changed": outcome.rows_affected() > 0,
+                "batch": clean_batch,
+                "token": clean_token,
+                "state": clean_state,
+                "at": now_secs
+            }))
+        }
+        Err(error) => {
+            db::rollback(&mut conn).await?;
+            Err(error.into())
+        }
+    }
+}
+
+async fn read_answer_notices(db_path: &str, batch: &str) -> Result<CommandReply, AppError> {
+    let clean_batch = validate_notice_field(batch, MAX_NOTICE_BATCH_LEN, "notice batch")?;
+    if !Path::new(db_path).try_exists()? {
+        return CommandReply::ok(&json!({ "batch": clean_batch, "notices": [] }));
+    }
+    let mut conn = db::open_reader(db_path).await?;
+    if db::version(&mut conn).await? < MIN_NOTICE_SCHEMA_VERSION {
+        return CommandReply::ok(&json!({ "batch": clean_batch, "notices": [] }));
+    }
+    let notices: Vec<StoredNoticeRow> = sqlx::query_as(
+        "SELECT batch, token, at, state \
+         FROM answer_notices \
+         WHERE batch = ? \
+         ORDER BY at ASC, token ASC",
+    )
+    .bind(clean_batch)
+    .fetch_all(&mut conn)
+    .await?;
+    CommandReply::ok(&json!({ "batch": clean_batch, "notices": notices }))
+}
+
+async fn load_answer_notices(
+    db: &mut SqliteConnection,
+    batch_filter: Option<&str>,
+    rows: &[StoredAnswerRow],
+) -> Result<Vec<StoredNoticeRow>, AppError> {
+    if let Some(batch_id) = batch_filter {
+        let notices: Vec<StoredNoticeRow> = sqlx::query_as(
+            "SELECT batch, token, at, state \
+             FROM answer_notices \
+             WHERE batch = ? \
+             ORDER BY at ASC, token ASC",
+        )
+        .bind(batch_id)
+        .fetch_all(db)
+        .await?;
+        return Ok(notices);
+    }
+    let batch_ids: Vec<&str> = rows
+        .iter()
+        .map(|row| row.batch.as_str())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    if batch_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let encoded = serde_json::to_string(&batch_ids)?;
+    let notices: Vec<StoredNoticeRow> = sqlx::query_as(
+        "SELECT batch, token, at, state \
+         FROM answer_notices \
+         WHERE batch IN (SELECT value FROM json_each(?)) \
+         ORDER BY batch ASC, at ASC, token ASC",
+    )
+    .bind(encoded)
+    .fetch_all(db)
+    .await?;
+    Ok(notices)
 }
 
 /// Record coordinator/owner stage feedback (`ack`, `progress`, `proof`, `verified`) in O(1) SQL.

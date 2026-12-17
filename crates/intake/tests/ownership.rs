@@ -28,12 +28,15 @@ const OWNERS: &[(&str, &str)] = &[
     ("check_receipt", "execution"),
     ("check_followup", "execution"),
     ("topic_reports", "execution"),
+    ("briefings", "execution"),
+    ("release_history", "execution"),
     ("answer_batches", "execution"),
     ("answer_items", "execution"),
     ("answer_events", "execution"),
     ("answer_review_outcomes", "execution"),
     ("answer_source_decisions", "execution"),
     ("answer_source_reopened", "execution"),
+    ("answer_notices", "execution"),
     ("owner_work_links", "execution"),
     ("owner_questions", "execution"),
     ("pending_launches", "execution"),
@@ -41,6 +44,7 @@ const OWNERS: &[(&str, &str)] = &[
     ("stack_slots", "execution"),
     ("playbook_runs", "execution"),
     ("launch_retry_specs", "execution"),
+    ("staff_copy", "execution"),
     ("suggestions", "requests"),
     ("due_snapshot", "work"),
     ("feed_checkpoints", "messaging"),
@@ -117,11 +121,18 @@ fn permitted_execution(file: &str, table: &str, stmt: &Statement) -> bool {
                     | "check_receipt"
                     | "check_followup"
                     | "topic_reports"
+                    | "briefings"
+                    | "release_history"
             ) =>
         {
             file == "execution/digest_store.rs"
         }
-        Statement::Delete(_) if matches!(table, "check_receipt" | "check_followup") => {
+        Statement::Delete(_)
+            if matches!(
+                table,
+                "check_receipt" | "check_followup" | "briefings" | "release_history"
+            ) =>
+        {
             file == "execution/digest_store.rs"
         }
         Statement::Insert(_) | Statement::Update(_) | Statement::Delete(_)
@@ -133,6 +144,7 @@ fn permitted_execution(file: &str, table: &str, stmt: &Statement) -> bool {
                     | "answer_review_outcomes"
                     | "answer_source_decisions"
                     | "answer_source_reopened"
+                    | "answer_notices"
             ) =>
         {
             file == "execution/answer_store.rs"
@@ -152,6 +164,11 @@ fn permitted_execution(file: &str, table: &str, stmt: &Statement) -> bool {
             ) =>
         {
             file == "execution/workflow_store.rs"
+        }
+        Statement::Insert(_) | Statement::Update(_) | Statement::Delete(_)
+            if table == "staff_copy" =>
+        {
+            file == "execution/staff_status_store.rs"
         }
         Statement::Insert(_) => file == "execution/handoffs.rs",
         Statement::Update(_) => table == "coordinator_terms" && file == "execution/handoffs.rs",
@@ -367,6 +384,11 @@ fn reject_foreign_reads_and_alternate_writers() {
             "UPDATE sources SET contiguous_position=4",
         ),
         ("requests/view.rs", "UPDATE requests SET current_revision=2"),
+        (
+            "execution/tracker.rs",
+            "INSERT INTO staff_copy(project, task_id, source_hash, staff_title, staff_update, updated_at) VALUES('p', 'W1', '', 't', 'u', 1)",
+        ),
+        ("work/items.rs", "SELECT * FROM staff_copy"),
     ] {
         assert!(
             check_sql(file, sql).unwrap_err().contains("no authority"),
@@ -445,4 +467,34 @@ fn only_admission_creates_attempts_and_only_the_attempt_owner_moves_them() {
         .is_err()
     );
     assert!(check_sql("execution/tracker.rs", "SELECT * FROM tasks").is_err());
+}
+
+#[test]
+fn reject_foreign_access_to_consolidated_sidecar_tables() {
+    for (file, sql) in [
+        (
+            "execution/tracker.rs",
+            "INSERT INTO answer_notices(batch, token, at, state) VALUES('b', 't', 1, 'sending')",
+        ),
+        (
+            "execution/digest_store.rs",
+            "UPDATE answer_notices SET state='sent' WHERE batch='b'",
+        ),
+        ("work/items.rs", "SELECT * FROM answer_notices"),
+        (
+            "execution/answer_store.rs",
+            "INSERT INTO briefings(slot, snapshot, summary, saved_at) VALUES('s', '{}', '{}', 1)",
+        ),
+        ("work/items.rs", "SELECT * FROM briefings"),
+        (
+            "execution/answer_store.rs",
+            "INSERT INTO release_history(pr, at, body) VALUES(1, 1, '{}')",
+        ),
+        ("work/items.rs", "SELECT * FROM release_history"),
+    ] {
+        assert!(
+            check_sql(file, sql).unwrap_err().contains("no authority"),
+            "expected ownership failure for {sql}"
+        );
+    }
 }

@@ -60,7 +60,7 @@ fn ci_health_reports_named_block_signals_and_single_monitor_stopped_check() {
         checks[0]["action"]
             .as_str()
             .expect("action")
-            .contains("restart scripts/watch")
+            .contains("restart the coord watch service")
     );
 }
 

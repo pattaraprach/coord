@@ -446,7 +446,7 @@ pub fn evaluate_ci_fleet(snapshot: &CiSnapshot, now_secs: i64) -> CiFleetAssessm
             id: "monitor/stopped".to_owned(),
             reason: format!("Coord monitor stopped since {hhmm}"),
             action: format!(
-                "Coord monitor stopped since {hhmm}, restart scripts/watch. No fresh CI readings for > 3 min; admit stays fail-closed until monitor recovers."
+                "Coord monitor stopped since {hhmm}, restart the coord watch service. No fresh CI readings for > 3 min; admit stays fail-closed until monitor recovers."
             ),
         };
         return CiFleetAssessment {
@@ -861,7 +861,11 @@ mod tests {
                 .reason
                 .contains("Coord monitor stopped since 03:37 UTC")
         );
-        assert!(result.checks[0].action.contains("restart scripts/watch"));
+        assert!(
+            result.checks[0]
+                .action
+                .contains("restart the coord watch service")
+        );
         for host in result.hosts.values() {
             assert_eq!(host.state, CiHostState::Unknown);
             assert_eq!(

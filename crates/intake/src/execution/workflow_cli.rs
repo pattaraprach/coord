@@ -11,6 +11,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     io::Write as _,
+    path::PathBuf,
     process::Stdio,
 };
 
@@ -162,14 +163,72 @@ fn check_wake_blockers(raw_monitor: &str, ssh_host: &str, now_secs: i64) -> Opti
     }
 }
 
+const DEFAULT_REMOTE_PATH: &str =
+    "/home/pat/.local/bin:/home/limitrack/.local/bin:/usr/local/bin:/usr/bin:$PATH";
+
 const REMOTE_PASEO_SEND_CMD: &str = concat!(
     "python3 -c '",
     "import json,os,subprocess,sys;",
     "d=json.load(sys.stdin);",
-    "env=dict(os.environ,PATH=\"/home/pat/.local/bin:/home/limitrack/.local/bin:/usr/local/bin:/usr/bin:/bin\");",
+    "cur=os.environ.get(\"PATH\",\"\");",
+    "raw=d.get(\"path\",\"\");",
+    "merged=raw.replace(\"$PATH\",cur) if \"$PATH\" in raw else (f\"{raw}:{cur}\" if raw and cur else (raw or cur));",
+    "parts=[p for p in merged.split(\":\") if p];",
+    "env=dict(os.environ,PATH=\":\".join(parts)) if parts else dict(os.environ);",
     "sys.exit(subprocess.run([\"paseo\",\"send\",d[\"id\"],d[\"message\"]],env=env).returncode)",
     "'"
 );
+
+fn resolve_remote_path_value(raw: Option<&str>) -> Result<String, AppError> {
+    let Some(value) = raw.map(str::trim).filter(|v| !v.is_empty()) else {
+        return Ok(DEFAULT_REMOTE_PATH.to_owned());
+    };
+    if value.bytes().any(|b| b == 0 || b == b'\n' || b == b'\r') {
+        return Err(AppError::Invalid(
+            "COORD_REMOTE_PATH must not contain NUL or newline characters".into(),
+        ));
+    }
+    Ok(value.to_owned())
+}
+
+fn resolve_remote_path() -> Result<String, AppError> {
+    match std::env::var("COORD_REMOTE_PATH") {
+        Ok(raw) => resolve_remote_path_value(Some(&raw)),
+        Err(std::env::VarError::NotPresent) => Ok(DEFAULT_REMOTE_PATH.to_owned()),
+        Err(std::env::VarError::NotUnicode(_)) => Err(AppError::Invalid(
+            "COORD_REMOTE_PATH contains invalid UTF-8".into(),
+        )),
+    }
+}
+
+fn non_empty_env(name: &str) -> Option<String> {
+    std::env::var(name)
+        .ok()
+        .map(|val| val.trim().to_owned())
+        .filter(|val| !val.is_empty())
+}
+
+fn home_subpath(parts: &[&str]) -> String {
+    let mut path = non_empty_env("HOME").map_or_else(PathBuf::new, PathBuf::from);
+    for part in parts {
+        path.push(part);
+    }
+    path.to_string_lossy().into_owned()
+}
+
+fn default_waiting_tsv_path() -> String {
+    non_empty_env("COORD_WAITING_TSV").unwrap_or_else(|| home_subpath(&["coord", "waiting.tsv"]))
+}
+
+fn resolve_placement_launcher() -> String {
+    non_empty_env("COORD_PLACEMENT").unwrap_or_else(|| {
+        if non_empty_env("HOME").is_some() {
+            home_subpath(&["bin", "launch-worker"])
+        } else {
+            "launch-worker".to_owned()
+        }
+    })
+}
 
 fn is_valid_ssh_host_alias(host: &str) -> bool {
     let bytes = host.as_bytes();
@@ -248,31 +307,39 @@ fn build_ssh_send_args(host: &str, jump: Option<&str>) -> Result<Vec<String>, Ap
     Ok(args)
 }
 
-fn encode_send_payload(agent_id: &str, message: &str) -> Result<Vec<u8>, AppError> {
+fn encode_send_payload(
+    agent_id: &str,
+    message: &str,
+    remote_path: &str,
+) -> Result<Vec<u8>, AppError> {
     if !coord_domain::is_valid_uuid(agent_id) {
         return Err(AppError::Invalid(format!(
             "invalid worker UUID: {agent_id}"
         )));
     }
+    let resolved_path = resolve_remote_path_value(Some(remote_path))?;
     serde_json::to_vec(&json!({
         "id": agent_id,
-        "message": message
+        "message": message,
+        "path": resolved_path
     }))
     .map_err(AppError::from)
 }
 
 async fn send_via_ssh(target: &ResolvedWorker, message: &str) -> Result<CommandReply, AppError> {
     let jump = resolve_jump_host(&target.host)?;
-    run_ssh_send_with_bin("ssh", target, jump.as_deref(), message).await
+    let remote_path = resolve_remote_path()?;
+    run_ssh_send_with_bin("ssh", target, jump.as_deref(), &remote_path, message).await
 }
 
 async fn run_ssh_send_with_bin(
     ssh_bin: &str,
     target: &ResolvedWorker,
     jump: Option<&str>,
+    remote_path: &str,
     message: &str,
 ) -> Result<CommandReply, AppError> {
-    let payload = encode_send_payload(&target.id, message)?;
+    let payload = encode_send_payload(&target.id, message, remote_path)?;
     let args = build_ssh_send_args(&target.host, jump)?;
     let (reader, mut writer) = std::io::pipe()
         .map_err(|err| AppError::Invalid(format!("failed to create stdin pipe: {err}")))?;
@@ -421,10 +488,10 @@ pub(super) async fn feedback_stack_seed(
     rest: &[String],
     now_secs: i64,
 ) -> Result<CommandReply, AppError> {
-    let path = rest.first().cloned().unwrap_or_else(|| {
-        let home = std::env::var("HOME").unwrap_or_default();
-        format!("{home}/coord/waiting.tsv")
-    });
+    let path = rest
+        .first()
+        .cloned()
+        .unwrap_or_else(default_waiting_tsv_path);
     let raw = fs::read_to_string(&path)?;
     let rows = parse_waiting_tsv(&raw);
     let entries = replay_stack_slots_from_ledger(&rows, now_secs);
@@ -482,10 +549,7 @@ pub(super) async fn feedback_retry_launches(
     let dry_run = rest.iter().any(|arg| arg == "--dry-run");
     let mut conn = db::open_writer(db_path).await?;
     let queue = workflow_store::load_retryable_launches(&mut conn).await?;
-    let launcher = std::env::var("COORD_PLACEMENT").unwrap_or_else(|_| {
-        let home = std::env::var("HOME").unwrap_or_default();
-        format!("{home}/bin/launch-worker")
-    });
+    let launcher = resolve_placement_launcher();
     let mut results = Vec::new();
     for item in queue {
         let mut args = vec![
@@ -721,13 +785,8 @@ struct PrOwnerEntry {
 }
 
 fn pr_owners_tsv_path() -> String {
-    if let Ok(path) = std::env::var("COORD_PR_OWNERS_TSV")
-        && !path.trim().is_empty()
-    {
-        return path;
-    }
-    let home = std::env::var("HOME").unwrap_or_default();
-    format!("{home}/coord/pr-owners.tsv")
+    non_empty_env("COORD_PR_OWNERS_TSV")
+        .unwrap_or_else(|| home_subpath(&["coord", "pr-owners.tsv"]))
 }
 
 fn load_latest_pr_owners() -> BTreeMap<u64, PrOwnerEntry> {
@@ -827,10 +886,10 @@ pub(super) fn apply_live_pr_owner_yield(runs: &mut [PlaybookRunSnapshot], live: 
 
 /// Classify active ledger lines since last `main PASS` into routine auto-ACK vs full-text decisions.
 pub(super) fn feedback_triage_ledger(rest: &[String]) -> Result<CommandReply, AppError> {
-    let path = rest.first().cloned().unwrap_or_else(|| {
-        let home = std::env::var("HOME").unwrap_or_default();
-        format!("{home}/coord/waiting.tsv")
-    });
+    let path = rest
+        .first()
+        .cloned()
+        .unwrap_or_else(default_waiting_tsv_path);
     let raw = fs::read_to_string(&path)?;
     let rows = parse_waiting_tsv(&raw);
     let cutoff = last_main_pass_secs(&rows).unwrap_or(0);
@@ -1087,10 +1146,11 @@ mod tests {
         let valid_id = "1e072669-aaaa-4444-bbbb-111111111111";
         let hostile = "FINDING: (a) 'b' \"c\" $(id) `uname` ; | & \nline2";
 
-        let bytes = encode_send_payload(valid_id, hostile).unwrap();
+        let bytes = encode_send_payload(valid_id, hostile, DEFAULT_REMOTE_PATH).unwrap();
         let decoded: Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(decoded["id"], valid_id);
         assert_eq!(decoded["message"], hostile);
+        assert_eq!(decoded["path"], DEFAULT_REMOTE_PATH);
 
         for bad_id in [
             "",
@@ -1100,10 +1160,29 @@ mod tests {
             "{1e072669-aaaa-4444-bbbb-111111111111}",
         ] {
             assert!(
-                encode_send_payload(bad_id, "hello").is_err(),
+                encode_send_payload(bad_id, "hello", DEFAULT_REMOTE_PATH).is_err(),
                 "must reject non-UUID {bad_id:?}"
             );
         }
+    }
+
+    #[test]
+    fn resolve_remote_path_honors_override_default_and_rejects_control_chars() {
+        assert_eq!(
+            resolve_remote_path_value(None).unwrap(),
+            DEFAULT_REMOTE_PATH
+        );
+        assert_eq!(
+            resolve_remote_path_value(Some("   ")).unwrap(),
+            DEFAULT_REMOTE_PATH
+        );
+        assert_eq!(
+            resolve_remote_path_value(Some("/opt/paseo/bin:/usr/local/bin:$PATH")).unwrap(),
+            "/opt/paseo/bin:/usr/local/bin:$PATH"
+        );
+        assert!(resolve_remote_path_value(Some("/opt/bin\nwhoami")).is_err());
+        assert!(resolve_remote_path_value(Some("/opt/bin\rwhoami")).is_err());
+        assert!(resolve_remote_path_value(Some("/opt/bin\0whoami")).is_err());
     }
 
     #[test]
@@ -1157,10 +1236,12 @@ mod tests {
         let big_suffix = "X".repeat(131_072);
         let hostile = format!("FINDING: (a) 'b' \"c\" $(id) ; | & \n{big_suffix}");
 
+        let custom_remote_path = "/opt/paseo/bin:/usr/local/bin:$PATH";
         let reply = run_ssh_send_with_bin(
             fake_ssh.to_str().unwrap(),
             &target,
             Some("pat-dev-ts"),
+            custom_remote_path,
             &hostile,
         )
         .await
@@ -1173,10 +1254,67 @@ mod tests {
         assert!(argv.iter().any(|a| a == "ProxyCommand=ssh -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=4 -W %h:%p pat-dev-ts"));
         assert!(!argv.iter().any(|a| a.contains(&target.id)));
         assert!(!argv.iter().any(|a| a.contains("FINDING")));
+        assert!(!argv.iter().any(|a| a.contains("/opt/paseo/bin")));
 
         let piped: Value = serde_json::from_slice(&fs::read(&stdin_file).unwrap()).unwrap();
         assert_eq!(piped["id"], target.id);
         assert_eq!(piped["message"], hostile);
+        assert_eq!(piped["path"], custom_remote_path);
+    }
+
+    #[tokio::test]
+    async fn remote_paseo_command_expands_json_path_and_executes_without_shell_interpolation() {
+        let dir = tempdir().unwrap();
+        let bin_dir = dir.path().join("custom-bin");
+        fs::create_dir_all(&bin_dir).unwrap();
+        let capture_file = dir.path().join("paseo-capture.json");
+        let fake_paseo = bin_dir.join("paseo");
+        fs::write(
+            &fake_paseo,
+            format!(
+                "#!/usr/bin/env python3\n\
+                 import json, os, sys\n\
+                 open({out:?}, 'w').write(json.dumps({{'argv': sys.argv[1:], 'path': os.environ.get('PATH', '')}}))\n",
+                out = capture_file.to_str().unwrap(),
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&fake_paseo, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let target = ResolvedWorker {
+            host: "pat-dev-ts".to_owned(),
+            id: "1e072669-aaaa-4444-bbbb-111111111111".to_owned(),
+            label: "WREP1".to_owned(),
+            status: "running".to_owned(),
+        };
+        let remote_path = format!("{}:$PATH", bin_dir.to_str().unwrap());
+        let hostile = "hello $(id) 'quoted' \"dq\" ; | &";
+        let payload = encode_send_payload(&target.id, hostile, &remote_path).unwrap();
+
+        let (reader, mut writer) = std::io::pipe().unwrap();
+        let child = Command::new("/bin/sh")
+            .args(["-c", REMOTE_PASEO_SEND_CMD])
+            .env("PATH", "/usr/bin:/bin")
+            .stdin(Stdio::from(reader))
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        writer.write_all(&payload).unwrap();
+        drop(writer);
+        let output = child.wait_with_output().await.unwrap();
+        assert!(
+            output.status.success(),
+            "remote command failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let captured: Value =
+            serde_json::from_str(&fs::read_to_string(&capture_file).unwrap()).unwrap();
+        assert_eq!(captured["argv"], json!(["send", target.id, hostile]));
+        assert_eq!(
+            captured["path"].as_str().unwrap(),
+            format!("{}:/usr/bin:/bin", bin_dir.to_str().unwrap())
+        );
     }
 
     #[tokio::test]
@@ -1197,9 +1335,15 @@ mod tests {
             status: "running".to_owned(),
         };
         let big_msg = "Z".repeat(131_072);
-        let err = run_ssh_send_with_bin(fake_ssh.to_str().unwrap(), &target, None, &big_msg)
-            .await
-            .unwrap_err();
+        let err = run_ssh_send_with_bin(
+            fake_ssh.to_str().unwrap(),
+            &target,
+            None,
+            DEFAULT_REMOTE_PATH,
+            &big_msg,
+        )
+        .await
+        .unwrap_err();
         assert!(
             err.message().contains("Connection refused"),
             "unexpected error: {}",

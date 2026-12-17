@@ -89,9 +89,11 @@ pub use placement::{
 };
 pub use staff_status::{
     BugHint, LIVE_TODAY_WINDOW_SECS, LiveStatus, MAX_STAFF_ITEMS, MAX_STAFF_TITLE_CHARS,
-    PrChecksState, PrPresence, RECENT_LIVE_WINDOW_SECS, RawStaffTaskInput, StaffArea, StaffItem,
-    StaffStage, StaffStatusSnapshot, StaffSummary, StaffWorkKind, build_staff_status,
-    infer_staff_area, parse_touched_secs, simplify_staff_title,
+    MAX_STAFF_UPDATE_CHARS, MAX_STAFF_WORKERS, PrChecksState, PrPresence, RECENT_LIVE_WINDOW_SECS,
+    RawStaffTaskInput, RawStaffWorkerInput, StaffArea, StaffItem, StaffStage, StaffStatusSnapshot,
+    StaffSummary, StaffTimeline, StaffWorkKind, StaffWorkerBadge, WorkerAssignment,
+    build_staff_status, infer_staff_area, parse_touched_secs, sanitize_staff_cached_title,
+    sanitize_staff_update, simplify_staff_title,
 };
 pub use workflow_automation::{
     ALLOWED_PLAYBOOK_PROVIDERS, EnqueueDecision, EnqueueGateInput, GateCheck, LedgerTriageClass,

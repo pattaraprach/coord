@@ -1,6 +1,11 @@
 use std::collections::BTreeSet;
-use std::fs;
-use std::time::{Duration, Instant};
+use std::fs::{self, OpenOptions};
+use std::io::Write as _;
+#[cfg(unix)]
+use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use coord_domain::{
     DEFAULT_OPEN_PR_LIMIT, MAX_WATCH_INTERVAL_SECS, MIN_WATCH_INTERVAL_SECS, PlaybookRunSnapshot,
@@ -46,6 +51,8 @@ pub struct WatchConfig {
     pub open_pr_limit: usize,
     /// Optional path to `coord.sqlite.monitor.json` for CI-health and monitor-stopped checks.
     pub monitor_json_path: Option<String>,
+    /// Optional explicit output path for atomic `0600` monitor JSON snapshots.
+    pub monitor_output_path: Option<String>,
     /// Optional path to `waiting.tsv` for ledger verdict and SLA checks.
     pub waiting_tsv_path: Option<String>,
     /// Single-shot or continuous supervision mode.
@@ -61,6 +68,7 @@ impl WatchConfig {
             interval_secs: 60,
             open_pr_limit: DEFAULT_OPEN_PR_LIMIT,
             monitor_json_path: None,
+            monitor_output_path: None,
             waiting_tsv_path: None,
             mode,
         }
@@ -134,25 +142,30 @@ async fn run_watch_cycle_inner<C: GitHubClient>(
         _ => json!({ "error": "invalid clock" }),
     };
 
-    let ci_health = config
+    let output_targets = resolve_monitor_output_targets(config);
+    let prior_monitor_path = config
         .monitor_json_path
         .as_deref()
-        .map(|path| evaluate_optional_ci_health(path, now_secs));
+        .or(output_targets.primary.as_deref())
+        .or(output_targets.shadow.as_deref());
 
     let rust_fleet = observe_optional_fleet(
         &config.db_path,
-        config.monitor_json_path.as_deref(),
+        prior_monitor_path,
+        &output_targets,
         now_secs,
     )
     .await;
 
-    let dropped_work = evaluate_watch_dropped_work(
-        &config.db_path,
-        &repo,
-        config.monitor_json_path.as_deref(),
-        now_secs,
-    )
-    .await;
+    let effective_monitor_path = config
+        .monitor_json_path
+        .as_deref()
+        .or_else(|| rust_fleet.as_ref().and(output_targets.primary.as_deref()));
+
+    let ci_health = effective_monitor_path.map(|path| evaluate_optional_ci_health(path, now_secs));
+
+    let dropped_work =
+        evaluate_watch_dropped_work(&config.db_path, &repo, effective_monitor_path, now_secs).await;
 
     let (ledger_checks, ledger_findings) = match config.waiting_tsv_path.as_deref() {
         Some(path) => {
@@ -164,7 +177,7 @@ async fn run_watch_cycle_inner<C: GitHubClient>(
 
     let digest = publish_watch_digest(
         &config.db_path,
-        config.monitor_json_path.as_deref(),
+        effective_monitor_path,
         ci_health.as_ref(),
         &dropped_work,
         &ledger_findings,
@@ -206,9 +219,92 @@ async fn evaluate_watch_dropped_work(
         .unwrap_or_else(|_| json!({ "error": "invalid dropped-work response" }))
 }
 
+static MONITOR_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+struct MonitorOutputTargets {
+    primary: Option<String>,
+    shadow: Option<String>,
+}
+
+impl MonitorOutputTargets {
+    fn paths(&self) -> Vec<&str> {
+        let mut out = Vec::new();
+        if let Some(p) = self.primary.as_deref() {
+            out.push(p);
+        }
+        if let Some(s) = self.shadow.as_deref()
+            && self.primary.as_deref() != Some(s)
+        {
+            out.push(s);
+        }
+        out
+    }
+}
+
+fn resolve_monitor_output_targets(config: &WatchConfig) -> MonitorOutputTargets {
+    let explicit = config
+        .monitor_output_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let write_primary_env = std::env::var("COORD_RUST_MONITOR_WRITE_PRIMARY")
+        .ok()
+        .is_some_and(|v| v.trim() == "1");
+    let primary =
+        explicit.or_else(|| write_primary_env.then(|| format!("{}.monitor.json", config.db_path)));
+    let shadow = std::env::var("COORD_RUST_MONITOR_OUT")
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty() && primary.as_deref() != Some(s.as_str()));
+    MonitorOutputTargets { primary, shadow }
+}
+
+fn write_atomic_private_file(target: &Path, content: &[u8]) -> std::io::Result<()> {
+    let file_name = target
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "invalid monitor output path",
+            )
+        })?;
+    let seq = MONITOR_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let pid = std::process::id();
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0_u128, |d| d.as_nanos());
+    let temp_name = format!(".{file_name}.{pid}.{nanos}.{seq}.tmp");
+    let temp_path = match target.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir.join(temp_name),
+        _ => PathBuf::from(temp_name),
+    };
+
+    let write_result = (|| -> std::io::Result<()> {
+        let mut opts = OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        opts.mode(0o600);
+        let mut file = opts.open(&temp_path)?;
+        file.write_all(content)?;
+        file.sync_all()?;
+        drop(file);
+        #[cfg(unix)]
+        fs::set_permissions(&temp_path, fs::Permissions::from_mode(0o600))?;
+        fs::rename(&temp_path, target)?;
+        Ok(())
+    })();
+    if write_result.is_err() {
+        let _ = fs::remove_file(&temp_path);
+    }
+    write_result
+}
+
 async fn observe_optional_fleet(
     db_path: &str,
     prior_monitor_json: Option<&str>,
+    output_targets: &MonitorOutputTargets,
     now_secs: i64,
 ) -> Option<Value> {
     let config = FleetObserverConfig::from_env().ok()?;
@@ -219,12 +315,12 @@ async fn observe_optional_fleet(
         .await
         .ok()?;
     let parsed: Value = serde_json::from_str(&reply.json).ok()?;
-    if let Ok(out_path) = std::env::var("COORD_RUST_MONITOR_OUT")
-        && !out_path.trim().is_empty()
-    {
-        let tmp_path = format!("{out_path}.tmp");
-        if fs::write(&tmp_path, &reply.json).is_ok() {
-            let _ = fs::rename(&tmp_path, &out_path);
+    let mut written_paths = Vec::new();
+    let mut write_errors = Vec::new();
+    for out_path in output_targets.paths() {
+        match write_atomic_private_file(Path::new(out_path), reply.json.as_bytes()) {
+            Ok(()) => written_paths.push(out_path.to_owned()),
+            Err(err) => write_errors.push(format!("{out_path}: {err}")),
         }
     }
     let playbooks = parse_observed_playbooks(&parsed);
@@ -247,12 +343,20 @@ async fn observe_optional_fleet(
     };
     let failed = parsed["observers"]["failed"].clone();
     let configured = parsed["observers"]["configured"].clone();
-    Some(json!({
-        "ok": true,
+    let mut summary = json!({
+        "ok": write_errors.is_empty(),
         "configured": configured,
         "failed": failed,
-        "playbooks_saved": playbooks_saved
-    }))
+        "playbooks_saved": playbooks_saved,
+        "written_paths": written_paths
+    });
+    if !write_errors.is_empty() {
+        summary["write_errors"] = json!(write_errors);
+    }
+    if parsed.get("placementFailed") == Some(&Value::Bool(true)) {
+        summary["placement_failed"] = json!(true);
+    }
+    Some(summary)
 }
 
 /// Run the native Rust monitor loop using injected client, clock, sleeper, and cycle sink.
@@ -683,5 +787,28 @@ mod tests {
         assert_eq!(items[0]["topics"], json!(["bookings"]));
         assert_eq!(items[0]["results"][0]["reference"], "W1526");
         assert_eq!(items[1]["reason"], "PR ready");
+    }
+
+    #[test]
+    fn write_atomic_private_file_writes_0600_and_leaves_no_temp_files() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let target = dir.path().join("coord.sqlite.monitor.json");
+
+        write_atomic_private_file(&target, br#"{"at":100}"#).expect("initial write");
+        assert_eq!(fs::read_to_string(&target).expect("read"), r#"{"at":100}"#);
+        #[cfg(unix)]
+        {
+            let mode = fs::metadata(&target).expect("meta").permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+
+        write_atomic_private_file(&target, br#"{"at":200}"#).expect("overwrite");
+        assert_eq!(fs::read_to_string(&target).expect("read"), r#"{"at":200}"#);
+        let entries: Vec<String> = fs::read_dir(dir.path())
+            .expect("read_dir")
+            .filter_map(Result::ok)
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(entries, vec!["coord.sqlite.monitor.json"]);
     }
 }

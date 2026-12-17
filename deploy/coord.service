@@ -1,25 +1,38 @@
 [Unit]
-Description=Coord private owner app and monitor
+Description=Coord private Owner Board (native Rust, loopback-only)
+# Run the companion monitor loop in a separate unit (coord-watch.service) using:
+#   ExecStart=/opt/coord/coord /var/lib/coord/coord.sqlite watch --repo $COORD_REPO --interval 60 --monitor-json /var/lib/coord/coord.sqlite.monitor.json
+# See deploy/README.md for the complete VPS cutover setup.
 After=network-online.target
+Wants=network-online.target
 
 [Service]
 Type=simple
 User=coord
 Group=coord
 StateDirectory=coord
-StateDirectoryMode=0700
+StateDirectoryMode=0750
 WorkingDirectory=/opt/coord
 EnvironmentFile=-/etc/coord.env
-Environment=COORD_BIN=/opt/coord/coord
-ExecStart=/usr/bin/node /opt/coord/scripts/start /var/lib/coord/coord.sqlite $COORD_SOURCES
+ExecStart=/opt/coord/coord /var/lib/coord/coord.sqlite serve --port 7840 --monitor-json /var/lib/coord/coord.sqlite.monitor.json
 Restart=on-failure
-RestartSec=10
-UMask=0077
+RestartSec=5
+# Group-readable SQLite files (0640) allow read-only coord-staff access;
+# coord enforces 0600 on coord.sqlite.owner-key automatically.
+UMask=0027
 NoNewPrivileges=yes
 PrivateTmp=yes
+PrivateDevices=yes
 ProtectSystem=strict
 ProtectHome=yes
-MemoryMax=768M
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+MemoryMax=512M
 CPUQuota=50%
 TasksMax=64
 

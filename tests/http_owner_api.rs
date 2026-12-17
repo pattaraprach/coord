@@ -1,0 +1,459 @@
+//! End-to-end TCP HTTP/1.1 integration tests for owner server security hardening,
+//! auto-created keys, board shell validation, `/api/train`, `/api/files`, and `/api/link`.
+
+use std::fs;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpStream;
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+use std::time::Duration;
+
+use serde_json::{Value, json};
+use tempfile::tempdir;
+
+struct ServerGuard(Child);
+
+impl Drop for ServerGuard {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+struct SpawnOptions<'a> {
+    envs: &'a [(&'a str, &'a str)],
+    unset_envs: &'a [&'a str],
+    board_html: Option<&'a Path>,
+}
+
+fn spawn_server(dir: &Path, opts: &SpawnOptions<'_>) -> (u16, String, ServerGuard) {
+    let db = dir.join("coord.sqlite");
+    let key_file = dir.join("coord.sqlite.owner-key");
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_coord"));
+    cmd.args([
+        db.to_str().expect("db"),
+        "serve",
+        "--port",
+        "0",
+        "--owner-key-file",
+        key_file.to_str().expect("key"),
+    ]);
+    if let Some(html) = opts.board_html {
+        cmd.args(["--board-html", html.to_str().expect("board html")]);
+    }
+    for name in opts.unset_envs {
+        cmd.env_remove(name);
+    }
+    for (k, v) in opts.envs {
+        cmd.env(k, v);
+    }
+    let mut child = cmd
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn coord serve");
+
+    let stdout = child.stdout.take().expect("stdout");
+    let mut line = String::new();
+    BufReader::new(stdout)
+        .read_line(&mut line)
+        .expect("read banner");
+    let banner: Value = serde_json::from_str(line.trim()).expect("banner json");
+    let port = u16::try_from(banner["port"].as_u64().expect("port")).expect("u16");
+    let key = fs::read_to_string(&key_file).expect("read auto-created key");
+    (port, key.trim().to_owned(), ServerGuard(child))
+}
+
+fn raw_http(port: u16, raw_request: &str) -> (u16, String, String) {
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("connect");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .expect("timeout");
+    let _ = stream.write_all(raw_request.as_bytes());
+    let _ = stream.flush();
+    let mut raw = String::new();
+    stream.read_to_string(&mut raw).expect("read response");
+    let (head, body) = raw.split_once("\r\n\r\n").expect("valid HTTP response");
+    let status: u16 = head
+        .lines()
+        .next()
+        .expect("status line")
+        .split_whitespace()
+        .nth(1)
+        .expect("status code")
+        .parse()
+        .expect("u16 status");
+    (status, head.to_ascii_lowercase(), body.to_owned())
+}
+
+fn get_json(port: u16, path: &str, key: &str) -> (u16, Value) {
+    let req = format!(
+        "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {key}\r\n\r\n"
+    );
+    let (status, _, body) = raw_http(port, &req);
+    (status, serde_json::from_str(&body).unwrap_or(Value::Null))
+}
+
+fn post_json(port: u16, path: &str, key: &str, payload: &Value) -> (u16, Value) {
+    let body = payload.to_string();
+    let req = format!(
+        "POST {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: http://127.0.0.1:{port}\r\nAuthorization: Bearer {key}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    let (status, _, res_body) = raw_http(port, &req);
+    (
+        status,
+        serde_json::from_str(&res_body).unwrap_or(Value::Null),
+    )
+}
+
+fn run_cli(db: &Path, subcmd: &str, input: &Value) -> Value {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_coord"))
+        .args([db.to_str().expect("db"), subcmd])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn coord cli");
+    child
+        .stdin
+        .take()
+        .expect("stdin")
+        .write_all(input.to_string().as_bytes())
+        .expect("write stdin");
+    let out = child.wait_with_output().expect("wait cli");
+    assert!(
+        out.status.success(),
+        "coord {subcmd} failed: {}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    serde_json::from_slice(&out.stdout).expect("cli json")
+}
+
+#[test]
+fn auto_creates_owner_key_and_rejects_broken_board_shell() {
+    let dir = tempdir().expect("tempdir");
+    let bad_html = dir.path().join("bad-board.html");
+    fs::write(&bad_html, "<html><body>missing snapshot</body></html>").expect("write bad html");
+
+    let status = Command::new(env!("CARGO_BIN_EXE_coord"))
+        .args([
+            dir.path().join("coord.sqlite").to_str().expect("db"),
+            "serve",
+            "--port",
+            "0",
+            "--owner-key-file",
+            dir.path().join("auto.owner-key").to_str().expect("key"),
+            "--board-html",
+            bad_html.to_str().expect("html"),
+        ])
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .status()
+        .expect("run coord serve");
+    assert!(
+        !status.success(),
+        "missing snapshot marker must fail closed"
+    );
+
+    let key_file = dir.path().join("coord.sqlite.owner-key");
+    assert!(!key_file.exists());
+    let (port, key, _guard) = spawn_server(
+        dir.path(),
+        &SpawnOptions {
+            envs: &[],
+            unset_envs: &[
+                "COORD_TRAIN_DIR",
+                "COORD_TRAIN_HOST",
+                "COORD_REPORTS",
+                "COORD_HANDOFF",
+                "COORD_BRIEFS",
+            ],
+            board_html: None,
+        },
+    );
+    assert_eq!(key.len(), 64);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = fs::symlink_metadata(&key_file)
+            .expect("meta")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+    let (board_status, _) = get_json(port, "/api/board", &key);
+    assert_eq!(board_status, 200);
+    let (train_status, train_val) = get_json(port, "/api/train", &key);
+    assert_eq!(train_status, 200);
+    assert_eq!(train_val, Value::Null);
+    let (files_status, files_val) = get_json(port, "/api/files", &key);
+    assert_eq!(files_status, 200);
+    assert_eq!(files_val, Value::Null);
+}
+
+#[test]
+fn enforces_owner_kind_allowlists_and_input_validation() {
+    let dir = tempdir().expect("tempdir");
+    let (port, key, _guard) = spawn_server(
+        dir.path(),
+        &SpawnOptions {
+            envs: &[],
+            unset_envs: &[],
+            board_html: None,
+        },
+    );
+
+    assert_eq!(
+        post_json(
+            port,
+            "/api/track",
+            &key,
+            &json!({"kind": "observe", "repo": "o/r", "pr": 8, "seq": 1, "state": "merged"})
+        )
+        .0,
+        400
+    );
+    assert_eq!(
+        post_json(port, "/api/track", &key, &json!({"kind": "approve"})).0,
+        409
+    );
+
+    for bad_kind in ["freeze", "host", "claim", "ack", "resume"] {
+        assert_eq!(
+            post_json(
+                port,
+                "/api/dispatch",
+                &key,
+                &json!({"kind": bad_kind, "host": "lab", "worker": "w1"})
+            )
+            .0,
+            400,
+            "dispatch kind `{bad_kind}` must be rejected with 400"
+        );
+    }
+    assert_eq!(
+        post_json(port, "/api/dispatch", &key, &json!({"kind": "enqueue"})).0,
+        409
+    );
+
+    assert_eq!(
+        post_json(port, "/api/review", &key, &json!({"kind": "forge"})).0,
+        400
+    );
+    assert_eq!(
+        post_json(port, "/api/review", &key, &json!({"kind": "accept"})).0,
+        409
+    );
+    assert_eq!(
+        post_json(port, "/api/rotate", &key, &json!({"generation": 0})).0,
+        400
+    );
+    assert_eq!(
+        post_json(port, "/api/inspect", &key, &json!({"id": 0})).0,
+        400
+    );
+    assert_eq!(
+        post_json(
+            port,
+            "/api/capture",
+            &key,
+            &json!({"id": "not-a-uuid", "text": "hi"})
+        )
+        .0,
+        400
+    );
+    assert_eq!(
+        post_json(
+            port,
+            "/api/capture",
+            &key,
+            &json!({"id": "11111111-2222-3333-4444-555555555555", "text": "   "})
+        )
+        .0,
+        400
+    );
+    assert_eq!(
+        post_json(
+            port,
+            "/api/resolve",
+            &key,
+            &json!({"change_id": "bad-uuid"})
+        )
+        .0,
+        400
+    );
+}
+
+#[test]
+fn serves_train_and_sandboxed_artifact_files_with_auth_guards() {
+    let dir = tempdir().expect("tempdir");
+    let train_dir = dir.path().join("train");
+    let handoff_dir = dir.path().join("handoff");
+    fs::create_dir_all(&train_dir).expect("mkdir train");
+    fs::create_dir_all(&handoff_dir).expect("mkdir handoff");
+
+    let head = "a".repeat(40);
+    fs::write(train_dir.join("merge-train.txt"), format!("9:{head}\n")).expect("write train");
+    fs::write(train_dir.join("merge-held.txt"), format!("7:{head}\n")).expect("write held");
+    fs::write(train_dir.join("migration-line.txt"), "12\n15 dep=12\n").expect("write mig");
+
+    let html = "<script>privatePreview()</script>";
+    let preview_file = handoff_dir.join("work-plan.html");
+    fs::write(&preview_file, html).expect("write preview");
+    fs::write(handoff_dir.join("ignored.svg"), "<svg/>").expect("write svg");
+
+    let train_str = train_dir.to_string_lossy().into_owned();
+    let handoff_str = handoff_dir.to_string_lossy().into_owned();
+    let (port, key, _guard) = spawn_server(
+        dir.path(),
+        &SpawnOptions {
+            envs: &[
+                ("COORD_TRAIN_DIR", &train_str),
+                ("COORD_HANDOFF", &handoff_str),
+            ],
+            unset_envs: &["COORD_TRAIN_HOST", "COORD_REPORTS", "COORD_BRIEFS"],
+            board_html: None,
+        },
+    );
+
+    let (train_status, train) = get_json(port, "/api/train", &key);
+    assert_eq!(train_status, 200);
+    assert_eq!(train["queue"], json!([{ "n": 9, "head": head }]));
+    assert_eq!(train["held"], json!([{ "n": 7, "head": head }]));
+    assert_eq!(
+        train["migrations"],
+        json!([{ "n": 12 }, { "n": 15, "after": 12 }])
+    );
+
+    let (files_status, catalog) = get_json(port, "/api/files", &key);
+    assert_eq!(files_status, 200);
+    let items = catalog["items"].as_array().expect("items");
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["path"], "handoff/work-plan.html");
+    let id = items[0]["id"].as_str().expect("id");
+
+    for ep in ["/api/train", "/api/files", &format!("/api/files/{id}")] {
+        let (unauth, _, _) = raw_http(
+            port,
+            &format!("GET {ep} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n"),
+        );
+        assert_eq!(unauth, 401);
+        let (bad_origin, _, _) = raw_http(
+            port,
+            &format!(
+                "GET {ep} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: https://evil.example\r\nAuthorization: Bearer {key}\r\n\r\n"
+            ),
+        );
+        assert_eq!(bad_origin, 403);
+    }
+
+    let (download_status, headers, body) = raw_http(
+        port,
+        &format!(
+            "GET /api/files/{id} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {key}\r\n\r\n"
+        ),
+    );
+    assert_eq!(download_status, 200);
+    assert_eq!(body, html);
+    assert!(headers.contains("content-disposition: attachment"));
+    assert!(
+        headers.contains(
+            "content-security-policy: default-src 'none'; sandbox; frame-ancestors 'none'"
+        )
+    );
+
+    assert_eq!(get_json(port, "/api/files/unknown", &key).0, 404);
+    assert_eq!(
+        get_json(port, "/api/files/%2e%2e%2fwork-plan.html", &key).0,
+        404
+    );
+
+    fs::write(&preview_file, "tampered").expect("tamper preview");
+    assert_eq!(get_json(port, &format!("/api/files/{id}"), &key).0, 404);
+}
+
+#[test]
+fn post_link_appends_follow_up_idempotently_and_rejects_stale_or_cross_source() {
+    let dir = tempdir().expect("tempdir");
+    let db = dir.path().join("coord.sqlite");
+
+    run_cli(
+        &db,
+        "capture",
+        &json!({
+            "source": "demo",
+            "position": 1,
+            "id": "m1",
+            "text": "Give me three mockups, compare them"
+        }),
+    );
+    run_cli(
+        &db,
+        "suggest",
+        &json!({
+            "source": "demo",
+            "items": [{
+                "key": "design-comparison",
+                "revision": 1,
+                "kind": "request",
+                "title": "Compare three designs",
+                "outcomes": ["Prepare three mockups", "Compare them"],
+                "related": ["W42"],
+                "evidence": [{"receipt": 1, "role": "ask", "quote": "Give me three mockups, compare them"}]
+            }]
+        }),
+    );
+    for pos in [2, 3] {
+        run_cli(
+            &db,
+            "capture",
+            &json!({
+                "source": "demo",
+                "position": pos,
+                "id": format!("m{pos}"),
+                "text": "Recheck W42 before measuring tablet layouts."
+            }),
+        );
+    }
+
+    let (port, key, _guard) = spawn_server(
+        dir.path(),
+        &SpawnOptions {
+            envs: &[],
+            unset_envs: &[],
+            board_html: None,
+        },
+    );
+
+    let link = json!({"id": 2, "key": "design-comparison", "revision": 1});
+    let (first_status, first_body) = post_json(port, "/api/link", &key, &link);
+    assert_eq!(first_status, 200);
+    assert_eq!(first_body["saved"], 1);
+
+    let (replay_status, replay_body) = post_json(port, "/api/link", &key, &link);
+    assert_eq!(replay_status, 200);
+    assert_eq!(replay_body["saved"], 0);
+
+    let stale = json!({"id": 3, "key": "design-comparison", "revision": 1});
+    assert_eq!(post_json(port, "/api/link", &key, &stale).0, 409);
+
+    let cap = json!({"id": "11111111-2222-3333-4444-555555555555", "text": "Follow up W42"});
+    assert_eq!(post_json(port, "/api/capture", &key, &cap).0, 200);
+    let cross_source = json!({"id": 4, "key": "design-comparison", "revision": 2});
+    assert_eq!(post_json(port, "/api/link", &key, &cross_source).0, 409);
+
+    let (board_status, board) = get_json(port, "/api/board", &key);
+    assert_eq!(board_status, 200);
+    let sug = board["suggestions"]
+        .as_array()
+        .expect("suggestions")
+        .iter()
+        .find(|s| s["key"] == "design-comparison")
+        .expect("design-comparison");
+    assert_eq!(sug["revision"], 2);
+    assert_eq!(sug["evidence"][1]["role"], "follow_up");
+    assert_eq!(sug["evidence"][1]["receipt"], 2);
+    assert_eq!(board["requests"], json!([]));
+}

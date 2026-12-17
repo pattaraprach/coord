@@ -1,10 +1,16 @@
 use sqlx::Row as _;
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 
 use coord_domain::{is_urgent_check_id, normalize_message_action};
 use sha2::{Digest, Sha256};
 
-use super::{AppError, SqliteConnection, Value, json};
+use crate::{
+    Reply, db,
+    error::{AppError, CommandReply},
+};
+
+use super::{SqliteConnection, Value, json};
 
 const MINUTE_MS: i64 = 60_000;
 const FRESH_WINDOW_MS: i64 = 3 * MINUTE_MS;
@@ -12,6 +18,20 @@ const RECHECK_ESCALATION_MS: i64 = 30 * MINUTE_MS;
 const MAX_TARGET_LEN: usize = 128;
 const MAX_FIELD_CHARS: usize = 500;
 const MAX_TOPIC_LEN: usize = 256;
+const MIN_CONSOLIDATED_SCHEMA_VERSION: i64 = 16;
+const MAX_BRIEFINGS_LIMIT: i64 = 100;
+const MAX_RELEASE_HISTORY_LIMIT: i64 = 500;
+
+/// One pull request release history observation persisted in `release_history`.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ReleaseHistoryEntry {
+    /// Pull request number (must be positive).
+    pub pr: i64,
+    /// Unix epoch seconds when this state was observed.
+    pub at: i64,
+    /// Valid `JSON` observation payload for the pull request.
+    pub body: String,
+}
 
 /// Input for publishing a check digest snapshot into `coord.sqlite`.
 #[derive(Debug, serde::Deserialize)]
@@ -1038,4 +1058,227 @@ pub(super) async fn read_checks_digest(db: &mut SqliteConnection) -> Result<Valu
         "delivery": delivery,
         "items": items
     }))
+}
+
+#[derive(sqlx::FromRow)]
+struct BriefingRow {
+    slot: String,
+    snapshot: String,
+    summary: String,
+    saved_at: i64,
+}
+
+#[derive(sqlx::FromRow)]
+struct ReleaseHistoryRow {
+    pr: i64,
+    at: i64,
+    body: String,
+}
+
+/// Upsert one briefing snapshot and summary pair into `briefings` in `coord.sqlite`.
+pub async fn save_briefing_snapshot(
+    db_path: &str,
+    slot: &str,
+    snapshot_json: &str,
+    summary_json: &str,
+    saved_at: i64,
+) -> Reply {
+    persist_briefing_snapshot(db_path, slot, snapshot_json, summary_json, saved_at)
+        .await
+        .into()
+}
+
+/// Read the most recent briefing snapshots newest-first from `coord.sqlite` (read-only).
+pub async fn list_recent_briefings(db_path: &str, limit: usize) -> Reply {
+    read_recent_briefings(db_path, limit).await.into()
+}
+
+/// Upsert a batch of pull request release history rows in one transaction and one `SQL` statement.
+pub async fn upsert_release_history_batch(db_path: &str, entries: &[ReleaseHistoryEntry]) -> Reply {
+    persist_release_history_batch(db_path, entries).await.into()
+}
+
+/// List pull request release history rows at or after `since_secs` newest-first (read-only).
+pub async fn list_release_history(db_path: &str, since_secs: i64, limit: usize) -> Reply {
+    read_release_history(db_path, since_secs, limit)
+        .await
+        .into()
+}
+
+async fn persist_briefing_snapshot(
+    db_path: &str,
+    slot: &str,
+    snapshot_json: &str,
+    summary_json: &str,
+    saved_at: i64,
+) -> Result<CommandReply, AppError> {
+    if saved_at < 0 {
+        return Err(AppError::Invalid(
+            "expected nonnegative Unix seconds".into(),
+        ));
+    }
+    let clean_slot = normalize_bounded(slot.to_owned(), MAX_TARGET_LEN, "briefing slot")?;
+    let _: Value = serde_json::from_str(snapshot_json)?;
+    let _: Value = serde_json::from_str(summary_json)?;
+
+    let mut conn = db::open_writer(db_path).await?;
+    db::begin_immediate(&mut conn).await?;
+    let write_res = sqlx::query(
+        "INSERT INTO briefings (slot, snapshot, summary, saved_at) \
+         VALUES (?, ?, ?, ?) \
+         ON CONFLICT(slot) DO UPDATE SET \
+             snapshot = excluded.snapshot, \
+             summary = excluded.summary, \
+             saved_at = excluded.saved_at",
+    )
+    .bind(&clean_slot)
+    .bind(snapshot_json)
+    .bind(summary_json)
+    .bind(saved_at)
+    .execute(&mut conn)
+    .await;
+    match write_res {
+        Ok(_) => {
+            db::commit(&mut conn).await?;
+            CommandReply::ok(&json!({
+                "saved": true,
+                "slot": clean_slot,
+                "saved_at": saved_at
+            }))
+        }
+        Err(error) => {
+            db::rollback(&mut conn).await?;
+            Err(error.into())
+        }
+    }
+}
+
+async fn read_recent_briefings(db_path: &str, limit: usize) -> Result<CommandReply, AppError> {
+    let capped = i64::try_from(limit)
+        .unwrap_or(MAX_BRIEFINGS_LIMIT)
+        .clamp(0, MAX_BRIEFINGS_LIMIT);
+    if capped == 0 || !Path::new(db_path).try_exists()? {
+        return CommandReply::ok(&json!({ "briefings": [] }));
+    }
+    let mut conn = db::open_reader(db_path).await?;
+    if db::version(&mut conn).await? < MIN_CONSOLIDATED_SCHEMA_VERSION {
+        return CommandReply::ok(&json!({ "briefings": [] }));
+    }
+    let rows: Vec<BriefingRow> = sqlx::query_as(
+        "SELECT slot, snapshot, summary, saved_at \
+         FROM briefings \
+         ORDER BY saved_at DESC, slot DESC \
+         LIMIT ?",
+    )
+    .bind(capped)
+    .fetch_all(&mut conn)
+    .await?;
+    let briefings: Vec<Value> = rows
+        .into_iter()
+        .map(|row| {
+            let snapshot: Value = serde_json::from_str(&row.snapshot).unwrap_or(Value::Null);
+            let summary: Value = serde_json::from_str(&row.summary).unwrap_or(Value::Null);
+            json!({
+                "slot": row.slot,
+                "snapshot": snapshot,
+                "summary": summary,
+                "saved_at": row.saved_at
+            })
+        })
+        .collect();
+    CommandReply::ok(&json!({ "briefings": briefings }))
+}
+
+async fn persist_release_history_batch(
+    db_path: &str,
+    entries: &[ReleaseHistoryEntry],
+) -> Result<CommandReply, AppError> {
+    for entry in entries {
+        if entry.pr < 1 {
+            return Err(AppError::Invalid(
+                "release_history pr must be positive".into(),
+            ));
+        }
+        if entry.at < 0 {
+            return Err(AppError::Invalid(
+                "expected nonnegative Unix seconds".into(),
+            ));
+        }
+        let _: Value = serde_json::from_str(&entry.body)?;
+    }
+    if entries.is_empty() {
+        return CommandReply::ok(&json!({ "upserted": 0 }));
+    }
+    let encoded = serde_json::to_string(entries)?;
+    let mut conn = db::open_writer(db_path).await?;
+    db::begin_immediate(&mut conn).await?;
+    let write_res = sqlx::query(
+        "INSERT INTO release_history (pr, at, body) \
+         SELECT CAST(json_extract(j.value, '$.pr') AS INTEGER), \
+                CAST(json_extract(j.value, '$.at') AS INTEGER), \
+                json_extract(j.value, '$.body') \
+         FROM json_each(?) AS j \
+         WHERE true \
+         ON CONFLICT(pr) DO UPDATE SET \
+             at = excluded.at, \
+             body = excluded.body",
+    )
+    .bind(encoded)
+    .execute(&mut conn)
+    .await;
+    match write_res {
+        Ok(outcome) => {
+            db::commit(&mut conn).await?;
+            CommandReply::ok(&json!({ "upserted": outcome.rows_affected() }))
+        }
+        Err(error) => {
+            db::rollback(&mut conn).await?;
+            Err(error.into())
+        }
+    }
+}
+
+async fn read_release_history(
+    db_path: &str,
+    since_secs: i64,
+    limit: usize,
+) -> Result<CommandReply, AppError> {
+    if since_secs < 0 {
+        return Err(AppError::Invalid(
+            "expected nonnegative Unix seconds".into(),
+        ));
+    }
+    let capped = i64::try_from(limit)
+        .unwrap_or(MAX_RELEASE_HISTORY_LIMIT)
+        .clamp(0, MAX_RELEASE_HISTORY_LIMIT);
+    if capped == 0 || !Path::new(db_path).try_exists()? {
+        return CommandReply::ok(&json!({ "entries": [] }));
+    }
+    let mut conn = db::open_reader(db_path).await?;
+    if db::version(&mut conn).await? < MIN_CONSOLIDATED_SCHEMA_VERSION {
+        return CommandReply::ok(&json!({ "entries": [] }));
+    }
+    let rows: Vec<ReleaseHistoryRow> = sqlx::query_as(
+        "SELECT pr, at, body \
+         FROM release_history \
+         WHERE at >= ? \
+         ORDER BY at DESC, pr DESC \
+         LIMIT ?",
+    )
+    .bind(since_secs)
+    .bind(capped)
+    .fetch_all(&mut conn)
+    .await?;
+    let entries: Vec<Value> = rows
+        .into_iter()
+        .map(|row| {
+            let body = serde_json::from_str(&row.body).unwrap_or(Value::String(row.body));
+            json!({
+                "pr": row.pr,
+                "at": row.at,
+                "body": body
+            })
+        })
+        .collect();
+    CommandReply::ok(&json!({ "entries": entries }))
 }

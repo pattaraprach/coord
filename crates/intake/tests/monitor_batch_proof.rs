@@ -376,18 +376,172 @@ async fn staff_status_store_projects_sanitized_readonly_snapshot() {
     let snapshot = parse(&reply);
     let items = snapshot["items"].as_array().unwrap();
     assert_eq!(items.len(), 2);
+    assert!(items[0]["id"].as_str().unwrap().starts_with("item-"));
     assert_eq!(
         items[0]["title"],
         "Package transfers can set the smallest vehicle"
     );
-    assert_eq!(items[0]["stage"], "Double-checking");
+    assert_eq!(items[0]["stage"], "Being checked");
+    assert_eq!(items[0]["progress"], 80);
     assert_eq!(items[0]["area"], "Transfers");
+    assert!(items[0]["latest_update"].as_str().unwrap().len() >= 20);
+    assert!(items[0]["timeline"]["checking"].is_string());
+    assert!(items[0]["timeline"]["ready"].is_null());
     assert_eq!(
         items[1]["title"],
         "Hotel room check-in date shows wrong timezone"
     );
-    assert_eq!(items[1]["stage"], "Fixed & live!");
+    assert_eq!(items[1]["stage"], "Ready to use");
+    assert_eq!(items[1]["progress"], 100);
     assert_eq!(items[1]["area"], "Hotels");
+    assert!(items[1]["timeline"]["ready"].is_string());
+    assert_eq!(snapshot["summary"]["all"], 2);
+    assert_eq!(snapshot["summary"]["ready"], 1);
     assert_eq!(snapshot["summary"]["live_recently"], 1);
     assert_eq!(snapshot["summary"]["checking"], 1);
+    assert_eq!(snapshot["workers_active"], 0);
+    assert_eq!(snapshot["workers"].as_array().unwrap().len(), 0);
+}
+
+async fn seed_single_transfer_task(db: &str, now_secs: i64) {
+    let now_ms = now_secs * 1_000;
+    admin(
+        db,
+        json!({
+            "kind": "sync_workboard",
+            "project": "royalsilkholidays/rsh-erp",
+            "attempt_at": now_ms - 5_000,
+            "completed_at": now_ms,
+            "tasks": [{
+                "id": "W1526",
+                "title": "Bug: ERP-161 Package transfers can set the smallest vehicle (#2837)",
+                "who": "WDBL1",
+                "state": "building",
+                "created": "2026-12-16T03:00:00Z",
+                "touched": "2026-12-17T03:50:00Z"
+            }],
+            "prs": []
+        }),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn staff_copy_round_trip_and_jargon_rejection() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("coord.sqlite");
+    let db = path.to_str().unwrap();
+    let now_secs = 1_797_480_000_i64;
+
+    let empty_list = coord_intake::staff_copy_list(db).await;
+    assert!(empty_list.succeeded());
+    assert_eq!(parse(&empty_list)["items"].as_array().unwrap().len(), 0);
+    assert!(!path.exists(), "staff_copy_list must stay read-only");
+
+    seed_single_transfer_task(db, now_secs).await;
+
+    let bad_title = coord_intake::staff_copy_set(
+        db,
+        "W1526",
+        "Fix W1526 SQL query",
+        "We are fixing transfer vehicle options now.",
+        now_secs,
+    )
+    .await;
+    assert!(!bad_title.succeeded(), "jargony title must be rejected");
+
+    let bad_update = coord_intake::staff_copy_set(
+        db,
+        "W1526",
+        "Package transfer vehicle picker",
+        "Merged PR #2837 on pat-dev2-ts.",
+        now_secs,
+    )
+    .await;
+    assert!(!bad_update.succeeded(), "jargony update must be rejected");
+
+    let saved = coord_intake::staff_copy_set(
+        db,
+        "W1526",
+        "Package transfer vehicle picker",
+        "We are updating package transfers so the right vehicle size can be chosen.",
+        now_secs,
+    )
+    .await;
+    assert!(saved.succeeded(), "{}", saved.json());
+    assert_eq!(parse(&saved)["saved"], true);
+
+    let listed = parse(&coord_intake::staff_copy_list(db).await);
+    assert_eq!(listed["items"].as_array().unwrap().len(), 1);
+    assert_eq!(listed["items"][0]["task_id"], "W1526");
+
+    let snapshot = parse(&coord_intake::staff_status(db, now_secs).await);
+    assert_eq!(
+        snapshot["items"][0]["title"],
+        "Package transfer vehicle picker"
+    );
+    assert_eq!(
+        snapshot["items"][0]["latest_update"],
+        "We are updating package transfers so the right vehicle size can be chosen."
+    );
+}
+
+#[tokio::test]
+async fn staff_status_projects_fresh_live_workers_and_ignores_stale_monitor() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("coord.sqlite");
+    let db = path.to_str().unwrap();
+    let now_secs = 1_797_480_000_i64;
+
+    seed_single_transfer_task(db, now_secs).await;
+    let saved = coord_intake::staff_copy_set(
+        db,
+        "W1526",
+        "Package transfer vehicle picker",
+        "We are updating package transfers so the right vehicle size can be chosen.",
+        now_secs,
+    )
+    .await;
+    assert!(saved.succeeded(), "{}", saved.json());
+
+    let monitor_path = format!("{db}.monitor.json");
+    fs::write(
+        &monitor_path,
+        json!({
+            "at": now_secs - 30,
+            "observers": {
+                "workers": [{
+                    "host": "pat-dev2-ts",
+                    "status": "ok",
+                    "agents": [
+                        {"id": "8a2931f9-0000-0000-0000-000000000000", "label": "WDBL1", "status": "running"},
+                        {"id": "11111111-0000-0000-0000-000000000000", "label": "WIDLE1", "status": "idle"}
+                    ]
+                }]
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let snapshot = parse(&coord_intake::staff_status(db, now_secs).await);
+    assert_eq!(snapshot["workers_active"], 1);
+    let workers = snapshot["workers"].as_array().unwrap();
+    assert_eq!(workers.len(), 2);
+    assert_eq!(workers[0]["state"], "working");
+    assert_eq!(workers[0]["activity"], "Package transfer vehicle picker");
+    assert_eq!(workers[1]["state"], "idle");
+    let raw_json = snapshot.to_string();
+    assert!(!raw_json.contains("WDBL1"));
+    assert!(!raw_json.contains("pat-dev2-ts"));
+    assert!(!raw_json.contains("8a2931f9"));
+
+    fs::write(
+        &monitor_path,
+        json!({"at": now_secs - 900, "observers": {"workers": []}}).to_string(),
+    )
+    .unwrap();
+    let stale_snapshot = parse(&coord_intake::staff_status(db, now_secs).await);
+    assert_eq!(stale_snapshot["workers_active"], 0);
+    assert_eq!(stale_snapshot["workers"].as_array().unwrap().len(), 0);
 }

@@ -1,0 +1,38 @@
+[Unit]
+Description=Coord isolated read-only Staff Status server
+After=network-online.target coord.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+# Dedicated unprivileged user with read-only group access to /var/lib/coord.
+# coord.sqlite.owner-key stays 0600 coord:coord and is unreadable by coord-staff.
+User=coord-staff
+Group=coord-staff
+SupplementaryGroups=coord
+WorkingDirectory=/opt/coord
+EnvironmentFile=-/etc/coord-staff.env
+# Replace status.example.com with your public Staff Status hostname.
+ExecStart=/opt/coord/coord /var/lib/coord/coord.sqlite serve-staff --bind 127.0.0.1 --port 7841 --allow-host status.example.com
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ReadOnlyPaths=/var/lib/coord
+RestrictAddressFamilies=AF_INET AF_INET6
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+MemoryMax=256M
+CPUQuota=25%
+TasksMax=32
+
+[Install]
+WantedBy=multi-user.target

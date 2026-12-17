@@ -4,9 +4,16 @@ mod dispatch;
 pub use dispatch::dispatch;
 pub(crate) use dispatch::{overview, schedule};
 mod answer_store;
+pub use answer_store::{list_answer_notices, record_answer_notice};
+mod backup;
+pub use backup::backup_database;
 mod checks_cli;
 pub use checks_cli::{check_brief, check_rules, ci_health};
 mod digest_store;
+pub use digest_store::{
+    ReleaseHistoryEntry, list_recent_briefings, list_release_history, save_briefing_snapshot,
+    upsert_release_history_batch,
+};
 mod exceptions;
 mod feedback;
 pub use feedback::{LegacySyncMode, dropped_work_check, feedback};
@@ -29,7 +36,7 @@ mod placement;
 pub use placement::placement;
 mod resume;
 mod staff_status_store;
-pub use staff_status_store::staff_status;
+pub use staff_status_store::{staff_copy_list, staff_copy_set, staff_status};
 mod tracker;
 mod tracker_cli;
 pub use tracker_cli::{followup_cli, oq_cli, work_cli};

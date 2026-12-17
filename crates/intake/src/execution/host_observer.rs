@@ -6,11 +6,13 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
+    path::Path,
     time::Duration,
 };
 
 use coord_domain::{
-    CiHostReading, CiHostSample, CiSliceSample, CiSuiteSample, PlaybookRunSnapshot,
+    ADMIT_ONLY_REASON, CiFlag, CiHostReading, CiHostSample, CiHostState, CiKillBaseline,
+    CiSliceSample, CiSuiteSample, PlaybookRunSnapshot, SWAP_BUSY_THRESHOLD_PCT,
     summarize_ci_sample,
 };
 use serde::Deserialize;
@@ -26,8 +28,16 @@ use super::legacy_import::sibling_rust_monitor_path;
 
 const CI_PROBE_PY: &str = include_str!("../../../../scripts/ci-probe.py");
 const SSH_TIMEOUT_SECS: u64 = 13;
+const PLACEMENT_TIMEOUT_SECS: u64 = 15;
+const MAX_PLACEMENT_TIMEOUT_SECS: u64 = 60;
+const MAX_PLACEMENT_STDOUT_BYTES: usize = 262_144;
+const MAX_PLACEMENT_COUNT: u64 = 65_536;
+const MAX_PLACEMENT_REASONS: usize = 16;
 const MAX_HOSTS: usize = 12;
 const PRIOR_AGENTS_MAX_AGE_SECS: u64 = 180;
+const CI_HISTORY_CAP: usize = 32;
+const HEAVY_HISTORY_SUITE_MIN_MIB: u64 = 4_096;
+const MAX_HISTORY_SUITES: usize = 6;
 
 const ROSTER_PROBE: &str = r#"
 export PATH="$HOME/.local/bin:$PATH"
@@ -153,6 +163,12 @@ pub struct FleetObserverConfig {
     /// Optional SSH host -> launcher alias mapping (`pat-dev-ts -> pat-dev`).
     #[serde(default)]
     pub placement_routes: BTreeMap<String, String>,
+    /// Optional absolute path to the placement launcher (`COORD_PLACEMENT` or `$HOME/bin/launch-worker`).
+    #[serde(default)]
+    pub placement_cmd: Option<String>,
+    /// Optional bounded timeout in seconds (`1..=60`) for `<placement> --capacity-json`.
+    #[serde(default)]
+    pub placement_timeout_secs: Option<u64>,
 }
 
 impl FleetObserverConfig {
@@ -173,12 +189,15 @@ impl FleetObserverConfig {
         let disk_min_gib: BTreeMap<String, u64> = parse_env_json_map("COORD_DISK_MIN_GIB")?;
         let placement_routes: BTreeMap<String, String> =
             parse_env_json_map("COORD_PLACEMENT_ROUTES")?;
+        let placement_cmd = resolve_placement_cmd_from_env();
         Ok(Self {
             observe_hosts,
             jumps,
             ci_hosts,
             disk_min_gib,
             placement_routes,
+            placement_cmd,
+            placement_timeout_secs: None,
         })
     }
 
@@ -194,6 +213,8 @@ impl FleetObserverConfig {
             .chain(self.ci_hosts.keys())
             .chain(self.jumps.keys())
             .chain(self.jumps.values())
+            .chain(self.placement_routes.keys())
+            .chain(self.placement_routes.values())
         {
             if !is_valid_host_alias(host) {
                 return Err(AppError::Invalid(format!("invalid SSH host alias: {host}")));
@@ -210,6 +231,13 @@ impl FleetObserverConfig {
             if !is_valid_cgroup_slice(group) {
                 return Err(AppError::Invalid(format!("invalid cgroup slice: {group}")));
             }
+        }
+        if let Some(secs) = self.placement_timeout_secs
+            && !(1..=MAX_PLACEMENT_TIMEOUT_SECS).contains(&secs)
+        {
+            return Err(AppError::Invalid(format!(
+                "placement timeout must be 1..={MAX_PLACEMENT_TIMEOUT_SECS} seconds"
+            )));
         }
         Ok(())
     }
@@ -264,6 +292,54 @@ pub(super) async fn run_observe_fleet(
 ) -> Result<CommandReply, AppError> {
     config.validate()?;
     let prior = parse_prior_monitor_state(prior_monitor_json, now_secs);
+    let (mut acc, placement_outcome) = tokio::join!(
+        collect_ssh_probes(config, &prior, now_secs),
+        probe_placement_capacity(config)
+    );
+
+    attach_worker_placements(
+        config,
+        &mut acc.workers,
+        &acc.ci_readings,
+        &placement_outcome,
+    );
+
+    acc.failed.sort();
+    let workers: Vec<Value> = acc.workers.into_values().collect();
+    let playbooks_json: Vec<Value> = acc.playbooks.iter().map(playbook_to_json).collect();
+    let ci_hosts_json: BTreeMap<String, Value> = acc
+        .ci_readings
+        .iter()
+        .map(|(host, reading)| (host.clone(), ci_reading_to_json(reading)))
+        .collect();
+    let ci_history_json =
+        build_ci_history(&prior.ci_history, &prior.ci, &acc.ci_readings, now_secs);
+
+    let mut doc = json!({
+        "at": now_secs,
+        "observers": {
+            "configured": config.observe_hosts.len(),
+            "failed": acc.failed,
+            "workers": workers
+        },
+        "playbooks": playbooks_json,
+        "ci": {
+            "at": now_secs,
+            "hosts": ci_hosts_json,
+            "history": ci_history_json
+        }
+    });
+    if matches!(placement_outcome, PlacementProbeOutcome::Failed) {
+        doc["placementFailed"] = json!(true);
+    }
+    CommandReply::ok(&doc)
+}
+
+async fn collect_ssh_probes(
+    config: &FleetObserverConfig,
+    prior: &PriorMonitorState,
+    now_secs: i64,
+) -> ProbeAccumulator {
     let worker_set: BTreeSet<String> = config.observe_hosts.iter().cloned().collect();
     let all_hosts: BTreeSet<String> = worker_set
         .iter()
@@ -285,37 +361,40 @@ pub(super) async fn run_observe_fleet(
         };
         let jump = config.jumps.get(&host).cloned();
         let floor_gib = config.disk_min_gib.get(&host).copied();
-        let alias = config.placement_routes.get(&host).cloned();
         set.spawn(async move {
             let outcome = probe_single_host(&host, jump.as_deref(), &ci_target, role).await;
-            (host, role, ci_target.mode(), floor_gib, alias, outcome)
+            (host, role, ci_target.mode(), floor_gib, outcome)
         });
     }
 
     let mut acc = ProbeAccumulator::default();
-
     while let Some(joined) = set.join_next().await {
-        let Ok((host, role, ci_mode, floor_gib, alias, outcome)) = joined else {
+        let Ok((host, role, ci_mode, floor_gib, outcome)) = joined else {
             continue;
         };
         match outcome {
             Ok(raw) => {
                 if let Ok(parsed) = parse_host_output(&host, &raw, ci_mode, floor_gib) {
                     if ci_mode != CiProbeMode::None {
-                        let summary = summarize_ci_sample(
+                        let mut summary = summarize_ci_sample(
                             parsed.ci_sample.as_ref(),
                             prior.ci.get(&host),
                             now_secs,
                         );
-                        acc.ci_hosts
-                            .insert(host.clone(), ci_reading_to_json(&summary));
+                        if parsed.ci_sample.is_none() {
+                            apply_stale_ci_flags_fallback(
+                                &mut summary,
+                                prior.ci.get(&host),
+                                now_secs,
+                            );
+                        }
+                        acc.ci_readings.insert(host.clone(), summary);
                     }
                     if role == HostRole::Worker {
                         let row = build_observed_worker_row(
                             &host,
                             parsed.roster_raw,
                             parsed.health_json,
-                            alias,
                             prior.workers.get(&host),
                             now_secs,
                         );
@@ -324,29 +403,12 @@ pub(super) async fn run_observe_fleet(
                     }
                     continue;
                 }
-                acc.record_failure(&host, role, ci_mode, &prior, now_secs);
+                acc.record_failure(&host, role, ci_mode, prior, now_secs);
             }
-            Err(_) => acc.record_failure(&host, role, ci_mode, &prior, now_secs),
+            Err(_) => acc.record_failure(&host, role, ci_mode, prior, now_secs),
         }
     }
-
-    acc.failed.sort();
-    let workers: Vec<Value> = acc.workers.into_values().collect();
-    let playbooks_json: Vec<Value> = acc.playbooks.iter().map(playbook_to_json).collect();
-    CommandReply::ok(&json!({
-        "at": now_secs,
-        "observers": {
-            "configured": config.observe_hosts.len(),
-            "failed": acc.failed,
-            "workers": workers
-        },
-        "playbooks": playbooks_json,
-        "ci": {
-            "at": now_secs,
-            "hosts": acc.ci_hosts,
-            "history": []
-        }
-    }))
+    acc
 }
 
 #[derive(Clone)]
@@ -355,17 +417,288 @@ struct PriorWorkerAgents {
     agents: Vec<Value>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PriorCiHistoryEntry {
+    at: i64,
+    host: String,
+    flags: Vec<String>,
+    free: Option<u64>,
+    tests_mib: Option<u64>,
+    new_kills: Option<u64>,
+    suites: Vec<CiSuiteSample>,
+}
+
 #[derive(Default)]
 struct PriorMonitorState {
+    ci_at: i64,
     ci: BTreeMap<String, CiHostReading>,
+    ci_history: Vec<PriorCiHistoryEntry>,
     workers: BTreeMap<String, PriorWorkerAgents>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct RawPlacementEntry {
+    #[serde(default)]
+    active: Option<u64>,
+    #[serde(default)]
+    cap: Option<u64>,
+    #[serde(default)]
+    heavy: Option<u64>,
+    #[serde(default)]
+    slots: Option<u64>,
+    #[serde(default)]
+    cores: Option<u64>,
+    #[serde(default)]
+    swap_pct: Option<u64>,
+    #[serde(default)]
+    reasons: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+enum PlacementProbeOutcome {
+    NotConfigured,
+    Succeeded(BTreeMap<String, RawPlacementEntry>),
+    Failed,
+}
+
+fn resolve_placement_cmd_from_env() -> Option<String> {
+    if let Ok(raw) = std::env::var("COORD_PLACEMENT") {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_owned());
+        }
+    }
+    let home = std::env::var("HOME").ok()?;
+    if home.trim().is_empty() {
+        return None;
+    }
+    let candidate = Path::new(&home).join("bin").join("launch-worker");
+    candidate
+        .is_file()
+        .then(|| candidate.to_string_lossy().into_owned())
+}
+
+async fn probe_placement_capacity(config: &FleetObserverConfig) -> PlacementProbeOutcome {
+    if config.observe_hosts.is_empty() {
+        return PlacementProbeOutcome::NotConfigured;
+    }
+    let Some(cmd_path) = config.placement_cmd.as_deref().map(str::trim) else {
+        return PlacementProbeOutcome::NotConfigured;
+    };
+    if cmd_path.is_empty() || !Path::new(cmd_path).is_absolute() {
+        return PlacementProbeOutcome::Failed;
+    }
+    let timeout_secs = config
+        .placement_timeout_secs
+        .unwrap_or(PLACEMENT_TIMEOUT_SECS);
+    let mut cmd = Command::new(cmd_path);
+    cmd.kill_on_drop(true).arg("--capacity-json");
+    let Ok(Ok(output)) = timeout(Duration::from_secs(timeout_secs), cmd.output()).await else {
+        return PlacementProbeOutcome::Failed;
+    };
+    if !output.status.success() || output.stdout.len() > MAX_PLACEMENT_STDOUT_BYTES {
+        return PlacementProbeOutcome::Failed;
+    }
+    parse_placement_capacity_json(&output.stdout).map_or(
+        PlacementProbeOutcome::Failed,
+        PlacementProbeOutcome::Succeeded,
+    )
+}
+
+fn parse_placement_capacity_json(bytes: &[u8]) -> Option<BTreeMap<String, RawPlacementEntry>> {
+    let parsed: BTreeMap<String, RawPlacementEntry> = serde_json::from_slice(bytes).ok()?;
+    for (alias, entry) in &parsed {
+        if !is_valid_host_alias(alias) || entry.reasons.len() > MAX_PLACEMENT_REASONS {
+            return None;
+        }
+        if entry.active.is_some_and(|v| v > MAX_PLACEMENT_COUNT)
+            || entry.heavy.is_some_and(|v| v > MAX_PLACEMENT_COUNT)
+            || entry.cap.is_some_and(|v| v == 0 || v > MAX_PLACEMENT_COUNT)
+            || entry
+                .slots
+                .is_some_and(|v| v == 0 || v > MAX_PLACEMENT_COUNT)
+            || entry
+                .cores
+                .is_some_and(|v| v == 0 || v > MAX_PLACEMENT_COUNT)
+            || entry.swap_pct.is_some_and(|v| v > 100)
+        {
+            return None;
+        }
+    }
+    Some(parsed)
+}
+
+fn attach_worker_placements(
+    config: &FleetObserverConfig,
+    workers: &mut BTreeMap<String, Value>,
+    ci_readings: &BTreeMap<String, CiHostReading>,
+    placement_outcome: &PlacementProbeOutcome,
+) {
+    for (host, row) in workers.iter_mut() {
+        let Some(alias) = resolve_worker_placement_alias(host, config, placement_outcome) else {
+            continue;
+        };
+        row["placement"] = build_worker_placement_json(
+            host,
+            &alias,
+            row,
+            ci_readings.get(host),
+            config,
+            placement_outcome,
+        );
+    }
+}
+
+fn resolve_worker_placement_alias(
+    host: &str,
+    config: &FleetObserverConfig,
+    placement_outcome: &PlacementProbeOutcome,
+) -> Option<String> {
+    if let Some(mapped) = config.placement_routes.get(host) {
+        return Some(mapped.clone());
+    }
+    if matches!(placement_outcome, PlacementProbeOutcome::NotConfigured) {
+        return None;
+    }
+    if let PlacementProbeOutcome::Succeeded(report) = placement_outcome {
+        if report.contains_key(host) {
+            return Some(host.to_owned());
+        }
+        if let Some(stripped) = host.strip_suffix("-ts")
+            && report.contains_key(stripped)
+        {
+            return Some(stripped.to_owned());
+        }
+    }
+    Some(host.strip_suffix("-ts").unwrap_or(host).to_owned())
+}
+
+fn push_unique_reason(reasons: &mut Vec<String>, candidate: &str) {
+    let trimmed = candidate.trim();
+    if !trimmed.is_empty() && !reasons.iter().any(|r| r == trimmed) {
+        reasons.push(trimmed.to_owned());
+    }
+}
+
+fn build_worker_placement_json(
+    host: &str,
+    alias: &str,
+    row: &Value,
+    ci_reading: Option<&CiHostReading>,
+    config: &FleetObserverConfig,
+    placement_outcome: &PlacementProbeOutcome,
+) -> Value {
+    let sample = match placement_outcome {
+        PlacementProbeOutcome::Succeeded(report) => report.get(alias),
+        PlacementProbeOutcome::NotConfigured | PlacementProbeOutcome::Failed => None,
+    };
+    let mut reasons = Vec::new();
+    let mut obj = serde_json::Map::new();
+    obj.insert("name".to_owned(), json!(alias));
+    if let Some(entry) = sample {
+        append_placement_sample_fields(&mut obj, &mut reasons, entry);
+    } else {
+        push_unique_reason(&mut reasons, "capacity unknown");
+    }
+    append_worker_row_reasons(&mut reasons, row, ci_reading);
+    if let Some(group) = config.ci_hosts.get(host).and_then(Option::as_deref) {
+        obj.insert("group".to_owned(), json!(group));
+    }
+    if let Some(jump) = config.jumps.get(host) {
+        obj.insert("jump".to_owned(), json!(jump));
+    }
+    obj.insert("reasons".to_owned(), json!(reasons));
+    Value::Object(obj)
+}
+
+fn append_placement_sample_fields(
+    obj: &mut serde_json::Map<String, Value>,
+    reasons: &mut Vec<String>,
+    entry: &RawPlacementEntry,
+) {
+    for reason in &entry.reasons {
+        push_unique_reason(reasons, reason);
+    }
+    if let Some(active) = entry.active {
+        obj.insert("active".to_owned(), json!(active));
+    }
+    if let Some(cap) = entry.cap {
+        obj.insert("cap".to_owned(), json!(cap));
+    }
+    if let Some(heavy) = entry.heavy {
+        obj.insert("heavy".to_owned(), json!(heavy));
+    }
+    if let Some(slots) = entry.slots {
+        obj.insert("slots".to_owned(), json!(slots));
+    }
+    if let Some(cores) = entry.cores {
+        obj.insert("cores".to_owned(), json!(cores));
+    }
+    if let Some(swap_pct) = entry.swap_pct {
+        obj.insert("swap_pct".to_owned(), json!(swap_pct));
+    }
+    if entry.active.is_none()
+        || entry.cap.is_none()
+        || entry.heavy.is_none()
+        || entry.slots.is_none()
+        || entry.cores.is_none()
+    {
+        push_unique_reason(reasons, "capacity unknown");
+    }
+    if let (Some(active), Some(cap)) = (entry.active, entry.cap)
+        && cap > 0
+        && active >= cap
+    {
+        push_unique_reason(reasons, "worker cap");
+    }
+    if let (Some(heavy), Some(slots)) = (entry.heavy, entry.slots)
+        && slots > 0
+        && heavy >= slots
+    {
+        push_unique_reason(reasons, "heavy slots busy");
+    }
+    if let Some(swap_pct) = entry.swap_pct
+        && swap_pct >= SWAP_BUSY_THRESHOLD_PCT
+        && !reasons.iter().any(|r| r.starts_with("swap busy"))
+    {
+        push_unique_reason(reasons, &format!("swap busy ({swap_pct}%)"));
+    }
+}
+
+fn append_worker_row_reasons(
+    reasons: &mut Vec<String>,
+    row: &Value,
+    ci_reading: Option<&CiHostReading>,
+) {
+    let status_ok = row.get("status").and_then(Value::as_str) == Some("ok");
+    let health = row.get("health");
+    let has_disk = health
+        .and_then(|h| h.get("diskMiB"))
+        .and_then(Value::as_u64)
+        .is_some();
+    let has_floor = health
+        .and_then(|h| h.get("floorGiB"))
+        .and_then(Value::as_u64)
+        .is_some_and(|v| v > 0);
+    if !status_ok || !has_disk || !has_floor {
+        push_unique_reason(reasons, "inventory unknown");
+    }
+    if health
+        .and_then(|h| h.get("lowDisk"))
+        .and_then(Value::as_bool)
+        == Some(true)
+    {
+        push_unique_reason(reasons, "low disk");
+    }
+    if ci_reading.map(|r| r.state) != Some(CiHostState::Clear) {
+        push_unique_reason(reasons, ADMIT_ONLY_REASON);
+    }
 }
 
 fn build_observed_worker_row(
     host: &str,
     roster_raw: &str,
     health_json: Value,
-    alias: Option<String>,
     prior_worker: Option<&PriorWorkerAgents>,
     now_secs: i64,
 ) -> Value {
@@ -378,17 +711,33 @@ fn build_observed_worker_row(
         row["agents"] = Value::Array(prior.agents.clone());
     }
     row["health"] = health_json;
-    if let Some(name) = alias {
-        row["placement"] = json!({ "name": name, "reasons": [] });
-    }
     row
+}
+
+fn apply_stale_ci_flags_fallback(
+    summary: &mut CiHostReading,
+    prior: Option<&CiHostReading>,
+    now_secs: i64,
+) {
+    let Some(prev) = prior else {
+        return;
+    };
+    if prev.at <= 0
+        || now_secs.abs_diff(prev.at) > PRIOR_AGENTS_MAX_AGE_SECS
+        || prev.flags.is_empty()
+    {
+        return;
+    }
+    let mut merged: BTreeSet<CiFlag> = summary.flags.iter().copied().collect();
+    merged.extend(prev.flags.iter().copied());
+    summary.flags = merged.into_iter().collect();
 }
 
 #[derive(Default)]
 struct ProbeAccumulator {
     failed: Vec<String>,
     workers: BTreeMap<String, Value>,
-    ci_hosts: BTreeMap<String, Value>,
+    ci_readings: BTreeMap<String, CiHostReading>,
     playbooks: Vec<PlaybookRunSnapshot>,
 }
 
@@ -402,9 +751,9 @@ impl ProbeAccumulator {
         now_secs: i64,
     ) {
         if ci_mode != CiProbeMode::None {
-            let summary = summarize_ci_sample(None, prior.ci.get(host), now_secs);
-            self.ci_hosts
-                .insert(host.to_owned(), ci_reading_to_json(&summary));
+            let mut summary = summarize_ci_sample(None, prior.ci.get(host), now_secs);
+            apply_stale_ci_flags_fallback(&mut summary, prior.ci.get(host), now_secs);
+            self.ci_readings.insert(host.to_owned(), summary);
         }
         if role == HostRole::Worker {
             self.failed.push(host.to_owned());
@@ -904,7 +1253,7 @@ fn parse_prior_monitor_state(prior_monitor_json: Option<&str>, now_secs: i64) ->
     if let Ok(raw) = fs::read_to_string(path)
         && let Ok(doc) = serde_json::from_str::<Value>(&raw)
     {
-        collect_prior_ci_readings(&doc, &mut state.ci);
+        collect_prior_ci_state(&doc, &mut state);
         collect_prior_worker_agents(&doc, now_secs, &mut state.workers);
     }
     if let Some(sibling_path) = sibling_rust_monitor_path(path)
@@ -912,21 +1261,62 @@ fn parse_prior_monitor_state(prior_monitor_json: Option<&str>, now_secs: i64) ->
         && let Ok(doc) = serde_json::from_str::<Value>(&raw)
     {
         collect_prior_worker_agents(&doc, now_secs, &mut state.workers);
+        let sibling_ci_at = doc
+            .get("ci")
+            .and_then(|c| c.get("at"))
+            .and_then(Value::as_i64)
+            .unwrap_or(0);
+        if sibling_ci_at > state.ci_at || (state.ci.is_empty() && sibling_ci_at > 0) {
+            collect_prior_ci_state(&doc, &mut state);
+        }
     }
     state
 }
 
-fn collect_prior_ci_readings(doc: &Value, out: &mut BTreeMap<String, CiHostReading>) {
-    let Some(hosts) = doc
-        .get("ci")
-        .and_then(|c| c.get("hosts"))
-        .and_then(Value::as_object)
-    else {
+fn collect_prior_ci_state(doc: &Value, state: &mut PriorMonitorState) {
+    let Some(ci) = doc.get("ci") else {
+        return;
+    };
+    if let Some(at) = ci.get("at").and_then(Value::as_i64) {
+        state.ci_at = state.ci_at.max(at);
+    }
+    collect_prior_ci_readings(ci, &mut state.ci);
+    collect_prior_ci_history(ci, &mut state.ci_history);
+}
+
+fn collect_prior_ci_readings(ci: &Value, out: &mut BTreeMap<String, CiHostReading>) {
+    let Some(hosts) = ci.get("hosts").and_then(Value::as_object) else {
         return;
     };
     for (host, val) in hosts {
+        let state = match val.get("state").and_then(Value::as_str) {
+            Some("clear") => CiHostState::Clear,
+            Some("defer-heavy") => CiHostState::DeferHeavy,
+            _ => CiHostState::Unknown,
+        };
+        let flags: Vec<CiFlag> = val
+            .get("flags")
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|v| v.as_str().and_then(CiFlag::parse_wire))
+                    .collect::<BTreeSet<_>>()
+                    .into_iter()
+                    .collect()
+            })
+            .unwrap_or_default();
+        let suites = parse_prior_ci_suites(val.get("suites"));
+        let slice = val.get("slice").and_then(|s| {
+            Some(CiSliceSample {
+                epoch: s.get("epoch")?.as_str()?.to_owned(),
+                limit_mib: s.get("limit")?.as_u64()?,
+                anon_mib: s.get("anon")?.as_u64()?,
+                kills: s.get("kills")?.as_u64()?,
+            })
+        });
         let baseline = val.get("baseline").and_then(|b| {
-            Some(coord_domain::CiKillBaseline {
+            Some(CiKillBaseline {
                 epoch: b.get("epoch")?.as_str()?.to_owned(),
                 kills: b.get("kills")?.as_u64()?,
             })
@@ -935,18 +1325,171 @@ fn collect_prior_ci_readings(doc: &Value, out: &mut BTreeMap<String, CiHostReadi
             host.clone(),
             CiHostReading {
                 at: val.get("at").and_then(Value::as_i64).unwrap_or(0),
-                state: coord_domain::CiHostState::Unknown,
-                flags: Vec::new(),
-                total_mib: None,
-                free_mib: None,
-                suites: Vec::new(),
-                slice: None,
+                state,
+                flags,
+                total_mib: val.get("total").and_then(Value::as_u64),
+                free_mib: val.get("free").and_then(Value::as_u64),
+                suites,
+                slice,
                 baseline,
                 kill_at: val.get("killAt").and_then(Value::as_i64),
                 new_kills: val.get("newKills").and_then(Value::as_u64),
             },
         );
     }
+}
+
+fn parse_prior_ci_suites(raw: Option<&Value>) -> Vec<CiSuiteSample> {
+    raw.and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|s| {
+                    Some(CiSuiteSample {
+                        name: s.get("name")?.as_str()?.to_owned(),
+                        count: s.get("count")?.as_u64()?,
+                        anon_mib: s.get("anon")?.as_u64()?,
+                        locations: s.get("locations")?.as_u64()?,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn collect_prior_ci_history(ci: &Value, out: &mut Vec<PriorCiHistoryEntry>) {
+    let Some(items) = ci.get("history").and_then(Value::as_array) else {
+        return;
+    };
+    for item in items {
+        let Some(at) = item.get("at").and_then(Value::as_i64).filter(|&t| t > 0) else {
+            continue;
+        };
+        let Some(host) = item
+            .get("host")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|h| !h.is_empty())
+        else {
+            continue;
+        };
+        let flags: Vec<String> = item
+            .get("flags")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default();
+        if flags.is_empty() {
+            continue;
+        }
+        out.push(PriorCiHistoryEntry {
+            at,
+            host: host.to_owned(),
+            flags,
+            free: item.get("free").and_then(Value::as_u64),
+            tests_mib: item.get("testsMiB").and_then(Value::as_u64),
+            new_kills: item.get("newKills").and_then(Value::as_u64),
+            suites: parse_prior_ci_suites(item.get("suites")),
+        });
+    }
+}
+
+fn build_ci_history(
+    prior_history: &[PriorCiHistoryEntry],
+    prior_hosts: &BTreeMap<String, CiHostReading>,
+    current_hosts: &BTreeMap<String, CiHostReading>,
+    now_secs: i64,
+) -> Vec<Value> {
+    let mut combined = Vec::with_capacity(prior_history.len().saturating_add(current_hosts.len()));
+    for (host, row) in current_hosts {
+        let prev_flags = prior_hosts
+            .get(host)
+            .map_or(&[][..], |prev| prev.flags.as_slice());
+        let flags_changed = row.flags != prev_flags;
+        let has_new_kills = row.new_kills.is_some_and(|k| k > 0);
+        if row.flags.is_empty() || (!has_new_kills && !flags_changed) {
+            continue;
+        }
+        let tests_mib = row.total_mib.map(|_| {
+            row.suites
+                .iter()
+                .fold(0_u64, |acc, s| acc.saturating_add(s.anon_mib))
+        });
+        let heavy_suites: Vec<CiSuiteSample> = row
+            .suites
+            .iter()
+            .filter(|s| s.anon_mib >= HEAVY_HISTORY_SUITE_MIN_MIB)
+            .take(MAX_HISTORY_SUITES)
+            .cloned()
+            .collect();
+        combined.push(PriorCiHistoryEntry {
+            at: now_secs,
+            host: host.clone(),
+            flags: row.flags.iter().map(|f| f.as_str().to_owned()).collect(),
+            free: row.free_mib,
+            tests_mib,
+            new_kills: row.new_kills,
+            suites: heavy_suites,
+        });
+    }
+    combined.extend(prior_history.iter().cloned());
+    combined.sort_by_key(|entry| std::cmp::Reverse(entry.at));
+
+    let mut seen = BTreeSet::new();
+    let mut deduped = Vec::with_capacity(CI_HISTORY_CAP);
+    for entry in combined {
+        let key = (
+            entry.at,
+            entry.host.clone(),
+            entry.flags.clone(),
+            entry.new_kills,
+        );
+        if seen.insert(key) {
+            deduped.push(ci_history_entry_to_json(&entry));
+            if deduped.len() >= CI_HISTORY_CAP {
+                break;
+            }
+        }
+    }
+    deduped
+}
+
+fn ci_history_entry_to_json(entry: &PriorCiHistoryEntry) -> Value {
+    let mut obj = serde_json::Map::new();
+    obj.insert("at".to_owned(), json!(entry.at));
+    obj.insert("host".to_owned(), json!(entry.host));
+    obj.insert("flags".to_owned(), json!(entry.flags));
+    if let Some(free) = entry.free {
+        obj.insert("free".to_owned(), json!(free));
+    }
+    if let Some(tests_mib) = entry.tests_mib {
+        obj.insert("testsMiB".to_owned(), json!(tests_mib));
+    }
+    if let Some(new_kills) = entry.new_kills {
+        obj.insert("newKills".to_owned(), json!(new_kills));
+    }
+    if !entry.suites.is_empty() {
+        let suites: Vec<Value> = entry
+            .suites
+            .iter()
+            .map(|s| {
+                json!({
+                    "name": s.name,
+                    "count": s.count,
+                    "anon": s.anon_mib,
+                    "locations": s.locations
+                })
+            })
+            .collect();
+        obj.insert("suites".to_owned(), Value::Array(suites));
+    }
+    Value::Object(obj)
 }
 
 fn collect_prior_worker_agents(
@@ -1085,5 +1628,67 @@ mod tests {
         let expired_row = expired_acc.workers.get("pat-dev3-ts").expect("worker row");
         assert_eq!(expired_row["status"], "unknown");
         assert!(expired_row.get("agents").is_none());
+    }
+
+    #[test]
+    fn prior_ci_history_and_flags_are_preserved_deduped_and_capped_at_32() {
+        let dir = tempdir().expect("tempdir");
+        let prior_path = dir.path().join("coord.sqlite.monitor.json");
+        let base_at = 1_797_484_000_i64;
+        let prior_history: Vec<Value> = (0..32)
+            .map(|i| {
+                json!({
+                    "at": base_at - i * 60,
+                    "host": "pat-dev-ts",
+                    "flags": ["Low available memory"]
+                })
+            })
+            .collect();
+        fs::write(
+            &prior_path,
+            json!({
+                "at": base_at,
+                "ci": {
+                    "at": base_at,
+                    "hosts": {
+                        "pat-dev3-ts": {
+                            "at": base_at,
+                            "state": "defer-heavy",
+                            "flags": ["Low available memory", "Heavy test process"],
+                            "killAt": base_at - 10
+                        }
+                    },
+                    "history": prior_history
+                }
+            })
+            .to_string(),
+        )
+        .expect("write prior monitor");
+
+        let prior = parse_prior_monitor_state(prior_path.to_str(), base_at + 60);
+        assert_eq!(prior.ci_history.len(), 32);
+        let prior_row = prior.ci.get("pat-dev3-ts").expect("prior ci host");
+        assert!(prior_row.flags.contains(&CiFlag::LowAvailableMemory));
+        assert!(prior_row.flags.contains(&CiFlag::HeavyTestProcess));
+
+        let mut acc = ProbeAccumulator::default();
+        acc.record_failure(
+            "pat-dev3-ts",
+            HostRole::Worker,
+            CiProbeMode::Plain,
+            &prior,
+            base_at + 60,
+        );
+        let fallback = acc.ci_readings.get("pat-dev3-ts").expect("fallback ci");
+        assert_eq!(fallback.state, CiHostState::Unknown);
+        assert!(fallback.flags.contains(&CiFlag::CiReadingsUnavailable));
+        assert!(fallback.flags.contains(&CiFlag::LowAvailableMemory));
+        assert!(fallback.flags.contains(&CiFlag::HeavyTestProcess));
+
+        let history =
+            build_ci_history(&prior.ci_history, &prior.ci, &acc.ci_readings, base_at + 60);
+        assert_eq!(history.len(), 32);
+        assert_eq!(history[0]["host"], "pat-dev3-ts");
+        assert_eq!(history[0]["at"], base_at + 60);
     }
 }

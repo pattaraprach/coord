@@ -1,72 +1,136 @@
-# Run Coord on a private host
+# Run Coord on a Linux VPS
 
-This release gives one owner a private app and runs a monitor independently of the browser. Coord grants attempts to explicitly configured workers after owner approval and capacity checks. Follow the [worker and recovery guide](../docs/operations.md) before enabling dispatch. Paid session creation and deployment stay with existing tooling. The owner app accepts decisions, including evidence acceptance and waivers. Restrict the owner key to the person who can make those decisions.
+This deployment runs the native Rust `coord` binary directly under `systemd` with zero Node.js runtime dependency:
 
-## Install
+- **`coord.service`** — private Owner Board on loopback only (`127.0.0.1:7840`).
+- **`coord-watch.service`** — native Rust monitor loop (`coord ... watch`) syncing GitHub, observing fleet hosts, and writing `coord.sqlite.monitor.json`.
+- **`coord-staff.service`** — isolated, read-only Staff Status server (`127.0.0.1:7841`) running under a dedicated unprivileged `coord-staff` user with kernel-enforced `ReadOnlyPaths=/var/lib/coord`.
+- **Caddy (`Caddyfile.example`)** — automatic HTTPS reverse proxy for `status.<domain>` -> `127.0.0.1:7841` only.
 
-Use a dedicated Linux machine with systemd, a local filesystem, a C build toolchain, current stable Rust, Git and Node.js 24 with npm. Check that `/usr/bin/node` is Node 24. Build for the target OS and CPU from the source checkout or unpacked source archive. The result includes the optimized Rust executable, pinned runtime dependencies and the private UI template.
+> **Never expose the Owner Board (`127.0.0.1:7840`) to the public internet.** Keep it strictly on loopback and reach it via Tailscale or an SSH tunnel.
+
+## 1. Build and install
+
+On a Linux host with current stable Rust (`cargo`), Git, and `gh` (authenticated for the watched repo):
 
 ```sh
-node --version
-CARGO_BUILD_JOBS=2 scripts/bundle "$HOME/coord-release"
+cargo build --release --locked
 sudo useradd --system --user-group --home-dir /var/lib/coord --shell /usr/sbin/nologin coord
-sudo install -d -o coord -g coord -m 0700 /var/lib/coord
-sudo cp -R "$HOME/coord-release" /opt/coord
-sudo chown -R root:coord /opt/coord
-sudo chmod -R g+rX,o-rwx /opt/coord
-sudo install -m 0644 /opt/coord/deploy/coord.service /etc/systemd/system/coord.service
+sudo useradd --system --user-group --no-create-home --shell /usr/sbin/nologin coord-staff
+sudo usermod -aG coord coord-staff
+
+sudo install -d -o coord -g coord -m 0750 /var/lib/coord
+sudo install -d -o root -g coord -m 0750 /opt/coord
+sudo install -o root -g coord -m 0750 target/release/coord /opt/coord/coord
+
+sudo install -m 0644 deploy/coord.service /etc/systemd/system/coord.service
+sudo install -m 0644 deploy/coord-staff.service /etc/systemd/system/coord-staff.service
 sudo systemctl daemon-reload
 ```
 
-Use a fresh destination. For an upgrade, stop the service and keep the old release and a verified database backup before switching directories. Existing accounts and state survive upgrades.
+Edit `/etc/systemd/system/coord-staff.service` and replace `status.example.com` with your real public Staff Status hostname.
 
-## Connect sources
+## 2. Configure `/etc/coord.env` and the monitor loop
 
-Paseo must be reachable through the server's own loopback endpoint. Register worker hosts there independently of the Mac. Use the server and agent IDs shown by that daemon. If the runtime has a different timeline identity, add it as a new source. Check for a gap before trusting continuity. A disconnected source stays visible. The monitor reads pages and never sends a prompt.
-
-To follow handoffs use `--coordinator-server srv_example --coordinator-file /var/lib/coord/coord-id` instead of a fixed coordinator agent. The handoff process must maintain this file on the server. Store a single agent UUID and restrict writes to trusted operators. The monitor reads it every cycle.
-
-For workboard reconciliation, supply a current local SQLite copy from the existing tracker. Keep its producer independent of the Mac. Use SQLite online backup on the producing host and atomically replace the exported copy. Copying only the main file of a live WAL database can lose recent updates. Give coord read access. Use a separate directory from the checkout.
-
-Set `/etc/coord.env` to the arguments required on that host. Repeat `--agent` as needed. Omit unconfigured integrations. Without sources the app still accepts owner messages and local MCP reports.
+Create `/etc/coord.env` (`chmod 0640`, owned `root:coord`) with the environment required by the owner server and monitor loop:
 
 ```ini
-COORD_SOURCES="--agent srv_example/agent-id --port 6767 --workboard /var/lib/coord/work.db"
+# Watched GitHub repository (used by coord-watch.service)
+COORD_REPO=owner/repo
+
+# Optional fleet observation and SSH routing
+# COORD_OBSERVE_HOSTS=dev1-ts,dev2-ts
+# COORD_OBSERVER_JUMPS={"dev2-ts":"dev1-ts"}
+# COORD_CI_HOSTS={"dev1-ts":null}
+# COORD_DISK_MIN_GIB={"dev1-ts":40}
+# COORD_PLACEMENT_ROUTES={"dev1-ts":"dev1"}
+
+# Optional remote PATH override for `coord feedback send` over SSH
+# (default: /home/pat/.local/bin:/home/limitrack/.local/bin:/usr/local/bin:/usr/bin:$PATH)
+# COORD_REMOTE_PATH=/home/coord/.local/bin:/usr/local/bin:/usr/bin:$PATH
+
+# Optional explicit paths for waiting ledger / PR owners / placement helper
+# COORD_WAITING_TSV=/var/lib/coord/waiting.tsv
+# COORD_PR_OWNERS_TSV=/var/lib/coord/pr-owners.tsv
+# COORD_PLACEMENT=/opt/coord/launch-worker
 ```
 
-## Move state
+Install the companion monitor unit `/etc/systemd/system/coord-watch.service` (same user and sandboxing as `coord.service`, with `ProtectHome=read-only` if SSH keys live in `/var/lib/coord/.ssh` — keep keys under `/var/lib/coord/.ssh` with `0700`/`0600` owned by `coord:coord`):
 
-Before switching, stop the old monitor and pause owner changes. Run `scripts/backup /private/coord.sqlite /private/transfer` on the original host. Use a new destination directory. It verifies each SQLite file and omits credentials. Transfer the files privately and restore them under `/var/lib/coord` as coord, mode `0600`. Restore only into an empty state directory. The tracker copy and connection credentials are separate. Keep the original host stopped to prevent diverging histories.
+```ini
+[Unit]
+Description=Coord native monitor loop
+After=network-online.target coord.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=coord
+Group=coord
+StateDirectory=coord
+StateDirectoryMode=0750
+WorkingDirectory=/opt/coord
+EnvironmentFile=/etc/coord.env
+ExecStart=/opt/coord/coord /var/lib/coord/coord.sqlite watch --repo ${COORD_REPO} --interval 60 --monitor-json /var/lib/coord/coord.sqlite.monitor.json
+Restart=on-failure
+RestartSec=10
+UMask=0027
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+MemoryMax=512M
+CPUQuota=50%
+TasksMax=64
+
+[Install]
+WantedBy=multi-user.target
+```
+
+## 3. Cut over state cleanly
+
+1. Pause owner mutations and stop the old host's `coord` / monitor processes so histories cannot diverge.
+2. Create a verified online SQLite backup (`VACUUM INTO`, `PRAGMA integrity_check == ok`, mode `0600`) on the source host. Never copy only the main `.sqlite` file of a live WAL database without a SQLite online backup.
+3. Transfer the verified backup privately to the VPS and place it at `/var/lib/coord/coord.sqlite` owned `coord:coord`, mode `0640` (keep `coord.sqlite.owner-key` strictly `0600 coord:coord` so `coord-staff` can never read it).
+4. Start the services:
 
 ```sh
-sudo systemctl enable --now coord
-sudo systemctl status coord
+sudo systemctl daemon-reload
+sudo systemctl enable --now coord coord-watch coord-staff
+sudo systemctl status coord coord-watch coord-staff
 sudo -u coord /opt/coord/coord /var/lib/coord/coord.sqlite status
 ```
 
-From the owner machine, use `ssh -N -L 7840:127.0.0.1:7840 user@host`. Open `http://127.0.0.1:7840/` locally. Read the generated key privately from `/var/lib/coord/coord.sqlite.owner-key` on the host. The tab remembers it for that browser session. Stop the service, move the key aside and restart to rotate it. Do not expose the port publicly. The loopback host and browser origin must match exactly.
+## 4. Expose Staff Status via Caddy (HTTPS)
 
-For reporting over SSH, configure the trusted host to run `/opt/coord/coord /var/lib/coord/coord.sqlite mcp --reporter worker-1` over standard I/O. Use a distinct fixed reporter per worker. A worker with general shell access as coord can bypass MCP restrictions. Use a restricted command and keep access to files and the owner key private.
+Copy `deploy/Caddyfile.example` to `/etc/caddy/Caddyfile`, replace `status.example.com` with your hostname (matching `--allow-host` in `coord-staff.service`), and reload Caddy:
 
-## Acceptance checks
-
-1. Check the session cursor, any backlog, workboard age and next briefing. Compare the open work with the old monitor.
-2. Shut the laptop and observe an independent worker report after reconnecting. Confirm the original text, owner, next step and missing evidence.
-3. Restore a backup privately and compare outstanding results before any dispatch change. Keep separate off-host backups with restricted access.
-4. Check `journalctl -u coord` if the monitor stops. A missing tracker should show an unavailable warning. Resolve source gaps before changing any cursor.
-
-## Coordinator connection
-
-Use a trusted launcher on the database host to nominate a replacement. Bind the replacement’s session and generation to its own fixed stdio command, `/opt/coord/coord /var/lib/coord/coord.sqlite mcp --coordinator SESSION GENERATION`. Install `skills/coord/SKILL.md` from the bundle in the coordinator profile. Keep private SQLite files and the admin command inaccessible to untrusted agents. Backup copies retain role history, retire previous bindings, hold uncertain work and start paused. Stop old connections before restoring a backup and nominate a fresh identity before reconnecting.
-
-## Multiple projects
-
-Prepare [the private workspace](../docs/projects.md) under `/var/lib/coord`. Use the same unit and replace its start command with this systemd drop-in. Use one service per workspace. Confirm the group fits the unit limits before enabling workers.
-
-```ini
-[Service]
-ExecStart=
-ExecStart=/usr/bin/node /opt/coord/scripts/workspace /var/lib/coord/workspace.json
+```sh
+sudo install -m 0644 deploy/Caddyfile.example /etc/caddy/Caddyfile
+sudo caddy validate --config /etc/caddy/Caddyfile
+sudo systemctl reload caddy
 ```
 
-Keep the same port at both ends of the SSH tunnel. Open `/p/coord/` if `coord` is the registered project ID. Use the workspace key. Monitor all children as one group.
+For private company-only Staff Status access, place Cloudflare Access (Zero Trust) in front of `status.<domain>` or restrict ingress at Caddy.
+
+## 5. Private Owner Board access
+
+Connect over Tailscale or an SSH port forward:
+
+```sh
+ssh -N -L 7840:127.0.0.1:7840 user@your-vps
+```
+
+Open `http://127.0.0.1:7840/` locally. Read the generated owner bearer key privately from `/var/lib/coord/coord.sqlite.owner-key` (`0600 coord:coord`). To rotate the owner key, stop `coord.service`, remove or archive `coord.sqlite.owner-key`, and restart `coord.service`.
+
+## 6. MCP connections and acceptance checks
+
+- **Worker reporting over SSH:** restrict the SSH command to `/opt/coord/coord /var/lib/coord/coord.sqlite mcp --reporter <worker-id>` with a distinct reporter per worker.
+- **Coordinator binding:** launch with `/opt/coord/coord /var/lib/coord/coord.sqlite mcp --coordinator <SESSION> <GENERATION>`.
+- **Post-cutover checks:**
+  1. `curl -sf http://127.0.0.1:7841/api/health` returns `{"ok":true,"service":"coord-staff"}`.
+  2. `curl -sf https://status.<domain>/api/staff-status` returns sanitized items with zero hostnames, UUIDs, or owner secrets.
+  3. Confirm `sudo -u coord-staff cat /var/lib/coord/coord.sqlite.owner-key` fails with `Permission denied`.
+  4. Check `journalctl -u coord -u coord-watch -u coord-staff -n 50` for clean startup and fresh monitor cycles.
+  5. Schedule periodic verified backups to a separate backup directory / off-host storage and test restoring a copy privately.
