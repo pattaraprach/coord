@@ -2,6 +2,7 @@
 //! backed natively by `coord.sqlite` via `coord-intake` with no Mac trial cutoff.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use axum::Json;
@@ -13,9 +14,15 @@ use uuid::Uuid;
 use crate::owner::sse::QuestionEventBus;
 
 const DEFAULT_VERIFY_TEXT: &str = "Owner verified the evidence.";
-const OWNER_API_NOTICE_TOKEN: &str = "owner-api";
 /// File holding the live coordinator's agent id, as the monitor and Paseo sessions read it.
 const COORDINATOR_FILE_ENV: &str = "COORD_COORDINATOR_FILE";
+/// Paseo server hosting the coordinator, as the monitor reads it.
+const COORDINATOR_SERVER_ENV: &str = "COORD_COORDINATOR_SERVER";
+/// Local Paseo daemon port, as the monitor reads it.
+const PASEO_PORT_ENV: &str = "COORD_PASEO_PORT";
+const DEFAULT_PASEO_PORT: u16 = 6767;
+/// Title prefix older board builds wrote in place of a missing question.
+const SYNTHESIZED_TITLE_PREFIX: &str = "Selected · ";
 const NO_TARGET_WARNING: &str = "No live coordinator found. Sending is paused.";
 /// Title phrases the board treats as information or a parked wait, never a decision.
 const NOT_A_DECISION: &[&str] = &["no action", "info", "waits until", "counts them first"];
@@ -166,13 +173,49 @@ async fn handle_send(
     let _ = coord_intake::record_answer_notice(
         db_path,
         batch_id,
-        OWNER_API_NOTICE_TOKEN,
+        coord_intake::OWNER_API_NOTICE_TOKEN,
         "queued",
         now_secs.max(0),
     )
     .await;
+    spawn_answer_delivery(db_path, &target, now_secs, bus);
     bus.notify_refresh();
     handle_get(db_path, now_secs).await
+}
+
+/// Send the queued answers to the coordinator now instead of waiting for the next monitor
+/// cycle, then refresh every open board. The monitor retries anything this attempt misses.
+fn spawn_answer_delivery(db_path: &str, target: &str, now_secs: i64, bus: &QuestionEventBus) {
+    let config = answer_delivery_config(target, |key| std::env::var(key).ok());
+    let db_path = db_path.to_owned();
+    let bus = bus.clone();
+    tokio::spawn(async move {
+        let reply = coord_intake::deliver_pending_answers(&db_path, &config, now_secs).await;
+        if !reply.succeeded() {
+            let _ = writeln!(
+                std::io::stderr().lock(),
+                "coord: owner answer delivery failed: {}",
+                reply.json()
+            );
+        }
+        bus.notify_refresh();
+    });
+}
+
+fn answer_delivery_config<F>(target: &str, get_env: F) -> coord_intake::AnswerDeliveryConfig
+where
+    F: Fn(&str) -> Option<String>,
+{
+    let env = |key: &str| {
+        get_env(key)
+            .map(|raw| raw.trim().to_owned())
+            .filter(|raw| !raw.is_empty())
+    };
+    let port = env(PASEO_PORT_ENV)
+        .and_then(|raw| raw.parse::<u16>().ok())
+        .filter(|port| *port > 0)
+        .unwrap_or(DEFAULT_PASEO_PORT);
+    coord_intake::AnswerDeliveryConfig::new(port, env(COORDINATOR_SERVER_ENV), session_uuid(target))
 }
 
 async fn resolve_send_target(db_path: &str, data: &Value) -> Option<String> {
@@ -247,7 +290,8 @@ async fn build_questions_view(db_path: &str, now_secs: i64) -> Result<Value, Str
     let answers_doc: Value =
         serde_json::from_str(answers_reply.json()).map_err(|err| err.to_string())?;
     let notices_by_batch = group_notices_by_batch(answers_doc.get("notices"));
-    let history = build_history_entries(answers_doc.get("answers"), &notices_by_batch);
+    let titles = load_question_titles(db_path, now_secs).await;
+    let history = build_history_entries(answers_doc.get("answers"), &notices_by_batch, &titles);
     let hidden = collect_hidden_revisions(&history);
 
     let open_questions = load_open_questions(db_path, now_secs, &hidden).await;
@@ -324,6 +368,7 @@ fn group_notices_by_batch(raw_notices: Option<&Value>) -> BTreeMap<String, Vec<V
 fn build_history_entries(
     raw_answers: Option<&Value>,
     notices_by_batch: &BTreeMap<String, Vec<Value>>,
+    titles: &BTreeMap<String, String>,
 ) -> Vec<Value> {
     let Some(items) = raw_answers.and_then(Value::as_array) else {
         return Vec::new();
@@ -332,7 +377,7 @@ fn build_history_entries(
         .iter()
         .cloned()
         .map(|mut entry| {
-            ensure_question_title(&mut entry);
+            ensure_question_title(&mut entry, titles);
             let batch = entry
                 .get("batch")
                 .and_then(Value::as_str)
@@ -346,14 +391,14 @@ fn build_history_entries(
         .collect()
 }
 
-fn ensure_question_title(entry: &mut Value) {
+/// Give a history entry the question the owner was asked, never a restatement of the answer.
+///
+/// A stored title that is missing, equals the ref, or was synthesized as `Selected · <answer>`
+/// is replaced by the question title in `owner_questions`; with no stored question the entry
+/// gets a neutral `Decision <ref>` label.
+fn ensure_question_title(entry: &mut Value, titles: &BTreeMap<String, String>) {
     let item_ref = entry
         .get("ref")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_owned();
-    let choice = entry
-        .get("choice")
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_owned();
@@ -364,27 +409,47 @@ fn ensure_question_title(entry: &mut Value) {
         .get("title")
         .and_then(Value::as_str)
         .map(str::trim)
-        .is_none_or(|title| title.is_empty() || title == item_ref);
+        .is_none_or(|title| is_placeholder_title(title, &item_ref));
     if !needs_title {
         return;
     }
-    let selected_label = q
-        .get("choices")
+    let title = titles
+        .get(&item_ref)
+        .cloned()
+        .unwrap_or_else(|| format!("Decision {item_ref}"));
+    q.insert("title".to_owned(), Value::String(title));
+}
+
+fn is_placeholder_title(title: &str, item_ref: &str) -> bool {
+    title.is_empty() || title == item_ref || title.starts_with(SYNTHESIZED_TITLE_PREFIX)
+}
+
+/// Every stored owner question's title by ref (open, answered and closed).
+async fn load_question_titles(db_path: &str, now_secs: i64) -> BTreeMap<String, String> {
+    let args = vec!["ls".to_owned(), "--all".to_owned()];
+    let reply = coord_intake::oq_rich::oq_cli_rich(db_path, &args, now_secs).await;
+    if !reply.succeeded() {
+        return BTreeMap::new();
+    }
+    serde_json::from_str::<Value>(reply.json())
+        .ok()
+        .as_ref()
+        .and_then(|doc| doc.get("items"))
         .and_then(Value::as_array)
-        .and_then(|choices| {
-            choices.iter().find_map(|pair| {
-                let arr = pair.as_array()?;
-                (arr.first().and_then(Value::as_str) == Some(choice.as_str()))
-                    .then(|| arr.get(1).and_then(Value::as_str).map(str::trim))
-                    .flatten()
-                    .filter(|s| !s.is_empty())
-            })
-        });
-    let fallback = match selected_label {
-        Some(label) => format!("Selected · {label}"),
-        None => format!("Decision {item_ref}"),
-    };
-    q.insert("title".to_owned(), Value::String(fallback));
+        .map(|items| question_titles(items))
+        .unwrap_or_default()
+}
+
+fn question_titles(items: &[Value]) -> BTreeMap<String, String> {
+    items
+        .iter()
+        .filter_map(|item| {
+            let item_ref = item.get("ref").and_then(Value::as_str)?.trim();
+            let title = item.get("title").and_then(Value::as_str)?.trim();
+            (!is_placeholder_title(title, item_ref))
+                .then(|| (item_ref.to_owned(), title.to_owned()))
+        })
+        .collect()
 }
 
 fn collect_hidden_revisions(history: &[Value]) -> BTreeSet<(String, String)> {
@@ -797,5 +862,87 @@ mod tests {
         // No coordinator in this fixture: the board gets an empty target and a reason.
         assert_eq!(view["target"], "");
         assert_eq!(view["warning"], NO_TARGET_WARNING);
+    }
+
+    #[tokio::test]
+    async fn history_shows_the_stored_question_instead_of_the_answer() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("coord.sqlite");
+        let db = db.to_str().unwrap();
+        let asked = "How should W1500 land on main?";
+        let reply = coord_intake::oq_rich::oq_cli_rich(
+            db,
+            &args(&[
+                "add",
+                "T1216M.11",
+                asked,
+                "--choice",
+                "squash:Squash and merge",
+            ]),
+            50,
+        )
+        .await;
+        assert!(reply.succeeded(), "{}", reply.json());
+        let reply =
+            coord_intake::oq_rich::oq_cli_rich(db, &args(&["answer", "T1216M.11"]), 55).await;
+        assert!(reply.succeeded(), "{}", reply.json());
+
+        let answer = |item_ref: &str, title: &str| {
+            json!({
+                "ref": item_ref, "revision": "v50", "choice": "squash", "note": "",
+                "question": {
+                    "ref": item_ref, "title": title, "kind": "q",
+                    "choices": [["squash", "Squash and merge"]]
+                }
+            })
+        };
+        let enqueue = json!({
+            "kind": "enqueue_answers",
+            "id": "c0ffee00-1111-4222-8333-444444444444",
+            "target": VPS_MAIN,
+            "now_ms": 60_000,
+            "answers": [
+                answer("T1216M.11", "Selected · Squash and merge"),
+                answer("T1216M.12", "T1216M.12"),
+            ]
+        });
+        let reply = coord_intake::administer(db, &enqueue.to_string()).await;
+        assert!(reply.succeeded(), "{}", reply.json());
+
+        let view = build_questions_view(db, 70).await.unwrap();
+        let history = view["history"].as_array().unwrap();
+        assert_eq!(by_ref(history, "T1216M.11")["question"]["title"], asked);
+        assert_eq!(
+            by_ref(history, "T1216M.12")["question"]["title"],
+            "Decision T1216M.12",
+            "without a stored question the label must not repeat the answer"
+        );
+    }
+
+    #[test]
+    fn delivery_config_reads_the_monitor_environment() {
+        let env = |pairs: &'static [(&'static str, &'static str)]| {
+            move |key: &str| {
+                pairs
+                    .iter()
+                    .find(|(k, _)| *k == key)
+                    .map(|(_, v)| (*v).to_owned())
+            }
+        };
+        let config = answer_delivery_config(
+            &format!("paseo/srv_vps1/{VPS_MAIN}"),
+            env(&[
+                ("COORD_PASEO_PORT", "7001"),
+                ("COORD_COORDINATOR_SERVER", " srv_vps1 "),
+            ]),
+        );
+        assert_eq!(config.paseo_port, 7001);
+        assert_eq!(config.coordinator_server.as_deref(), Some("srv_vps1"));
+        assert_eq!(config.fallback_target.as_deref(), Some(VPS_MAIN));
+
+        let config = answer_delivery_config("garbage", env(&[("COORD_PASEO_PORT", "0")]));
+        assert_eq!(config.paseo_port, DEFAULT_PASEO_PORT);
+        assert_eq!(config.coordinator_server, None);
+        assert_eq!(config.fallback_target, None);
     }
 }

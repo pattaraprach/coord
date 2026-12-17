@@ -3,24 +3,57 @@
 
 use std::io::{self, Write};
 use std::process::ExitCode;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
 use axum::extract::{DefaultBodyLimit, Request, State};
-use axum::http::{HeaderValue, Method, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use tokio::net::TcpListener;
 use tokio::sync::Mutex;
+use tower_http::compression::CompressionLayer;
 
 const DEFAULT_BIND_ADDR: &str = "127.0.0.1:7841";
 const CACHE_TTL: Duration = Duration::from_secs(5);
 const MAX_BODY_BYTES: usize = 4 * 1024;
 const STAFF_HTML: &str = include_str!("../assets/staff.html");
+/// The page is built into the binary, so the browser may keep it as long as it revalidates.
+const STAFF_PAGE_CACHE: &str = "private, no-cache";
+/// Weak tag of [`STAFF_HTML`]: gzip, Brotli and identity responses share it.
+static STAFF_ETAG: LazyLock<StaffEtag> = LazyLock::new(|| StaffEtag::new(STAFF_HTML));
 const STAFF_CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; img-src data:; frame-ancestors 'none'";
+
+struct StaffEtag {
+    /// Quoted content hash, compared against `If-None-Match` with any `W/` prefix removed.
+    opaque: String,
+    header: HeaderValue,
+}
+
+impl StaffEtag {
+    fn new(html: &str) -> Self {
+        let digest = Sha256::digest(html.as_bytes());
+        let opaque = format!("\"{}\"", hex::encode(&digest[..16]));
+        let header = HeaderValue::from_str(&format!("W/{opaque}"))
+            .expect("a quoted hex digest is a valid header value");
+        Self { opaque, header }
+    }
+
+    /// Weak comparison (RFC 9110 §13.1.2): `*` or any listed tag with the same opaque value.
+    fn matches(&self, request_headers: &HeaderMap) -> bool {
+        request_headers
+            .get_all(header::IF_NONE_MATCH)
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .flat_map(|v| v.split(','))
+            .map(str::trim)
+            .any(|tag| tag == "*" || tag.strip_prefix("W/").unwrap_or(tag) == self.opaque)
+    }
+}
 
 #[derive(Debug, Clone)]
 pub(crate) struct StaffServeConfig {
@@ -92,8 +125,14 @@ where
 
 fn build_router(state: Arc<StaffState>) -> Router {
     Router::new()
-        .route("/", get(|| std::future::ready(staff_page())))
-        .route("/staff", get(|| std::future::ready(staff_page())))
+        .route(
+            "/",
+            get(|headers: HeaderMap| std::future::ready(staff_page(&headers))),
+        )
+        .route(
+            "/staff",
+            get(|headers: HeaderMap| std::future::ready(staff_page(&headers))),
+        )
         .route("/api/health", get(|| std::future::ready(health())))
         .route("/api/staff-status", get(handle_staff_status))
         .fallback(|| std::future::ready(not_found()))
@@ -103,6 +142,7 @@ fn build_router(state: Arc<StaffState>) -> Router {
             Arc::clone(&state),
             security_middleware,
         ))
+        .layer(CompressionLayer::new())
         .with_state(state)
 }
 
@@ -190,10 +230,14 @@ fn is_allowed_host(allowed_hosts: &[String], candidate: &str) -> bool {
         .any(|allowed| allowed.eq_ignore_ascii_case(trimmed))
 }
 
+/// Add the security headers. A response that chose its own `Cache-Control` keeps it; every
+/// other response, live status included, is `no-store`.
 fn with_security_headers(mut res: Response) -> Response {
     let headers = res.headers_mut();
+    headers
+        .entry(header::CACHE_CONTROL)
+        .or_insert(HeaderValue::from_static("no-store"));
     for (name, val) in [
-        (header::CACHE_CONTROL, "no-store"),
         (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
         (header::X_FRAME_OPTIONS, "DENY"),
         (header::REFERRER_POLICY, "no-referrer"),
@@ -205,8 +249,21 @@ fn with_security_headers(mut res: Response) -> Response {
     res
 }
 
-fn staff_page() -> Response {
-    Html(STAFF_HTML).into_response()
+/// Serve the embedded page, answering `304` when the browser already holds this build.
+fn staff_page(request_headers: &HeaderMap) -> Response {
+    let etag = &*STAFF_ETAG;
+    let mut res = if etag.matches(request_headers) {
+        StatusCode::NOT_MODIFIED.into_response()
+    } else {
+        Html(STAFF_HTML).into_response()
+    };
+    let headers = res.headers_mut();
+    headers.insert(header::ETAG, etag.header.clone());
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static(STAFF_PAGE_CACHE),
+    );
+    res
 }
 
 fn health() -> Response {
@@ -410,7 +467,7 @@ mod tests {
 
     #[test]
     fn static_responses_have_expected_status_and_headers() {
-        let page = staff_page();
+        let page = staff_page(&HeaderMap::new());
         assert_eq!(page.status(), StatusCode::OK);
         assert_eq!(
             page.headers().get(header::CONTENT_TYPE),
@@ -509,5 +566,93 @@ mod tests {
             read_json_response(handle_staff_status(State(state)).await).await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(missing_body["error"], "staff status unavailable");
+    }
+
+    /// Raw HTTP/1.1 GET against a live staff server; returns the status line and headers.
+    async fn raw_get(addr: std::net::SocketAddr, path: &str, extra: &str) -> (String, HeaderMap) {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let request =
+            format!("GET {path} HTTP/1.1\r\nHost: {addr}\r\n{extra}Connection: close\r\n\r\n");
+        stream.write_all(request.as_bytes()).await.unwrap();
+        let mut raw = Vec::new();
+        stream.read_to_end(&mut raw).await.unwrap();
+        let end = raw
+            .windows(4)
+            .position(|w| w == b"\r\n\r\n")
+            .expect("response head");
+        let head = String::from_utf8(raw[..end].to_vec()).unwrap();
+        let mut lines = head.split("\r\n");
+        let status = lines.next().unwrap().to_owned();
+        let mut headers = HeaderMap::new();
+        for line in lines {
+            let (name, value) = line.split_once(':').unwrap();
+            headers.append(
+                header::HeaderName::from_bytes(name.trim().as_bytes()).unwrap(),
+                HeaderValue::from_str(value.trim()).unwrap(),
+            );
+        }
+        (status, headers)
+    }
+
+    #[tokio::test]
+    async fn staff_page_is_compressed_tagged_and_revalidates() {
+        let dir = tempfile::tempdir().unwrap();
+        let snapshot = dir.path().join("staff-status.json");
+        std::fs::write(
+            &snapshot,
+            json!({"summary": {"all": 0}, "items": []}).to_string(),
+        )
+        .unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let config = StaffServeConfig {
+            db_path: dir.path().join("coord.sqlite").display().to_string(),
+            snapshot_path: Some(snapshot.display().to_string()),
+            bind_addr: String::new(),
+            allowed_hosts: Vec::new(),
+        };
+        let server = tokio::spawn(serve_staff_with_listener(listener, config, async {
+            let _ = stopped.await;
+        }));
+
+        let (status, headers) = raw_get(addr, "/staff", "Accept-Encoding: gzip\r\n").await;
+        assert!(status.contains(" 200 "), "{status}");
+        assert_eq!(headers.get(header::CONTENT_ENCODING).unwrap(), "gzip");
+        assert_eq!(
+            headers.get(header::CACHE_CONTROL).unwrap(),
+            STAFF_PAGE_CACHE
+        );
+        let etag = headers
+            .get(header::ETAG)
+            .expect("ETag")
+            .to_str()
+            .unwrap()
+            .to_owned();
+        assert!(etag.starts_with("W/\""), "{etag}");
+
+        let (status, headers) =
+            raw_get(addr, "/staff", &format!("If-None-Match: {etag}\r\n")).await;
+        assert!(status.contains(" 304 "), "{status}");
+        assert_eq!(headers.get(header::ETAG).unwrap(), etag.as_str());
+
+        let (status, headers) = raw_get(addr, "/staff", "If-None-Match: \"other-build\"\r\n").await;
+        assert!(
+            status.contains(" 200 "),
+            "a different build downloads again: {status}"
+        );
+        assert!(
+            headers.get(header::CONTENT_ENCODING).is_none(),
+            "identity without Accept-Encoding"
+        );
+
+        let (status, headers) = raw_get(addr, "/api/staff-status", "Accept-Encoding: br\r\n").await;
+        assert!(status.contains(" 200 "), "{status}");
+        assert_eq!(headers.get(header::CACHE_CONTROL).unwrap(), "no-store");
+        assert!(headers.get(header::ETAG).is_none());
+
+        stop.send(()).unwrap();
+        server.await.unwrap().unwrap();
     }
 }

@@ -19,7 +19,7 @@ use crate::paseo::{
 use crate::{Reply, db, error::AppError, error::CommandReply};
 
 use super::{
-    checks_cli,
+    answer_store, checks_cli,
     digest_store::{self, PublishDigestInput},
     feedback::dropped_work_check,
     github_transport::{GhCliClient, GitHubClient, sync_github_workboard_inner},
@@ -174,6 +174,32 @@ where
     )
     .map_err(|err| err.to_string())?;
     Ok((port, Some(sessions)))
+}
+
+/// Where queued owner answers go: the coordinator the monitor resolves from its session pointer.
+fn answer_delivery_config(config: &WatchConfig) -> answer_store::AnswerDeliveryConfig {
+    let sessions = config.paseo_sessions.as_ref();
+    let coordinator = sessions
+        .map(resolve_sessions)
+        .filter(|resolved| resolved.coordinator.is_some())
+        .and_then(|resolved| resolved.targets.into_iter().next());
+    let server = coordinator
+        .as_ref()
+        .map(|target| target.server.clone())
+        .or_else(|| sessions.and_then(|s| s.coordinator_server.clone()));
+    answer_store::AnswerDeliveryConfig::new(
+        config.paseo_port,
+        server,
+        coordinator.map(|target| target.agent),
+    )
+}
+
+/// Send owner answers the board queued, retrying any stuck or unconfirmed batch after its cooldown.
+async fn deliver_watch_answers(config: &WatchConfig, now_secs: i64) -> Value {
+    let delivery = answer_delivery_config(config);
+    let reply = answer_store::deliver_pending_answers(&config.db_path, &delivery, now_secs).await;
+    serde_json::from_str(reply.json())
+        .unwrap_or_else(|_| json!({ "error": "invalid answer delivery response" }))
 }
 
 enum PaseoSyncOutcome {
@@ -371,6 +397,8 @@ async fn run_watch_cycle_inner<C: GitHubClient>(
             .await
             .map_or_else(|e| json!({ "error": e.message() }), |o| o.to_json());
 
+    let answer_delivery = deliver_watch_answers(config, now_secs).await;
+
     let staff_snapshot = publish_optional_staff_snapshot(
         &config.db_path,
         config.staff_snapshot_path.as_deref(),
@@ -394,6 +422,7 @@ async fn run_watch_cycle_inner<C: GitHubClient>(
         "ledger_checks": ledger_checks,
         "digest": digest,
         "digest_delivery": digest_delivery,
+        "answer_delivery": answer_delivery,
         "staff_snapshot": staff_snapshot
     }))
 }

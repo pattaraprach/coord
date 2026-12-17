@@ -16,6 +16,11 @@ mod execution;
 pub use execution::ledger_bus;
 pub use execution::oq_rich;
 pub use execution::{
+    AnswerDeliveryConfig, AnswerMessage, AnswerTransport, DEFAULT_ANSWER_RETRY_COOLDOWN_SECS,
+    OWNER_API_NOTICE_TOKEN, PaseoAnswerTransport, deliver_pending_answers,
+    deliver_pending_answers_with,
+};
+pub use execution::{
     CommitInclusion, Coordinator, DEFAULT_PROJECT, FleetObserverConfig, GhCliClient, GitHubClient,
     LegacyDbPaths, LegacySyncMode, ReleaseHistoryEntry, SQLITE_ONLY_ENV, WatchConfig, WatchMode,
     administer, backup_database, check_brief, check_rules, ci_health, dispatch, dropped_work_check,

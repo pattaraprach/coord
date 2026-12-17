@@ -41,6 +41,10 @@ fn spawn_server(dir: &Path, opts: &SpawnOptions<'_>) -> (u16, String, ServerGuar
     if let Some(html) = opts.board_html {
         cmd.args(["--board-html", html.to_str().expect("board html")]);
     }
+    // Sending answers delivers them over Paseo at once; a test must never reach a live daemon.
+    cmd.env("COORD_PASEO_PORT", "1")
+        .env_remove("COORD_COORDINATOR_SERVER")
+        .env_remove("COORD_COORDINATOR_FILE");
     for name in opts.unset_envs {
         cmd.env_remove(name);
     }
