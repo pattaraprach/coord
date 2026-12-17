@@ -252,13 +252,14 @@ pub struct RequiredCiRun {
 
 /// Select the newest non-skipped, non-cancelled `ci-required.yml` run at `expected_head`.
 ///
-/// Mirrors `~/coord/bin/train_ci.py::latest_run`:
+/// Mirrors `~/coord/bin/train_ci.py::latest_run` (`evidence()`):
 /// - validates exact 40-hex `expected_head` and rejects mismatched heads, invalid status/conclusion
 ///   pairs, non-positive IDs/numbers/attempts, or conflicting run identities/attempts;
-/// - keeps the highest `attempt` for each run `number`;
-/// - ignores runs with conclusion `skipped` or `cancelled` so a self-cancelled review-event run
-///   never hides a completed run at the same head (`cancelled + success -> success`,
-///   `cancelled + failure -> failure`, `only cancelled -> None`).
+/// - per run `number`, takes the newest attempt; if that attempt is `cancelled`, falls back to
+///   that same run's newest non-cancelled attempt (so a cancelled re-run never hides an earlier
+///   failed attempt of the same run);
+/// - runs whose attempts are all `cancelled` yield no evidence;
+/// - ignores `skipped` runs and returns the remaining run with the highest `number`.
 ///
 /// # Errors
 ///
@@ -315,22 +316,50 @@ pub fn select_latest_required_ci_run(
         }
     }
 
-    Ok(newest_attempts
-        .into_values()
-        .filter(|row| row.conclusion != "skipped" && row.conclusion != "cancelled")
+    let effective = newest_attempts.into_iter().filter_map(|(number, row)| {
+        if row.conclusion != "cancelled" {
+            return Some(row);
+        }
+        seen_attempts
+            .range((number, 1)..=(number, i64::MAX))
+            .map(|(_, attempt_row)| *attempt_row)
+            .filter(|attempt_row| attempt_row.conclusion != "cancelled")
+            .max_by_key(|attempt_row| attempt_row.attempt)
+    });
+
+    Ok(effective
+        .filter(|row| row.conclusion != "skipped")
         .max_by_key(|row| row.number)
         .cloned())
 }
 
 /// Select the decisive `ci-required` check status/conclusion from a PR `statusCheckRollup` slice,
-/// ignoring `skipped` and `cancelled` runs so a cancelled review-event run never hides a real run.
+/// ignoring `skipped` and `cancelled` runs, and failing closed to a failing conclusion if both a
+/// failure and a success coexist alongside a cancelled run (where rollup order lacks run numbers).
 pub fn select_rollup_required_check(checks: &[(&str, &str)]) -> String {
-    checks
+    let normalized: Vec<String> = checks
         .iter()
         .filter(|(name, _)| *name == "ci-required")
         .map(|(_, state)| state.trim().to_ascii_lowercase())
-        .rfind(|state| !state.is_empty() && state != "skipped" && state != "cancelled")
-        .unwrap_or_default()
+        .filter(|state| !state.is_empty())
+        .collect();
+    let has_cancelled = normalized.iter().any(|state| state == "cancelled");
+    let decisive: Vec<&str> = normalized
+        .iter()
+        .map(String::as_str)
+        .filter(|&state| state != "skipped" && state != "cancelled")
+        .collect();
+    if has_cancelled
+        && let Some(&failing) = decisive.iter().rev().find(|&&state| {
+            matches!(
+                state,
+                "failure" | "error" | "timed_out" | "action_required" | "startup_failure"
+            )
+        })
+    {
+        return failing.to_owned();
+    }
+    decisive.last().copied().unwrap_or_default().to_owned()
 }
 
 fn is_sha40(raw: &str) -> bool {
@@ -774,7 +803,23 @@ mod tests {
         .expect("valid runs");
         assert!(none.is_none());
 
-        // Rollup helper mirrors the exact same 3 cases.
+        // Case 4 (security fail-closed): run 3 attempt 1 failure + attempt 2 cancelled
+        // + run 2 success -> MUST return failure (cancelled re-run keeps run 3's failed attempt 1).
+        let fail_closed = select_latest_required_ci_run(
+            &[
+                ci_run(200, 2, 1, "completed", "success", head),
+                ci_run(300, 3, 1, "completed", "failure", head),
+                ci_run(300, 3, 2, "completed", "cancelled", head),
+            ],
+            head,
+        )
+        .expect("valid runs")
+        .expect("must keep run 3 failed attempt 1");
+        assert_eq!(fail_closed.number, 3);
+        assert_eq!(fail_closed.attempt, 1);
+        assert_eq!(fail_closed.conclusion, "failure");
+
+        // Rollup helper mirrors all 4 cases (including fail-closed regardless of order).
         assert_eq!(
             select_rollup_required_check(&[
                 ("ci-required", "SUCCESS"),
@@ -792,6 +837,22 @@ mod tests {
         assert_eq!(
             select_rollup_required_check(&[("ci-required", "CANCELLED")]),
             ""
+        );
+        assert_eq!(
+            select_rollup_required_check(&[
+                ("ci-required", "FAILURE"),
+                ("ci-required", "CANCELLED"),
+                ("ci-required", "SUCCESS"),
+            ]),
+            "failure"
+        );
+        assert_eq!(
+            select_rollup_required_check(&[
+                ("ci-required", "SUCCESS"),
+                ("ci-required", "FAILURE"),
+                ("ci-required", "CANCELLED"),
+            ]),
+            "failure"
         );
     }
 }
