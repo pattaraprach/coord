@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use coord_domain::{
     DEFAULT_OPEN_PR_LIMIT, DraftStatus, FetchedClosedPr, FetchedOpenPr, LaunchAgentSpec,
     format_unix_iso_utc, missing_open_prs, reconcile_workboard_sync, render_launchd_plist,
-    validate_github_repo,
+    select_rollup_required_check, validate_github_repo,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -179,13 +179,21 @@ impl GitHubClient for GhCliClient {
         Ok(parsed
             .into_iter()
             .map(|pr| {
-                let checks = pr
-                    .status_check_rollup
-                    .unwrap_or_default()
-                    .into_iter()
-                    .find(|item| item.name.as_deref() == Some("ci-required"))
-                    .and_then(|item| item.conclusion.or(item.status))
-                    .map_or_else(String::new, |raw| raw.to_ascii_lowercase());
+                let raw_rollup = pr.status_check_rollup.unwrap_or_default();
+                let pairs: Vec<(&str, &str)> = raw_rollup
+                    .iter()
+                    .filter_map(|item| {
+                        let name = item.name.as_deref()?;
+                        let state = item
+                            .conclusion
+                            .as_deref()
+                            .filter(|v| !v.is_empty())
+                            .or(item.status.as_deref())
+                            .unwrap_or("");
+                        Some((name, state))
+                    })
+                    .collect();
+                let checks = select_rollup_required_check(&pairs);
                 FetchedOpenPr {
                     number: pr.number,
                     title: pr.title,

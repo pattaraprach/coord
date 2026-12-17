@@ -60,9 +60,11 @@ pub use freshness::{
     parse_iso_utc_millis,
 };
 pub use github_sync::{
-    DEFAULT_OPEN_PR_LIMIT, DraftStatus, FetchedClosedPr, FetchedOpenPr, ReconciledSyncBatch,
-    StoredPrSnapshot, StoredTaskSnapshot, SyncReconcileError, format_unix_iso_utc, lane_of_branch,
-    missing_open_prs, reconcile_workboard_sync, validate_github_repo,
+    DEFAULT_OPEN_PR_LIMIT, DraftStatus, FetchedClosedPr, FetchedOpenPr,
+    REQUIRED_CI_COMPLETED_CONCLUSIONS, REQUIRED_CI_PENDING_STATUSES, ReconciledSyncBatch,
+    RequiredCiRun, StoredPrSnapshot, StoredTaskSnapshot, SyncReconcileError, format_unix_iso_utc,
+    lane_of_branch, missing_open_prs, reconcile_workboard_sync, select_latest_required_ci_run,
+    select_rollup_required_check, validate_github_repo,
 };
 pub use launchd::{
     DEFAULT_LAUNCHD_LABEL, LaunchAgentSpec, LaunchdError, MAX_WATCH_INTERVAL_SECS,

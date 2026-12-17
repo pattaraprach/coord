@@ -215,6 +215,131 @@ pub fn lane_of_branch(branch: &str) -> &'static str {
     "-"
 }
 
+/// Pending GitHub Actions workflow run statuses matching `train_ci.py`.
+pub const REQUIRED_CI_PENDING_STATUSES: [&str; 5] =
+    ["in_progress", "pending", "queued", "requested", "waiting"];
+
+/// Completed GitHub Actions workflow run conclusions matching `train_ci.py`.
+pub const REQUIRED_CI_COMPLETED_CONCLUSIONS: [&str; 10] = [
+    "success",
+    "failure",
+    "error",
+    "timed_out",
+    "action_required",
+    "cancelled",
+    "stale",
+    "startup_failure",
+    "neutral",
+    "skipped",
+];
+
+/// One `ci-required.yml` workflow run returned by `gh run list --commit <head>`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RequiredCiRun {
+    /// GitHub Actions workflow run database ID.
+    pub database_id: i64,
+    /// Monotonically increasing workflow run number.
+    pub number: i64,
+    /// Attempt number within this run.
+    pub attempt: i64,
+    /// Workflow run status (`completed`, `in_progress`, `queued`, ...).
+    pub status: String,
+    /// Workflow run conclusion (`success`, `failure`, `cancelled`, `skipped`, or `""` when pending).
+    pub conclusion: String,
+    /// 40-char lowercase hex head SHA of the run.
+    pub head_sha: String,
+}
+
+/// Select the newest non-skipped, non-cancelled `ci-required.yml` run at `expected_head`.
+///
+/// Mirrors `~/coord/bin/train_ci.py::latest_run`:
+/// - validates exact 40-hex `expected_head` and rejects mismatched heads, invalid status/conclusion
+///   pairs, non-positive IDs/numbers/attempts, or conflicting run identities/attempts;
+/// - keeps the highest `attempt` for each run `number`;
+/// - ignores runs with conclusion `skipped` or `cancelled` so a self-cancelled review-event run
+///   never hides a completed run at the same head (`cancelled + success -> success`,
+///   `cancelled + failure -> failure`, `only cancelled -> None`).
+///
+/// # Errors
+///
+/// Returns an error string when `expected_head` or any run record contains invalid or conflicting evidence.
+pub fn select_latest_required_ci_run(
+    runs: &[RequiredCiRun],
+    expected_head: &str,
+) -> Result<Option<RequiredCiRun>, String> {
+    if !is_sha40(expected_head) {
+        return Err("invalid CI head".to_owned());
+    }
+    let mut seen_attempts: BTreeMap<(i64, i64), &RequiredCiRun> = BTreeMap::new();
+    let mut newest_attempts: BTreeMap<i64, &RequiredCiRun> = BTreeMap::new();
+    let mut numbers_by_id: BTreeMap<i64, i64> = BTreeMap::new();
+
+    for row in runs {
+        if row.head_sha != expected_head {
+            return Err("PR CI returned an invalid or different head".to_owned());
+        }
+        if row.database_id <= 0 || row.number <= 0 || row.attempt <= 0 {
+            return Err("invalid PR CI run number or attempt".to_owned());
+        }
+        let valid_pair = (row.status == "completed"
+            && REQUIRED_CI_COMPLETED_CONCLUSIONS.contains(&row.conclusion.as_str()))
+            || (REQUIRED_CI_PENDING_STATUSES.contains(&row.status.as_str())
+                && row.conclusion.is_empty());
+        if !valid_pair {
+            return Err("invalid PR CI status or conclusion".to_owned());
+        }
+        if let Some(&existing_num) = numbers_by_id.get(&row.database_id) {
+            if existing_num != row.number {
+                return Err("conflicting PR CI run identity".to_owned());
+            }
+        } else {
+            numbers_by_id.insert(row.database_id, row.number);
+        }
+        if let Some(prev) = newest_attempts.get(&row.number)
+            && prev.database_id != row.database_id
+        {
+            return Err("conflicting PR CI run numbers".to_owned());
+        }
+        if let Some(&duplicate) = seen_attempts.get(&(row.number, row.attempt)) {
+            if duplicate != row {
+                return Err("conflicting PR CI attempt results".to_owned());
+            }
+        } else {
+            seen_attempts.insert((row.number, row.attempt), row);
+        }
+        let replace = newest_attempts
+            .get(&row.number)
+            .is_none_or(|prev| row.attempt > prev.attempt);
+        if replace {
+            newest_attempts.insert(row.number, row);
+        }
+    }
+
+    Ok(newest_attempts
+        .into_values()
+        .filter(|row| row.conclusion != "skipped" && row.conclusion != "cancelled")
+        .max_by_key(|row| row.number)
+        .cloned())
+}
+
+/// Select the decisive `ci-required` check status/conclusion from a PR `statusCheckRollup` slice,
+/// ignoring `skipped` and `cancelled` runs so a cancelled review-event run never hides a real run.
+pub fn select_rollup_required_check(checks: &[(&str, &str)]) -> String {
+    checks
+        .iter()
+        .filter(|(name, _)| *name == "ci-required")
+        .map(|(_, state)| state.trim().to_ascii_lowercase())
+        .rfind(|state| !state.is_empty() && state != "skipped" && state != "cancelled")
+        .unwrap_or_default()
+}
+
+fn is_sha40(raw: &str) -> bool {
+    raw.len() == 40
+        && raw
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
 /// Return sorted PR numbers that were previously `open` (or empty-state) but are no longer open.
 pub fn missing_open_prs(
     existing_prs: &[StoredPrSnapshot],
@@ -585,5 +710,88 @@ mod tests {
         assert_eq!(format_unix_iso_utc(1_797_479_459), "2026-12-17T03:50:59Z");
         assert!(validate_github_repo("royalsilkholidays/rsh-erp").is_ok());
         assert!(validate_github_repo("bad repo/name;rm").is_err());
+    }
+
+    fn ci_run(
+        id: i64,
+        number: i64,
+        attempt: i64,
+        status: &str,
+        conclusion: &str,
+        head: &str,
+    ) -> RequiredCiRun {
+        RequiredCiRun {
+            database_id: id,
+            number,
+            attempt,
+            status: status.to_owned(),
+            conclusion: conclusion.to_owned(),
+            head_sha: head.to_owned(),
+        }
+    }
+
+    #[test]
+    fn cancelled_pr_ci_run_never_hides_completed_run_at_same_head() {
+        let head = "eba5dc61e524370a71996bae287262bde8c1c235";
+
+        // Case 1: cancelled (newer review-event run) + success (earlier #3004 run) -> success.
+        let green = select_latest_required_ci_run(
+            &[
+                ci_run(49_983_682_272, 100, 1, "completed", "success", head),
+                ci_run(49_984_791_381, 101, 1, "completed", "cancelled", head),
+            ],
+            head,
+        )
+        .expect("valid runs")
+        .expect("must keep green run");
+        assert_eq!(green.database_id, 49_983_682_272);
+        assert_eq!(green.conclusion, "success");
+
+        // Case 2: cancelled (newer) + failure (earlier) -> failure.
+        let red = select_latest_required_ci_run(
+            &[
+                ci_run(49_983_682_272, 100, 1, "completed", "failure", head),
+                ci_run(49_984_791_381, 101, 1, "completed", "cancelled", head),
+            ],
+            head,
+        )
+        .expect("valid runs")
+        .expect("must keep failed run");
+        assert_eq!(red.conclusion, "failure");
+
+        // Case 3: only cancelled -> None.
+        let none = select_latest_required_ci_run(
+            &[ci_run(
+                49_984_791_381,
+                101,
+                1,
+                "completed",
+                "cancelled",
+                head,
+            )],
+            head,
+        )
+        .expect("valid runs");
+        assert!(none.is_none());
+
+        // Rollup helper mirrors the exact same 3 cases.
+        assert_eq!(
+            select_rollup_required_check(&[
+                ("ci-required", "SUCCESS"),
+                ("ci-required", "CANCELLED"),
+            ]),
+            "success"
+        );
+        assert_eq!(
+            select_rollup_required_check(&[
+                ("ci-required", "FAILURE"),
+                ("ci-required", "CANCELLED"),
+            ]),
+            "failure"
+        );
+        assert_eq!(
+            select_rollup_required_check(&[("ci-required", "CANCELLED")]),
+            ""
+        );
     }
 }
