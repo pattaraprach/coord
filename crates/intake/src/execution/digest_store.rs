@@ -721,10 +721,30 @@ pub(super) async fn mark_seen(
             "Checks unavailable or stale. Keep prior checks until the next fresh scan.".into(),
         ));
     };
-    if row.version != version {
-        return Err(AppError::Conflict(
-            "Checks changed. Read the latest version.".into(),
-        ));
+    let is_latest = version.eq_ignore_ascii_case("latest");
+    if !is_latest && row.version != version {
+        let prior_cutoff = now_ms.saturating_sub(60_000);
+        let acked = sqlx::query(
+            "UPDATE check_followup SET acknowledged = COALESCE(acknowledged, ?) \
+             WHERE first_seen <= ?",
+        )
+        .bind(now_ms)
+        .bind(prior_cutoff)
+        .execute(&mut *db)
+        .await?;
+        let unread_newer: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM check_followup WHERE acknowledged IS NULL")
+                .fetch_one(db)
+                .await?;
+        return Ok(json!({
+            "seen": version,
+            "latest_version": row.version,
+            "partial": true,
+            "acknowledged": acked.rows_affected(),
+            "unread_newer": unread_newer,
+            "observed": row.observed,
+            "target": row.target,
+        }));
     }
     sqlx::query("UPDATE check_digest SET seen = COALESCE(seen, ?) WHERE id = 1")
         .bind(now_ms)
@@ -746,7 +766,9 @@ pub(super) async fn mark_seen(
     .execute(db)
     .await?;
     Ok(json!({
-        "seen": version,
+        "seen": row.version,
+        "partial": false,
+        "unread_newer": 0,
         "observed": row.observed,
         "target": row.target,
     }))

@@ -1,0 +1,691 @@
+//! High-ROI coordinator workflow commands eliminating routine LLM token burn:
+//! - `send NAME TEXT [--dry-run]` (resolves worker name -> host + full Paseo UUID)
+//! - `stack-want HOST WORKER [TASK_ID] [--bug]` / `stack-free HOST WORKER` / `stack-ls [HOST]`
+//! - `retry-launches [--dry-run]` (retries `launch-worker` and marks `started` on `PICK`)
+//! - `playbooks` (active `rsh-pr` runs + provider-rule & duplicate-reviewer findings)
+//! - `enqueue-check` (deterministic 6-gate exact-head evaluation)
+//! - `pass-brief` (compact `<2 KB` exception-only Main coordinator briefing, never truncating decision lines)
+//! - `triage-ledger` (splits routine auto-ACK vs full-text decision-required ledger lines).
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    process::Command,
+};
+
+use coord_domain::{
+    EnqueueDecision, EnqueueGateInput, GateCheck, LaunchQueueState, LedgerTriageClass,
+    OwnerHoldState, PassBriefRow, StackPriority, check_playbook_runs, classify_ledger_row,
+    format_compact_pass_brief, last_main_pass_secs, parse_waiting_tsv,
+};
+use serde_json::{Value, json};
+
+use crate::{
+    db,
+    error::{AppError, CommandReply},
+};
+
+use super::{
+    checks_cli,
+    legacy_import::{self, DEFAULT_PROJECT},
+    owner_work_store,
+    workflow_store::{self, LaunchRetrySpec},
+};
+
+/// Resolve worker `NAME` (label or 8-char UUID prefix) from live `monitor.json` and send a Paseo message.
+pub(super) fn feedback_send(
+    rest: &[String],
+    monitor_json_path: Option<&str>,
+) -> Result<CommandReply, AppError> {
+    let mut dry_run = false;
+    let mut positional = Vec::new();
+    for arg in rest {
+        if arg == "--dry-run" {
+            dry_run = true;
+        } else {
+            positional.push(arg.as_str());
+        }
+    }
+    let [name, words @ ..] = positional.as_slice() else {
+        return Err(AppError::Invalid(
+            "Use send NAME \"message text\" [--dry-run]".into(),
+        ));
+    };
+    if words.is_empty() {
+        return Err(AppError::Invalid("Message text must not be empty".into()));
+    }
+    let path = monitor_json_path
+        .ok_or_else(|| AppError::Invalid("monitor snapshot path required".into()))?;
+    let raw = fs::read_to_string(path)?;
+    let matches = resolve_worker_matches(&raw, name)?;
+    if matches.is_empty() {
+        return Err(AppError::NotFound(format!(
+            "worker not found in monitor snapshot: {name}"
+        )));
+    }
+    if matches.len() > 1 {
+        let labels: Vec<String> = matches
+            .iter()
+            .map(|m| format!("{}@{} ({})", m.label, m.host, &m.id[..8.min(m.id.len())]))
+            .collect();
+        return Err(AppError::Conflict(format!(
+            "ambiguous worker name '{name}': {}",
+            labels.join(", ")
+        )));
+    }
+    let target = &matches[0];
+    let message = words.join(" ");
+    if dry_run {
+        return CommandReply::ok(&json!({
+            "dry_run": true,
+            "host": target.host,
+            "id": target.id,
+            "label": target.label,
+            "status": target.status,
+            "message": message
+        }));
+    }
+    let output = Command::new("ssh")
+        .args([
+            "-T",
+            "-o",
+            "BatchMode=yes",
+            "-o",
+            "StrictHostKeyChecking=yes",
+            "-o",
+            "ConnectTimeout=5",
+            &target.host,
+            "env",
+            "PATH=/home/pat/.local/bin:/usr/local/bin:/usr/bin:/bin",
+            "paseo",
+            "send",
+            &target.id,
+            &message,
+        ])
+        .output()
+        .map_err(|err| AppError::Invalid(format!("failed to invoke ssh paseo send: {err}")))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(AppError::Invalid(format!(
+            "paseo send failed on {} for {}: {}",
+            target.host,
+            target.id,
+            stderr.trim()
+        )));
+    }
+    CommandReply::ok(&json!({
+        "sent": true,
+        "host": target.host,
+        "id": target.id,
+        "label": target.label,
+        "status": target.status
+    }))
+}
+
+struct ResolvedWorker {
+    host: String,
+    id: String,
+    label: String,
+    status: String,
+}
+
+fn resolve_worker_matches(raw_monitor: &str, query: &str) -> Result<Vec<ResolvedWorker>, AppError> {
+    let doc: Value = serde_json::from_str(raw_monitor)?;
+    let wanted = query.trim();
+    let wanted_lower = wanted.to_ascii_lowercase();
+    let mut out = Vec::new();
+    let Some(workers) = doc
+        .get("observers")
+        .and_then(|o| o.get("workers"))
+        .and_then(Value::as_array)
+    else {
+        return Ok(out);
+    };
+    for host_row in workers {
+        let host = host_row.get("host").and_then(Value::as_str).unwrap_or("");
+        let Some(agents) = host_row.get("agents").and_then(Value::as_array) else {
+            continue;
+        };
+        for agent in agents {
+            let id = agent.get("id").and_then(Value::as_str).unwrap_or("");
+            let label = agent.get("label").and_then(Value::as_str).unwrap_or("");
+            let status = agent.get("status").and_then(Value::as_str).unwrap_or("");
+            let matched = (!label.is_empty() && label.eq_ignore_ascii_case(wanted))
+                || (wanted.len() >= 6 && id.to_ascii_lowercase().starts_with(&wanted_lower));
+            if matched {
+                out.push(ResolvedWorker {
+                    host: host.to_owned(),
+                    id: id.to_owned(),
+                    label: if label.is_empty() {
+                        id[..8.min(id.len())].to_owned()
+                    } else {
+                        label.to_owned()
+                    },
+                    status: status.to_owned(),
+                });
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Request a dev-stack slot on `HOST` (`stack-want HOST WORKER [TASK_ID] [--bug]`).
+pub(super) async fn feedback_stack_want(
+    db_path: &str,
+    rest: &[String],
+    now_secs: i64,
+) -> Result<CommandReply, AppError> {
+    let mut priority = StackPriority::Normal;
+    let mut positional = Vec::new();
+    for arg in rest {
+        if arg == "--bug" {
+            priority = StackPriority::Bug;
+        } else {
+            positional.push(arg.as_str());
+        }
+    }
+    if positional.len() < 2 {
+        return Err(AppError::Invalid(
+            "Use stack-want HOST WORKER [TASK_ID] [--bug]".into(),
+        ));
+    }
+    let host = positional[0];
+    let worker = positional[1];
+    let task_id = positional.get(2).copied().unwrap_or("");
+    let mut conn = db::open_writer(db_path).await?;
+    db::begin_immediate(&mut conn).await?;
+    let res =
+        workflow_store::request_stack_slot(&mut conn, host, worker, task_id, priority, now_secs)
+            .await;
+    finish_tx(&mut conn, res).await
+}
+
+/// Release a dev-stack slot on `HOST` (`stack-free HOST WORKER`), auto-granting the next waiter.
+pub(super) async fn feedback_stack_free(
+    db_path: &str,
+    rest: &[String],
+    now_secs: i64,
+) -> Result<CommandReply, AppError> {
+    let [host, worker] = rest else {
+        return Err(AppError::Invalid("Use stack-free HOST WORKER".into()));
+    };
+    let mut conn = db::open_writer(db_path).await?;
+    db::begin_immediate(&mut conn).await?;
+    let res = workflow_store::release_stack_slot(&mut conn, host, worker, now_secs).await;
+    finish_tx(&mut conn, res).await
+}
+
+/// List active (`held` and `queued`) dev-stack slots per host (`stack-ls [HOST]`).
+pub(super) async fn feedback_stack_ls(
+    db_path: &str,
+    rest: &[String],
+) -> Result<CommandReply, AppError> {
+    let mut conn = db::open_reader(db_path).await?;
+    let slots =
+        workflow_store::list_stack_slots_for_host(&mut conn, rest.first().map(String::as_str))
+            .await?;
+    CommandReply::ok(&json!({ "slots": slots }))
+}
+
+/// Save retry spec for a queued launch so Coord can retry `launch-worker` itself.
+pub(super) async fn save_retry_spec_if_present(
+    conn: &mut sqlx::SqliteConnection,
+    worker_label: &str,
+    title: Option<String>,
+    class_name: String,
+    account: String,
+    thinking: String,
+    preferred_host: String,
+) -> Result<(), AppError> {
+    let Some(title) = title else {
+        return Ok(());
+    };
+    workflow_store::save_launch_retry_spec(
+        conn,
+        &LaunchRetrySpec {
+            worker_label: worker_label.to_owned(),
+            title,
+            class_name,
+            account,
+            thinking,
+            preferred_host,
+        },
+    )
+    .await
+}
+
+/// Retry all queued launches that have saved retry specs via `launch-worker`, marking `started` on `PICK`.
+pub(super) async fn feedback_retry_launches(
+    db_path: &str,
+    rest: &[String],
+    now_secs: i64,
+) -> Result<CommandReply, AppError> {
+    let dry_run = rest.iter().any(|arg| arg == "--dry-run");
+    let mut conn = db::open_writer(db_path).await?;
+    let queue = workflow_store::load_retryable_launches(&mut conn).await?;
+    let launcher = std::env::var("COORD_PLACEMENT").unwrap_or_else(|_| {
+        let home = std::env::var("HOME").unwrap_or_default();
+        format!("{home}/bin/launch-worker")
+    });
+    let mut results = Vec::new();
+    for item in queue {
+        let mut args = vec![
+            "--title".to_owned(),
+            item.title.clone(),
+            "--brief".to_owned(),
+            item.brief_path.clone(),
+            "--class".to_owned(),
+            item.class_name.clone(),
+            "--account".to_owned(),
+            item.account.clone(),
+            "--thinking".to_owned(),
+            item.thinking.clone(),
+        ];
+        if !item.preferred_host.is_empty() {
+            args.push("--host".to_owned());
+            args.push(item.preferred_host.clone());
+        }
+        if dry_run {
+            args.insert(0, "--show".to_owned());
+        }
+        let output = Command::new(&launcher).args(&args).output();
+        let (picked_host, err_msg) = match output {
+            Ok(out) => {
+                let stdout = String::from_utf8_lossy(&out.stdout);
+                let picked = stdout.lines().find_map(extract_pick_host);
+                if picked.is_some() {
+                    (picked, String::new())
+                } else {
+                    let tail = stdout.lines().last().unwrap_or("no eligible host");
+                    (None, tail.to_owned())
+                }
+            }
+            Err(err) => (None, format!("launch-worker failed: {err}")),
+        };
+        if !dry_run {
+            db::begin_immediate(&mut conn).await?;
+            let update_res = async {
+                workflow_store::record_launch_attempt(
+                    &mut conn,
+                    &item.worker_label,
+                    now_secs,
+                    &err_msg,
+                )
+                .await?;
+                if let Some(ref host) = picked_host {
+                    let _ = owner_work_store::update_pending_launch_state(
+                        &mut conn,
+                        &item.worker_label,
+                        LaunchQueueState::Started,
+                        host,
+                        now_secs,
+                    )
+                    .await?;
+                }
+                Ok::<(), AppError>(())
+            }
+            .await;
+            if let Err(err) = update_res {
+                db::rollback(&mut conn).await?;
+                return Err(err);
+            }
+            db::commit(&mut conn).await?;
+        }
+        results.push(json!({
+            "worker": item.worker_label,
+            "task_id": item.task_id,
+            "picked_host": picked_host,
+            "error": err_msg
+        }));
+    }
+    CommandReply::ok(&json!({ "dry_run": dry_run, "attempted": results.len(), "results": results }))
+}
+
+fn extract_pick_host(line: &str) -> Option<String> {
+    let rest = line.strip_prefix("PICK ")?;
+    rest.split_whitespace().next().map(str::to_owned)
+}
+
+/// Evaluate all 6 exact-head merge-enqueue gates deterministically from flags (`enqueue-check`).
+pub(super) fn feedback_enqueue_check(rest: &[String]) -> Result<CommandReply, AppError> {
+    if rest.len() < 2 {
+        return Err(AppError::Invalid(
+            "Use enqueue-check PR HEAD40 --verdict ok|missing --ci success|failure|none --threads N --ui ok|missing --owner ok|missing [--held]"
+                .into(),
+        ));
+    }
+    let pr_number = rest[0]
+        .trim_start_matches('#')
+        .parse::<u64>()
+        .map_err(|_| AppError::Invalid("invalid PR number".into()))?;
+    let head_sha = rest[1].clone();
+    let mut verdict = GateCheck::Failed;
+    let mut ci = String::new();
+    let mut threads = 0_u32;
+    let mut ui = GateCheck::Satisfied;
+    let mut owner = GateCheck::Satisfied;
+    let mut hold = OwnerHoldState::Clear;
+    let mut i = 2_usize;
+    while i < rest.len() {
+        match rest[i].as_str() {
+            "--verdict" => verdict = parse_gate_opt(rest, &mut i, "--verdict")?,
+            "--ci" => {
+                i += 1;
+                ci = rest
+                    .get(i)
+                    .cloned()
+                    .ok_or_else(|| AppError::Invalid("missing --ci value".into()))?;
+            }
+            "--threads" => {
+                i += 1;
+                threads = rest
+                    .get(i)
+                    .ok_or_else(|| AppError::Invalid("missing --threads value".into()))?
+                    .parse::<u32>()
+                    .map_err(|_| AppError::Invalid("invalid --threads integer".into()))?;
+            }
+            "--ui" => ui = parse_gate_opt(rest, &mut i, "--ui")?,
+            "--owner" => owner = parse_gate_opt(rest, &mut i, "--owner")?,
+            "--held" => hold = OwnerHoldState::Held,
+            other => {
+                return Err(AppError::Invalid(format!(
+                    "unknown enqueue-check option: {other}"
+                )));
+            }
+        }
+        i += 1;
+    }
+    let decision = coord_domain::evaluate_enqueue_gates(&EnqueueGateInput {
+        pr_number,
+        head_sha,
+        verdict_approved_at_head: verdict,
+        ci_conclusion: ci,
+        unresolved_threads: threads,
+        ui_verify: ui,
+        owner_approval: owner,
+        owner_hold: hold,
+    });
+    match decision {
+        EnqueueDecision::ReadyToEnqueue {
+            pr_number,
+            head_sha,
+        } => CommandReply::ok(&json!({
+            "decision": "enqueue",
+            "pr": pr_number,
+            "head_sha": head_sha
+        })),
+        EnqueueDecision::Blocked {
+            pr_number,
+            failed_gates,
+        } => CommandReply::rejected(&json!({
+            "decision": "blocked",
+            "pr": pr_number,
+            "failed_gates": failed_gates
+        })),
+        _ => Err(AppError::Invalid("unsupported enqueue decision".into())),
+    }
+}
+
+fn parse_gate_opt(args: &[String], idx: &mut usize, name: &str) -> Result<GateCheck, AppError> {
+    *idx += 1;
+    let raw = args
+        .get(*idx)
+        .map(String::as_str)
+        .ok_or_else(|| AppError::Invalid(format!("missing value for {name}")))?;
+    match raw {
+        "ok" | "pass" | "satisfied" | "n/a" => Ok(GateCheck::Satisfied),
+        "missing" | "fail" | "failed" => Ok(GateCheck::Failed),
+        other => Err(AppError::Invalid(format!("invalid {name} value: {other}"))),
+    }
+}
+
+/// List active observed `rsh-pr` playbook runs and evaluate provider/duplicate-reviewer/gate rules.
+pub(super) async fn feedback_playbooks(
+    db_path: &str,
+    monitor_json_path: Option<&str>,
+) -> Result<CommandReply, AppError> {
+    let mut conn = db::open_reader(db_path).await?;
+    let runs = workflow_store::load_active_playbook_runs(&mut conn).await?;
+    let live = legacy_import::load_live_fleet_agents(monitor_json_path);
+    let live_reviewer_prs: BTreeSet<u64> = live
+        .labels
+        .iter()
+        .filter_map(|label| extract_reviewer_pr_from_label(label))
+        .collect();
+    let findings = check_playbook_runs(&runs, &live_reviewer_prs);
+    let runs_json: Vec<Value> = runs
+        .iter()
+        .map(|r| {
+            json!({
+                "run_id": r.run_id, "host": r.host, "playbook": r.playbook,
+                "worker": r.worker, "pr_number": r.pr_number, "status": r.status,
+                "current_step": r.current_step, "head_sha": r.head_sha,
+                "provider": r.provider, "model": r.model,
+                "waiting_question": r.waiting_question, "failure_class": r.failure_class,
+                "evidence_path": r.evidence_path
+            })
+        })
+        .collect();
+    let findings_json: Vec<Value> = findings
+        .iter()
+        .map(|f| {
+            json!({
+                "id": f.id, "category": f.category, "severity": f.severity.as_str(),
+                "reason": f.reason, "action": f.action
+            })
+        })
+        .collect();
+    CommandReply::ok(&json!({
+        "count": runs_json.len(),
+        "runs": runs_json,
+        "findings": findings_json
+    }))
+}
+
+fn extract_reviewer_pr_from_label(label: &str) -> Option<u64> {
+    let rest = label.strip_prefix('R')?;
+    let digits_len = rest.bytes().take_while(u8::is_ascii_digit).count();
+    if digits_len == 0 {
+        return None;
+    }
+    rest[..digits_len].parse().ok()
+}
+
+/// Classify active ledger lines since last `main PASS` into routine auto-ACK vs full-text decisions.
+pub(super) fn feedback_triage_ledger(rest: &[String]) -> Result<CommandReply, AppError> {
+    let path = rest.first().cloned().unwrap_or_else(|| {
+        let home = std::env::var("HOME").unwrap_or_default();
+        format!("{home}/coord/waiting.tsv")
+    });
+    let raw = fs::read_to_string(&path)?;
+    let rows = parse_waiting_tsv(&raw);
+    let cutoff = last_main_pass_secs(&rows).unwrap_or(0);
+    let mut main_replied: BTreeMap<&str, i64> = BTreeMap::new();
+    for r in &rows {
+        if r.sender == "main" {
+            for recip in &r.recipients {
+                main_replied
+                    .entry(recip.as_str())
+                    .and_modify(|ts| *ts = (*ts).max(r.at_secs))
+                    .or_insert(r.at_secs);
+            }
+        }
+    }
+    let mut routine = Vec::new();
+    let mut decisions = Vec::new();
+    let mut auto_closed_followups = Vec::new();
+    for r in rows.iter().filter(|row| row.at_secs >= cutoff) {
+        let replied = main_replied
+            .get(r.sender.as_str())
+            .is_some_and(|&ts| ts >= r.at_secs);
+        if replied {
+            auto_closed_followups.push(json!({
+                "sender": r.sender,
+                "status": r.status,
+                "at": r.timestamp
+            }));
+            continue;
+        }
+        let item = json!({
+            "timestamp": r.timestamp,
+            "sender": r.sender,
+            "status": r.status,
+            "text": r.text,
+            "artifact": r.artifact
+        });
+        match classify_ledger_row(r) {
+            LedgerTriageClass::RoutineAutoAck => routine.push(item),
+            LedgerTriageClass::DecisionRequired => decisions.push(item),
+            LedgerTriageClass::Ignore | _ => {}
+        }
+    }
+    CommandReply::ok(&json!({
+        "since_secs": cutoff,
+        "routine_auto_ack_count": routine.len(),
+        "decision_required_count": decisions.len(),
+        "auto_closed_followups_count": auto_closed_followups.len(),
+        "decisions": decisions,
+        "routine_auto_ack": routine
+    }))
+}
+
+/// Build the compact `<2 KB` Main coordinator exception-only pass briefing (`coord-feedback pass-brief`).
+pub(super) async fn feedback_pass_brief(
+    db_path: &str,
+    monitor_json_path: Option<&str>,
+    now_secs: i64,
+) -> Result<CommandReply, AppError> {
+    let live = legacy_import::load_live_fleet_agents(monitor_json_path);
+    let mut conn = db::open_reader(db_path).await?;
+    let dw = owner_work_store::evaluate_dropped_owner_work(
+        &mut conn,
+        DEFAULT_PROJECT,
+        &live.labels,
+        &live.id_prefixes,
+        now_secs,
+    )
+    .await?;
+    let runs = workflow_store::load_active_playbook_runs(&mut conn).await?;
+    let raw_slots = workflow_store::list_stack_slots_for_host(&mut conn, None).await?;
+
+    let mut rows = Vec::new();
+    for run in &runs {
+        let sha8 = if run.head_sha.len() >= 8 {
+            run.head_sha[..8].to_owned()
+        } else {
+            "-".to_owned()
+        };
+        let decision = if run.waiting_question.is_empty() {
+            "no".to_owned()
+        } else {
+            format!("yes: {}", run.waiting_question)
+        };
+        rows.push(PassBriefRow {
+            task_id: if run.task_id.is_empty() {
+                run.run_id.clone()
+            } else {
+                run.task_id.clone()
+            },
+            pr_number: run.pr_number,
+            sha8,
+            gate: run.current_step.clone(),
+            who: format!("{} {}", run.worker, run.host),
+            delta: run.status.clone(),
+            decision,
+            evidence: run.evidence_path.clone(),
+        });
+    }
+    for f in dw.findings.iter().take(8) {
+        let task_id = f.id.split('/').nth(1).unwrap_or(&f.id).to_owned();
+        let trimmed = f
+            .reason
+            .strip_prefix(&format!("Dropped owner work {task_id} "))
+            .unwrap_or(&f.reason);
+        rows.push(PassBriefRow {
+            task_id,
+            pr_number: None,
+            sha8: "-".to_owned(),
+            gate: f.category.clone(),
+            who: "-".to_owned(),
+            delta: trimmed.chars().take(64).collect(),
+            decision: "yes: staff/oq/close".to_owned(),
+            evidence: "-".to_owned(),
+        });
+    }
+
+    let mut stack_queues: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for (host, items) in raw_slots {
+        let labels: Vec<String> = items
+            .iter()
+            .map(|entry| {
+                format!(
+                    "{}({}/{})",
+                    entry["worker"].as_str().unwrap_or("?"),
+                    entry["status"].as_str().unwrap_or("?"),
+                    entry["priority"].as_str().unwrap_or("?")
+                )
+            })
+            .collect();
+        stack_queues.insert(host, labels);
+    }
+
+    let blocking_hosts = extract_blocking_hosts(monitor_json_path, now_secs, dw.queued_launches);
+    let text = format_compact_pass_brief(&rows, &[], &stack_queues, &blocking_hosts);
+    CommandReply::ok(&json!({
+        "bytes": text.len(),
+        "active_playbooks": runs.len(),
+        "dropped_work_count": dw.findings.len(),
+        "queued_launches": dw.queued_launches,
+        "brief": text
+    }))
+}
+
+fn extract_blocking_hosts(
+    monitor_json_path: Option<&str>,
+    now_secs: i64,
+    queued_launches: usize,
+) -> Vec<String> {
+    if queued_launches == 0 {
+        return Vec::new();
+    }
+    let Some(path) = monitor_json_path else {
+        return Vec::new();
+    };
+    let Ok(raw) = fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let reply = checks_cli::ci_health(&raw, now_secs);
+    let Ok(health) = serde_json::from_str::<Value>(reply.json()) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    if let Some(unified) = health.get("unified_hosts").and_then(Value::as_object) {
+        for (alias, row) in unified {
+            if row.get("eligible").and_then(Value::as_bool) == Some(false)
+                && let Some(blockers) = row.get("blockers").and_then(Value::as_array)
+            {
+                let text: Vec<&str> = blockers.iter().filter_map(Value::as_str).collect();
+                if !text.is_empty() {
+                    out.push(format!("{alias}: {}", text.join(", ")));
+                }
+            }
+        }
+    }
+    out
+}
+
+async fn finish_tx(
+    conn: &mut sqlx::SqliteConnection,
+    res: Result<Value, AppError>,
+) -> Result<CommandReply, AppError> {
+    match res {
+        Ok(val) => {
+            db::commit(conn).await?;
+            CommandReply::ok(&val)
+        }
+        Err(err) => {
+            db::rollback(conn).await?;
+            Err(err)
+        }
+    }
+}

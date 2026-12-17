@@ -12,6 +12,7 @@ mod launchd;
 mod owner_work;
 mod passages;
 mod placement;
+mod workflow_automation;
 pub use answers::{
     AnswerFlag, AnswerRuleError, AnswerStage, MAX_ANSWER_NOTE_CHARS, MAX_ANSWERS_PER_BATCH,
     MAX_REPORT_TEXT_CHARS, NO_ACK_THRESHOLD_MS, NO_PROGRESS_THRESHOLD_MS, ReceiptMode,
@@ -82,4 +83,10 @@ pub use placement::{
     ADMIT_ONLY_REASON, CapacityClause, CapacityWait, CapacityWaitState, HostObservation,
     HostStatus, PlacementCheck, TaskWaitInput, evaluate_capacity_waits, parse_capacity_clause,
     placement_checks,
+};
+pub use workflow_automation::{
+    ALLOWED_PLAYBOOK_PROVIDERS, EnqueueDecision, EnqueueGateInput, GateCheck, LedgerTriageClass,
+    MAX_PASS_BRIEF_BYTES, OwnerHoldState, PassBriefRow, PlaybookRunSnapshot, StackPriority,
+    StackSlotEntry, StackSlotState, check_playbook_runs, classify_ledger_row,
+    evaluate_enqueue_gates, format_compact_pass_brief, pick_next_stack_grant,
 };

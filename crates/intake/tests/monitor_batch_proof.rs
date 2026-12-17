@@ -71,6 +71,8 @@ fn zero_n_plus_one_sql_queries_in_batch_sync_and_digest_modules() {
         "tracker_cli.rs",
         "github_transport.rs",
         "monitor_loop.rs",
+        "workflow_store.rs",
+        "workflow_cli.rs",
     ] {
         let source = fs::read_to_string(root.join(file)).expect("read execution module");
         let syntax = syn::parse_file(&source).expect("parse execution module");

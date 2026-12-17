@@ -12,8 +12,8 @@ use super::{
     checks_cli,
     feedback::{LegacySyncMode, dropped_work_check},
     github_transport::{GhCliClient, GitHubClient, sync_github_workboard_inner},
-    host_observer::{FleetObserverConfig, run_observe_fleet},
-    tracker,
+    host_observer::{FleetObserverConfig, parse_observed_playbooks, run_observe_fleet},
+    tracker, workflow_store,
 };
 
 /// Execution mode for the native Rust monitor loop.
@@ -135,7 +135,12 @@ async fn run_watch_cycle_inner<C: GitHubClient>(
         .as_deref()
         .map(|path| evaluate_optional_ci_health(path, now_secs));
 
-    let rust_fleet = observe_optional_fleet(config.monitor_json_path.as_deref(), now_secs).await;
+    let rust_fleet = observe_optional_fleet(
+        &config.db_path,
+        config.monitor_json_path.as_deref(),
+        now_secs,
+    )
+    .await;
 
     let dropped_work = {
         let reply = dropped_work_check(
@@ -171,7 +176,11 @@ async fn run_watch_cycle_inner<C: GitHubClient>(
     }))
 }
 
-async fn observe_optional_fleet(prior_monitor_json: Option<&str>, now_secs: i64) -> Option<Value> {
+async fn observe_optional_fleet(
+    db_path: &str,
+    prior_monitor_json: Option<&str>,
+    now_secs: i64,
+) -> Option<Value> {
     let config = FleetObserverConfig::from_env().ok()?;
     if config.observe_hosts.is_empty() && config.ci_hosts.is_empty() {
         return None;
@@ -188,9 +197,32 @@ async fn observe_optional_fleet(prior_monitor_json: Option<&str>, now_secs: i64)
             let _ = fs::rename(&tmp_path, &out_path);
         }
     }
+    let playbooks = parse_observed_playbooks(&parsed);
+    let playbooks_saved = if playbooks.is_empty() {
+        0
+    } else if let Ok(mut conn) = db::open_writer(db_path).await {
+        if db::begin_immediate(&mut conn).await.is_ok() {
+            match workflow_store::upsert_playbook_runs(&mut conn, &playbooks, now_secs).await {
+                Ok(n) if db::commit(&mut conn).await.is_ok() => n,
+                _ => {
+                    let _ = db::rollback(&mut conn).await;
+                    0
+                }
+            }
+        } else {
+            0
+        }
+    } else {
+        0
+    };
     let failed = parsed["observers"]["failed"].clone();
     let configured = parsed["observers"]["configured"].clone();
-    Some(json!({ "ok": true, "configured": configured, "failed": failed }))
+    Some(json!({
+        "ok": true,
+        "configured": configured,
+        "failed": failed,
+        "playbooks_saved": playbooks_saved
+    }))
 }
 
 /// Run the native Rust monitor loop using injected client, clock, sleeper, and cycle sink.

@@ -32,6 +32,8 @@ mod tracker;
 mod tracker_cli;
 pub use tracker_cli::{followup_cli, oq_cli, work_cli};
 mod workboard_sync;
+mod workflow_cli;
+mod workflow_store;
 pub(crate) use tracker::check_count;
 
 use crate::{

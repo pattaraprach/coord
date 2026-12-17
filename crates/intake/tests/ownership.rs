@@ -38,6 +38,9 @@ const OWNERS: &[(&str, &str)] = &[
     ("owner_questions", "execution"),
     ("pending_launches", "execution"),
     ("tracker_task_notes", "execution"),
+    ("stack_slots", "execution"),
+    ("playbook_runs", "execution"),
+    ("launch_retry_specs", "execution"),
     ("suggestions", "requests"),
     ("due_snapshot", "work"),
     ("feed_checkpoints", "messaging"),
@@ -127,6 +130,14 @@ fn permitted_execution(file: &str, table: &str, stmt: &Statement) -> bool {
             ) =>
         {
             file == "execution/owner_work_store.rs"
+        }
+        Statement::Insert(_) | Statement::Update(_) | Statement::Delete(_)
+            if matches!(
+                table,
+                "stack_slots" | "playbook_runs" | "launch_retry_specs"
+            ) =>
+        {
+            file == "execution/workflow_store.rs"
         }
         Statement::Insert(_) => file == "execution/handoffs.rs",
         Statement::Update(_) => table == "coordinator_terms" && file == "execution/handoffs.rs",

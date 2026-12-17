@@ -16,6 +16,7 @@ use super::{
     dispatch,
     legacy_import::{self, DEFAULT_PROJECT, LegacyDbPaths},
     owner_work_store::{self, OwnerWorkLinkInput, QueueLaunchInput},
+    workflow_cli,
 };
 
 /// Whether dropped-work evaluation refreshes legacy `~/.rsh-coord/*.db` snapshots first.
@@ -68,18 +69,27 @@ async fn run_feedback(
                 "fleet",
                 "checks [--all | --stalled | ID]",
                 "dropped-work [--project REPO] [--no-sync]",
-                "queue-launch WORKER TASK_ID [--brief PATH] [--queued-at SECS] [--deadline SECS]",
+                "queue-launch WORKER TASK_ID [--brief PATH] [--title TITLE] [--class CLASS] [--account ACCT] [--thinking LEVEL] [--host HOST] [--queued-at SECS] [--deadline SECS]",
+                "retry-launches [--dry-run]",
                 "start-launch WORKER [HOST]",
                 "cancel-launch WORKER",
                 "link-owner TASK_ID SOURCE_REF [SUMMARY...]",
                 "migrate-legacy [PROJECT]",
+                "send NAME TEXT [--dry-run]",
+                "stack-want HOST WORKER [TASK_ID] [--bug]",
+                "stack-free HOST WORKER",
+                "stack-ls [HOST]",
+                "enqueue-check PR HEAD40 --verdict ok|missing --ci STATUS --threads N --ui ok|missing --owner ok|missing [--held]",
+                "playbooks",
+                "triage-ledger [WAITING_TSV]",
+                "pass-brief",
                 "list",
                 "show BATCH [REF]",
                 "ack BATCH REF|all [NOTE]",
                 "progress BATCH REF TEXT",
                 "proof BATCH REF TEXT",
                 "verified BATCH REF TEXT",
-                "seen VERSION",
+                "seen VERSION|latest",
                 "queue"
             ]
         }));
@@ -96,6 +106,7 @@ async fn run_feedback(
         "checks" => feedback_checks(db_path, rest, monitor_json_path, now_secs).await,
         "dropped-work" => feedback_dropped_work(db_path, rest, monitor_json_path, now_secs).await,
         "queue-launch" => feedback_queue_launch(db_path, rest, now_secs).await,
+        "retry-launches" => workflow_cli::feedback_retry_launches(db_path, rest, now_secs).await,
         "start-launch" => {
             feedback_update_launch(db_path, rest, LaunchQueueState::Started, now_secs).await
         }
@@ -104,6 +115,16 @@ async fn run_feedback(
         }
         "link-owner" => feedback_link_owner(db_path, rest, now_secs).await,
         "migrate-legacy" => feedback_migrate_legacy(db_path, rest, now_secs).await,
+        "send" => workflow_cli::feedback_send(rest, monitor_json_path),
+        "stack-want" => workflow_cli::feedback_stack_want(db_path, rest, now_secs).await,
+        "stack-free" => workflow_cli::feedback_stack_free(db_path, rest, now_secs).await,
+        "stack-ls" => workflow_cli::feedback_stack_ls(db_path, rest).await,
+        "enqueue-check" => workflow_cli::feedback_enqueue_check(rest),
+        "playbooks" => workflow_cli::feedback_playbooks(db_path, monitor_json_path).await,
+        "triage-ledger" => workflow_cli::feedback_triage_ledger(rest),
+        "pass-brief" => {
+            workflow_cli::feedback_pass_brief(db_path, monitor_json_path, now_secs).await
+        }
         "list" => feedback_list(db_path, now_ms).await,
         "show" => feedback_show(db_path, rest, now_ms).await,
         "ack" | "progress" | "proof" | "verified" => {
@@ -584,14 +605,19 @@ async fn run_dropped_work_check(
     }))
 }
 
-async fn feedback_queue_launch(
-    db_path: &str,
-    rest: &[String],
-    now_secs: i64,
-) -> Result<CommandReply, AppError> {
+struct ParsedQueueLaunch {
+    input: QueueLaunchInput,
+    title: Option<String>,
+    class_name: String,
+    account: String,
+    thinking: String,
+    preferred_host: String,
+}
+
+fn parse_queue_launch_args(rest: &[String], now_secs: i64) -> Result<ParsedQueueLaunch, AppError> {
     if rest.len() < 2 {
         return Err(AppError::Invalid(
-            "Use queue-launch WORKER TASK_ID [--brief PATH] [--queued-at SECS] [--deadline SECS]"
+            "Use queue-launch WORKER TASK_ID [--brief PATH] [--title TITLE] [--class CLASS] [--account ACCT] [--thinking LEVEL] [--host HOST] [--queued-at SECS] [--deadline SECS]"
                 .into(),
         ));
     }
@@ -600,30 +626,28 @@ async fn feedback_queue_launch(
     let mut brief_path = String::new();
     let mut queued_at = now_secs;
     let mut deadline_secs = None;
+    let mut title: Option<String> = None;
+    let mut class_name = "heavy".to_owned();
+    let mut account = "codex-m".to_owned();
+    let mut thinking = "high".to_owned();
+    let mut preferred_host = String::new();
     let mut i = 2_usize;
     while i < rest.len() {
         match rest[i].as_str() {
-            "--brief" => {
-                i += 1;
-                brief_path = rest
-                    .get(i)
-                    .cloned()
-                    .ok_or_else(|| AppError::Invalid("missing value for --brief".into()))?;
-            }
+            "--brief" => brief_path = next_flag_value(rest, &mut i, "--brief")?,
+            "--title" => title = Some(next_flag_value(rest, &mut i, "--title")?),
+            "--class" => class_name = next_flag_value(rest, &mut i, "--class")?,
+            "--account" => account = next_flag_value(rest, &mut i, "--account")?,
+            "--thinking" => thinking = next_flag_value(rest, &mut i, "--thinking")?,
+            "--host" => preferred_host = next_flag_value(rest, &mut i, "--host")?,
             "--queued-at" => {
-                i += 1;
-                let raw = rest
-                    .get(i)
-                    .ok_or_else(|| AppError::Invalid("missing value for --queued-at".into()))?;
+                let raw = next_flag_value(rest, &mut i, "--queued-at")?;
                 queued_at = raw
                     .parse::<i64>()
                     .map_err(|_| AppError::Invalid("invalid --queued-at integer".into()))?;
             }
             "--deadline" => {
-                i += 1;
-                let raw = rest
-                    .get(i)
-                    .ok_or_else(|| AppError::Invalid("missing value for --deadline".into()))?;
+                let raw = next_flag_value(rest, &mut i, "--deadline")?;
                 deadline_secs = Some(
                     raw.parse::<i64>()
                         .map_err(|_| AppError::Invalid("invalid --deadline integer".into()))?,
@@ -637,19 +661,48 @@ async fn feedback_queue_launch(
         }
         i += 1;
     }
-    let mut conn = db::open_writer(db_path).await?;
-    db::begin_immediate(&mut conn).await?;
-    let res = owner_work_store::queue_pending_launch(
-        &mut conn,
-        QueueLaunchInput {
+    Ok(ParsedQueueLaunch {
+        input: QueueLaunchInput {
             worker_label,
             task_id,
             brief_path,
             queued_at,
             deadline_secs,
         },
-        now_secs,
-    )
+        title,
+        class_name,
+        account,
+        thinking,
+        preferred_host,
+    })
+}
+
+async fn feedback_queue_launch(
+    db_path: &str,
+    rest: &[String],
+    now_secs: i64,
+) -> Result<CommandReply, AppError> {
+    let parsed = parse_queue_launch_args(rest, now_secs)?;
+    let mut conn = db::open_writer(db_path).await?;
+    db::begin_immediate(&mut conn).await?;
+    let worker_for_retry = parsed.input.worker_label.clone();
+    let has_retry_spec = parsed.title.is_some();
+    let res = async {
+        let mut value =
+            owner_work_store::queue_pending_launch(&mut conn, parsed.input, now_secs).await?;
+        workflow_cli::save_retry_spec_if_present(
+            &mut conn,
+            &worker_for_retry,
+            parsed.title,
+            parsed.class_name,
+            parsed.account,
+            parsed.thinking,
+            parsed.preferred_host,
+        )
+        .await?;
+        value["retry_spec_saved"] = json!(has_retry_spec);
+        Ok::<Value, AppError>(value)
+    }
     .await;
     match res {
         Ok(value) => {
@@ -661,6 +714,13 @@ async fn feedback_queue_launch(
             Err(err)
         }
     }
+}
+
+fn next_flag_value(rest: &[String], idx: &mut usize, flag: &str) -> Result<String, AppError> {
+    *idx += 1;
+    rest.get(*idx)
+        .cloned()
+        .ok_or_else(|| AppError::Invalid(format!("missing value for {flag}")))
 }
 
 async fn feedback_update_launch(

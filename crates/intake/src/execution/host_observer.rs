@@ -11,7 +11,8 @@ use std::{
 };
 
 use coord_domain::{
-    CiHostReading, CiHostSample, CiSliceSample, CiSuiteSample, summarize_ci_sample,
+    CiHostReading, CiHostSample, CiSliceSample, CiSuiteSample, PlaybookRunSnapshot,
+    summarize_ci_sample,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -54,6 +55,61 @@ if shutil.which("paseo"):
         if isinstance(items,list): permits=len(items)
     except (ValueError,subprocess.SubprocessError,OSError): pass
 print(json.dumps([disk,permits]))' || echo unknown"#;
+
+const PLAYBOOK_PROBE: &str = r#"
+python3 -c '
+import glob,json,os
+root=os.path.expanduser("~/.paseo/plugin-data/lerenn/paseo-playbooks/runs")
+out=[]
+for p in sorted(glob.glob(root+"/*.json"))[-20:]:
+    try:
+        d=json.load(open(p))
+        st=str(d.get("status") or "")
+        inp=d.get("inputs") or {}
+        pb=(d.get("playbook") or {}).get("id","")
+        steps=d.get("steps") or {}
+        cur,prov,mod,sha,fail_cls="","","","",""
+        for name,s in steps.items():
+            sst=s.get("status","")
+            if sst in ("running","waiting","failed"):
+                cur=name
+                atts=s.get("attempts") or []
+                if atts and isinstance(atts[-1],dict):
+                    att=atts[-1]
+                    tgt=str(att.get("target") or "")
+                    if "/" in tgt:
+                        prov,mod=tgt.split("/",1)
+                    else:
+                        prov=str(att.get("provider") or "")
+                        mod=str(att.get("model") or "")
+                    if not prov:
+                        ain=att.get("inputs") or {}
+                        for k in ("impl_provider","review_provider","verify_provider","provider"):
+                            v=ain.get(k)
+                            if isinstance(v,dict) and v.get("value"): prov=str(v["value"]); break
+                    if not mod:
+                        ain=att.get("inputs") or {}
+                        for k in ("impl_model","review_model","verify_model","model"):
+                            v=ain.get(k)
+                            if isinstance(v,dict) and v.get("value"): mod=str(v["value"]); break
+                    if sst=="failed":
+                        fail_cls=str(att.get("infraFailure") or att.get("outcome") or s.get("summary") or "")[:120]
+                outs=s.get("outputs") or {}
+                sha=str(outs.get("head_sha") or outs.get("checked_sha") or "")
+                break
+        if not sha:
+            for src in ("push_draft","review","preflight"):
+                so=(steps.get(src) or {}).get("outputs") or {}
+                cand=str(so.get("head_sha") or so.get("checked_sha") or so.get("base_sha") or "")
+                if cand: sha=cand; break
+        gates=d.get("gates") or []
+        wq=""
+        if isinstance(gates,list) and gates:
+            g=gates[-1]
+            if isinstance(g,dict): wq=str(g.get("prompt") or g.get("reason") or g.get("step") or "")[:160]
+        out.append({"run_id":d.get("id",""),"playbook":pb,"worker":str(inp.get("worker") or ""),"pr":str(inp.get("pr") or ""),"status":st,"step":cur,"sha":sha,"provider":prov,"model":mod,"wq":wq,"fail":fail_cls,"ev":p})
+    except Exception: pass
+print(json.dumps(out))' || echo '[]'"#;
 
 /// Configuration for concurrent fleet + CI host observation.
 #[derive(Debug, Clone, Deserialize)]
@@ -220,7 +276,7 @@ pub(super) async fn run_observe_fleet(
         };
         match outcome {
             Ok(raw) => {
-                if let Ok(parsed) = parse_host_output(&raw, ci_mode, floor_gib) {
+                if let Ok(parsed) = parse_host_output(&host, &raw, ci_mode, floor_gib) {
                     if ci_mode != CiProbeMode::None {
                         let summary = summarize_ci_sample(
                             parsed.ci_sample.as_ref(),
@@ -236,7 +292,8 @@ pub(super) async fn run_observe_fleet(
                         if let Some(name) = alias {
                             row["placement"] = json!({ "name": name, "reasons": [] });
                         }
-                        acc.workers.insert(host, row);
+                        acc.workers.insert(host.clone(), row);
+                        acc.playbooks.extend(parsed.playbooks);
                     }
                     continue;
                 }
@@ -248,6 +305,7 @@ pub(super) async fn run_observe_fleet(
 
     acc.failed.sort();
     let workers: Vec<Value> = acc.workers.into_values().collect();
+    let playbooks_json: Vec<Value> = acc.playbooks.iter().map(playbook_to_json).collect();
     CommandReply::ok(&json!({
         "at": now_secs,
         "observers": {
@@ -255,6 +313,7 @@ pub(super) async fn run_observe_fleet(
             "failed": acc.failed,
             "workers": workers
         },
+        "playbooks": playbooks_json,
         "ci": {
             "at": now_secs,
             "hosts": acc.ci_hosts,
@@ -268,6 +327,7 @@ struct ProbeAccumulator {
     failed: Vec<String>,
     workers: BTreeMap<String, Value>,
     ci_hosts: BTreeMap<String, Value>,
+    playbooks: Vec<PlaybookRunSnapshot>,
 }
 
 impl ProbeAccumulator {
@@ -322,8 +382,9 @@ fn build_remote_probe_command(ci_target: &CiTarget, role: HostRole) -> String {
     if role == HostRole::Worker {
         script.push_str(ROSTER_PROBE);
         script.push_str(HEALTH_PROBE);
+        script.push_str(PLAYBOOK_PROBE);
     } else {
-        script.push_str("echo unavailable\necho unknown");
+        script.push_str("echo unavailable\necho unknown\necho '[]'");
     }
     match ci_target {
         CiTarget::None => {}
@@ -393,15 +454,17 @@ struct ParsedHostProbe<'a> {
     roster_raw: &'a str,
     health_json: Value,
     ci_sample: Option<CiHostSample>,
+    playbooks: Vec<PlaybookRunSnapshot>,
 }
 
-fn parse_host_output(
-    raw: &str,
+fn parse_host_output<'a>(
+    host: &str,
+    raw: &'a str,
     ci_mode: CiProbeMode,
     floor_gib: Option<u64>,
-) -> Result<ParsedHostProbe<'_>, AppError> {
+) -> Result<ParsedHostProbe<'a>, AppError> {
     let lines: Vec<&str> = raw.trim().lines().collect();
-    let expected = if ci_mode == CiProbeMode::None { 5 } else { 6 };
+    let expected = if ci_mode == CiProbeMode::None { 6 } else { 7 };
     if lines.len() != expected {
         return Err(AppError::Invalid(format!(
             "unexpected probe line count: {} (expected {expected})",
@@ -418,16 +481,177 @@ fn parse_host_output(
     }
     let cpu_idle = (100 * idle_delta) / total_delta;
     let health_json = parse_health_line(lines[4], free_mib, cpu_idle, floor_gib);
+    let playbooks = parse_playbooks_line(host, lines[5]);
     let ci_sample = if ci_mode == CiProbeMode::None {
         None
     } else {
-        parse_ci_sample_line(lines[5], free_mib, ci_mode)
+        parse_ci_sample_line(lines[6], free_mib, ci_mode)
     };
     Ok(ParsedHostProbe {
         roster_raw: lines[3],
         health_json,
         ci_sample,
+        playbooks,
     })
+}
+
+fn parse_playbooks_line(host: &str, raw: &str) -> Vec<PlaybookRunSnapshot> {
+    let Ok(items) = serde_json::from_str::<Vec<Value>>(raw) else {
+        return Vec::new();
+    };
+    items
+        .into_iter()
+        .filter_map(|item| {
+            let run_id = item.get("run_id")?.as_str()?.trim().to_owned();
+            if run_id.is_empty() {
+                return None;
+            }
+            let pr_number = item
+                .get("pr")
+                .and_then(Value::as_str)
+                .and_then(|s| s.trim().trim_start_matches('#').parse::<u64>().ok());
+            Some(PlaybookRunSnapshot {
+                run_id,
+                host: host.to_owned(),
+                playbook: item
+                    .get("playbook")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned(),
+                worker: item
+                    .get("worker")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned(),
+                task_id: String::new(),
+                pr_number,
+                status: item
+                    .get("status")
+                    .and_then(Value::as_str)
+                    .unwrap_or("unknown")
+                    .to_owned(),
+                current_step: item
+                    .get("step")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned(),
+                head_sha: item
+                    .get("sha")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned(),
+                provider: item
+                    .get("provider")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned(),
+                model: item
+                    .get("model")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned(),
+                waiting_question: item
+                    .get("wq")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned(),
+                failure_class: item
+                    .get("fail")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned(),
+                evidence_path: item
+                    .get("ev")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned(),
+            })
+        })
+        .collect()
+}
+
+fn playbook_to_json(run: &PlaybookRunSnapshot) -> Value {
+    json!({
+        "run_id": run.run_id,
+        "host": run.host,
+        "playbook": run.playbook,
+        "worker": run.worker,
+        "task_id": run.task_id,
+        "pr_number": run.pr_number,
+        "status": run.status,
+        "current_step": run.current_step,
+        "head_sha": run.head_sha,
+        "provider": run.provider,
+        "model": run.model,
+        "waiting_question": run.waiting_question,
+        "failure_class": run.failure_class,
+        "evidence_path": run.evidence_path
+    })
+}
+
+/// Extract typed [`PlaybookRunSnapshot`] entries from an `observe_fleet` JSON payload.
+pub(super) fn parse_observed_playbooks(doc: &Value) -> Vec<PlaybookRunSnapshot> {
+    let Some(items) = doc.get("playbooks").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .filter_map(|item| {
+            let run_id = item.get("run_id")?.as_str()?.to_owned();
+            Some(PlaybookRunSnapshot {
+                run_id,
+                host: item.get("host")?.as_str()?.to_owned(),
+                playbook: item.get("playbook")?.as_str()?.to_owned(),
+                worker: item
+                    .get("worker")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned(),
+                task_id: item
+                    .get("task_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned(),
+                pr_number: item.get("pr_number").and_then(Value::as_u64),
+                status: item.get("status")?.as_str()?.to_owned(),
+                current_step: item
+                    .get("current_step")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned(),
+                head_sha: item
+                    .get("head_sha")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned(),
+                provider: item
+                    .get("provider")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned(),
+                model: item
+                    .get("model")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned(),
+                waiting_question: item
+                    .get("waiting_question")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned(),
+                failure_class: item
+                    .get("failure_class")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned(),
+                evidence_path: item
+                    .get("evidence_path")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned(),
+            })
+        })
+        .collect()
 }
 
 fn parse_cpu_line(line: &str) -> Result<(u64, u64), AppError> {
