@@ -100,8 +100,10 @@ async fn try_grant_next_slot(
     let rows = sqlx::query(
         "SELECT host, worker, task_id, priority, status, requested_at \
          FROM stack_slots \
-         WHERE host = ? AND status IN ('held', 'queued')",
+         WHERE status IN ('held', 'queued') \
+           AND (host = ? OR ('|' || host || '|') LIKE ('%|' || ? || '|%'))",
     )
+    .bind(host)
     .bind(host)
     .fetch_all(&mut *conn)
     .await?;
@@ -124,16 +126,41 @@ async fn try_grant_next_slot(
     let Some(winner) = pick_next_stack_grant(host, &entries) else {
         return Ok(None);
     };
-    sqlx::query(
-        "UPDATE stack_slots SET status = 'held', granted_at = ?, updated_at = ? \
-         WHERE host = ? AND worker = ?",
-    )
-    .bind(now_secs)
-    .bind(now_secs)
-    .bind(host)
-    .bind(&winner.worker)
-    .execute(&mut *conn)
-    .await?;
+    if winner.host == host {
+        sqlx::query(
+            "UPDATE stack_slots SET status = 'held', granted_at = ?, updated_at = ? \
+             WHERE host = ? AND worker = ?",
+        )
+        .bind(now_secs)
+        .bind(now_secs)
+        .bind(host)
+        .bind(&winner.worker)
+        .execute(&mut *conn)
+        .await?;
+    } else {
+        sqlx::query("DELETE FROM stack_slots WHERE host = ? AND worker = ?")
+            .bind(&winner.host)
+            .bind(&winner.worker)
+            .execute(&mut *conn)
+            .await?;
+        sqlx::query(
+            "INSERT INTO stack_slots \
+             (host, worker, task_id, priority, status, requested_at, granted_at, updated_at) \
+             VALUES (?, ?, ?, ?, 'held', ?, ?, ?) \
+             ON CONFLICT(host, worker) DO UPDATE SET \
+               task_id = excluded.task_id, priority = excluded.priority, status = 'held', \
+               granted_at = excluded.granted_at, updated_at = excluded.updated_at",
+        )
+        .bind(host)
+        .bind(&winner.worker)
+        .bind(&winner.task_id)
+        .bind(winner.priority.as_str())
+        .bind(winner.requested_at)
+        .bind(now_secs)
+        .bind(now_secs)
+        .execute(&mut *conn)
+        .await?;
+    }
     Ok(Some(json!({
         "host": host,
         "worker": winner.worker,
@@ -250,12 +277,14 @@ pub(super) async fn upsert_playbook_runs(
     Ok(runs.len())
 }
 
-/// Replace active `held`/`queued` stack slots with a replayed snapshot in 2 O(1) SQL statements.
+/// Replace active `held`/`queued` stack slots with a replayed snapshot in O(1) SQL statements,
+/// resolving missing `task_id` values from open `tracker_tasks` / `tracker_prs`.
 pub(super) async fn seed_stack_slots(
     conn: &mut SqliteConnection,
     entries: &[StackSlotEntry],
     now_secs: i64,
 ) -> Result<Value, AppError> {
+    let worker_to_task = load_worker_task_map(conn).await?;
     sqlx::query("DELETE FROM stack_slots WHERE status IN ('held', 'queued')")
         .execute(&mut *conn)
         .await?;
@@ -269,10 +298,15 @@ pub(super) async fn seed_stack_slots(
                         StackSlotState::Queued => "queued",
                         _ => "released",
                     };
+                    // Prefer authoritative DB task ownership (`tracker_tasks.who`) over prose parsing.
+                    let resolved_task = worker_to_task
+                        .get(&e.worker.to_ascii_uppercase())
+                        .cloned()
+                        .unwrap_or_else(|| e.task_id.clone());
                     json!({
                         "host": e.host,
                         "worker": e.worker,
-                        "task_id": e.task_id,
+                        "task_id": resolved_task,
                         "priority": e.priority.as_str(),
                         "status": status,
                         "requested_at": e.requested_at,
@@ -303,6 +337,32 @@ pub(super) async fn seed_stack_slots(
     }
     let slots = list_stack_slots_for_host(conn, None).await?;
     Ok(json!({ "seeded": entries.len(), "slots": slots }))
+}
+
+async fn load_worker_task_map(
+    conn: &mut SqliteConnection,
+) -> Result<BTreeMap<String, String>, AppError> {
+    let rows = sqlx::query(
+        "SELECT id, who FROM tracker_tasks \
+         WHERE state NOT IN ('live', 'done', 'merged', 'dropped', 'parked')",
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut map = BTreeMap::new();
+    for row in rows {
+        let id: String = row.get("id");
+        let who: String = row.get("who");
+        for tok in who.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-')) {
+            if tok.len() >= 4
+                && tok.as_bytes()[0].is_ascii_uppercase()
+                && tok.bytes().any(|b| b.is_ascii_digit())
+            {
+                map.entry(tok.to_ascii_uppercase())
+                    .or_insert_with(|| id.clone());
+            }
+        }
+    }
+    Ok(map)
 }
 
 /// Load active or recently failed playbook runs from `playbook_runs` in 1 query,

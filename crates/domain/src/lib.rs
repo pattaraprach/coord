@@ -76,8 +76,9 @@ pub use owner_work::{
     CODE_OWNED_APPROVAL_FILES, CODE_OWNED_APPROVAL_PREFIXES, DEFAULT_PENDING_LAUNCH_SLA_SECS,
     DROPPED_OWNER_WORK_STALE_SECS, LaunchQueueState, MAX_LAST_LINE_CHARS, OwnerQuestionPresence,
     OwnerWorkWatchInput, PendingLaunchRecord, WorkerPresence, check_dropped_owner_work,
-    check_pending_launches, is_allowed_owner_approval_path, is_terminal_task_state,
-    match_live_worker, match_open_owner_question, validate_owner_approval_paths,
+    check_pending_launches, has_external_sandbox_worker, is_allowed_owner_approval_path,
+    is_terminal_task_state, match_live_worker, match_open_owner_question,
+    validate_owner_approval_paths,
 };
 pub use passages::{ByteRange, match_passages, unresolved_segments};
 pub use placement::{
@@ -89,6 +90,6 @@ pub use workflow_automation::{
     ALLOWED_PLAYBOOK_PROVIDERS, EnqueueDecision, EnqueueGateInput, GateCheck, LedgerTriageClass,
     MAX_PASS_BRIEF_BYTES, OwnerHoldState, PassBriefRow, PlaybookRunSnapshot, StackPriority,
     StackSlotEntry, StackSlotState, check_playbook_runs, classify_ledger_row,
-    evaluate_enqueue_gates, format_compact_pass_brief, host_stack_slot_capacity,
+    evaluate_enqueue_gates, format_compact_pass_brief, host_matches_slot, host_stack_slot_capacity,
     pick_next_stack_grant, replay_stack_slots_from_ledger,
 };

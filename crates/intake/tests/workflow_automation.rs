@@ -515,3 +515,103 @@ async fn stack_seed_replays_multi_slot_holds_and_pr_head_sha_joins_into_playbook
     assert!(pb["brief"].as_str().unwrap().contains("STACK SLOTS:"));
     assert!(pb["brief"].as_str().unwrap().contains("pat-dev3:"));
 }
+
+#[tokio::test]
+async fn stack_seed_avoids_predecessor_pr_and_dedups_multi_host_waiter_and_clears_idle_and_boat_false_positives()
+ {
+    let dir = tempdir().unwrap();
+    let db_path = dir.path().join("coord.sqlite");
+    let db = db_path.to_str().unwrap();
+    let now = 1_797_490_000_i64; // 2026-12-17T06:46:40Z
+
+    // Seed tasks: WSUP1 -> W1530, WREP1 (idle Paseo) -> W1533, Boat -> W1513, external -> W1599.
+    admin(
+        db,
+        json!({
+            "kind": "sync_workboard",
+            "project": "royalsilkholidays/rsh-erp",
+            "attempt_at": now * 1000,
+            "completed_at": now * 1000,
+            "prs": [],
+            "tasks": [
+                {"id": "W1530", "title": "Transfer supplier bug", "who": "WSUP1", "state": "building", "touched": "2026-12-17T06:00:00Z"},
+                {"id": "W1533", "title": "Airport rep menu", "who": "WREP1 49b32754 pat-dev", "state": "review", "touched": "2026-12-17T06:00:00Z"},
+                {"id": "W1513", "title": "Sell/cost/qty main fix", "who": "BW1513 Boat bx_ssvpvnea", "state": "building", "touched": "2026-12-17T06:00:00Z"},
+                {"id": "W1599", "title": "External registered worker", "who": "ext", "state": "building", "touched": "2026-12-17T06:00:00Z"}
+            ]
+        }),
+    )
+    .await;
+    for task_id in ["W1533", "W1513", "W1599"] {
+        let _ = fb(
+            db,
+            &["link-owner", task_id, "message/9001", "owner bug"],
+            None,
+            now,
+        )
+        .await;
+    }
+    // Register W1599 via `--host boat --started`.
+    let reg = fb(
+        db,
+        &[
+            "queue-launch",
+            "bx_aeek6msh",
+            "W1599",
+            "--host",
+            "boat",
+            "--started",
+        ],
+        None,
+        now,
+    )
+    .await;
+    assert!(reg.succeeded(), "{}", reg.json());
+    assert_eq!(parse(&reg)["status"], "started");
+    assert_eq!(parse(&reg)["host"], "boat");
+
+    // Monitor snapshot with WREP1 idle (NOT closed).
+    let mon = dir.path().join("monitor.json");
+    fs::write(
+        &mon,
+        json!({
+            "observers": {"workers": [{"host": "pat-dev-ts", "agents": [
+                {"id": "49b32754-1111-4444-bbbb-111111111111", "label": "WREP1", "status": "idle"}
+            ]}]}
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    // None of W1533 (idle Paseo), W1513 (Boat in who), or W1599 (started on boat) may false-positive.
+    let dw = parse(
+        &fb(
+            db,
+            &["dropped-work", "--no-sync"],
+            Some(mon.to_str().unwrap()),
+            now,
+        )
+        .await,
+    );
+    assert_eq!(dw["count"], 0, "unexpected dropped-work findings: {dw}");
+
+    // Stack seed: WSUP1 must NOT grab `#2989` from "after pp #2989"; pp must merge into ONE `pat-dev2|pat-dev3` row.
+    let tsv = dir.path().join("stack.tsv");
+    fs::write(
+        &tsv,
+        "2026-12-17T05:14:55Z\tWSUP1->main\tSTACK-WANTED\tpat-dev2 app slot after pp #2989, about 30 min\t-\n\
+         2026-12-17T05:39:03Z\tpp->main\tSTACK-WANTED\t#2989 pat-dev2 app slot AFTER WSUP1 (prod bug first)\t-\n\
+         2026-12-17T05:50:14Z\tpp->main\tSTACK-WANTED\tpat-dev3 app slot for #2989 final /verify\t-\n\
+         2026-12-17T06:08:19Z\tmain->WSUP1\tSTACK-GRANT\tpat-dev2 app slot is yours. pp #2989 is next on this slot.\t-\n",
+    )
+    .unwrap();
+    let seeded = parse(&fb(db, &["stack-seed", tsv.to_str().unwrap()], None, now).await);
+    let dev2 = seeded["slots"]["pat-dev2"].as_array().unwrap();
+    assert_eq!(dev2[0]["worker"], "WSUP1");
+    assert_eq!(dev2[0]["task_id"], "W1530");
+    let either = seeded["slots"]["pat-dev2|pat-dev3"].as_array().unwrap();
+    assert_eq!(either.len(), 1);
+    assert_eq!(either[0]["worker"], "pp");
+    assert_eq!(either[0]["task_id"], "#2989");
+    assert_eq!(either[0]["priority"], "normal");
+}

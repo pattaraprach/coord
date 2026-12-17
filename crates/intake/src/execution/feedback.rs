@@ -69,7 +69,7 @@ async fn run_feedback(
                 "fleet",
                 "checks [--all | --stalled | ID]",
                 "dropped-work [--project REPO] [--no-sync]",
-                "queue-launch WORKER TASK_ID [--brief PATH] [--title TITLE] [--class CLASS] [--account ACCT] [--thinking LEVEL] [--host HOST] [--queued-at SECS] [--deadline SECS]",
+                "queue-launch WORKER TASK_ID [--brief PATH] [--title TITLE] [--class CLASS] [--account ACCT] [--thinking LEVEL] [--host HOST] [--started] [--queued-at SECS] [--deadline SECS]",
                 "retry-launches [--dry-run]",
                 "start-launch WORKER [HOST]",
                 "cancel-launch WORKER",
@@ -614,12 +614,13 @@ struct ParsedQueueLaunch {
     account: String,
     thinking: String,
     preferred_host: String,
+    mark_started: bool,
 }
 
 fn parse_queue_launch_args(rest: &[String], now_secs: i64) -> Result<ParsedQueueLaunch, AppError> {
     if rest.len() < 2 {
         return Err(AppError::Invalid(
-            "Use queue-launch WORKER TASK_ID [--brief PATH] [--title TITLE] [--class CLASS] [--account ACCT] [--thinking LEVEL] [--host HOST] [--queued-at SECS] [--deadline SECS]"
+            "Use queue-launch WORKER TASK_ID [--brief PATH] [--title TITLE] [--class CLASS] [--account ACCT] [--thinking LEVEL] [--host HOST] [--started] [--queued-at SECS] [--deadline SECS]"
                 .into(),
         ));
     }
@@ -633,6 +634,7 @@ fn parse_queue_launch_args(rest: &[String], now_secs: i64) -> Result<ParsedQueue
     let mut account = "codex-m".to_owned();
     let mut thinking = "high".to_owned();
     let mut preferred_host = String::new();
+    let mut mark_started = false;
     let mut i = 2_usize;
     while i < rest.len() {
         match rest[i].as_str() {
@@ -642,6 +644,7 @@ fn parse_queue_launch_args(rest: &[String], now_secs: i64) -> Result<ParsedQueue
             "--account" => account = next_flag_value(rest, &mut i, "--account")?,
             "--thinking" => thinking = next_flag_value(rest, &mut i, "--thinking")?,
             "--host" => preferred_host = next_flag_value(rest, &mut i, "--host")?,
+            "--started" => mark_started = true,
             "--queued-at" => {
                 let raw = next_flag_value(rest, &mut i, "--queued-at")?;
                 queued_at = raw
@@ -676,6 +679,7 @@ fn parse_queue_launch_args(rest: &[String], now_secs: i64) -> Result<ParsedQueue
         account,
         thinking,
         preferred_host,
+        mark_started,
     })
 }
 
@@ -689,6 +693,7 @@ async fn feedback_queue_launch(
     db::begin_immediate(&mut conn).await?;
     let worker_for_retry = parsed.input.worker_label.clone();
     let has_retry_spec = parsed.title.is_some();
+    let host_for_start = parsed.preferred_host.clone();
     let res = async {
         let mut value =
             owner_work_store::queue_pending_launch(&mut conn, parsed.input, now_secs).await?;
@@ -702,6 +707,18 @@ async fn feedback_queue_launch(
             parsed.preferred_host,
         )
         .await?;
+        if parsed.mark_started {
+            let started_val = owner_work_store::update_pending_launch_state(
+                &mut conn,
+                &worker_for_retry,
+                LaunchQueueState::Started,
+                &host_for_start,
+                now_secs,
+            )
+            .await?;
+            value["status"] = started_val["status"].clone();
+            value["host"] = started_val["host"].clone();
+        }
         value["retry_spec_saved"] = json!(has_retry_spec);
         Ok::<Value, AppError>(value)
     }

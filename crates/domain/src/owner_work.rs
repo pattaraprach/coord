@@ -170,7 +170,13 @@ pub fn is_terminal_task_state(state: &str) -> bool {
     )
 }
 
-/// Match running fleet agents against a task's `who` field and linked open PR reviewer/verifier labels.
+/// Check whether a task's `who` field names an active non-Paseo sandbox worker (for example Boat `bx_*`).
+pub fn has_external_sandbox_worker(who: &str) -> bool {
+    split_identifier_tokens(who)
+        .any(|tok| tok.eq_ignore_ascii_case("boat") || (tok.starts_with("bx_") && tok.len() >= 6))
+}
+
+/// Match live fleet agents (running or idle non-closed sessions) against a task's `who` field and open PRs.
 pub fn match_live_worker(
     who: &str,
     open_prs: &[u64],

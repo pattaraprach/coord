@@ -6,9 +6,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use coord_domain::{
-    CoordinatorFinding, DEFAULT_PENDING_LAUNCH_SLA_SECS, LaunchQueueState, OwnerWorkWatchInput,
-    PendingLaunchRecord, check_dropped_owner_work, check_pending_launches, is_terminal_task_state,
-    is_valid_work_id, match_live_worker, match_open_owner_question, parse_iso_utc_millis,
+    CoordinatorFinding, DEFAULT_PENDING_LAUNCH_SLA_SECS, DROPPED_OWNER_WORK_STALE_SECS,
+    LaunchQueueState, OwnerWorkWatchInput, PendingLaunchRecord, WorkerPresence,
+    check_dropped_owner_work, check_pending_launches, has_external_sandbox_worker,
+    is_terminal_task_state, is_valid_work_id, match_live_worker, match_open_owner_question,
+    parse_iso_utc_millis,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -355,7 +357,7 @@ pub(super) async fn evaluate_dropped_owner_work(
             .into_iter()
             .collect();
     let (open_oq_refs, open_oq_task_ids, open_oq_texts) = load_open_owner_questions(conn).await?;
-    let (launches, queued_by_task) = load_queued_launches(conn).await?;
+    let (launches, queued_by_task, external_started_tasks) = load_queued_launches(conn).await?;
     let (latest_note_by_task, open_prs_by_task, latest_push_by_task) =
         load_task_evidence(conn, project).await?;
 
@@ -399,8 +401,18 @@ pub(super) async fn evaluate_dropped_owner_work(
             .max();
         let last_line = pick_last_line(note_text, &waits, &title);
 
+        let is_fresh_activity = last_activity_secs
+            .is_some_and(|ts| now_secs.saturating_sub(ts) < DROPPED_OWNER_WORK_STALE_SECS);
+        let worker = if external_started_tasks.contains(&task_id)
+            || (is_fresh_activity && has_external_sandbox_worker(&who))
+        {
+            WorkerPresence::Live
+        } else {
+            match_live_worker(&who, open_prs, live_labels, live_id_prefixes)
+        };
+
         watch_inputs.push(OwnerWorkWatchInput {
-            worker: match_live_worker(&who, open_prs, live_labels, live_id_prefixes),
+            worker,
             owner_question: match_open_owner_question(
                 &task_id,
                 &waits,
@@ -467,24 +479,37 @@ async fn load_open_owner_questions(
     Ok((refs, task_ids, texts))
 }
 
-async fn load_queued_launches(
-    conn: &mut SqliteConnection,
-) -> Result<(Vec<PendingLaunchRecord>, BTreeMap<String, i64>), AppError> {
+type LoadedLaunches = (
+    Vec<PendingLaunchRecord>,
+    BTreeMap<String, i64>,
+    BTreeSet<String>,
+);
+
+async fn load_queued_launches(conn: &mut SqliteConnection) -> Result<LoadedLaunches, AppError> {
     let rows = sqlx::query(
-        "SELECT worker_label, task_id, brief_path, queued_at, deadline_secs, started_at, status
+        "SELECT worker_label, task_id, brief_path, queued_at, deadline_secs, started_at, host, status
          FROM pending_launches
-         WHERE status = 'queued'
+         WHERE status IN ('queued', 'started')
          ORDER BY queued_at ASC",
     )
     .fetch_all(&mut *conn)
     .await?;
-    let mut launches = Vec::with_capacity(rows.len());
+    let mut launches = Vec::new();
     let mut queued_by_task: BTreeMap<String, i64> = BTreeMap::new();
+    let mut external_started_tasks: BTreeSet<String> = BTreeSet::new();
     for row in rows {
         let status_raw: String = row.get("status");
         let state = LaunchQueueState::parse_stored(&status_raw).unwrap_or(LaunchQueueState::Queued);
         let task_id: String = row.get("task_id");
         let queued_at: i64 = row.get("queued_at");
+        let host: String = row.get("host");
+        if state == LaunchQueueState::Started {
+            let h = host.trim().to_ascii_lowercase();
+            if !h.is_empty() && !h.starts_with("pat-dev") {
+                external_started_tasks.insert(task_id);
+            }
+            continue;
+        }
         if state == LaunchQueueState::Queued {
             queued_by_task
                 .entry(task_id.clone())
@@ -501,7 +526,7 @@ async fn load_queued_launches(
             state,
         });
     }
-    Ok((launches, queued_by_task))
+    Ok((launches, queued_by_task, external_started_tasks))
 }
 
 type TaskEvidenceMaps = (

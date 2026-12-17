@@ -180,14 +180,17 @@ pub(super) fn parse_live_fleet_agents(raw: &str) -> LiveFleetAgents {
         };
         for agent in agents {
             let status = agent.get("status").and_then(Value::as_str).unwrap_or("");
-            if status != "running" {
+            if status == "closed" || status.is_empty() {
                 continue;
             }
+            let is_running = status == "running" || status == "initializing";
             if let Some(label) = agent.get("label").and_then(Value::as_str)
                 && !label.trim().is_empty()
             {
                 let trimmed = label.trim().to_owned();
-                out.worker_hosts.insert(trimmed.clone(), host.to_owned());
+                if is_running {
+                    out.worker_hosts.insert(trimmed.clone(), host.to_owned());
+                }
                 out.labels.insert(trimmed);
             }
             if let Some(id) = agent.get("id").and_then(Value::as_str)

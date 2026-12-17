@@ -237,6 +237,7 @@ pub fn host_stack_slot_capacity(host: &str) -> usize {
 
 /// Pick the next worker to receive a host's dev-stack slot using bug-first FIFO order.
 ///
+/// Matches both exact host entries (`pat-dev2`) and multi-host entries (`pat-dev2|pat-dev3`).
 /// Returns `None` if the host is already at [`host_stack_slot_capacity`] or has no `Queued` waiters.
 pub fn pick_next_stack_grant<'a>(
     host: &str,
@@ -251,13 +252,18 @@ pub fn pick_next_stack_grant<'a>(
     }
     entries
         .iter()
-        .filter(|e| e.host == host && e.status == StackSlotState::Queued)
+        .filter(|e| host_matches_slot(&e.host, host) && e.status == StackSlotState::Queued)
         .min_by(|a, b| {
             a.priority
                 .cmp(&b.priority)
                 .then_with(|| a.requested_at.cmp(&b.requested_at))
                 .then_with(|| a.worker.cmp(&b.worker))
         })
+}
+
+/// Check whether a slot's host specification (`pat-dev2` or `pat-dev2|pat-dev3`) covers `host`.
+pub fn host_matches_slot(slot_host: &str, target_host: &str) -> bool {
+    slot_host == target_host || slot_host.split('|').any(|part| part == target_host)
 }
 
 /// Replay `STACK-GRANT`, `STACK-TAKEN`, `STACK-FREE`, and `STACK-WANTED` ledger lines
@@ -305,18 +311,47 @@ fn apply_stack_ledger_row(
         "STACK-WANTED"
             if row.sender != "main" && now_secs.saturating_sub(row.at_secs) <= 43_200 =>
         {
-            let key = (host.to_owned(), row.sender.clone());
-            state.insert(
-                key,
-                StackSlotEntry {
-                    host: host.to_owned(),
-                    worker: row.sender.clone(),
-                    task_id: extract_work_or_pr_id(&row.text),
-                    priority: infer_stack_priority(&row.text),
-                    status: StackSlotState::Queued,
-                    requested_at: row.at_secs,
-                },
-            );
+            let task_id = extract_work_or_pr_id(&row.text);
+            let pri = infer_stack_priority(&row.text);
+            // Deduplicate multi-host requests by the same worker for the same task into `hostA|hostB`.
+            let existing_key = state.iter().find_map(|(k, e)| {
+                if e.status == StackSlotState::Queued
+                    && e.worker == row.sender
+                    && (e.task_id == task_id || task_id.is_empty() || e.task_id.is_empty())
+                {
+                    Some(k.clone())
+                } else {
+                    None
+                }
+            });
+            if let Some(prev_key) = existing_key
+                && let Some(mut prev) = state.remove(&prev_key)
+            {
+                let mut hosts: BTreeSet<String> = prev.host.split('|').map(str::to_owned).collect();
+                hosts.insert(host.to_owned());
+                let merged_host = hosts.into_iter().collect::<Vec<_>>().join("|");
+                prev.host.clone_from(&merged_host);
+                if prev.task_id.is_empty() {
+                    prev.task_id = task_id;
+                }
+                if pri < prev.priority {
+                    prev.priority = pri;
+                }
+                state.insert((merged_host, prev.worker.clone()), prev);
+            } else {
+                let key = (host.to_owned(), row.sender.clone());
+                state.insert(
+                    key,
+                    StackSlotEntry {
+                        host: host.to_owned(),
+                        worker: row.sender.clone(),
+                        task_id,
+                        priority: pri,
+                        status: StackSlotState::Queued,
+                        requested_at: row.at_secs,
+                    },
+                );
+            }
         }
         _ => {}
     }
@@ -374,9 +409,9 @@ fn extract_stack_host(text: &str) -> Option<&'static str> {
 fn infer_stack_priority(text: &str) -> StackPriority {
     let lower = text.to_ascii_lowercase();
     if lower.contains("bug-first")
-        || lower.contains("prod bug")
         || lower.contains("prod incident")
         || lower.contains("hot fix")
+        || lower.contains("(bug)")
     {
         StackPriority::Bug
     } else {
@@ -385,13 +420,30 @@ fn infer_stack_priority(text: &str) -> StackPriority {
 }
 
 fn extract_work_or_pr_id(text: &str) -> String {
-    for tok in text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '#')) {
-        if tok.starts_with('#') && tok.len() >= 2 && tok[1..].bytes().all(|b| b.is_ascii_digit()) {
-            return tok.to_owned();
+    let words: Vec<&str> = text
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '#'))
+        .filter(|w| !w.is_empty())
+        .collect();
+    for (idx, &tok) in words.iter().enumerate() {
+        let is_pr =
+            tok.starts_with('#') && tok.len() >= 2 && tok[1..].bytes().all(|b| b.is_ascii_digit());
+        let is_work =
+            tok.starts_with('W') && tok.len() >= 2 && tok[1..].bytes().all(|b| b.is_ascii_digit());
+        if !is_pr && !is_work {
+            continue;
         }
-        if tok.starts_with('W') && tok.len() >= 2 && tok[1..].bytes().all(|b| b.is_ascii_digit()) {
-            return tok.to_owned();
+        // Skip predecessor references such as "after pp #2989", "behind #2989", or "freed by W1526".
+        let lookback_start = idx.saturating_sub(2);
+        let is_predecessor_ref = words[lookback_start..idx].iter().any(|w| {
+            matches!(
+                w.to_ascii_lowercase().as_str(),
+                "after" | "behind" | "freed" | "instead" | "replaces"
+            )
+        });
+        if is_predecessor_ref {
+            continue;
         }
+        return tok.to_owned();
     }
     String::new()
 }
