@@ -1,7 +1,7 @@
 //! Local CLI and MCP host. The intake crate owns validation, transactions and all decisions.
 mod http_server;
 mod mcp;
-use std::io::{self, Write};
+use std::io::{self, IsTerminal as _, Write};
 use std::process::ExitCode;
 
 #[tokio::main(flavor = "current_thread")]
@@ -87,12 +87,22 @@ async fn dispatch_command(args: &[String]) -> io::Result<coord_intake::Reply> {
             coord_intake::check_brief(&io::read_to_string(io::stdin().lock())?)
         }
         [_, cmd] if cmd == "check-rules" => {
-            coord_intake::check_rules(&io::read_to_string(io::stdin().lock())?, now()?)
+            let payload = read_check_rules_input(None)?;
+            coord_intake::check_rules(&payload, now()?)
         }
-        [_, cmd, at] if cmd == "check-rules" => coord_intake::check_rules(
-            &io::read_to_string(io::stdin().lock())?,
-            at.parse().map_err(io::Error::other)?,
-        ),
+        [_, cmd, arg] if cmd == "check-rules" => {
+            if let Ok(ts) = arg.parse::<i64>() {
+                let payload = read_check_rules_input(None)?;
+                coord_intake::check_rules(&payload, ts)
+            } else {
+                let payload = read_check_rules_input(Some(arg))?;
+                coord_intake::check_rules(&payload, now()?)
+            }
+        }
+        [_, cmd, flag, path] if cmd == "check-rules" && flag == "--waiting-tsv" => {
+            let payload = read_check_rules_input(Some(path))?;
+            coord_intake::check_rules(&payload, now()?)
+        }
         [_, cmd] if cmd == "launchd-plist" => {
             coord_intake::launchd_plist(&io::read_to_string(io::stdin().lock())?)
         }
@@ -278,6 +288,31 @@ async fn run_feedback(db_path: &str, flags: &[String]) -> io::Result<ExitCode> {
     } else {
         ExitCode::FAILURE
     })
+}
+
+fn read_check_rules_input(explicit_tsv: Option<&str>) -> io::Result<String> {
+    if let Some(path) = explicit_tsv {
+        let raw = std::fs::read_to_string(path)?;
+        return Ok(serde_json::json!({ "waiting_tsv": raw }).to_string());
+    }
+    if !io::stdin().is_terminal() {
+        let stdin_text = io::read_to_string(io::stdin().lock())?;
+        if !stdin_text.trim().is_empty() {
+            return Ok(stdin_text);
+        }
+    }
+    let home = std::env::var("HOME").map_err(|_| {
+        io::Error::other(
+            "usage: coord _ check-rules [--waiting-tsv PATH | unix-seconds] (or pipe JSON on stdin)",
+        )
+    })?;
+    let default_path = format!("{home}/coord/waiting.tsv");
+    let raw = std::fs::read_to_string(&default_path).map_err(|_| {
+        io::Error::other(format!(
+            "no stdin JSON and default ledger missing at {default_path}; usage: coord _ check-rules [--waiting-tsv PATH]"
+        ))
+    })?;
+    Ok(serde_json::json!({ "waiting_tsv": raw }).to_string())
 }
 
 fn now() -> io::Result<i64> {

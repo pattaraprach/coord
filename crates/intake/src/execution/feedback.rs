@@ -227,14 +227,38 @@ fn feedback_ci(
     match rest {
         [] => CommandReply::ok(&health),
         [host] => {
-            let Some(row) = health["hosts"].get(host).cloned() else {
+            let resolved = resolve_ssh_host(&health, host);
+            let Some(mut row) = health["hosts"].get(resolved).cloned() else {
                 return Err(AppError::NotFound(format!("CI host not found: {host}")));
             };
+            if let Some(unified_entry) = health
+                .get("unified_hosts")
+                .and_then(|map| map.get(host))
+                .cloned()
+                && let Some(obj) = row.as_object_mut()
+            {
+                obj.insert("alias".to_owned(), json!(host));
+                obj.insert("ssh_host".to_owned(), json!(resolved));
+                obj.insert("eligible".to_owned(), unified_entry["eligible"].clone());
+                obj.insert("blockers".to_owned(), unified_entry["blockers"].clone());
+            }
             health["hosts"] = json!({ host: row });
             CommandReply::ok(&health)
         }
         _ => Err(AppError::Invalid("Use ci [HOST]".into())),
     }
+}
+
+fn resolve_ssh_host<'a>(health: &'a Value, host: &'a str) -> &'a str {
+    if health["hosts"].get(host).is_some() {
+        return host;
+    }
+    health
+        .get("unified_hosts")
+        .and_then(|map| map.get(host))
+        .and_then(|row| row.get("host"))
+        .and_then(Value::as_str)
+        .unwrap_or(host)
 }
 
 async fn feedback_list(db_path: &str, now_ms: i64) -> Result<CommandReply, AppError> {

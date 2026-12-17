@@ -258,6 +258,25 @@ async fn unified_admit_excludes_capacity_blocked_hosts_and_reported_accepts_work
     assert!(!refused.succeeded());
     assert_eq!(parse(&refused)["reason"], "worker cap, heavy slots busy");
 
+    let ci_alias = feedback(
+        db_str,
+        &["ci".to_owned(), "pat-dev2".to_owned()],
+        monitor.to_str(),
+        1_797_482_640,
+    )
+    .await;
+    assert!(ci_alias.succeeded(), "{}", ci_alias.json());
+    let ci_alias_json = parse(&ci_alias);
+    assert_eq!(
+        ci_alias_json["hosts"]["pat-dev2"]["ssh_host"],
+        "pat-dev2-ts"
+    );
+    assert_eq!(ci_alias_json["hosts"]["pat-dev2"]["eligible"], false);
+    assert_eq!(
+        ci_alias_json["hosts"]["pat-dev2"]["blockers"],
+        json!(["worker cap", "heavy slots busy"])
+    );
+
     let rep = feedback(
         db_str,
         &[
