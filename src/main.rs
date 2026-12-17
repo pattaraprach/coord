@@ -1,4 +1,5 @@
 //! Local CLI and MCP host. The intake crate owns validation, transactions and all decisions.
+mod bus_api;
 mod http_server;
 mod mcp;
 mod owner;

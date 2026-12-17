@@ -244,6 +244,7 @@ where
         })
     )?;
     let shutdown_bus = question_events.clone();
+    let bus = crate::bus_api::BusState::from_env(config.db_path.clone(), Some(owner_key.clone()));
     let state = Arc::new(AppState {
         db_path: config.db_path,
         monitor_json_path: config.monitor_json_path,
@@ -257,7 +258,10 @@ where
         artifacts: ArtifactStore::from_env(),
         question_events,
     });
-    axum::serve(listener, build_router(state))
+    axum::serve(
+        listener,
+        build_router(state).merge(crate::bus_api::bus_router(bus)),
+    )
         .with_graceful_shutdown(async move {
             shutdown.await;
             shutdown_bus.shutdown();
