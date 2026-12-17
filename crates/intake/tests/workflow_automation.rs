@@ -1,7 +1,13 @@
 //! Integration tests for token-reduction workflow automation & Paseo playbook integration.
+use std::collections::BTreeSet;
 use std::fs;
 
+use coord_domain::{FetchedClosedPr, FetchedOpenPr};
+use coord_intake::{
+    CommitInclusion, GitHubClient, WatchConfig, WatchMode, run_watch_cycle_with_client,
+};
 use serde_json::{Value, json};
+use sqlx::Connection as _;
 use tempfile::tempdir;
 
 fn parse(reply: &coord_intake::Reply) -> Value {
@@ -614,4 +620,244 @@ async fn stack_seed_avoids_predecessor_pr_and_dedups_multi_host_waiter_and_clear
     assert_eq!(either[0]["worker"], "pp");
     assert_eq!(either[0]["task_id"], "#2989");
     assert_eq!(either[0]["priority"], "normal");
+}
+
+struct EnvVarGuard {
+    key: &'static str,
+    prior: Option<String>,
+}
+
+impl EnvVarGuard {
+    fn set(key: &'static str, val: &str) -> Self {
+        let prior = std::env::var(key).ok();
+        // SAFETY: only this test in this binary sets COORD_PR_OWNERS_TSV, and Drop restores it.
+        unsafe { std::env::set_var(key, val) };
+        Self { key, prior }
+    }
+}
+
+impl Drop for EnvVarGuard {
+    fn drop(&mut self) {
+        if let Some(ref prev) = self.prior {
+            // SAFETY: restores COORD_PR_OWNERS_TSV to its previous value after the test ends.
+            unsafe { std::env::set_var(self.key, prev) };
+        } else {
+            // SAFETY: removes the test-only COORD_PR_OWNERS_TSV override after the test ends.
+            unsafe { std::env::remove_var(self.key) };
+        }
+    }
+}
+
+async fn insert_failed_playbook_run(db: &str, run_id: &str, pr_number: i64, now: i64) {
+    let mut conn = sqlx::SqliteConnection::connect(&format!("sqlite://{db}"))
+        .await
+        .expect("connect sqlite");
+    sqlx::query(
+        "INSERT INTO playbook_runs \
+         (run_id, host, playbook, worker, task_id, pr_number, status, current_step, \
+          head_sha, provider, model, waiting_question, failure_class, evidence_path, updated_at) \
+         VALUES (?, 'pat-dev-ts', 'rsh-pr', 'WMAIL2', '', ?, 'failed', 'push_draft', \
+                 '30d1f45a11111111111111111111111111111111', 'codex-m', 'gpt-5', '', \
+                 'infra_timeout', '/tmp/run.json', ?)",
+    )
+    .bind(run_id)
+    .bind(pr_number)
+    .bind(now)
+    .execute(&mut conn)
+    .await
+    .expect("insert playbook run");
+}
+
+#[tokio::test]
+async fn failed_playbook_run_yields_to_live_pr_owner_in_playbooks_and_pass_brief() {
+    let dir = tempdir().unwrap();
+    let db_path = dir.path().join("coord.sqlite");
+    let db = db_path.to_str().unwrap();
+    let now = 1_797_491_000_i64;
+
+    admin(
+        db,
+        json!({
+            "kind": "sync_workboard",
+            "project": "royalsilkholidays/rsh-erp",
+            "attempt_at": now * 1000,
+            "completed_at": now * 1000,
+            "prs": [{
+                "n": 2926, "task": "W1499", "title": "Mail compose", "state": "open",
+                "head_sha": "30d1f45a11111111111111111111111111111111"
+            }],
+            "tasks": []
+        }),
+    )
+    .await;
+    insert_failed_playbook_run(db, "run_584e98", 2926, now - 120).await;
+    insert_failed_playbook_run(db, "run_hold99", 2999, now - 120).await;
+
+    let owners_path = dir.path().join("pr-owners.tsv");
+    fs::write(
+        &owners_path,
+        "2926\tHOLD\told hold\t2026-12-17T06:50:00Z\n\
+         2926\t1fad9be7\tWMAIL3 implementer pat-dev: push 30d1f45a\t2026-12-17T07:00:24Z\n\
+         2999\tHOLD\towner hold\t2026-12-17T07:01:00Z\n",
+    )
+    .unwrap();
+    let _guard = EnvVarGuard::set("COORD_PR_OWNERS_TSV", owners_path.to_str().unwrap());
+
+    let mon = dir.path().join("monitor.json");
+    fs::write(
+        &mon,
+        json!({
+            "at": now - 5,
+            "observers": {"workers": [{"host": "pat-dev-ts", "status": "ok", "agents": [
+                {"id": "1fad9be7-aaaa-4444-bbbb-111111111111", "label": "WMAIL3", "status": "running"}
+            ]}]}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let mon_str = mon.to_str().unwrap();
+
+    let pl = parse(&fb(db, &["playbooks"], Some(mon_str), now).await);
+    let runs = pl["runs"].as_array().unwrap();
+    let r2926 = runs.iter().find(|r| r["run_id"] == "run_584e98").unwrap();
+    assert_eq!(r2926["status"], "running");
+    assert_eq!(r2926["current_step"], "implement");
+    assert_eq!(r2926["failure_class"], "");
+    assert_eq!(r2926["worker"], "WMAIL3 (1fad9be7)");
+
+    let findings = pl["findings"].as_array().unwrap();
+    assert!(
+        !findings
+            .iter()
+            .any(|f| f["id"].as_str().unwrap_or("").contains("run_584e98"))
+    );
+    assert!(
+        findings
+            .iter()
+            .any(|f| f["id"].as_str().unwrap_or("").contains("run_hold99"))
+    );
+
+    let pb = parse(&fb(db, &["pass-brief"], Some(mon_str), now).await);
+    let brief = pb["brief"].as_str().unwrap();
+    assert!(brief.contains("WMAIL3 (1fad9be7)"));
+    assert!(brief.contains("#2926"));
+    assert!(pb["bytes"].as_u64().unwrap() < 2048);
+}
+
+struct EmptyGitHub;
+
+impl GitHubClient for EmptyGitHub {
+    fn list_open_prs(&self, _repo: &str, _limit: usize) -> Result<Vec<FetchedOpenPr>, String> {
+        Ok(Vec::new())
+    }
+
+    fn view_pr(&self, _repo: &str, number: i64) -> Result<FetchedClosedPr, String> {
+        Err(format!("unexpected view_pr({number})"))
+    }
+
+    fn compare_commit_included(
+        &self,
+        _repo: &str,
+        _merged_sha: &str,
+        _deploy_sha: &str,
+    ) -> Result<CommitInclusion, String> {
+        Ok(CommitInclusion::NotIncluded)
+    }
+}
+
+#[tokio::test]
+async fn watch_cycle_publishes_digest_and_feedback_checks_dedups_before_seen_latest() {
+    let dir = tempdir().unwrap();
+    let db_path = dir.path().join("coord.sqlite");
+    let db = db_path.to_str().unwrap();
+    let now = 1_797_492_000_i64;
+
+    admin(
+        db,
+        json!({
+            "kind": "sync_workboard",
+            "project": "royalsilkholidays/rsh-erp",
+            "attempt_at": now * 1000,
+            "completed_at": now * 1000,
+            "prs": [],
+            "tasks": [{
+                "id": "W1590", "title": "Unpicked owner task", "who": "WGONE1",
+                "state": "building", "touched": "2026-12-17T06:00:00Z"
+            }]
+        }),
+    )
+    .await;
+    let _ = fb(
+        db,
+        &["link-owner", "W1590", "message/9900", "owner bug"],
+        None,
+        now,
+    )
+    .await;
+
+    let mon = dir.path().join("monitor.json");
+    fs::write(
+        &mon,
+        json!({
+            "at": now - 10,
+            "ci": {"at": now - 10, "hosts": {"pat-dev3-ts": {"at": now - 10, "state": "clear", "flags": []}}, "history": []},
+            "observers": {"workers": [{
+                "host": "pat-dev3-ts", "at": now - 10, "status": "ok",
+                "placement": {"name": "pat-dev3", "active": 5, "cap": 5, "heavy": 6, "slots": 5, "swap_pct": 100, "reasons": ["worker cap"]},
+                "agents": []
+            }]}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let tsv = dir.path().join("waiting.tsv");
+    fs::write(
+        &tsv,
+        "2026-12-17T06:55:00Z\tR3003->main\tVERDICT APPROVE\t#3003 a1b2c3d4: ok\t-\n",
+    )
+    .unwrap();
+
+    let mut config = WatchConfig::new(
+        db.to_owned(),
+        "royalsilkholidays/rsh-erp".to_owned(),
+        WatchMode::Once,
+    );
+    config.monitor_json_path = Some(mon.to_str().unwrap().to_owned());
+    config.waiting_tsv_path = Some(tsv.to_str().unwrap().to_owned());
+
+    let cycle = run_watch_cycle_with_client(&config, 1, now, &EmptyGitHub)
+        .await
+        .expect("watch cycle");
+    assert_eq!(cycle["digest"]["published"], true);
+
+    let checks = parse(&fb(db, &["checks"], Some(mon.to_str().unwrap()), now).await);
+    let items = checks["items"].as_array().unwrap();
+    let ids: Vec<&str> = items.iter().filter_map(|i| i["id"].as_str()).collect();
+    let unique: BTreeSet<&str> = ids.iter().copied().collect();
+    assert_eq!(ids.len(), unique.len(), "duplicate ids in checks: {ids:?}");
+    assert_eq!(
+        ids.iter()
+            .filter(|&&id| id == "host-overcap/pat-dev3")
+            .count(),
+        1
+    );
+    assert_eq!(
+        ids.iter()
+            .filter(|&&id| id == "dropped-owner-work/W1590")
+            .count(),
+        1
+    );
+    assert!(items.iter().any(|i| i["category"] == "verdict-format"));
+
+    let seen = fb(
+        db,
+        &["seen", "latest"],
+        Some(mon.to_str().unwrap()),
+        now + 5,
+    )
+    .await;
+    assert!(seen.succeeded(), "{}", seen.json());
+    let seen_json = parse(&seen);
+    assert_eq!(seen_json["partial"], false);
+    assert_eq!(seen_json["unread_newer"], 0);
 }

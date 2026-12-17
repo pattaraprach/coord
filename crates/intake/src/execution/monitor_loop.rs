@@ -1,8 +1,10 @@
+use std::collections::BTreeSet;
 use std::fs;
 use std::time::{Duration, Instant};
 
 use coord_domain::{
-    DEFAULT_OPEN_PR_LIMIT, MAX_WATCH_INTERVAL_SECS, MIN_WATCH_INTERVAL_SECS, validate_github_repo,
+    DEFAULT_OPEN_PR_LIMIT, MAX_WATCH_INTERVAL_SECS, MIN_WATCH_INTERVAL_SECS, PlaybookRunSnapshot,
+    check_playbook_runs, validate_github_repo,
 };
 use serde_json::{Value, json};
 
@@ -10,10 +12,12 @@ use crate::{Reply, db, error::AppError, error::CommandReply};
 
 use super::{
     checks_cli,
+    digest_store::{self, PublishDigestInput},
     feedback::{LegacySyncMode, dropped_work_check},
     github_transport::{GhCliClient, GitHubClient, sync_github_workboard_inner},
     host_observer::{FleetObserverConfig, parse_observed_playbooks, run_observe_fleet},
-    tracker, workflow_store,
+    legacy_import::{self, LiveFleetAgents},
+    tracker, workflow_cli, workflow_store,
 };
 
 /// Execution mode for the native Rust monitor loop.
@@ -155,10 +159,23 @@ async fn run_watch_cycle_inner<C: GitHubClient>(
             .unwrap_or_else(|_| json!({ "error": "invalid dropped-work response" }))
     };
 
-    let ledger_checks = config
-        .waiting_tsv_path
-        .as_deref()
-        .map(|path| evaluate_optional_ledger_checks(path, now_secs));
+    let (ledger_checks, ledger_findings) = match config.waiting_tsv_path.as_deref() {
+        Some(path) => {
+            let (summary, findings) = evaluate_optional_ledger_checks(path, now_secs);
+            (Some(summary), findings)
+        }
+        None => (None, Vec::new()),
+    };
+
+    let digest = publish_watch_digest(
+        &config.db_path,
+        config.monitor_json_path.as_deref(),
+        ci_health.as_ref(),
+        &dropped_work,
+        &ledger_findings,
+        now_secs,
+    )
+    .await;
 
     let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     Ok(json!({
@@ -172,7 +189,8 @@ async fn run_watch_cycle_inner<C: GitHubClient>(
         "ci_health": ci_health,
         "rust_fleet": rust_fleet,
         "dropped_work": dropped_work,
-        "ledger_checks": ledger_checks
+        "ledger_checks": ledger_checks,
+        "digest": digest
     }))
 }
 
@@ -343,25 +361,188 @@ fn evaluate_optional_ci_health(path: &str, now_secs: i64) -> Value {
     }
 }
 
-fn evaluate_optional_ledger_checks(path: &str, now_secs: i64) -> Value {
+fn evaluate_optional_ledger_checks(path: &str, now_secs: i64) -> (Value, Vec<Value>) {
     match fs::read_to_string(path) {
         Ok(raw) => {
             let payload = json!({ "waiting_tsv": raw }).to_string();
             let reply = checks_cli::check_rules(&payload, now_secs);
             let parsed: Value = serde_json::from_str(reply.json())
                 .unwrap_or_else(|_| json!({"error": "invalid rules json"}));
-            let verdict_count = parsed["findings"].as_array().map_or(0, |items| {
-                items
-                    .iter()
-                    .filter(|item| item["category"] == "verdict-format")
-                    .count()
-            });
-            json!({
+            let verdict_findings: Vec<Value> = parsed["findings"]
+                .as_array()
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter(|item| item["category"] == "verdict-format")
+                        .cloned()
+                        .collect()
+                })
+                .unwrap_or_default();
+            let summary = json!({
                 "parsed_ledger_rows": parsed["parsed_ledger_rows"],
                 "total_findings": parsed["count"],
-                "verdict_format_findings": verdict_count
-            })
+                "verdict_format_findings": verdict_findings.len()
+            });
+            (summary, verdict_findings)
         }
-        Err(err) => json!({ "error": format!("cannot read ledger: {err}") }),
+        Err(err) => (
+            json!({ "error": format!("cannot read ledger: {err}") }),
+            Vec::new(),
+        ),
     }
+}
+
+async fn publish_watch_digest(
+    db_path: &str,
+    monitor_json_path: Option<&str>,
+    ci_health: Option<&Value>,
+    dropped_work: &Value,
+    ledger_findings: &[Value],
+    now_secs: i64,
+) -> Value {
+    let Some(now_ms) = now_secs.checked_mul(1_000).filter(|&ms| ms > 0) else {
+        return json!({ "published": false, "error": "invalid clock" });
+    };
+    match publish_watch_digest_tx(
+        db_path,
+        monitor_json_path,
+        ci_health,
+        dropped_work,
+        ledger_findings,
+        now_ms,
+    )
+    .await
+    {
+        Ok(summary) => summary,
+        Err(err) => json!({ "published": false, "error": err.message() }),
+    }
+}
+
+async fn publish_watch_digest_tx(
+    db_path: &str,
+    monitor_json_path: Option<&str>,
+    ci_health: Option<&Value>,
+    dropped_work: &Value,
+    ledger_findings: &[Value],
+    now_ms: i64,
+) -> Result<Value, AppError> {
+    let mut conn = db::open_writer(db_path).await?;
+    db::begin_immediate(&mut conn).await?;
+    let res = async {
+        let mut runs = workflow_store::load_active_playbook_runs(&mut conn).await?;
+        let live = legacy_import::load_live_fleet_agents(monitor_json_path);
+        workflow_cli::apply_live_pr_owner_yield(&mut runs, &live);
+        let items = collect_digest_items(ci_health, dropped_work, &runs, &live, ledger_findings);
+        let eligible_ids: Vec<String> = items
+            .iter()
+            .filter_map(|item| item.get("id").and_then(Value::as_str).map(str::to_owned))
+            .collect();
+        digest_store::publish_digest(
+            &mut conn,
+            PublishDigestInput {
+                target: "main".to_owned(),
+                observed: now_ms,
+                version: None,
+                items: Some(items),
+                tracked_ids: None,
+                eligible_ids,
+            },
+        )
+        .await
+    }
+    .await;
+    match res {
+        Ok(summary) => {
+            db::commit(&mut conn).await?;
+            Ok(summary)
+        }
+        Err(err) => {
+            db::rollback(&mut conn).await?;
+            Err(err)
+        }
+    }
+}
+
+fn push_unique_item(items: &mut Vec<Value>, seen_ids: &mut BTreeSet<String>, item: Value) {
+    if let Some(id) = item.get("id").and_then(Value::as_str)
+        && !id.trim().is_empty()
+        && seen_ids.insert(id.to_owned())
+    {
+        items.push(item);
+    }
+}
+
+fn collect_digest_items(
+    ci_health: Option<&Value>,
+    dropped_work: &Value,
+    playbook_runs: &[PlaybookRunSnapshot],
+    live: &LiveFleetAgents,
+    ledger_findings: &[Value],
+) -> Vec<Value> {
+    let mut items = Vec::new();
+    let mut seen_ids = BTreeSet::new();
+
+    if let Some(checks) = ci_health
+        .and_then(|v| v.get("checks"))
+        .and_then(Value::as_array)
+    {
+        for check in checks {
+            if let Some(id) = check.get("id").and_then(Value::as_str)
+                && (id.starts_with("monitor/") || id.starts_with("host-overcap/"))
+            {
+                push_unique_item(&mut items, &mut seen_ids, check.clone());
+            }
+        }
+    }
+
+    if let Some(findings) = dropped_work.get("findings").and_then(Value::as_array) {
+        for f in findings {
+            push_unique_item(
+                &mut items,
+                &mut seen_ids,
+                json!({
+                    "id": f["id"],
+                    "reason": f["reason"],
+                    "action": f["action"],
+                    "category": f["category"],
+                    "severity": f["severity"]
+                }),
+            );
+        }
+    }
+
+    let live_reviewer_prs: BTreeSet<u64> = live
+        .labels
+        .iter()
+        .filter_map(|label| workflow_cli::extract_reviewer_pr_from_label(label))
+        .collect();
+    for f in check_playbook_runs(playbook_runs, &live_reviewer_prs) {
+        push_unique_item(
+            &mut items,
+            &mut seen_ids,
+            json!({
+                "id": f.id,
+                "reason": f.reason,
+                "action": f.action,
+                "category": f.category,
+                "severity": f.severity.as_str()
+            }),
+        );
+    }
+
+    for f in ledger_findings {
+        push_unique_item(
+            &mut items,
+            &mut seen_ids,
+            json!({
+                "id": f["id"],
+                "reason": f["reason"],
+                "action": f["action"],
+                "category": f["category"],
+                "severity": f["severity"]
+            }),
+        );
+    }
+
+    items
 }

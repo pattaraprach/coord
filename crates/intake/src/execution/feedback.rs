@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::fs;
 
 use coord_domain::{LaunchQueueState, is_valid_work_id};
@@ -90,7 +91,7 @@ async fn run_feedback(
                 "progress BATCH REF TEXT",
                 "proof BATCH REF TEXT",
                 "verified BATCH REF TEXT",
-                "seen VERSION|latest",
+                "seen [VERSION|latest]",
                 "queue"
             ]
         }));
@@ -481,10 +482,14 @@ async fn feedback_seen(
     rest: &[String],
     now_ms: i64,
 ) -> Result<CommandReply, AppError> {
-    let [version] = rest else {
-        return Err(AppError::Invalid(
-            "Supply the version from coord-feedback checks".into(),
-        ));
+    let version = match rest {
+        [] => "latest",
+        [v] => v.as_str(),
+        _ => {
+            return Err(AppError::Invalid(
+                "Supply the version from coord-feedback checks (or latest)".into(),
+            ));
+        }
     };
     let mut conn = db::open_writer(db_path).await?;
     db::begin_immediate(&mut conn).await?;
@@ -927,6 +932,8 @@ async fn feedback_checks(
         }
     }
 
+    let items = dedup_check_items(items);
+
     let filtered: Vec<Value> = match filter {
         None | Some("--all") => items,
         Some("--stalled") => items
@@ -954,4 +961,19 @@ async fn feedback_checks(
     digest["count"] = json!(filtered.len());
     digest["items"] = json!(filtered);
     CommandReply::ok(&digest)
+}
+
+fn dedup_check_items(items: Vec<Value>) -> Vec<Value> {
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        let keep = item
+            .get("id")
+            .and_then(Value::as_str)
+            .is_none_or(|id| seen.insert(id.to_owned()));
+        if keep {
+            out.push(item);
+        }
+    }
+    out
 }

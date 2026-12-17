@@ -33,6 +33,18 @@ pub enum OwnerQuestionPresence {
     Missing,
 }
 
+/// Whether a `waiting` task's named `waits` target (`W<digits>` or `#<digits>`) is still open and fresh.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum WaitTargetStatus {
+    /// Task is not in `waiting` state or names no `W<digits>` / `#<digits>` wait target.
+    None,
+    /// Named wait target is open and the task has recorded activity within 24 hours.
+    OpenFresh,
+    /// Named wait target is merged/closed or the waiting task has no fresh activity (>= 24 hours).
+    ResolvedOrStale,
+}
+
 /// Lifecycle state of a structured pending launch record in `coord.sqlite`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -102,6 +114,8 @@ pub struct OwnerWorkWatchInput {
     pub worker: WorkerPresence,
     /// Whether an open `oq` owner question matches this task.
     pub owner_question: OwnerQuestionPresence,
+    /// Whether a `waiting` task's named `waits` target is open and fresh.
+    pub wait_target: WaitTargetStatus,
     /// Unix epoch seconds of an active queued launch for this task, if any.
     pub queued_launch_at_secs: Option<i64>,
 }
@@ -235,10 +249,44 @@ pub fn match_open_owner_question(
     OwnerQuestionPresence::Missing
 }
 
-/// Flag open owner-asked work items violating any of the three dropped-work rules:
+/// Evaluate whether a `waiting` task's named `waits` target (`W<digits>` or `#<digits>`) is still
+/// open and fresh (last activity < 24 hours old).
+pub fn evaluate_wait_target_status(
+    state: &str,
+    waits: &str,
+    open_task_ids: &BTreeSet<String>,
+    open_pr_numbers: &BTreeSet<u64>,
+    open_pr_branches: &[String],
+    last_activity_secs: Option<i64>,
+    now_secs: i64,
+) -> WaitTargetStatus {
+    if !state.eq_ignore_ascii_case("waiting") || waits.trim().is_empty() {
+        return WaitTargetStatus::None;
+    }
+    let (task_refs, pr_refs) = extract_wait_targets(waits);
+    if task_refs.is_empty() && pr_refs.is_empty() {
+        return WaitTargetStatus::None;
+    }
+    let has_open_task = task_refs.iter().any(|task_ref| {
+        open_task_ids.contains(task_ref) || matches_open_pr_branch(task_ref, open_pr_branches)
+    });
+    let has_open_pr = pr_refs.iter().any(|pr| open_pr_numbers.contains(pr));
+    let is_fresh = last_activity_secs
+        .is_some_and(|ts| now_secs.saturating_sub(ts) < DROPPED_OWNER_WORK_STALE_SECS);
+    if (has_open_task || has_open_pr) && is_fresh {
+        WaitTargetStatus::OpenFresh
+    } else {
+        WaitTargetStatus::ResolvedOrStale
+    }
+}
+
+/// Flag open owner-asked work items violating any of the dropped-work rules:
 /// - (a) no live worker and no queued launch
 /// - (b) `waiting-owner` state without an open owner question in `oq`
 /// - (c) no note, push, or task activity for 24 hours
+///
+/// Tasks in `waiting` state whose named `waits` target is still open and fresh (< 24h) are not
+/// flagged; `waiting` tasks whose named `waits` target is merged/closed or stale (>= 24h) are flagged.
 pub fn check_dropped_owner_work(
     items: &[OwnerWorkWatchInput],
     now_secs: i64,
@@ -247,6 +295,11 @@ pub fn check_dropped_owner_work(
     let mut scored: Vec<(i64, CoordinatorFinding)> = Vec::new();
     for item in items {
         if is_terminal_task_state(&item.state) || !seen.insert(item.task_id.clone()) {
+            continue;
+        }
+        if item.state.eq_ignore_ascii_case("waiting")
+            && item.wait_target == WaitTargetStatus::OpenFresh
+        {
             continue;
         }
         let mut triggers: Vec<String> = Vec::new();
@@ -266,6 +319,12 @@ pub fn check_dropped_owner_work(
                 }
             }
             None => triggers.push("no recorded note/push timestamp".to_owned()),
+        }
+        if item.state.eq_ignore_ascii_case("waiting")
+            && item.wait_target == WaitTargetStatus::ResolvedOrStale
+            && triggers.is_empty()
+        {
+            triggers.push("waits target merged/closed or stale".to_owned());
         }
         if triggers.is_empty() {
             continue;
@@ -417,6 +476,76 @@ fn contains_token(haystack: &str, needle: &str) -> bool {
     false
 }
 
+fn extract_wait_targets(waits: &str) -> (Vec<String>, Vec<u64>) {
+    let mut task_refs = BTreeSet::new();
+    let mut pr_refs = BTreeSet::new();
+    let bytes = waits.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let left_ok = i == 0 || !bytes[i - 1].is_ascii_alphanumeric();
+        if left_ok && matches!(bytes[i], b'W' | b'w') {
+            let start = i + 1;
+            let mut end = start;
+            while end < bytes.len() && bytes[end].is_ascii_digit() {
+                end += 1;
+            }
+            let right_ok = end == bytes.len() || !bytes[end].is_ascii_alphanumeric();
+            if end > start && right_ok {
+                task_refs.insert(format!("W{}", &waits[start..end]));
+            }
+            i = end;
+        } else if left_ok && bytes[i] == b'#' {
+            let start = i + 1;
+            let mut end = start;
+            while end < bytes.len() && bytes[end].is_ascii_digit() {
+                end += 1;
+            }
+            let right_ok = end == bytes.len() || !bytes[end].is_ascii_alphanumeric();
+            if end > start
+                && right_ok
+                && let Ok(num) = waits[start..end].parse::<u64>()
+                && num > 0
+            {
+                pr_refs.insert(num);
+            }
+            i = end;
+        } else {
+            i += 1;
+        }
+    }
+    (
+        task_refs.into_iter().collect(),
+        pr_refs.into_iter().collect(),
+    )
+}
+
+fn matches_open_pr_branch(task_ref: &str, open_pr_branches: &[String]) -> bool {
+    let needle = task_ref.to_ascii_lowercase();
+    open_pr_branches.iter().any(|branch| {
+        let lower = branch.to_ascii_lowercase();
+        contains_work_id_token(&lower, &needle)
+    })
+}
+
+fn contains_work_id_token(haystack: &str, needle: &str) -> bool {
+    if needle.is_empty() {
+        return false;
+    }
+    let bytes = haystack.as_bytes();
+    let mut start = 0;
+    while let Some(pos) = haystack[start..].find(needle) {
+        let abs = start + pos;
+        let left_ok = abs == 0 || !bytes[abs - 1].is_ascii_alphanumeric();
+        let right = abs + needle.len();
+        let right_ok = right == bytes.len() || !bytes[right].is_ascii_digit();
+        if left_ok && right_ok {
+            return true;
+        }
+        start = abs + needle.len();
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -434,6 +563,7 @@ mod tests {
                     .to_owned(),
                 worker: WorkerPresence::Absent,
                 owner_question: OwnerQuestionPresence::Missing,
+                wait_target: WaitTargetStatus::None,
                 queued_launch_at_secs: None,
             },
             OwnerWorkWatchInput {
@@ -444,6 +574,7 @@ mod tests {
                 last_line: "WREP1 tracing write path".to_owned(),
                 worker: WorkerPresence::Live,
                 owner_question: OwnerQuestionPresence::Missing,
+                wait_target: WaitTargetStatus::None,
                 queued_launch_at_secs: None,
             },
             OwnerWorkWatchInput {
@@ -454,6 +585,7 @@ mod tests {
                 last_line: "shipped".to_owned(),
                 worker: WorkerPresence::Absent,
                 owner_question: OwnerQuestionPresence::Missing,
+                wait_target: WaitTargetStatus::None,
                 queued_launch_at_secs: None,
             },
         ];
@@ -585,6 +717,7 @@ mod tests {
                     WorkerPresence::Live
                 },
                 owner_question: OwnerQuestionPresence::Missing,
+                wait_target: WaitTargetStatus::None,
                 queued_launch_at_secs: None,
             });
         }
@@ -618,5 +751,162 @@ mod tests {
         let err = validate_owner_approval_paths(3010, &["src/features/bookings/foo.ts".to_owned()])
             .expect_err("non-protected file should be refused");
         assert!(err.contains("src/features/bookings/foo.ts"));
+    }
+
+    fn waiting_input(
+        task_id: &str,
+        waits: &str,
+        last_activity_secs: Option<i64>,
+        worker: WorkerPresence,
+        wait_target: WaitTargetStatus,
+    ) -> OwnerWorkWatchInput {
+        OwnerWorkWatchInput {
+            task_id: task_id.to_owned(),
+            title: format!("Waiting task {task_id}"),
+            state: "waiting".to_owned(),
+            last_activity_secs,
+            last_line: format!("waits: {waits}"),
+            worker,
+            owner_question: OwnerQuestionPresence::Missing,
+            wait_target,
+            queued_launch_at_secs: None,
+        }
+    }
+
+    #[test]
+    fn suppresses_waiting_tasks_while_named_waits_target_is_open_and_fresh() {
+        let now = 1_797_484_200_i64;
+        let fresh = Some(now - 3_600);
+        let open_tasks = BTreeSet::from(["W1513".to_owned(), "W1419".to_owned()]);
+        let open_prs = BTreeSet::from([3001_u64]);
+        let open_branches = vec!["main-fix/w1479-pr3-quote-acceptance".to_owned()];
+        let cases = [
+            ("W1451", "W1479 chain (#3001)"),
+            ("W1458", "host slot: main FIFO after W1513/W1514"),
+            ("W1483", "W1479 PR-4"),
+            ("W1522", "W1419"),
+        ];
+
+        let items: Vec<OwnerWorkWatchInput> = cases
+            .iter()
+            .map(|(task_id, waits)| {
+                let wait_target = evaluate_wait_target_status(
+                    "waiting",
+                    waits,
+                    &open_tasks,
+                    &open_prs,
+                    &open_branches,
+                    fresh,
+                    now,
+                );
+                assert_eq!(
+                    wait_target,
+                    WaitTargetStatus::OpenFresh,
+                    "{task_id} ({waits}) should be OpenFresh"
+                );
+                waiting_input(task_id, waits, fresh, WorkerPresence::Absent, wait_target)
+            })
+            .collect();
+
+        assert!(check_dropped_owner_work(&items, now).is_empty());
+    }
+
+    #[test]
+    fn flags_waiting_tasks_when_waits_target_closed_merged_or_stale() {
+        let now = 1_797_484_200_i64;
+        let fresh = Some(now - 3_600);
+        let stale = Some(now - DROPPED_OWNER_WORK_STALE_SECS);
+        let empty_tasks = BTreeSet::new();
+        let empty_prs = BTreeSet::new();
+        let empty_branches: Vec<String> = Vec::new();
+        let open_tasks = BTreeSet::from(["W1419".to_owned()]);
+
+        let closed_target = evaluate_wait_target_status(
+            "waiting",
+            "W1479 chain (#3001)",
+            &empty_tasks,
+            &empty_prs,
+            &empty_branches,
+            fresh,
+            now,
+        );
+        assert_eq!(closed_target, WaitTargetStatus::ResolvedOrStale);
+
+        let stale_open_target = evaluate_wait_target_status(
+            "waiting",
+            "W1419",
+            &open_tasks,
+            &empty_prs,
+            &empty_branches,
+            stale,
+            now,
+        );
+        assert_eq!(stale_open_target, WaitTargetStatus::ResolvedOrStale);
+
+        assert_eq!(
+            evaluate_wait_target_status(
+                "building",
+                "W1419",
+                &open_tasks,
+                &empty_prs,
+                &empty_branches,
+                fresh,
+                now,
+            ),
+            WaitTargetStatus::None
+        );
+        assert_eq!(
+            evaluate_wait_target_status(
+                "waiting",
+                "owner decision",
+                &open_tasks,
+                &empty_prs,
+                &empty_branches,
+                fresh,
+                now,
+            ),
+            WaitTargetStatus::None
+        );
+
+        let items = vec![
+            waiting_input(
+                "W1451",
+                "W1479 chain (#3001)",
+                fresh,
+                WorkerPresence::Absent,
+                closed_target,
+            ),
+            waiting_input(
+                "W1522",
+                "W1419",
+                stale,
+                WorkerPresence::Absent,
+                stale_open_target,
+            ),
+            waiting_input(
+                "W1483",
+                "W1479 PR-4",
+                fresh,
+                WorkerPresence::Live,
+                WaitTargetStatus::ResolvedOrStale,
+            ),
+        ];
+
+        let findings = check_dropped_owner_work(&items, now);
+        assert_eq!(findings.len(), 3);
+        let ids: BTreeSet<&str> = findings.iter().map(|f| f.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            BTreeSet::from([
+                "dropped-owner-work/W1451",
+                "dropped-owner-work/W1483",
+                "dropped-owner-work/W1522",
+            ])
+        );
+        let w1483 = findings
+            .iter()
+            .find(|f| f.id == "dropped-owner-work/W1483")
+            .expect("W1483 finding present");
+        assert!(w1483.reason.contains("waits target merged/closed or stale"));
     }
 }

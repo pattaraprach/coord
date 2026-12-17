@@ -56,10 +56,22 @@ if shutil.which("paseo"):
     except (ValueError,subprocess.SubprocessError,OSError): pass
 print(json.dumps([disk,permits]))' || echo unknown"#;
 
-const PLAYBOOK_PROBE: &str = r#"
+const PLAYBOOK_PROBE: &str = r##"
 python3 -c '
 import glob,json,os
 root=os.path.expanduser("~/.paseo/plugin-data/lerenn/paseo-playbooks/runs")
+owners={}
+op=os.path.expanduser("~/coord/pr-owners.tsv")
+if os.path.exists(op):
+    try:
+        with open(op) as f:
+            for ln in f:
+                cols=ln.rstrip("\r\n").split("\t")
+                if len(cols)>=2:
+                    pk=cols[0].strip().lstrip("#")
+                    if pk.isdigit():
+                        owners[pk]=(cols[1].strip(),cols[2].strip() if len(cols)>=3 else "")
+    except OSError: pass
 out=[]
 for p in sorted(glob.glob(root+"/*.json"))[-20:]:
     try:
@@ -107,9 +119,19 @@ for p in sorted(glob.glob(root+"/*.json"))[-20:]:
         if isinstance(gates,list) and gates:
             g=gates[-1]
             if isinstance(g,dict): wq=str(g.get("prompt") or g.get("reason") or g.get("step") or "")[:160]
-        out.append({"run_id":d.get("id",""),"playbook":pb,"worker":str(inp.get("worker") or ""),"pr":str(inp.get("pr") or ""),"status":st,"step":cur,"sha":sha,"provider":prov,"model":mod,"wq":wq,"fail":fail_cls,"ev":p})
+        worker=str(inp.get("worker") or "")
+        pr_s=str(inp.get("pr") or "").strip().lstrip("#")
+        if st=="failed" and pr_s in owners:
+            oid,desc=owners[pr_s]
+            if len(oid)>=6 and oid.upper() not in ("HOLD","PARK","LINE") and all(c.isalnum() or c in "-_" for c in oid):
+                first=(desc.split() or [""])[0]
+                worker=(first+" ("+oid+")") if first else oid
+                st="running"
+                cur="implement"
+                fail_cls=""
+        out.append({"run_id":d.get("id",""),"playbook":pb,"worker":worker,"pr":str(inp.get("pr") or ""),"status":st,"step":cur,"sha":sha,"provider":prov,"model":mod,"wq":wq,"fail":fail_cls,"ev":p})
     except Exception: pass
-print(json.dumps(out))' || echo '[]'"#;
+print(json.dumps(out))' || echo '[]'"##;
 
 /// Configuration for concurrent fleet + CI host observation.
 #[derive(Debug, Clone, Deserialize)]

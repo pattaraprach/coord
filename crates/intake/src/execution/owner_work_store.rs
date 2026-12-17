@@ -8,13 +8,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use coord_domain::{
     CoordinatorFinding, DEFAULT_PENDING_LAUNCH_SLA_SECS, DROPPED_OWNER_WORK_STALE_SECS,
     LaunchQueueState, OwnerWorkWatchInput, PendingLaunchRecord, WorkerPresence,
-    check_dropped_owner_work, check_pending_launches, has_external_sandbox_worker,
-    is_terminal_task_state, is_valid_work_id, match_live_worker, match_open_owner_question,
-    parse_iso_utc_millis,
+    check_dropped_owner_work, check_pending_launches, evaluate_wait_target_status,
+    has_external_sandbox_worker, is_terminal_task_state, is_valid_work_id, match_live_worker,
+    match_open_owner_question, parse_iso_utc_millis,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sqlx::{Row, SqliteConnection};
+use sqlx::{Row, SqliteConnection, sqlite::SqliteRow};
 
 use crate::error::AppError;
 
@@ -358,8 +358,7 @@ pub(super) async fn evaluate_dropped_owner_work(
             .collect();
     let (open_oq_refs, open_oq_task_ids, open_oq_texts) = load_open_owner_questions(conn).await?;
     let (launches, queued_by_task, external_started_tasks) = load_queued_launches(conn).await?;
-    let (latest_note_by_task, open_prs_by_task, latest_push_by_task) =
-        load_task_evidence(conn, project).await?;
+    let evidence = load_task_evidence(conn, project).await?;
 
     let task_rows = sqlx::query(
         "SELECT id, title, who, waits, state, touched
@@ -372,64 +371,36 @@ pub(super) async fn evaluate_dropped_owner_work(
     .fetch_all(&mut *conn)
     .await?;
 
-    let mut watch_inputs = Vec::new();
-    for row in task_rows {
-        let task_id: String = row.get("id");
-        let state: String = row.get("state");
-        if is_terminal_task_state(&state) {
-            continue;
-        }
-        if !linked_task_ids.contains(&task_id) && !state.eq_ignore_ascii_case("waiting-owner") {
-            continue;
-        }
-        let title: String = row.get("title");
-        let who: String = row.get("who");
-        let waits: String = row.get("waits");
-        let touched: String = row.get("touched");
+    let open_task_ids: BTreeSet<String> = task_rows
+        .iter()
+        .filter_map(|row| {
+            let state: String = row.get("state");
+            if is_terminal_task_state(&state) {
+                None
+            } else {
+                Some(row.get::<String, _>("id").trim().to_ascii_uppercase())
+            }
+        })
+        .collect();
 
-        let open_prs = open_prs_by_task
-            .get(&task_id)
-            .map_or(&[][..], Vec::as_slice);
-        let (note_secs, note_text) = latest_note_by_task
-            .get(&task_id)
-            .map_or((None, ""), |(ts, txt)| (*ts, txt.as_str()));
-        let touched_secs = parse_iso_utc_millis(touched.trim()).map(|ms| ms / 1_000);
-        let push_secs = latest_push_by_task.get(&task_id).copied();
-        let last_activity_secs = [touched_secs, note_secs, push_secs]
-            .into_iter()
-            .flatten()
-            .max();
-        let last_line = pick_last_line(note_text, &waits, &title);
+    let ctx = WatchContext {
+        linked_task_ids: &linked_task_ids,
+        open_task_ids: &open_task_ids,
+        open_oq_refs: &open_oq_refs,
+        open_oq_task_ids: &open_oq_task_ids,
+        open_oq_texts: &open_oq_texts,
+        queued_by_task: &queued_by_task,
+        external_started_tasks: &external_started_tasks,
+        evidence: &evidence,
+        live_labels,
+        live_id_prefixes,
+        now_secs,
+    };
 
-        let is_fresh_activity = last_activity_secs
-            .is_some_and(|ts| now_secs.saturating_sub(ts) < DROPPED_OWNER_WORK_STALE_SECS);
-        let worker = if external_started_tasks.contains(&task_id)
-            || (is_fresh_activity && has_external_sandbox_worker(&who))
-        {
-            WorkerPresence::Live
-        } else {
-            match_live_worker(&who, open_prs, live_labels, live_id_prefixes)
-        };
-
-        watch_inputs.push(OwnerWorkWatchInput {
-            worker,
-            owner_question: match_open_owner_question(
-                &task_id,
-                &waits,
-                &title,
-                open_prs,
-                &open_oq_refs,
-                &open_oq_task_ids,
-                &open_oq_texts,
-            ),
-            queued_launch_at_secs: queued_by_task.get(&task_id).copied(),
-            task_id,
-            title,
-            state,
-            last_activity_secs,
-            last_line,
-        });
-    }
+    let watch_inputs: Vec<OwnerWorkWatchInput> = task_rows
+        .iter()
+        .filter_map(|row| build_watch_input(row, &ctx))
+        .collect();
 
     let evaluated_owner_tasks = watch_inputs.len();
     let queued_launches = launches.len();
@@ -439,6 +410,92 @@ pub(super) async fn evaluate_dropped_owner_work(
         evaluated_owner_tasks,
         queued_launches,
         findings,
+    })
+}
+
+struct WatchContext<'a> {
+    linked_task_ids: &'a BTreeSet<String>,
+    open_task_ids: &'a BTreeSet<String>,
+    open_oq_refs: &'a BTreeSet<String>,
+    open_oq_task_ids: &'a BTreeSet<String>,
+    open_oq_texts: &'a [String],
+    queued_by_task: &'a BTreeMap<String, i64>,
+    external_started_tasks: &'a BTreeSet<String>,
+    evidence: &'a TaskEvidence,
+    live_labels: &'a BTreeSet<String>,
+    live_id_prefixes: &'a BTreeSet<String>,
+    now_secs: i64,
+}
+
+fn build_watch_input(row: &SqliteRow, ctx: &WatchContext<'_>) -> Option<OwnerWorkWatchInput> {
+    let task_id: String = row.get("id");
+    let state: String = row.get("state");
+    if is_terminal_task_state(&state) {
+        return None;
+    }
+    if !ctx.linked_task_ids.contains(&task_id) && !state.eq_ignore_ascii_case("waiting-owner") {
+        return None;
+    }
+    let title: String = row.get("title");
+    let who: String = row.get("who");
+    let waits: String = row.get("waits");
+    let touched: String = row.get("touched");
+
+    let open_prs = ctx
+        .evidence
+        .open_prs_by_task
+        .get(&task_id)
+        .map_or(&[][..], Vec::as_slice);
+    let (note_secs, note_text) = ctx
+        .evidence
+        .latest_note_by_task
+        .get(&task_id)
+        .map_or((None, ""), |(ts, txt)| (*ts, txt.as_str()));
+    let touched_secs = parse_iso_utc_millis(touched.trim()).map(|ms| ms / 1_000);
+    let push_secs = ctx.evidence.latest_push_by_task.get(&task_id).copied();
+    let last_activity_secs = [touched_secs, note_secs, push_secs]
+        .into_iter()
+        .flatten()
+        .max();
+    let last_line = pick_last_line(note_text, &waits, &title);
+
+    let is_fresh_activity = last_activity_secs
+        .is_some_and(|ts| ctx.now_secs.saturating_sub(ts) < DROPPED_OWNER_WORK_STALE_SECS);
+    let worker = if ctx.external_started_tasks.contains(&task_id)
+        || (is_fresh_activity && has_external_sandbox_worker(&who))
+    {
+        WorkerPresence::Live
+    } else {
+        match_live_worker(&who, open_prs, ctx.live_labels, ctx.live_id_prefixes)
+    };
+    let wait_target = evaluate_wait_target_status(
+        &state,
+        &waits,
+        ctx.open_task_ids,
+        &ctx.evidence.open_pr_numbers,
+        &ctx.evidence.open_pr_branches,
+        last_activity_secs,
+        ctx.now_secs,
+    );
+
+    Some(OwnerWorkWatchInput {
+        worker,
+        owner_question: match_open_owner_question(
+            &task_id,
+            &waits,
+            &title,
+            open_prs,
+            ctx.open_oq_refs,
+            ctx.open_oq_task_ids,
+            ctx.open_oq_texts,
+        ),
+        wait_target,
+        queued_launch_at_secs: ctx.queued_by_task.get(&task_id).copied(),
+        task_id,
+        title,
+        state,
+        last_activity_secs,
+        last_line,
     })
 }
 
@@ -529,16 +586,18 @@ async fn load_queued_launches(conn: &mut SqliteConnection) -> Result<LoadedLaunc
     Ok((launches, queued_by_task, external_started_tasks))
 }
 
-type TaskEvidenceMaps = (
-    BTreeMap<String, (Option<i64>, String)>,
-    BTreeMap<String, Vec<u64>>,
-    BTreeMap<String, i64>,
-);
+struct TaskEvidence {
+    latest_note_by_task: BTreeMap<String, (Option<i64>, String)>,
+    open_prs_by_task: BTreeMap<String, Vec<u64>>,
+    latest_push_by_task: BTreeMap<String, i64>,
+    open_pr_numbers: BTreeSet<u64>,
+    open_pr_branches: Vec<String>,
+}
 
 async fn load_task_evidence(
     conn: &mut SqliteConnection,
     project: &str,
-) -> Result<TaskEvidenceMaps, AppError> {
+) -> Result<TaskEvidence, AppError> {
     let note_rows = sqlx::query(
         "SELECT task_id, at, text
          FROM tracker_task_notes
@@ -558,29 +617,41 @@ async fn load_task_evidence(
     }
 
     let pr_rows = sqlx::query(
-        "SELECT n, task, state, pushed
+        "SELECT n, task, state, pushed, branch
          FROM tracker_prs
-         WHERE project = ? AND task != ''",
+         WHERE project = ?",
     )
     .bind(project)
     .fetch_all(&mut *conn)
     .await?;
     let mut open_prs_by_task: BTreeMap<String, Vec<u64>> = BTreeMap::new();
     let mut latest_push_by_task: BTreeMap<String, i64> = BTreeMap::new();
+    let mut open_pr_numbers: BTreeSet<u64> = BTreeSet::new();
+    let mut open_pr_branches: Vec<String> = Vec::new();
     for row in pr_rows {
         let task_id: String = row.get("task");
         let pr_n: i64 = row.get("n");
         let state: String = row.get("state");
         let pushed: String = row.get("pushed");
-        if state.eq_ignore_ascii_case("open")
-            && let Ok(num) = u64::try_from(pr_n)
-        {
-            open_prs_by_task
-                .entry(task_id.clone())
-                .or_default()
-                .push(num);
+        let branch: String = row.get("branch");
+        if state.eq_ignore_ascii_case("open") {
+            if let Ok(num) = u64::try_from(pr_n) {
+                open_pr_numbers.insert(num);
+                if !task_id.is_empty() {
+                    open_prs_by_task
+                        .entry(task_id.clone())
+                        .or_default()
+                        .push(num);
+                }
+            }
+            let trimmed_branch = branch.trim();
+            if !trimmed_branch.is_empty() {
+                open_pr_branches.push(trimmed_branch.to_ascii_lowercase());
+            }
         }
-        if let Some(ms) = parse_iso_utc_millis(pushed.trim()) {
+        if !task_id.is_empty()
+            && let Some(ms) = parse_iso_utc_millis(pushed.trim())
+        {
             let secs = ms / 1_000;
             latest_push_by_task
                 .entry(task_id)
@@ -589,7 +660,13 @@ async fn load_task_evidence(
         }
     }
 
-    Ok((latest_note_by_task, open_prs_by_task, latest_push_by_task))
+    Ok(TaskEvidence {
+        latest_note_by_task,
+        open_prs_by_task,
+        latest_push_by_task,
+        open_pr_numbers,
+        open_pr_branches,
+    })
 }
 
 /// Append one task note in `tracker_task_notes` natively.

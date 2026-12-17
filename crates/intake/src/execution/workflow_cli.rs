@@ -15,8 +15,8 @@ use std::{
 
 use coord_domain::{
     EnqueueDecision, EnqueueGateInput, GateCheck, LaunchQueueState, LedgerTriageClass,
-    OwnerHoldState, PassBriefRow, StackPriority, check_playbook_runs, classify_ledger_row,
-    format_compact_pass_brief, last_main_pass_secs, parse_waiting_tsv,
+    OwnerHoldState, PassBriefRow, PlaybookRunSnapshot, StackPriority, check_playbook_runs,
+    classify_ledger_row, format_compact_pass_brief, last_main_pass_secs, parse_waiting_tsv,
     replay_stack_slots_from_ledger,
 };
 use serde_json::{Value, json};
@@ -28,7 +28,7 @@ use crate::{
 
 use super::{
     checks_cli,
-    legacy_import::{self, DEFAULT_PROJECT},
+    legacy_import::{self, DEFAULT_PROJECT, LiveFleetAgents},
     owner_work_store,
     workflow_store::{self, LaunchRetrySpec},
 };
@@ -534,8 +534,9 @@ pub(super) async fn feedback_playbooks(
     monitor_json_path: Option<&str>,
 ) -> Result<CommandReply, AppError> {
     let mut conn = db::open_reader(db_path).await?;
-    let runs = workflow_store::load_active_playbook_runs(&mut conn).await?;
+    let mut runs = workflow_store::load_active_playbook_runs(&mut conn).await?;
     let live = legacy_import::load_live_fleet_agents(monitor_json_path);
+    apply_live_pr_owner_yield(&mut runs, &live);
     let live_reviewer_prs: BTreeSet<u64> = live
         .labels
         .iter()
@@ -571,13 +572,123 @@ pub(super) async fn feedback_playbooks(
     }))
 }
 
-fn extract_reviewer_pr_from_label(label: &str) -> Option<u64> {
+pub(super) fn extract_reviewer_pr_from_label(label: &str) -> Option<u64> {
     let rest = label.strip_prefix('R')?;
     let digits_len = rest.bytes().take_while(u8::is_ascii_digit).count();
     if digits_len == 0 {
         return None;
     }
     rest[..digits_len].parse().ok()
+}
+
+struct PrOwnerEntry {
+    owner_id: String,
+    label: String,
+}
+
+fn pr_owners_tsv_path() -> String {
+    if let Ok(path) = std::env::var("COORD_PR_OWNERS_TSV")
+        && !path.trim().is_empty()
+    {
+        return path;
+    }
+    let home = std::env::var("HOME").unwrap_or_default();
+    format!("{home}/coord/pr-owners.tsv")
+}
+
+fn load_latest_pr_owners() -> BTreeMap<u64, PrOwnerEntry> {
+    let mut out = BTreeMap::new();
+    let Ok(raw) = fs::read_to_string(pr_owners_tsv_path()) else {
+        return out;
+    };
+    for line in raw.lines() {
+        let trimmed = line.trim_end_matches('\r');
+        if trimmed.trim().is_empty() || trimmed.trim_start().starts_with('#') {
+            continue;
+        }
+        let mut cols = trimmed.split('\t');
+        let Some(pr_raw) = cols.next() else {
+            continue;
+        };
+        let Ok(pr_num) = pr_raw.trim().trim_start_matches('#').parse::<u64>() else {
+            continue;
+        };
+        let owner_id = cols.next().map_or("", str::trim).to_owned();
+        let label = cols
+            .next()
+            .and_then(|desc| desc.split_whitespace().next())
+            .unwrap_or("")
+            .to_owned();
+        out.insert(pr_num, PrOwnerEntry { owner_id, label });
+    }
+    out
+}
+
+fn is_active_pr_owner_id(owner_id: &str) -> bool {
+    owner_id.len() >= 6
+        && !owner_id.eq_ignore_ascii_case("HOLD")
+        && !owner_id.eq_ignore_ascii_case("PARK")
+        && !owner_id.eq_ignore_ascii_case("LINE")
+        && owner_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+fn is_pr_owner_live(entry: &PrOwnerEntry, live: &LiveFleetAgents) -> bool {
+    if !is_active_pr_owner_id(&entry.owner_id) {
+        return false;
+    }
+    let id_lower = entry.owner_id.to_ascii_lowercase();
+    let id_live = live.id_prefixes.iter().any(|pfx| {
+        let pfx_lower = pfx.to_ascii_lowercase();
+        pfx_lower == id_lower
+            || pfx_lower.starts_with(&id_lower)
+            || id_lower.starts_with(&pfx_lower)
+    });
+    if id_live {
+        return true;
+    }
+    !entry.label.is_empty()
+        && live
+            .labels
+            .iter()
+            .any(|label| label.eq_ignore_ascii_case(&entry.label))
+}
+
+/// Yield any `failed` playbook run whose PR has a live active owner in `pr-owners.tsv` + `monitor.json`.
+pub(super) fn apply_live_pr_owner_yield(runs: &mut [PlaybookRunSnapshot], live: &LiveFleetAgents) {
+    if !runs
+        .iter()
+        .any(|run| run.status == "failed" && run.pr_number.is_some())
+    {
+        return;
+    }
+    let owners = load_latest_pr_owners();
+    if owners.is_empty() {
+        return;
+    }
+    for run in runs {
+        if run.status != "failed" {
+            continue;
+        }
+        let Some(pr_num) = run.pr_number else {
+            continue;
+        };
+        let Some(entry) = owners.get(&pr_num) else {
+            continue;
+        };
+        if !is_pr_owner_live(entry, live) {
+            continue;
+        }
+        "running".clone_into(&mut run.status);
+        "implement".clone_into(&mut run.current_step);
+        run.failure_class.clear();
+        run.worker = if entry.label.is_empty() {
+            entry.owner_id.clone()
+        } else {
+            format!("{} ({})", entry.label, entry.owner_id)
+        };
+    }
 }
 
 /// Classify active ledger lines since last `main PASS` into routine auto-ACK vs full-text decisions.
@@ -654,7 +765,8 @@ pub(super) async fn feedback_pass_brief(
         now_secs,
     )
     .await?;
-    let runs = workflow_store::load_active_playbook_runs(&mut conn).await?;
+    let mut runs = workflow_store::load_active_playbook_runs(&mut conn).await?;
+    apply_live_pr_owner_yield(&mut runs, &live);
     let raw_slots = workflow_store::list_stack_slots_for_host(&mut conn, None).await?;
 
     let mut rows = Vec::new();

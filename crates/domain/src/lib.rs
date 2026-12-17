@@ -75,10 +75,10 @@ pub use launchd::{
 pub use owner_work::{
     CODE_OWNED_APPROVAL_FILES, CODE_OWNED_APPROVAL_PREFIXES, DEFAULT_PENDING_LAUNCH_SLA_SECS,
     DROPPED_OWNER_WORK_STALE_SECS, LaunchQueueState, MAX_LAST_LINE_CHARS, OwnerQuestionPresence,
-    OwnerWorkWatchInput, PendingLaunchRecord, WorkerPresence, check_dropped_owner_work,
-    check_pending_launches, has_external_sandbox_worker, is_allowed_owner_approval_path,
-    is_terminal_task_state, match_live_worker, match_open_owner_question,
-    validate_owner_approval_paths,
+    OwnerWorkWatchInput, PendingLaunchRecord, WaitTargetStatus, WorkerPresence,
+    check_dropped_owner_work, check_pending_launches, evaluate_wait_target_status,
+    has_external_sandbox_worker, is_allowed_owner_approval_path, is_terminal_task_state,
+    match_live_worker, match_open_owner_question, validate_owner_approval_paths,
 };
 pub use passages::{ByteRange, match_passages, unresolved_segments};
 pub use placement::{
