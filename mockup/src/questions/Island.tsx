@@ -8,7 +8,7 @@ export function Island() {
   if (!queue.length) return null;
   const n = queue.length;
   return (
-    <div className="fixed inset-x-0 top-[max(0.25rem,env(safe-area-inset-top))] z-30 mx-auto flex w-fit max-w-full md:left-[200px] items-center gap-1 rounded-full bg-foreground p-1.5 text-[13px] font-medium text-background shadow-lg">
+    <div className="fixed inset-x-0 top-[max(0.25rem,env(safe-area-inset-top))] z-30 mx-auto flex w-fit max-w-full md:left-[200px] items-center gap-1 rounded-full bg-foreground p-1.5 text-sm font-medium tabular-nums text-background shadow-lg">
       <Dialog open={showReview} onOpenChange={review}>
         <DialogTrigger
           aria-label="Review answers"
@@ -35,9 +35,9 @@ export function Island() {
               const d = get(q);
               return (
                 <section key={q.ref} className="space-y-2 py-4 [overflow-wrap:anywhere]">
-                  <small>{q.ref}</small>
-                  <h3 className="font-semibold">{q.title}</h3>
-                  <p>{meaning(q, d.key)}</p>
+                  <small className="text-xs tabular-nums text-muted-foreground">{q.ref}</small>
+                  <h3 className="text-base leading-snug font-semibold text-balance">{q.title}</h3>
+                  <p className="question-copy">{meaning(q, d.key)}</p>
                   {d.note && <blockquote className="border-l-2 pl-3 whitespace-pre-wrap">{d.note}</blockquote>}
                   <div className="flex gap-2">
                     <Button disabled={busy} variant="outline" size="sm" onClick={() => open(q.ref)}>
@@ -63,7 +63,7 @@ export function Island() {
           </div>
           {error && <p role="alert">{error}</p>}
           <div className="flex items-center justify-between gap-3">
-            <small>Only listed answers will be sent.</small>
+            <small className="text-xs text-muted-foreground">Only listed answers will be sent.</small>
             <Button disabled={blocked} onClick={() => void submit("send")}>
               <Send />
               {busy ? "Sending…" : "Send now"}

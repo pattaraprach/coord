@@ -22,15 +22,15 @@ const catalog = defineCatalog(schema, {
 const { registry } = defineRegistry(catalog, {
   components: {
     Comparison: ({ props }) => (
-      <div className="space-y-2 text-[13px] leading-5">
-        <p className="flex gap-2">
+      <div className="space-y-2 text-sm leading-normal">
+        <p className="flex gap-2.5 text-pretty">
           <Plus
             aria-label="Pro"
             className="mt-0.5 size-4 shrink-0 rounded-full bg-progress-soft text-progress-ink"
           />
           {props.benefit}
         </p>
-        <p className="flex gap-2">
+        <p className="flex gap-2.5 text-pretty">
           <Minus
             aria-label="Con"
             className="mt-0.5 size-4 shrink-0 rounded-full bg-attention-soft text-attention-ink"
@@ -40,7 +40,7 @@ const { registry } = defineRegistry(catalog, {
       </div>
     ),
     Sequence: ({ props }) => (
-      <div className="my-3 flex flex-wrap items-center gap-2 rounded-md bg-muted p-3 text-xs">
+      <div className="my-3 flex flex-wrap items-center gap-2 rounded-md bg-muted p-3 text-xs tabular-nums">
         {props.steps.map((step, i) => (
           <span key={i} className="inline-flex items-center gap-2">
             {i > 0 && <ArrowRight className="size-3" />}

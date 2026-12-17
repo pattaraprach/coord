@@ -32,7 +32,7 @@ export function Timeline({ row }: { row: Tracked }) {
   );
   return (
     <section className="min-w-0 space-y-4 [overflow-wrap:anywhere]">
-      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs tabular-nums text-muted-foreground">
         {row.ref} · Main coordinator
         <DetailDialog
           title="Message to Main coordinator"
@@ -48,7 +48,7 @@ export function Timeline({ row }: { row: Tracked }) {
                 <strong>{a.question.title}</strong>
                 <p>{meaning(a.question, a.choice)}</p>
                 <p>{a.note}</p>
-                <small>
+                <small className="text-xs tabular-nums text-muted-foreground">
                   {a.ref} · {status(a)}
                 </small>
               </li>
@@ -56,10 +56,10 @@ export function Timeline({ row }: { row: Tracked }) {
           </ul>
         </DetailDialog>
       </div>
-      <h2 className="text-xl font-semibold tracking-tight">{row.question.title}</h2>
+      <h2 className="question-title">{row.question.title}</h2>
       <div className="space-y-1 rounded-lg bg-muted/60 p-3">
-        <p className="font-medium">{meaning(row.question, row.choice)}</p>
-        <p className="whitespace-pre-wrap">{row.note}</p>
+        <p className="question-copy font-medium">{meaning(row.question, row.choice)}</p>
+        <p className="question-copy whitespace-pre-wrap">{row.note}</p>
       </div>
       {row.stage === "sent" && <p className="text-sm text-muted-foreground" role="status">{row.history.at(-1)?.detail}</p>}
       {row.flag || i < 0 ? (
@@ -117,8 +117,8 @@ export function Timeline({ row }: { row: Tracked }) {
         ]
           .sort((a, b) => a.at - b.at)
           .map((e, n) => (
-            <li key={n} className="flex items-start gap-4">
-              <time className="w-24 shrink-0 text-xs text-muted-foreground">
+            <li key={n} className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
+              <time className="w-24 shrink-0 text-xs tabular-nums text-muted-foreground">
                 {new Date(e.at).toLocaleString("en-GB", {
                   month: "short",
                   day: "numeric",
@@ -126,11 +126,11 @@ export function Timeline({ row }: { row: Tracked }) {
                   minute: "2-digit",
                 })}
               </time>
-              <div>
-                <b className="font-medium">
+              <div className="min-w-0 max-w-[70ch] flex-[1_1_16rem]">
+                <b className="font-semibold">
                   {row.receiptOnly && e.stage === "proof" ? "Coordinator update" : (labels[e.stage] ?? e.stage)}
                 </b>
-                <p className="whitespace-pre-wrap text-muted-foreground">{e.detail}</p>
+                <p className="text-sm leading-relaxed whitespace-pre-wrap text-pretty text-muted-foreground">{e.detail}</p>
               </div>
             </li>
           ))}

@@ -13,7 +13,7 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Badge } from "@/components/reui/badge";
+import "./questions.css";
 import { type Question, useDesk, options } from "./state";
 import { Visual } from "./Visual";
 import { DecisionBrief, decisionFiles } from "./DecisionBrief";
@@ -54,8 +54,8 @@ function Decide({ q }: { q: Question }) {
   const reporting = !!q.external?.report && d.key === q.external.report;
   const needsNote = q.kind === "look" && d.key === "change";
   return (
-    <section className="min-w-0 space-y-3 [overflow-wrap:anywhere]">
-      <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+    <section className="@container min-w-0 space-y-3 [overflow-wrap:anywhere]">
+      <div className="flex flex-wrap items-center gap-2 text-xs tabular-nums text-muted-foreground">
         {q.ref} · Main coordinator{" "}
         {q.refs
           .filter((id) => !q.external || !id.startsWith("#"))
@@ -75,7 +75,7 @@ function Decide({ q }: { q: Question }) {
       ) : (
         <>
           {q.external && (
-            <div className="flex flex-wrap items-center gap-3 text-[13px]">
+            <div className="flex flex-wrap items-center gap-3 text-sm">
               {q.external.url ? (
                 <a
                   target="_blank"
@@ -93,19 +93,19 @@ function Decide({ q }: { q: Question }) {
               )}
             </div>
           )}
-          <fieldset aria-label="Answer" disabled={busy} className="grid min-w-0 gap-3 lg:grid-cols-2">
+          <fieldset aria-label="Answer" disabled={busy} className="grid min-w-0 gap-3 @min-[40rem]:grid-cols-2">
             {choices.map(([key, label], index) => (
               <label
                 key={key}
                 className={
-                  "cursor-pointer rounded-xl border p-4 text-sm leading-relaxed hover:border-ring has-[:checked]:border-ring has-[:checked]:bg-accent/50 " +
-                  (q.comparison ? "grid grid-rows-[auto_1fr] gap-3 lg:row-span-2 lg:grid-rows-subgrid" : "space-y-2")
+                  "min-w-0 cursor-pointer rounded-xl border p-4 text-sm leading-normal hover:border-ring has-[:checked]:border-ring has-[:checked]:bg-accent/50 " +
+                  (q.comparison ? "grid grid-rows-[auto_1fr] gap-3 @min-[40rem]:row-span-2 @min-[40rem]:grid-rows-subgrid" : "space-y-2")
                 }
               >
                 <div className="space-y-1.5">
-                  <span className="flex items-start gap-2.5 font-medium">
+                  <span className="flex items-start gap-2.5 text-base leading-snug font-semibold text-pretty">
                     <input
-                      className="mt-0.5 size-4 shrink-0 accent-primary"
+                      className="mt-1 size-4 shrink-0 accent-primary"
                       type="radio"
                       name="choice"
                       checked={d.key === key}
@@ -115,19 +115,16 @@ function Decide({ q }: { q: Question }) {
                     {label}
                   </span>
                   {key === q.rec && (
-                    <Badge variant="success-light">
-                      <Check />
-                      Recommended by asker
-                    </Badge>
+                    <span className="block pl-6.5 text-xs font-medium text-primary">Recommended by asker</span>
                   )}
                 </div>
                 {key === q.external?.report && (
-                  <p className="text-[13px] text-muted-foreground">
+                  <p className="text-sm text-muted-foreground">
                     Tell Main you already approved. Coord checks the current revision when you send.
                   </p>
                 )}
                 {q.external && /^hold$/i.test(label) && (
-                  <p className="text-[13px] text-muted-foreground">
+                  <p className="text-sm text-muted-foreground">
                     Ask Main to pause this change. It will wait for a new decision.
                   </p>
                 )}
@@ -136,8 +133,8 @@ function Decide({ q }: { q: Question }) {
             ))}
           </fieldset>
           {q.rec && choices.some(([k]) => k === q.rec) && (
-            <p className="flex max-w-[75ch] items-start gap-2 text-sm leading-relaxed text-progress-ink">
-              <Lightbulb className="mt-0.5 size-4 shrink-0" />
+            <p className="flex max-w-[75ch] items-start gap-2 text-sm leading-relaxed text-pretty">
+              <Lightbulb className="mt-0.5 size-4 shrink-0 text-primary" />
               {q.why || "The coordinator supplied no reason. Check before choosing."}
             </p>
           )}
@@ -152,13 +149,13 @@ function Decide({ q }: { q: Question }) {
               maxLength={2500}
               placeholder={needsNote ? "Describe the required changes" : "Optional note"}
               aria-label="Answer note"
-              className="min-h-20 w-full rounded-md border p-3"
+              className="min-h-20 w-full rounded-md border p-3 text-base leading-normal"
               value={d.note}
               onChange={(e) => edit(q, { note: e.target.value })}
             />
           )}
           <div className="flex flex-wrap items-center gap-2 border-t pt-4">
-            <span className="mr-auto text-xs text-muted-foreground">
+            <span className="mr-auto text-sm text-muted-foreground">
               {d.saved ? "Draft · excluded" : picked ? "Ready to send" : "Select an answer to queue it"}
             </span>
             {!note && !d.note && !needsNote && !reporting && (
@@ -229,8 +226,8 @@ export function Questions() {
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h1 className="font-semibold">Owner questions · Alpha</h1>
-        <Button variant="outline" size="sm" disabled={busy} onClick={() => void submit("refresh")}>
+        <h1 className="text-base font-semibold">Owner questions · Alpha</h1>
+        <Button variant="outline" size="sm" className="tabular-nums" disabled={busy} onClick={() => void submit("refresh")}>
           <RefreshCw />
           {data.checked ? "Checked " + new Date(data.checked).toLocaleTimeString() : "Checking…"}
         </Button>
@@ -278,11 +275,11 @@ export function Questions() {
             const collapsed = (i === 3 && !later) || (i === 4 && !past);
             return (
               <section key={group}>
-                <h2 className="mb-2 flex items-center gap-2 text-xs font-semibold">
+                <h2 className="question-group mb-2 flex flex-wrap items-center gap-2 text-sm tabular-nums">
                   {group} <span className="text-muted-foreground">{parts.length}</span>
                   {i >= 3 && !text && (
                     <button
-                      className="ml-auto cursor-pointer text-primary"
+                      className="ml-auto cursor-pointer text-xs font-medium text-primary"
                       aria-expanded={!collapsed}
                       onClick={() => (i === 3 ? show(!later) : showPast(!past))}
                     >
@@ -300,11 +297,11 @@ export function Questions() {
                     >
                       <span className="flex gap-2">
                         {i === 2 ? <Eye className="mt-0.5 size-4 shrink-0" /> : null}
-                        <span className="line-clamp-2 text-[13px] font-medium">{r.q.title}</span>
+                        <span className="line-clamp-2 text-sm leading-snug font-medium text-pretty [overflow-wrap:anywhere]">{r.q.title}</span>
                       </span>
                       <span
                         className={
-                          "block text-xs " + (r.record?.flag ? "text-exception-ink" : "text-muted-foreground")
+                          "block text-xs leading-normal tabular-nums [overflow-wrap:anywhere] " + (r.record?.flag ? "text-exception-ink" : "text-muted-foreground")
                         }
                       >
                         {r.q.ref} ·{" "}

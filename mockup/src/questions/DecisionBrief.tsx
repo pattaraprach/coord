@@ -14,10 +14,10 @@ function BuildInstructions({ line }: { line: string }) {
     <div className="space-y-4">
       <h3 className="font-medium">{parts[1].slice(1, -1)}</h3>
       <ol className="list-decimal space-y-4 pl-5">
-        <li>Run in Terminal<code className="mt-2 block select-all rounded-lg bg-muted p-3 text-sm">{parts[2]}</code></li>
-        <li>Open in your browser<code className="mt-2 block select-all rounded-lg bg-muted p-3 text-sm">{parts[3].replace(/\.$/, "")}</code></li>
+        <li>Run in Terminal<code className="mt-2 block select-all rounded-lg bg-muted p-3 text-sm leading-normal [font-family:var(--mono)]">{parts[2]}</code></li>
+        <li>Open in your browser<code className="mt-2 block select-all rounded-lg bg-muted p-3 text-sm leading-normal [font-family:var(--mono)]">{parts[3].replace(/\.$/, "")}</code></li>
       </ol>
-      <p className="leading-relaxed">{parts[4]}</p>
+      <p className="text-pretty">{parts[4]}</p>
     </div>
   );
 }
@@ -43,21 +43,21 @@ export function DecisionBrief({ q, files, token }: { q: Question; files: Item[];
   return (
     <>
       <div className="space-y-1.5">
-        {focus && <p className="text-sm font-medium text-muted-foreground">{q.title}</p>}
-        <h2 className="text-xl font-semibold leading-snug tracking-tight md:text-2xl">{focus || q.title}</h2>
+        <h2 className="question-title">{focus || q.title}</h2>
+        {focus && <p className="max-w-[70ch] text-sm text-pretty text-muted-foreground">{q.title}</p>}
       </div>
       {brief && example && (
         <div className="space-y-1 rounded-lg bg-muted/70 px-4 py-3">
           <p className="text-xs font-medium text-muted-foreground">Current wording</p>
-          <blockquote className="max-w-[75ch] text-sm leading-relaxed">{example}</blockquote>
+          <blockquote className="question-copy">{example}</blockquote>
         </div>
       )}
       {brief && !focus && report.length > 0 && (
-        <p className="line-clamp-3 max-w-[75ch] text-sm text-muted-foreground">{report[0]}</p>
+        <p className="question-copy line-clamp-3">{report[0]}</p>
       )}
-      {!brief && q.body && <p className="max-w-[75ch] whitespace-pre-wrap text-muted-foreground">{q.body}</p>}
+      {!brief && q.body && <p className="question-copy whitespace-pre-wrap">{q.body}</p>}
       {brief && holds.map((line,i) => (
-        <p key={i} className="flex items-start gap-2 text-sm text-attention-ink">
+        <p key={i} className="flex items-start gap-2 text-sm font-medium text-pretty text-attention-ink">
           <PauseCircle className="mt-0.5 size-4 shrink-0" />{line}
         </p>
       ))}
@@ -73,7 +73,7 @@ export function DecisionBrief({ q, files, token }: { q: Question; files: Item[];
           )}
           {brief && builds.length > 0 && (
             <DetailDialog title="Test build" trigger={<Button size="sm" variant="outline"><Monitor />Test build</Button>}>
-              <div className="space-y-4 text-sm">{builds.map((line,i) => <BuildInstructions line={line} key={i} />)}</div>
+              <div className="question-copy space-y-4">{builds.map((line,i) => <BuildInstructions line={line} key={i} />)}</div>
             </DetailDialog>
           )}
         </div>

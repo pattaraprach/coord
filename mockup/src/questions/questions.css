@@ -1,0 +1,22 @@
+.coord-shell h2.question-group {
+  font-family: var(--copy);
+  font-weight: 600;
+}
+
+.question-title {
+  font-size: 1.5rem;
+  line-height: 1.2;
+  letter-spacing: -0.025em;
+  text-wrap: balance;
+}
+
+.question-copy {
+  max-inline-size: 70ch;
+  font-size: 1rem;
+  line-height: 1.55;
+  text-wrap: pretty;
+}
+
+@media (width < 48rem) {
+  .question-title { font-size: 1.25rem; line-height: 1.3; }
+}
