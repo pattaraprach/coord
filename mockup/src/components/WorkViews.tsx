@@ -7,12 +7,15 @@ import { blocker, WorkItem, stateLabel } from "./WorkItem";
 import { WorkGantt } from "./WorkGantt";
 import { Input } from "./ui/input";
 import { Button } from "./ui/button";
+import { GhostSection } from "./OwnerWaits";
+import { ownerWaits, staleAfterDays, useAskedTasks } from "@/lib/owner-wait";
 import { Kanban, KanbanBoard, KanbanColumn, KanbanColumnContent } from "./reui/kanban";
 
 const views = { Board: Columns3, Gantt: ChartGantt, List };
 const lanes: Record<string, string> = {
   missing: "Missing from workboard",
   "waiting-owner": "Needs you",
+  "owner-stale": "Stale · was Needs you",
   building: "Building",
   review: "In review",
   waiting: "Waiting",
@@ -24,14 +27,14 @@ const lanes: Record<string, string> = {
   parked: "Parked",
   dropped: "Dropped",
 };
-function Board({ rows, data }: { rows: Task[]; data: Briefings }) {
+function Board({ rows, data, ghost }: { rows: Task[]; data: Briefings; ghost: (t: Task) => boolean }) {
   const columns: Record<string, Task[]> = Object.create(null);
   const priority = (task: Task) => {
     const check = task.clock?.check;
     if (!check || (data.latest?.readAt ?? 0) < (check.warnAt ?? check.dueAt)) return Infinity;
     return check.dueAt;
   };
-  const group = (t: Task) => t.decisionReview ? "Answer recorded" : t.state;
+  const group = (t: Task) => (t.decisionReview ? "Answer recorded" : ghost(t) ? "owner-stale" : t.state);
   const states = new Set(rows.map(group));
   for (const state of new Set([...Object.keys(lanes), ...states]))
     if (states.has(state))
@@ -92,7 +95,24 @@ export function Tracker({ data, initial }: { data: Briefings; initial: string })
     "waiting",
     ...data.tasks.map((t) => t.state),
   ]);
+  const asked = useAskedTasks();
+  const waits = ownerWaits(data.tasks, data.latest?.readAt ?? Date.now(), asked);
+  const waitOf = new Map(waits.all.map((w) => [w.task.id, w]));
+  const ghost = (t: Task) => waitOf.get(t.id)?.active === false;
   const needle = term.trim().toLowerCase();
+  const matches = (t: Task) =>
+    [
+      t.id,
+      t.title,
+      t.who,
+      t.next,
+      t.waits,
+      t.display?.kind,
+      ...(t.issues ?? []).map((i) => i.identifier),
+      ...t.prs.flatMap((p) => ["#" + p.n, p.branch, p.title]),
+    ].some((x) => x?.toLowerCase().includes(needle));
+  const owner = filter === "waiting-owner";
+  const ghosts = owner ? waits.stale.filter((w) => matches(w.task)) : [];
   const rows = data.tasks
     .filter(
       (t) =>
@@ -101,20 +121,9 @@ export function Tracker({ data, initial }: { data: Briefings; initial: string })
         (filter === "coordinator" &&
           t.clock?.check?.actor !== "owner" &&
           (t.clock?.check?.dueAt ?? Infinity) <= (data.latest?.readAt ?? 0)) ||
-        (filter === "open" ? open.has(t.id) : filter === "blocked" ? !!blocker(t) : filter === t.state && (filter !== "waiting-owner" || !t.decisionReview)),
+        (filter === "open" ? open.has(t.id) : filter === "blocked" ? !!blocker(t) : filter === t.state && (!owner || (!t.decisionReview && !ghost(t)))),
     )
-    .filter((t) =>
-      [
-        t.id,
-        t.title,
-        t.who,
-        t.next,
-        t.waits,
-        t.display?.kind,
-        ...(t.issues ?? []).map((i) => i.identifier),
-        ...t.prs.flatMap((p) => ["#" + p.n, p.branch, p.title]),
-      ].some((x) => x?.toLowerCase().includes(needle)),
-    );
+    .filter(matches);
   if (filter === "coordinator") rows.sort((a, b) => (a.clock?.check?.dueAt ?? 0) - (b.clock?.check?.dueAt ?? 0));
   return (
     <section className="min-w-0 space-y-4">
@@ -160,6 +169,7 @@ export function Tracker({ data, initial }: { data: Briefings; initial: string })
             onClick={() => setFilter(g)}
           >
             {g === "coordinator" ? "Coordinator checks" : stateLabel(g)}
+            {g === "waiting-owner" && <span className="tabular-nums opacity-70"> {waits.active.length}</span>}
           </button>
         ))}
         <DetailDialog
@@ -186,7 +196,9 @@ export function Tracker({ data, initial }: { data: Briefings; initial: string })
                   }
                 >
                   {lanes[g] ?? stateLabel(g)}
-                  <span className="text-muted-foreground">{data.tasks.filter((t) => t.state === g).length}</span>
+                  <span className="text-muted-foreground">
+                    {g === "waiting-owner" ? waits.active.length : data.tasks.filter((t) => t.state === g).length}
+                  </span>
                 </DialogClose>
               ))}
           </div>
@@ -199,19 +211,26 @@ export function Tracker({ data, initial }: { data: Briefings; initial: string })
             : "Timing unavailable. Refresh the tracker before assessing delays."}
         </p>
       )}
+      {owner && (
+        <p className="text-xs text-muted-foreground">
+          Active only: an open PR, an open owner question, or touched in the last {staleAfterDays} days. Tasks whose PRs all
+          closed or that went quiet sit in the ghost list for coordinator cleanup.
+        </p>
+      )}
       {!rows.length ? (
-        <p>{data.unavailable ? "Workboard unavailable." : "No matching work."}</p>
+        <p>{data.unavailable ? "Workboard unavailable." : owner ? "Nothing is waiting on you right now." : "No matching work."}</p>
       ) : view === "Board" ? (
-        <Board rows={rows} data={data} />
+        <Board rows={rows} data={data} ghost={ghost} />
       ) : view === "Gantt" ? (
         <WorkGantt rows={rows} data={data} />
       ) : (
         <div className="divide-y border-y">
           {rows.map((task) => (
-            <WorkItem key={task.id} task={task} data={data} />
+            <WorkItem key={task.id} task={task} data={data} wait={waitOf.get(task.id)} />
           ))}
         </div>
       )}
+      <GhostSection stale={ghosts} data={data} open={!!needle} />
     </section>
   );
 }

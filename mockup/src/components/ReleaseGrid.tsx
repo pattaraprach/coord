@@ -1,7 +1,8 @@
 import { DetailDialog } from "./DetailDialog";
 import { Issues, WorkIcon } from "./WorkItem";
 import { useState, useEffect, useRef, useMemo } from "react";
-import { ArrowDown, ArrowUp, ArrowUpDown, CircleCheck, CircleX, Clock3 } from "lucide-react";
+import { CircleCheck, CircleX, Clock3 } from "lucide-react";
+import { sortable as sortHeader } from "./SortHeader";
 import { useTable, type ColumnDef, type SortingState } from "@tanstack/react-table";
 import {
   DataGrid,
@@ -11,7 +12,6 @@ import {
 } from "@/components/reui/data-grid/data-grid";
 import { DataGridScrollArea } from "@/components/reui/data-grid/data-grid-scroll-area";
 import { DataGridTable } from "@/components/reui/data-grid/data-grid-table";
-import { Button } from "@/components/ui/button";
 import { ciLabel, deployLabel, mergeLabel, open, type Release } from "@/lib/releases";
 import { time } from "./Briefing";
 
@@ -79,24 +79,7 @@ function Observations({ pr }: { pr: Release }) {
 }
 
 type Column = ColumnDef<DataGridFeatures, Release>;
-function sortable(label: string): Column["header"] {
-  return ({ column }) => {
-    const direction = column.getIsSorted();
-    const Icon = direction === "asc" ? ArrowUp : direction === "desc" ? ArrowDown : ArrowUpDown;
-    return (
-      <Button
-        size="sm"
-        variant="ghost"
-        className="-ml-2"
-        aria-label={label + (direction ? ", sorted " + (direction === "asc" ? "ascending" : "descending") : "")}
-        onClick={() => column.toggleSorting(direction === "asc")}
-      >
-        {label}
-        <Icon className="size-3 text-muted-foreground" aria-hidden />
-      </Button>
-    );
-  };
-}
+const sortable = (label: string) => sortHeader<Release>(label);
 
 function Checks({ checks }: { checks: string | null }) {
   const status = ciLabel(checks);
