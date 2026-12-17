@@ -124,7 +124,7 @@
   }
 
   /* ==========================================================================
-     2. Sky Guild Scenic Backdrop Layer
+     2. Sky Guild Scenic Backdrop Layer (Painterly Clouds + Floating Islands)
      ========================================================================== */
   .sky-backdrop {
     position: fixed;
@@ -132,6 +132,9 @@
     z-index: 0;
     pointer-events: none;
     overflow: hidden;
+    background:
+      url("{{ASSET:sky-clouds}}") center bottom / cover no-repeat,
+      linear-gradient(180deg, #339fd8 0%, #56b5e6 42%, #9ad5f5 100%);
   }
 
   .sky-panorama {
@@ -139,23 +142,23 @@
     top: 0;
     left: 0;
     width: 100%;
-    height: min(52vh, 470px);
+    height: min(46vh, 420px);
     background-image:
-      linear-gradient(180deg, rgba(12, 62, 108, 0.26) 0%, rgba(12, 62, 108, 0) 28%),
+      linear-gradient(180deg, rgba(11, 56, 102, 0.28) 0%, rgba(11, 56, 102, 0) 32%),
       url("{{ASSET:sky-islands}}");
     background-size: cover;
-    background-position: center 20%;
+    background-position: center 22%;
     background-repeat: no-repeat;
-    -webkit-mask-image: linear-gradient(180deg, rgba(0, 0, 0, 1) 0%, rgba(0, 0, 0, 0.96) 56%, rgba(0, 0, 0, 0) 100%);
-    mask-image: linear-gradient(180deg, rgba(0, 0, 0, 1) 0%, rgba(0, 0, 0, 0.96) 56%, rgba(0, 0, 0, 0) 100%);
+    -webkit-mask-image: linear-gradient(180deg, rgba(0, 0, 0, 1) 0%, rgba(0, 0, 0, 0.94) 54%, rgba(0, 0, 0, 0) 100%);
+    mask-image: linear-gradient(180deg, rgba(0, 0, 0, 1) 0%, rgba(0, 0, 0, 0.94) 54%, rgba(0, 0, 0, 0) 100%);
   }
 
   .sky-cloud {
     position: absolute;
     border-radius: 999px;
-    background: radial-gradient(ellipse at center, rgba(255, 255, 255, 0.62) 0%, rgba(255, 255, 255, 0) 72%);
-    filter: blur(6px);
-    opacity: 0.55;
+    background: radial-gradient(ellipse at center, rgba(255, 255, 255, 0.52) 0%, rgba(255, 255, 255, 0) 72%);
+    filter: blur(7px);
+    opacity: 0.48;
   }
 
   .sky-cloud-1 {
@@ -171,7 +174,7 @@
     left: -260px;
     width: 440px;
     height: 92px;
-    opacity: 0.4;
+    opacity: 0.36;
     animation: cloudDriftB 74s linear infinite;
   }
 
@@ -180,8 +183,8 @@
     left: 0;
     right: 0;
     bottom: 0;
-    height: 180px;
-    background: linear-gradient(180deg, rgba(235, 247, 255, 0) 0%, rgba(238, 248, 255, 0.72) 55%, rgba(246, 251, 255, 0.95) 100%);
+    height: 120px;
+    background: linear-gradient(180deg, rgba(246, 251, 255, 0) 0%, rgba(246, 251, 255, 0.45) 100%);
   }
 
   html[data-theme="simple"] .sky-backdrop {
@@ -222,14 +225,18 @@
     display: flex;
     flex-direction: column;
     align-items: center;
-    padding: 10px 12px 14px;
+    padding: 8px 13px 14px;
     border-radius: 26px;
-    background: linear-gradient(180deg, #fffdf7 0%, #f9f0de 52%, #f1e3c7 100%);
-    border: 2.5px solid #d5a95d;
+    background:
+      linear-gradient(180deg, rgba(255, 252, 242, 0.62) 0%, rgba(244, 229, 198, 0.72) 100%),
+      url("{{ASSET:parchment-tex}}") center / 260px 260px repeat;
+    border: 3px solid #c99442;
     box-shadow:
-      0 10px 28px rgba(13, 50, 82, 0.24),
-      inset 0 0 0 3px rgba(255, 250, 236, 0.85),
-      inset 0 0 0 4.5px rgba(202, 152, 72, 0.45);
+      0 12px 30px rgba(12, 46, 78, 0.3),
+      0 0 0 1.5px #7f5116,
+      inset 0 0 0 3px rgba(255, 249, 232, 0.92),
+      inset 0 0 0 5px rgba(196, 144, 62, 0.58),
+      inset 0 0 22px rgba(176, 128, 56, 0.22);
   }
 
   html[data-theme="simple"] .sidebar {
@@ -245,7 +252,7 @@
     box-shadow: none;
   }
 
-  /* Coord Winged Crest */
+  /* Coord Painted Winged Crest */
   .brand-crest {
     display: flex;
     flex-direction: column;
@@ -254,21 +261,32 @@
     margin-bottom: 10px;
   }
 
-  .brand-wings-svg {
-    width: 186px;
-    height: 62px;
-    margin-top: -18px;
-    filter: drop-shadow(0 3px 6px rgba(15, 48, 76, 0.25));
+  .brand-crest-img {
+    width: 224px;
+    height: auto;
+    margin-top: -26px;
+    margin-bottom: -14px;
+    position: relative;
+    z-index: 2;
+    filter: drop-shadow(0 5px 8px rgba(14, 44, 72, 0.34));
+    user-select: none;
+    pointer-events: none;
   }
 
   .brand-plaque {
     width: 100%;
-    margin-top: -10px;
-    padding: 7px 14px;
-    border-radius: 14px;
-    background: linear-gradient(180deg, var(--teal-top) 0%, var(--teal-mid) 58%, var(--teal-deep) 100%);
-    border: 2px solid #e2b963;
-    box-shadow: 0 4px 10px rgba(9, 44, 62, 0.3), inset 0 1px 0 rgba(162, 232, 248, 0.35);
+    position: relative;
+    z-index: 1;
+    padding: 8px 14px;
+    border-radius: 13px;
+    background:
+      linear-gradient(180deg, #217e96 0%, #11556b 54%, #093949 100%);
+    border: 2.5px solid #e8c068;
+    box-shadow:
+      0 5px 12px rgba(9, 40, 58, 0.36),
+      0 0 0 1px #6e4612,
+      inset 0 1px 0 rgba(178, 240, 255, 0.42),
+      inset 0 -2px 5px rgba(4, 24, 34, 0.45);
     display: flex;
     align-items: center;
     justify-content: center;
@@ -285,9 +303,9 @@
     font-family: var(--font-display);
     font-size: 22px;
     font-weight: 700;
-    letter-spacing: 0.01em;
-    color: #fffaf0;
-    text-shadow: 0 1px 3px rgba(6, 28, 42, 0.55);
+    letter-spacing: 0.015em;
+    color: #fffbf0;
+    text-shadow: 0 2px 4px rgba(5, 24, 38, 0.65);
   }
 
   html[data-theme="simple"] .brand-crest {
@@ -295,7 +313,7 @@
     margin-bottom: 20px;
   }
 
-  html[data-theme="simple"] .brand-wings-svg {
+  html[data-theme="simple"] .brand-crest-img {
     display: none;
   }
 
@@ -333,29 +351,39 @@
     align-items: center;
     gap: 10px;
     padding: 10px 13px;
-    border-radius: 13px;
-    border: 1.5px solid #d7b77d;
-    background: linear-gradient(180deg, #fffdf8 0%, #f5ebd5 100%);
+    border-radius: 12px;
+    border: 2px solid #cfa35b;
+    background:
+      linear-gradient(180deg, rgba(255, 253, 247, 0.85) 0%, rgba(242, 228, 198, 0.88) 100%),
+      url("{{ASSET:parchment-tex}}") center / 220px 220px repeat;
     color: var(--ink);
     font-size: 14.5px;
-    font-weight: 700;
+    font-weight: 750;
     cursor: pointer;
-    box-shadow: 0 2px 5px rgba(48, 34, 12, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+    box-shadow:
+      0 3px 6px rgba(48, 30, 8, 0.14),
+      0 0 0 1px rgba(128, 84, 24, 0.35),
+      inset 0 1px 0 rgba(255, 255, 255, 0.94),
+      inset 0 -2px 3px rgba(164, 120, 48, 0.18);
     transition: transform 0.16s ease, box-shadow 0.16s ease, border-color 0.16s ease;
     text-align: left;
   }
 
   .nav-btn:hover {
     transform: translateY(-1px);
-    border-color: #c28e3d;
-    box-shadow: 0 4px 10px rgba(48, 34, 12, 0.13);
+    border-color: #b77f28;
+    box-shadow: 0 5px 11px rgba(48, 30, 8, 0.18), inset 0 1px 0 rgba(255, 255, 255, 0.95);
   }
 
   .nav-btn.is-active {
-    background: linear-gradient(180deg, #fce29a 0%, #ebb956 54%, #d69d37 100%);
-    border-color: #a46e1c;
-    color: #2c1b05;
-    box-shadow: 0 3px 10px rgba(132, 84, 14, 0.25), inset 0 1px 0 rgba(255, 249, 224, 0.9);
+    background: linear-gradient(180deg, #ffeaad 0%, #f1c15f 52%, #d5972f 100%);
+    border-color: #8f5c13;
+    color: #2c1a04;
+    box-shadow:
+      0 4px 10px rgba(120, 74, 10, 0.32),
+      0 0 0 1px #6a410b,
+      inset 0 1.5px 0 rgba(255, 252, 232, 0.95),
+      inset 0 -2px 4px rgba(132, 82, 12, 0.32);
   }
 
   .nav-btn svg {
@@ -608,16 +636,22 @@
 
   .sidebar-plaque {
     width: 100%;
-    padding: 8px 12px;
+    padding: 9px 12px;
     border-radius: 13px;
     text-align: center;
     font-family: var(--font-display);
-    font-size: 16px;
+    font-size: 16.5px;
     font-weight: 700;
     color: var(--ink);
-    background: linear-gradient(180deg, #fffdf8 0%, #f1e3c7 100%);
-    border: 2px solid #cfa564;
-    box-shadow: 0 3px 8px rgba(17, 49, 76, 0.16), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+    background:
+      linear-gradient(180deg, rgba(255, 252, 244, 0.78) 0%, rgba(238, 220, 186, 0.85) 100%),
+      url("{{ASSET:parchment-tex}}") center / 220px 220px repeat;
+    border: 2.5px solid #c99442;
+    box-shadow:
+      0 4px 10px rgba(17, 49, 76, 0.2),
+      0 0 0 1px rgba(122, 78, 20, 0.45),
+      inset 0 1px 0 rgba(255, 255, 255, 0.95),
+      inset 0 -2px 5px rgba(164, 118, 46, 0.22);
   }
 
   .simple-sidebar-note {
@@ -794,26 +828,33 @@
   }
 
   /* ==========================================================================
-     6. Ornate 5-Pill Status Filter Bar
+     6. Ornate 5-Pill Status Filter Bar (Hand-Painted 9-Slice Gold Filigree!)
      ========================================================================== */
   .status-bar {
     position: relative;
-    display: grid;
-    grid-template-columns: repeat(5, minmax(0, 1fr));
-    gap: 6px;
-    padding: 8px 10px;
-    border-radius: 26px;
-    background: linear-gradient(180deg, #fffdf9 0%, #f8eed8 100%);
-    border: 2.5px solid #d4a65a;
-    box-shadow: var(--shadow-bar), inset 0 0 0 2px rgba(255, 250, 236, 0.85);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 4px;
+    padding: 3px 4px;
+    border: 14px solid transparent;
+    border-left-width: 34px;
+    border-right-width: 34px;
+    border-image: url("{{ASSET:status-bar-frame}}") 48 168 48 168 fill / 15px 44px 15px 44px stretch;
+    background: transparent;
+    filter: drop-shadow(0 7px 16px rgba(12, 48, 82, 0.26));
   }
 
   html[data-theme="simple"] .status-bar {
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
     padding: 5px;
     border-radius: 14px;
     background: #f1efe9;
     border: 1px solid #e7e5e0;
+    border-image: none;
     box-shadow: none;
+    filter: none;
     gap: 4px;
   }
 
@@ -822,30 +863,34 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    gap: 7px;
-    padding: 9px 10px;
-    border-radius: 18px;
-    border: 1.5px solid transparent;
+    gap: 6px;
+    padding: 7px 11px;
+    border-radius: 16px;
+    border: 2px solid transparent;
     background: transparent;
     color: var(--ink);
-    font-size: 14px;
-    font-weight: 700;
+    font-size: 13.5px;
+    font-weight: 750;
     cursor: pointer;
     transition: transform 0.16s ease, background-color 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease;
     white-space: nowrap;
-    min-width: 0;
+    flex: 0 1 auto;
   }
 
   .status-pill:hover {
-    background: rgba(217, 174, 96, 0.16);
+    background: rgba(212, 166, 82, 0.18);
     transform: translateY(-1px);
   }
 
   .status-pill.is-active {
-    background: linear-gradient(180deg, var(--teal-top) 0%, var(--teal-mid) 56%, var(--teal-deep) 100%);
-    border-color: #ebc46c;
+    background: linear-gradient(180deg, #1f7b92 0%, #105469 54%, #093949 100%);
+    border-color: #f0ca72;
     color: #ffffff;
-    box-shadow: 0 4px 12px rgba(10, 48, 66, 0.34), inset 0 1px 0 rgba(162, 235, 252, 0.36);
+    box-shadow:
+      0 4px 12px rgba(8, 42, 60, 0.42),
+      0 0 0 1.5px #8a5b18,
+      inset 0 1.5px 0 rgba(176, 240, 255, 0.42),
+      inset 0 -2px 5px rgba(4, 24, 34, 0.45);
     transform: translateY(-1px);
   }
 
@@ -853,24 +898,34 @@
   .status-pill.is-active::before {
     content: "";
     position: absolute;
-    top: -7px;
+    top: -8px;
     left: 50%;
-    width: 11px;
-    height: 11px;
+    width: 12px;
+    height: 12px;
     transform: translateX(-50%) rotate(45deg);
-    background: linear-gradient(135deg, #aef6ff 0%, #27c7f0 55%, #0a82b5 100%);
-    border: 1.5px solid #f7d683;
-    box-shadow: 0 0 8px rgba(78, 227, 255, 0.75);
+    background: linear-gradient(135deg, #d0fbff 0%, #27c7f0 52%, #0a79ac 100%);
+    border: 1.8px solid #fae096;
+    box-shadow: 0 0 10px rgba(78, 227, 255, 0.85), 0 0 0 1px #7d5114;
     animation: gemShimmer 2.8s ease-in-out infinite;
   }
 
   .status-pill-icon {
-    width: 34px;
-    height: 22px;
+    width: 38px;
+    height: 26px;
     flex-shrink: 0;
     display: inline-flex;
     align-items: center;
     justify-content: center;
+  }
+
+  .status-pill-icon img {
+    max-width: 38px;
+    max-height: 26px;
+    width: auto;
+    height: auto;
+    object-fit: contain;
+    display: block;
+    filter: drop-shadow(0 2px 3px rgba(18, 38, 58, 0.25));
   }
 
   .status-pill-icon svg {
@@ -1104,10 +1159,16 @@
     align-items: center;
     gap: 12px;
     padding: 9px 14px;
-    border-radius: 18px;
-    background: linear-gradient(180deg, rgba(255, 253, 246, 0.95) 0%, rgba(247, 237, 214, 0.94) 100%);
-    border: 2px solid #d5ab66;
-    box-shadow: 0 5px 14px rgba(16, 54, 86, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.92);
+    border-radius: 17px;
+    background:
+      linear-gradient(180deg, rgba(255, 252, 244, 0.72) 0%, rgba(244, 230, 200, 0.78) 100%),
+      url("{{ASSET:parchment-tex}}") center / 260px 260px repeat;
+    border: 2.5px solid #cc9947;
+    box-shadow:
+      0 6px 16px rgba(14, 52, 84, 0.2),
+      0 0 0 1px rgba(126, 82, 22, 0.45),
+      inset 0 1.5px 0 rgba(255, 255, 255, 0.94),
+      inset 0 0 16px rgba(182, 134, 62, 0.16);
     overflow-x: auto;
   }
 
@@ -1392,11 +1453,18 @@
     align-items: flex-start;
     gap: 11px;
     width: 100%;
-    padding: 14px 14px 13px;
-    border-radius: 16px;
-    border: 1.8px solid var(--parchment-border);
-    background: linear-gradient(180deg, var(--parchment-top) 0%, var(--parchment-mid) 58%, var(--parchment-bot) 100%);
-    box-shadow: var(--shadow-card);
+    padding: 13px 14px 12px;
+    border-radius: 15px;
+    border: 2px solid #c79850;
+    background:
+      linear-gradient(180deg, rgba(255, 253, 247, 0.62) 0%, rgba(247, 235, 210, 0.72) 100%),
+      url("{{ASSET:parchment-tex}}") center / 260px 260px repeat;
+    box-shadow:
+      0 5px 13px rgba(14, 52, 84, 0.2),
+      0 0 0 1px rgba(124, 80, 22, 0.34),
+      inset 0 1.5px 0 rgba(255, 255, 255, 0.92),
+      inset 0 -2px 6px rgba(176, 128, 56, 0.18),
+      inset 0 0 18px rgba(196, 152, 82, 0.12);
     text-align: left;
     cursor: pointer;
     transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.18s ease, border-color 0.18s ease;
@@ -1405,8 +1473,12 @@
 
   .report-card:hover {
     transform: translateY(-3px);
-    border-color: var(--parchment-border-strong);
-    box-shadow: var(--shadow-card-hover);
+    border-color: #a97324;
+    box-shadow:
+      0 9px 22px rgba(14, 52, 84, 0.28),
+      0 0 0 1px rgba(124, 80, 22, 0.55),
+      inset 0 1.5px 0 rgba(255, 255, 255, 0.96),
+      inset 0 0 16px rgba(212, 162, 72, 0.2);
   }
 
   .report-card:active {
@@ -1418,21 +1490,31 @@
     border-radius: 14px;
     padding: 15px 16px;
     background: #ffffff;
+    box-shadow: var(--shadow-card);
   }
 
   html[data-theme="simple"] .report-card:hover {
     transform: translateY(-1px);
     border-color: #c7c3ba;
+    box-shadow: var(--shadow-card-hover);
   }
 
   .card-icon {
-    width: 34px;
-    height: 34px;
+    width: 36px;
+    height: 36px;
     flex-shrink: 0;
     display: inline-flex;
     align-items: center;
     justify-content: center;
     margin-top: 1px;
+  }
+
+  .card-icon img {
+    width: 34px;
+    height: 34px;
+    object-fit: contain;
+    display: block;
+    filter: drop-shadow(0 2px 3px rgba(20, 34, 54, 0.24));
   }
 
   .card-icon svg {
@@ -1689,13 +1771,13 @@
   }
 
   /* ==========================================================================
-     11. Report Details Modal (Ornate Sky Guild + Clean Simple)
+     11. Report Details Modal (AAA Painted Ornate RPG Dialog Frame + Simple)
      ========================================================================== */
   .modal-backdrop {
     position: fixed;
     inset: 0;
     z-index: 50;
-    background: rgba(9, 32, 54, 0.56);
+    background: rgba(8, 28, 50, 0.62);
     backdrop-filter: blur(4px);
     -webkit-backdrop-filter: blur(4px);
     display: none;
@@ -1715,72 +1797,53 @@
 
   .modal-frame {
     position: relative;
-    width: min(740px, 100%);
-    max-height: calc(100vh - 40px);
+    width: min(810px, 96vw);
+    min-height: 558px;
+    max-height: calc(100vh - 36px);
     overflow-y: auto;
-    border-radius: 26px;
-    padding: 18px 22px 24px;
-    background: linear-gradient(180deg, #fffdf8 0%, #faf1de 58%, #f4e6c9 100%);
-    border: 3.5px solid #d9ab5b;
-    box-shadow:
-      var(--shadow-modal),
-      inset 0 0 0 3px rgba(255, 250, 236, 0.88),
-      inset 0 0 0 5px rgba(201, 151, 70, 0.45);
+    padding: 40px 56px 56px;
+    background: url("{{ASSET:dialog-frame}}") center / 100% 100% no-repeat;
+    border: none;
+    border-radius: 0;
+    filter: drop-shadow(0 24px 48px rgba(6, 24, 44, 0.56));
     animation: modalPopIn 0.24s cubic-bezier(0.22, 1.15, 0.36, 1) both;
   }
 
   html[data-theme="simple"] .modal-frame {
     width: min(640px, 100%);
+    min-height: auto;
     border-radius: 18px;
     padding: 24px 26px 26px;
     background: #ffffff;
     border: 1px solid #e7e5e0;
+    filter: none;
     box-shadow: var(--shadow-modal);
-  }
-
-  .modal-gem {
-    position: absolute;
-    left: 50%;
-    width: 14px;
-    height: 14px;
-    transform: translateX(-50%) rotate(45deg);
-    background: linear-gradient(135deg, #c2f8ff 0%, #27c7f0 55%, #0c7fb0 100%);
-    border: 2px solid #f7d98b;
-    box-shadow: 0 0 10px rgba(78, 227, 255, 0.8);
-    pointer-events: none;
-  }
-
-  .modal-gem.is-top { top: 4px; }
-  .modal-gem.is-bottom { bottom: 4px; }
-
-  html[data-theme="simple"] .modal-gem {
-    display: none;
   }
 
   .modal-close {
     position: absolute;
-    top: 14px;
-    right: 14px;
+    top: 22px;
+    right: 26px;
     z-index: 4;
-    width: 34px;
-    height: 34px;
+    width: 36px;
+    height: 36px;
     border-radius: 10px;
-    border: 2px solid #ad7623;
-    background: linear-gradient(180deg, #fce39d 0%, #e7b552 100%);
-    color: #2b1a04;
-    font-size: 20px;
+    border: 2.5px solid #8a5612;
+    background: linear-gradient(180deg, #ffeaad 0%, #ebb54b 58%, #cf8f26 100%);
+    color: #2c1904;
+    font-size: 21px;
     font-weight: 800;
     line-height: 1;
     cursor: pointer;
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    box-shadow: 0 3px 8px rgba(42, 26, 6, 0.26);
+    box-shadow: 0 4px 10px rgba(42, 24, 4, 0.34), inset 0 1px 0 rgba(255, 251, 232, 0.95);
     transition: transform 0.14s ease;
   }
 
   .modal-close:hover {
-    transform: scale(1.06);
+    transform: scale(1.07);
   }
 
   html[data-theme="simple"] .modal-close {
@@ -1800,12 +1863,16 @@
   }
 
   .modal-header-banner {
-    margin: 6px 38px 14px 12px;
-    padding: 12px 22px;
-    border-radius: 16px;
-    background: linear-gradient(180deg, var(--teal-top) 0%, var(--teal-mid) 56%, var(--teal-deep) 100%);
-    border: 2px solid #e5bd67;
-    box-shadow: 0 4px 12px rgba(10, 44, 62, 0.26), inset 0 1px 0 rgba(162, 232, 248, 0.35);
+    margin: 4px 26px 14px 10px;
+    padding: 13px 26px;
+    border-radius: 15px;
+    background: linear-gradient(180deg, #1f7b92 0%, #10556a 55%, #083848 100%);
+    border: 2.5px solid #eac26b;
+    box-shadow:
+      0 5px 14px rgba(8, 38, 56, 0.34),
+      0 0 0 1px #6e4612,
+      inset 0 1.5px 0 rgba(176, 240, 255, 0.4),
+      inset 0 -2px 6px rgba(4, 24, 34, 0.45);
     text-align: center;
   }
 
@@ -1816,7 +1883,7 @@
     font-weight: 700;
     line-height: 1.25;
     color: #ffffff;
-    text-shadow: 0 1px 3px rgba(6, 28, 42, 0.5);
+    text-shadow: 0 2px 4px rgba(5, 24, 38, 0.65);
   }
 
   html[data-theme="simple"] .modal-header-banner {
@@ -1841,7 +1908,7 @@
     align-items: center;
     flex-wrap: wrap;
     gap: 10px;
-    margin: 0 12px 14px;
+    margin: 0 10px 14px;
     font-size: 13.5px;
     font-weight: 700;
     color: var(--ink-soft);
@@ -1855,24 +1922,33 @@
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    padding: 4px 12px 4px 9px;
+    padding: 4px 13px 4px 8px;
     border-radius: 999px;
     font-size: 13px;
     font-weight: 800;
-    box-shadow: 0 2px 6px rgba(17, 38, 56, 0.16);
+    border: 1.5px solid rgba(255, 255, 255, 0.35);
+    box-shadow: 0 3px 7px rgba(17, 38, 56, 0.22);
+  }
+
+  .kind-pill img {
+    width: 19px;
+    height: 19px;
+    object-fit: contain;
+    display: block;
   }
 
   .kind-pill.is-bug {
-    background: linear-gradient(180deg, #dd463c 0%, #b12721 100%);
+    background: linear-gradient(180deg, #e24a3f 0%, #ad221c 100%);
     color: #ffffff;
   }
 
   .kind-pill.is-improvement {
-    background: linear-gradient(180deg, #2780b4 0%, #175982 100%);
+    background: linear-gradient(180deg, #2784b8 0%, #16567e 100%);
     color: #ffffff;
   }
 
   html[data-theme="simple"] .kind-pill {
+    border: none;
     box-shadow: none;
     font-weight: 700;
   }
@@ -1893,13 +1969,13 @@
   }
 
   .area-pill {
-    padding: 3px 10px;
+    padding: 3px 11px;
     border-radius: 999px;
-    background: rgba(196, 152, 82, 0.18);
-    border: 1px solid rgba(196, 152, 82, 0.45);
+    background: rgba(206, 158, 82, 0.2);
+    border: 1.5px solid rgba(186, 134, 56, 0.55);
     color: var(--ink);
     font-size: 12.5px;
-    font-weight: 700;
+    font-weight: 750;
   }
 
   html[data-theme="simple"] .area-pill {
@@ -1908,50 +1984,62 @@
     color: #57534e;
   }
 
-  /* Current Stage Banner + Peeking Animated Bluebird */
+  /* Current Stage Banner (Hand-Painted Filigree Scroll Ribbon) + Peeking Bluebird */
   .modal-stage-area {
     position: relative;
-    margin: 10px 12px 18px;
+    margin: 8px 10px 18px;
     display: flex;
     align-items: center;
     justify-content: center;
-    min-height: 76px;
+    min-height: 74px;
   }
 
   .stage-ribbon {
     display: inline-flex;
     align-items: center;
     gap: 12px;
-    padding: 10px 30px 10px 22px;
-    border-radius: 18px;
-    background: linear-gradient(180deg, #fffdf7 0%, #f7e9cc 100%);
-    border: 2.5px solid #d5a553;
-    box-shadow: 0 5px 14px rgba(56, 38, 12, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.95);
+    padding: 2px 30px;
+    border: 12px solid transparent;
+    border-left-width: 34px;
+    border-right-width: 34px;
+    border-image: url("{{ASSET:status-bar-frame}}") 48 168 48 168 fill / 13px 40px 13px 40px stretch;
+    background: transparent;
+    filter: drop-shadow(0 5px 10px rgba(56, 36, 10, 0.2));
     font-family: var(--font-display);
-    font-size: 22px;
+    font-size: 23px;
     font-weight: 700;
     color: var(--ink);
   }
 
   .stage-ribbon-icon {
-    width: 56px;
-    height: 36px;
+    width: 54px;
+    height: 38px;
     display: inline-flex;
     align-items: center;
     justify-content: center;
   }
 
+  .stage-ribbon-icon img {
+    max-width: 54px;
+    max-height: 38px;
+    width: auto;
+    height: auto;
+    object-fit: contain;
+    display: block;
+    filter: drop-shadow(0 2px 4px rgba(18, 36, 56, 0.28));
+  }
+
   .stage-ribbon-icon svg {
-    width: 56px;
+    width: 54px;
     height: 36px;
     overflow: visible;
   }
 
   .peeker-stage {
     position: absolute;
-    right: 6px;
+    right: -2px;
     top: -54px;
-    width: 112px;
+    width: 118px;
     aspect-ratio: 847 / 864;
     pointer-events: none;
     user-select: none;
@@ -1964,7 +2052,7 @@
     height: 100%;
     object-fit: contain;
     display: block;
-    filter: drop-shadow(0 5px 10px rgba(17, 47, 74, 0.24));
+    filter: drop-shadow(0 5px 10px rgba(17, 47, 74, 0.28));
   }
 
   .peeker-blink-svg {
@@ -2003,6 +2091,8 @@
     border-radius: 12px;
     background: #f5f4f0;
     border: 1px solid #e7e5e0;
+    border-image: none;
+    filter: none;
     box-shadow: none;
     font-size: 15px;
     font-weight: 700;
@@ -2021,12 +2111,14 @@
 
   /* Latest Update Box */
   .modal-update-box {
-    margin: 0 12px 18px;
-    padding: 15px 18px;
-    border-radius: 16px;
-    background: rgba(255, 253, 248, 0.82);
-    border: 1.5px solid rgba(208, 167, 102, 0.65);
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9);
+    margin: 0 10px 14px;
+    padding: 14px 18px;
+    border-radius: 15px;
+    background:
+      linear-gradient(180deg, rgba(255, 253, 248, 0.84) 0%, rgba(250, 241, 222, 0.82) 100%),
+      url("{{ASSET:parchment-tex}}") center / 240px 240px repeat;
+    border: 1.8px solid rgba(198, 151, 78, 0.72);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.94), 0 2px 6px rgba(52, 34, 10, 0.08);
   }
 
   html[data-theme="simple"] .modal-update-box {
@@ -2041,18 +2133,18 @@
     display: flex;
     align-items: center;
     gap: 9px;
-    margin-bottom: 7px;
+    margin-bottom: 6px;
     font-size: 14.5px;
     font-weight: 800;
     color: var(--ink);
   }
 
   .modal-update-icon {
-    width: 24px;
-    height: 24px;
+    width: 25px;
+    height: 25px;
     border-radius: 7px;
-    background: linear-gradient(180deg, #fce29a 0%, #e5b351 100%);
-    border: 1px solid #bd872b;
+    background: linear-gradient(180deg, #ffeaad 0%, #e5b04a 100%);
+    border: 1.5px solid #9d691c;
     color: #4b2d07;
     display: inline-flex;
     align-items: center;
@@ -2070,15 +2162,43 @@
     margin: 0;
     font-size: 15px;
     font-weight: 500;
-    line-height: 1.55;
+    line-height: 1.52;
     color: var(--ink);
+  }
+
+  /* Ornate Filigree Divider above Timeline */
+  .modal-divider {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    margin: 2px 18px 10px;
+  }
+
+  .modal-divider::before,
+  .modal-divider::after {
+    content: "";
+    flex: 1 1 auto;
+    height: 2px;
+    background: linear-gradient(90deg, rgba(204, 156, 78, 0.12) 0%, #cfa050 50%, rgba(204, 156, 78, 0.12) 100%);
+  }
+
+  .modal-divider-gem {
+    width: 9px;
+    height: 9px;
+    transform: rotate(45deg);
+    background: linear-gradient(135deg, #fff1be 0%, #e3ad4b 60%, #a56e1c 100%);
+    border: 1.2px solid #8a5612;
+  }
+
+  html[data-theme="simple"] .modal-divider {
+    display: none;
   }
 
   /* 4-Step Winged Progress Timeline */
   .timeline-box {
-    margin: 0 12px 4px;
-    padding: 16px 12px 8px;
-    border-top: 1.5px solid rgba(208, 167, 102, 0.5);
+    margin: 0 8px 4px;
+    padding: 6px 8px 8px;
   }
 
   html[data-theme="simple"] .timeline-box {
@@ -2099,10 +2219,11 @@
     position: absolute;
     left: 12%;
     right: 12%;
-    top: 24px;
-    height: 3px;
-    background: linear-gradient(90deg, #d7b16d 0%, #e7c888 50%, #d7b16d 100%);
+    top: 26px;
+    height: 3.5px;
+    background: linear-gradient(90deg, #c99744 0%, #f0ca75 50%, #c99744 100%);
     border-radius: 999px;
+    box-shadow: 0 1px 2px rgba(96, 62, 14, 0.35);
     z-index: 0;
   }
 
@@ -2110,6 +2231,7 @@
     top: 17px;
     height: 2px;
     background: #e5e2da;
+    box-shadow: none;
   }
 
   .timeline-step {
@@ -2119,17 +2241,46 @@
     flex-direction: column;
     align-items: center;
     text-align: center;
-    gap: 9px;
+    gap: 8px;
+  }
+
+  /* Golden diamond connector between timeline steps */
+  .timeline-step:not(:last-child)::after {
+    content: "";
+    position: absolute;
+    right: -8px;
+    top: 23px;
+    width: 9px;
+    height: 9px;
+    transform: rotate(45deg);
+    background: linear-gradient(135deg, #fff3c6 0%, #e4b252 60%, #a56e1c 100%);
+    border: 1.3px solid #7d4e12;
+    z-index: 2;
+  }
+
+  html[data-theme="simple"] .timeline-step:not(:last-child)::after {
+    display: none;
   }
 
   .timeline-badge {
-    width: 62px;
-    height: 46px;
+    position: relative;
+    width: 72px;
+    height: 52px;
     display: flex;
     align-items: center;
     justify-content: center;
     border-radius: 999px;
     transition: transform 0.2s ease;
+  }
+
+  .timeline-badge img {
+    max-width: 70px;
+    max-height: 48px;
+    width: auto;
+    height: auto;
+    object-fit: contain;
+    display: block;
+    filter: drop-shadow(0 3px 5px rgba(24, 38, 58, 0.24));
   }
 
   .timeline-badge svg {
@@ -2138,14 +2289,35 @@
     overflow: visible;
   }
 
+  .timeline-done-check {
+    position: absolute;
+    right: 6px;
+    bottom: 2px;
+    width: 20px;
+    height: 20px;
+    border-radius: 50%;
+    background: linear-gradient(180deg, #32c26b 0%, #1b8c47 100%);
+    border: 2px solid #ffffff;
+    box-shadow: 0 2px 5px rgba(10, 56, 28, 0.35);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: #ffffff;
+  }
+
+  html[data-theme="simple"] .timeline-done-check {
+    display: none;
+  }
+
   .timeline-step.is-active .timeline-badge {
-    filter: drop-shadow(0 0 10px rgba(42, 189, 224, 0.58));
-    transform: scale(1.08);
+    background: radial-gradient(circle, rgba(44, 184, 212, 0.42) 0%, rgba(16, 114, 138, 0.22) 55%, rgba(16, 114, 138, 0) 74%);
+    filter: drop-shadow(0 0 11px rgba(42, 189, 224, 0.65));
+    transform: scale(1.1);
   }
 
   .timeline-step.is-pending .timeline-badge {
-    opacity: 0.56;
-    filter: saturate(0.65);
+    opacity: 0.62;
+    filter: saturate(0.7);
   }
 
   html[data-theme="simple"] .timeline-badge {
@@ -2461,7 +2633,7 @@
       margin-bottom: 0;
     }
 
-    .brand-wings-svg,
+    .brand-crest-img,
     .sidebar-ornaments,
     .artisan-stage,
     .sidebar-plaque,
@@ -2506,7 +2678,13 @@
       -webkit-overflow-scrolling: touch;
       scrollbar-width: none;
       gap: 6px;
-      padding: 7px 8px;
+      padding: 6px 10px;
+      border: 2.5px solid #c99442;
+      border-image: none;
+      border-radius: 22px;
+      background:
+        linear-gradient(180deg, rgba(255, 252, 244, 0.85) 0%, rgba(244, 230, 200, 0.9) 100%),
+        url("{{ASSET:parchment-tex}}") center / 220px 220px repeat;
     }
 
     .status-bar::-webkit-scrollbar {
@@ -2603,13 +2781,27 @@
     }
 
     .modal-frame {
-      padding: 14px 14px 20px;
+      min-height: auto;
+      padding: 18px 16px 22px;
       border-radius: 22px;
       max-height: 90vh;
+      background:
+        linear-gradient(180deg, rgba(255, 253, 247, 0.85) 0%, rgba(244, 230, 200, 0.9) 100%),
+        url("{{ASSET:parchment-tex}}") center / 240px 240px repeat;
+      border: 3px solid #c99442;
+      filter: none;
+      box-shadow: var(--shadow-modal), inset 0 0 0 3px rgba(255, 249, 232, 0.88);
+    }
+
+    .modal-close {
+      top: 12px;
+      right: 12px;
+      width: 32px;
+      height: 32px;
     }
 
     .modal-header-banner {
-      margin: 4px 36px 10px 4px;
+      margin: 2px 38px 10px 2px;
       padding: 10px 12px;
     }
 
@@ -2627,7 +2819,11 @@
 
     .stage-ribbon {
       font-size: 17px;
-      padding: 8px 14px;
+      padding: 4px 14px;
+      border: 2px solid #c99442;
+      border-image: none;
+      border-radius: 14px;
+      background: linear-gradient(180deg, #fffdf7 0%, #f5e6c5 100%);
       gap: 8px;
     }
 
@@ -2636,9 +2832,9 @@
       height: 26px;
     }
 
-    .stage-ribbon-icon svg {
-      width: 38px;
-      height: 26px;
+    .stage-ribbon-icon img {
+      max-width: 38px;
+      max-height: 26px;
     }
 
     .peeker-stage {
@@ -2652,7 +2848,8 @@
       gap: 12px 8px;
     }
 
-    .timeline-track::before {
+    .timeline-track::before,
+    .timeline-step:not(:last-child)::after {
       display: none;
     }
 
@@ -2689,32 +2886,7 @@
     <!-- Left Sidebar -->
     <aside class="sidebar" aria-label="Navigation">
       <div class="brand-crest">
-        <svg class="brand-wings-svg" viewBox="0 0 220 74" fill="none" aria-hidden="true">
-          <defs>
-            <linearGradient id="crestWingL" x1="0" y1="0" x2="1" y2="1">
-              <stop offset="0%" stop-color="#fffef9"/>
-              <stop offset="65%" stop-color="#f5dfb2"/>
-              <stop offset="100%" stop-color="#d69f48"/>
-            </linearGradient>
-            <linearGradient id="crestShield" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stop-color="#22869e"/>
-              <stop offset="100%" stop-color="#0d485d"/>
-            </linearGradient>
-          </defs>
-          <!-- Left Wing -->
-          <path d="M90 36C66 20 34 10 8 14c12 10 26 16 40 20-16 2-28 6-36 12 16 2 34 0 50-4-10 6-18 11-22 16 18-1 36-8 50-18z" fill="url(#crestWingL)" stroke="#9a6822" stroke-width="1.8" stroke-linejoin="round"/>
-          <!-- Right Wing -->
-          <path d="M130 36c24-16 56-26 82-22-12 10-26 16-40 20 16 2 28 6 36 12-16 2-34 0-50-4 10 6 18 11 22 16-18-1-36-8-50-18z" fill="url(#crestWingL)" stroke="#9a6822" stroke-width="1.8" stroke-linejoin="round"/>
-          <!-- Center Shield -->
-          <path d="M110 8l24 9v19c0 14-10 24-24 29-14-5-24-15-24-29V17z" fill="url(#crestShield)" stroke="#ecc26b" stroke-width="3"/>
-          <!-- Crossed Hammers -->
-          <g stroke="#fff3cf" stroke-width="3.2" stroke-linecap="round">
-            <path d="M100 45l19-19"/>
-            <path d="M120 45l-19-19"/>
-          </g>
-          <rect x="114" y="21" width="10" height="6" rx="1.5" transform="rotate(45 119 24)" fill="#f8d888" stroke="#805116" stroke-width="1.2"/>
-          <rect x="96" y="21" width="10" height="6" rx="1.5" transform="rotate(-45 101 24)" fill="#f8d888" stroke="#805116" stroke-width="1.2"/>
-        </svg>
+        <img class="brand-crest-img" src="{{ASSET:guild-crest}}" alt="" aria-hidden="true">
 
         <div class="brand-plaque">
           <svg class="brand-rings" viewBox="0 0 32 20" fill="none" aria-hidden="true">
@@ -2954,9 +3126,6 @@
   <!-- Report Details Modal (Read-Only) -->
   <div class="modal-backdrop" id="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="modal-title" aria-hidden="true">
     <div class="modal-frame" id="modal-frame">
-      <span class="modal-gem is-top" aria-hidden="true"></span>
-      <span class="modal-gem is-bottom" aria-hidden="true"></span>
-
       <button type="button" class="modal-close" id="modal-close" aria-label="Close report details">×</button>
 
       <div class="modal-header-banner">
@@ -3001,6 +3170,10 @@
         <p class="modal-update-text" id="modal-update-text"></p>
       </div>
 
+      <div class="modal-divider" aria-hidden="true">
+        <span class="modal-divider-gem"></span>
+      </div>
+
       <div class="timeline-box">
         <div class="timeline-track" id="modal-timeline"></div>
       </div>
@@ -3019,6 +3192,17 @@
     fixer: "{{ASSET:worker-fixer}}",
     checker: "{{ASSET:worker-checker}}",
     idle: "{{ASSET:worker-idle}}"
+  };
+
+  var PAINTED_ICONS = {
+    bug: "{{ASSET:icon-bug}}",
+    improvement: "{{ASSET:icon-idea}}",
+    all: "{{ASSET:icon-all}}",
+    received: "{{ASSET:icon-received}}",
+    working: "{{ASSET:icon-working}}",
+    checking: "{{ASSET:icon-checking}}",
+    ready: "{{ASSET:icon-ready}}",
+    seal: "{{ASSET:icon-seal}}"
   };
 
   var STAGE_ORDER = [
@@ -3147,97 +3331,69 @@
     return svg;
   }
 
+  function buildPaintedImg(src) {
+    var img = document.createElement("img");
+    img.src = src;
+    img.alt = "";
+    img.setAttribute("aria-hidden", "true");
+    return img;
+  }
+
+  function buildKindGraphic(kind) {
+    if (state.theme !== "simple") {
+      return buildPaintedImg(kind === "bug" ? PAINTED_ICONS.bug : PAINTED_ICONS.improvement);
+    }
+    return kind === "bug" ? buildLadybugIcon() : buildLightbulbIcon();
+  }
+
+  function buildCheckmarkBadge() {
+    var badge = document.createElement("span");
+    badge.className = "timeline-done-check";
+    badge.setAttribute("aria-hidden", "true");
+    var svg = svgEl("svg", { viewBox: "0 0 16 16", width: "12", height: "12", fill: "none", stroke: "currentColor", "stroke-width": "2.6", "stroke-linecap": "round", "stroke-linejoin": "round" });
+    svg.appendChild(svgEl("path", { d: "M3.2 8.4l3 3.1 6.6-6.8" }));
+    badge.appendChild(svg);
+    return badge;
+  }
+
   function buildWingedStageIcon(stageKey, opts) {
     var simpleMode = state.theme === "simple";
-    var showDoneCheck = opts && opts.doneCheck;
-    var isActiveMedal = opts && opts.activeMedal;
+    var useSeal = opts && opts.useSeal;
 
-    if (simpleMode) {
-      var s = svgEl("svg", { viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", "stroke-width": "2.1", "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true" });
-      if (stageKey === "all") {
-        appendShapes(s, [
-          ["rect", { x: "3", y: "5", width: "18", height: "14", rx: "2.5" }],
-          ["path", { d: "M3 7.5l9 6 9-6" }]
-        ]);
-      } else if (stageKey === "received") {
-        appendShapes(s, [
-          ["rect", { x: "3", y: "5", width: "18", height: "14", rx: "2.5" }],
-          ["path", { d: "M3 8l9 5.5L21 8" }]
-        ]);
-      } else if (stageKey === "working") {
-        appendShapes(s, [
-          ["path", { d: "M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.2-3.2a5.5 5.5 0 0 1-7.4 7.4l-6.6 6.6a2.1 2.1 0 0 1-3-3l6.6-6.6a5.5 5.5 0 0 1 7.4-7.4l-3.2 3.2z" }]
-        ]);
-      } else if (stageKey === "checking") {
-        appendShapes(s, [
-          ["circle", { cx: "7.5", cy: "13", r: "4" }],
-          ["circle", { cx: "16.5", cy: "13", r: "4" }],
-          ["path", { d: "M11.5 13h1" }]
-        ]);
-      } else {
-        appendShapes(s, [
-          ["circle", { cx: "12", cy: "12", r: "9" }],
-          ["path", { d: "M8.5 12.2l2.4 2.5 4.8-5.2" }]
-        ]);
-      }
-      return s;
+    if (!simpleMode) {
+      var spriteKey = (useSeal && stageKey === "ready") ? "seal" : stageKey;
+      var src = PAINTED_ICONS[spriteKey] || PAINTED_ICONS.working;
+      return buildPaintedImg(src);
     }
 
-    // Ornate Sky Guild Winged Icon (viewBox 0 0 68 42)
-    var svg = svgEl("svg", { viewBox: "0 0 68 42", fill: "none", "aria-hidden": "true" });
-
-    // Subtle golden-cream symmetrical wings behind emblem
-    appendShapes(svg, [
-      ["path", { d: "M24 23C14 19 6 12 2 8c2 8 6 14 12 17-4 1-7 3-8 6 7 1 13-1 18-4z", fill: "#fbe7b5", stroke: "#9e6d23", "stroke-width": "1.6", "stroke-linejoin": "round" }],
-      ["path", { d: "M44 23c10-4 18-11 22-15-2 8-6 14-12 17 4 1 7 3 8 6-7 1-13-1-18-4z", fill: "#fbe7b5", stroke: "#9e6d23", "stroke-width": "1.6", "stroke-linejoin": "round" }]
-    ]);
-
-    if (isActiveMedal) {
-      appendShapes(svg, [
-        ["circle", { cx: "34", cy: "22", r: "14.5", fill: "#14728a", stroke: "#f0c96f", "stroke-width": "2.4" }],
-        ["circle", { cx: "34", cy: "22", r: "11", fill: "#28a6bf", opacity: "0.45" }]
+    var s = svgEl("svg", { viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", "stroke-width": "2.1", "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true" });
+    if (stageKey === "all") {
+      appendShapes(s, [
+        ["rect", { x: "3", y: "5", width: "18", height: "14", rx: "2.5" }],
+        ["path", { d: "M3 7.5l9 6 9-6" }]
       ]);
-    }
-
-    if (stageKey === "all" || stageKey === "received") {
-      appendShapes(svg, [
-        ["rect", { x: "20", y: "12", width: "28", height: "19", rx: "3", fill: "#fff8e6", stroke: "#7a4e18", "stroke-width": "1.8" }],
-        ["path", { d: "M21 13l13 10 13-10", fill: "none", stroke: "#9c6a24", "stroke-width": "1.7", "stroke-linejoin": "round" }]
+    } else if (stageKey === "received") {
+      appendShapes(s, [
+        ["rect", { x: "3", y: "5", width: "18", height: "14", rx: "2.5" }],
+        ["path", { d: "M3 8l9 5.5L21 8" }]
       ]);
-      if (stageKey === "all") {
-        appendShapes(svg, [
-          ["circle", { cx: "34", cy: "22", r: "3.4", fill: "#d73e34", stroke: "#7d1c16", "stroke-width": "1.2" }]
-        ]);
-      }
     } else if (stageKey === "working") {
-      appendShapes(svg, [
-        ["path", { d: "M25 32L37 16", stroke: "#9f5c23", "stroke-width": "4.6", "stroke-linecap": "round" }],
-        ["path", { d: "M25 32L37 16", stroke: "#d99248", "stroke-width": "2", "stroke-linecap": "round" }],
-        ["rect", { x: "28", y: "8.5", width: "17", height: "8.5", rx: "2.2", transform: "rotate(34 36.5 12.8)", fill: "#cbd5e1", stroke: "#334155", "stroke-width": "1.8" }],
-        ["path", { d: "M34 9.5l9 6", stroke: "#ffffff", "stroke-width": "1.4", "stroke-linecap": "round", opacity: "0.8" }]
+      appendShapes(s, [
+        ["path", { d: "M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.2-3.2a5.5 5.5 0 0 1-7.4 7.4l-6.6 6.6a2.1 2.1 0 0 1-3-3l6.6-6.6a5.5 5.5 0 0 1 7.4-7.4l-3.2 3.2z" }]
       ]);
     } else if (stageKey === "checking") {
-      appendShapes(svg, [
-        ["circle", { cx: "26.5", cy: "23", r: "7.2", fill: "#d9f3ff", stroke: "#b8822a", "stroke-width": "2.4" }],
-        ["circle", { cx: "41.5", cy: "21", r: "7.2", fill: "#d9f3ff", stroke: "#b8822a", "stroke-width": "2.4" }],
-        ["path", { d: "M33.6 22c.6-.7 1.3-.8 2-.3", stroke: "#9b6b1f", "stroke-width": "2.2", "stroke-linecap": "round" }],
-        ["path", { d: "M23.8 20.5c1-1.2 2.4-1.6 3.8-1.2M38.8 18.5c1-1.2 2.4-1.6 3.8-1.2", stroke: "#ffffff", "stroke-width": "1.5", "stroke-linecap": "round" }]
+      appendShapes(s, [
+        ["circle", { cx: "7.5", cy: "13", r: "4" }],
+        ["circle", { cx: "16.5", cy: "13", r: "4" }],
+        ["path", { d: "M11.5 13h1" }]
       ]);
-    } else if (stageKey === "ready") {
-      appendShapes(svg, [
-        ["path", { d: "M34 7l12 4.5v10.5c0 7.5-5.2 12.4-12 15-6.8-2.6-12-7.5-12-15V11.5z", fill: "#27a55b", stroke: "#f0c96d", "stroke-width": "2.2", "stroke-linejoin": "round" }],
-        ["path", { d: "M28.5 21.5l3.8 4 7.5-8", fill: "none", stroke: "#ffffff", "stroke-width": "2.8", "stroke-linecap": "round", "stroke-linejoin": "round" }]
-      ]);
-    }
-
-    if (showDoneCheck) {
-      appendShapes(svg, [
-        ["circle", { cx: "46", cy: "31", r: "6.2", fill: "#23a358", stroke: "#ffffff", "stroke-width": "1.8" }],
-        ["path", { d: "M43.2 31l2 2.1 3.8-4.2", fill: "none", stroke: "#ffffff", "stroke-width": "2", "stroke-linecap": "round", "stroke-linejoin": "round" }]
+    } else {
+      appendShapes(s, [
+        ["circle", { cx: "12", cy: "12", r: "9" }],
+        ["path", { d: "M8.5 12.2l2.4 2.5 4.8-5.2" }]
       ]);
     }
-
-    return svg;
+    return s;
   }
 
   function buildGlintSvg() {
@@ -3533,6 +3689,9 @@
 
     renderStatusBarIcons();
     renderWorkshop();
+    if (state.hasLoadedOnce) {
+      renderGrid(true);
+    }
     if (state.openItemId) {
       var openItem = findItemById(state.openItemId);
       if (openItem) {
@@ -3755,17 +3914,21 @@
     return out;
   }
 
-  function createReportCard(item, idx) {
+  function createReportCard(item, idx, skipAnim) {
     var btn = document.createElement("button");
     btn.type = "button";
     btn.className = "report-card " + (item.kind === "bug" ? "is-bug" : "is-improvement");
-    btn.style.animationDelay = Math.min(idx * 24, 220) + "ms";
+    if (skipAnim) {
+      btn.style.animation = "none";
+    } else {
+      btn.style.animationDelay = Math.min(idx * 24, 220) + "ms";
+    }
     btn.setAttribute("data-item-id", item.id);
 
     var iconWrap = document.createElement("span");
     iconWrap.className = "card-icon";
     iconWrap.setAttribute("aria-hidden", "true");
-    iconWrap.appendChild(item.kind === "bug" ? buildLadybugIcon() : buildLightbulbIcon());
+    iconWrap.appendChild(buildKindGraphic(item.kind));
     btn.appendChild(iconWrap);
 
     var body = document.createElement("span");
@@ -3801,7 +3964,7 @@
     return btn;
   }
 
-  function renderGrid() {
+  function renderGrid(skipAnim) {
     var visible = getFilteredItems();
     el.toolbarCount.textContent = visible.length === 1 ? "1 report" : visible.length + " reports";
     el.reportGrid.textContent = "";
@@ -3851,7 +4014,7 @@
     }
 
     for (var i = 0; i < visible.length; i++) {
-      el.reportGrid.appendChild(createReportCard(visible[i], i));
+      el.reportGrid.appendChild(createReportCard(visible[i], i, skipAnim));
     }
   }
 
@@ -3911,7 +4074,7 @@
     el.modalMetaRow.textContent = "";
     var kindPill = document.createElement("span");
     kindPill.className = "kind-pill " + (item.kind === "bug" ? "is-bug" : "is-improvement");
-    kindPill.appendChild(item.kind === "bug" ? buildLadybugIcon() : buildLightbulbIcon());
+    kindPill.appendChild(buildKindGraphic(item.kind));
     var kindTxt = document.createElement("span");
     kindTxt.textContent = item.kind === "bug" ? "Bug fix" : "Improvement";
     kindPill.appendChild(kindTxt);
@@ -3964,9 +4127,11 @@
       badge.className = "timeline-badge";
       badge.setAttribute("aria-hidden", "true");
       badge.appendChild(buildWingedStageIcon(st.key, {
-        doneCheck: isDone && st.key !== "ready",
-        activeMedal: isCurrent
+        useSeal: true
       }));
+      if (isDone && st.key !== "ready") {
+        badge.appendChild(buildCheckmarkBadge());
+      }
       step.appendChild(badge);
 
       var dateVal = item.timeline && item.timeline[st.key];
