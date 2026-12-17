@@ -731,3 +731,28 @@ pub(super) async fn list_tasks(
         .collect();
     Ok(json!({ "project": project, "count": tasks.len(), "tasks": tasks }))
 }
+
+/// Point tracked PR `n` at `task_id` and return the task it was on before; `None` when the
+/// PR is not tracked. Sync keeps a PR's task once set, so this re-parents it for good.
+pub(super) async fn reassign_pr(
+    db: &mut SqliteConnection,
+    project: &str,
+    n: i64,
+    task_id: &str,
+) -> Result<Option<String>, AppError> {
+    let previous: Option<String> =
+        sqlx::query_scalar("SELECT task FROM tracker_prs WHERE project = ? AND n = ?")
+            .bind(project)
+            .bind(n)
+            .fetch_optional(&mut *db)
+            .await?;
+    if previous.is_some() {
+        sqlx::query("UPDATE tracker_prs SET task = ? WHERE project = ? AND n = ?")
+            .bind(task_id.trim())
+            .bind(project)
+            .bind(n)
+            .execute(db)
+            .await?;
+    }
+    Ok(previous)
+}

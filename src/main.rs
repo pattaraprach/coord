@@ -8,13 +8,18 @@ mod staff_server;
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::io::{self, IsTerminal as _, Write};
+use std::path::Path;
 use std::process::ExitCode;
 
 use clap::{Arg, ArgAction, ArgGroup, ArgMatches, Command as ClapCommand, value_parser};
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> io::Result<ExitCode> {
-    let argv = with_default_db(std::env::args_os(), |name| std::env::var(name).ok())?;
+    let argv = with_default_db(
+        std::env::args_os(),
+        |name| std::env::var(name).ok(),
+        is_readable_file,
+    )?;
     let matches = build_cli().get_matches_from(argv);
     let db = req_str(&matches, "db")?;
     let (name, sub) = matches
@@ -60,12 +65,17 @@ const PASSTHROUGH_COMMANDS: &[(&str, &str)] = &[
     ("followup", "Manage follow-up links"),
 ];
 
+/// Database the VPS service uses. A shell that never sourced `/etc/coord.env` still finds it.
+const SYSTEM_DB_PATH: &str = "/var/lib/coord/coord.sqlite";
+
 /// Insert the default database when the first argument is a subcommand name, so
-/// `coord work ls` runs as `coord "$COORD_DB" work ls`. `COORD_DB` wins, then the
+/// `coord work ls` runs as `coord "$COORD_DB" work ls`. `COORD_DB` wins, then
+/// `COORD_DATA_DIR`, then [`SYSTEM_DB_PATH`] when `readable` says it can be opened, then the
 /// platform default from [`paths::default_db_path`]. An explicit `DB` or `_` is kept.
 fn with_default_db(
     argv: impl IntoIterator<Item = OsString>,
     lookup_env: impl Fn(&str) -> Option<String>,
+    readable: impl Fn(&Path) -> bool,
 ) -> io::Result<Vec<OsString>> {
     let mut argv: Vec<OsString> = argv.into_iter().collect();
     let first_is_subcommand = argv
@@ -73,11 +83,21 @@ fn with_default_db(
         .and_then(|arg| arg.to_str())
         .is_some_and(|arg| build_cli().find_subcommand(arg).is_some());
     if first_is_subcommand {
-        let db = paths::default_db_path_with(lookup_env)
-            .ok_or_else(|| io::Error::other("no database path: pass DB or set COORD_DB"))?;
+        let set = |name: &str| lookup_env(name).is_some_and(|v| !v.trim().is_empty());
+        let system = Path::new(SYSTEM_DB_PATH);
+        let db = if !set("COORD_DB") && !set("COORD_DATA_DIR") && readable(system) {
+            system.to_path_buf()
+        } else {
+            paths::default_db_path_with(lookup_env)
+                .ok_or_else(|| io::Error::other("no database path: pass DB or set COORD_DB"))?
+        };
         argv.insert(1, db.into_os_string());
     }
     Ok(argv)
+}
+
+fn is_readable_file(path: &Path) -> bool {
+    std::fs::File::open(path).is_ok_and(|file| file.metadata().is_ok_and(|meta| meta.is_file()))
 }
 
 fn build_cli() -> ClapCommand {
@@ -984,13 +1004,38 @@ mod tests {
             let omitted: Vec<&str> = std::iter::once("coord")
                 .chain(tail.iter().copied())
                 .collect();
-            let resolved = with_default_db(os_args(&omitted), coord_db_env).unwrap();
+            let resolved = with_default_db(os_args(&omitted), coord_db_env, |_| true).unwrap();
             assert_eq!(resolved, os_args(&explicit), "argv for {tail:?}");
             let from_env = build_cli().try_get_matches_from(resolved).unwrap();
             let from_arg = build_cli().try_get_matches_from(explicit).unwrap();
             assert_eq!(from_env, from_arg, "parse for {tail:?}");
             assert_eq!(req_str(&from_env, "db").unwrap(), "/path/db");
         }
+    }
+
+    #[test]
+    fn system_db_is_used_when_coord_db_is_unset_and_readable() {
+        let argv = os_args(&["coord", "work", "ls"]);
+        let no_env = |_: &str| None;
+        let empty_db = |name: &str| (name == "COORD_DB").then(|| "  ".to_owned());
+        let is_system = |p: &std::path::Path| p == std::path::Path::new(super::SYSTEM_DB_PATH);
+        let unset = with_default_db(argv.clone(), no_env, is_system).unwrap();
+        assert_eq!(unset[1], OsString::from(super::SYSTEM_DB_PATH));
+        let empty = with_default_db(argv.clone(), empty_db, is_system).unwrap();
+        assert_eq!(empty[1], OsString::from(super::SYSTEM_DB_PATH));
+
+        let unreadable = with_default_db(argv.clone(), no_env, |_| false).unwrap();
+        assert_ne!(unreadable[1], OsString::from(super::SYSTEM_DB_PATH));
+
+        let explicit = with_default_db(argv.clone(), coord_db_env, |_| true).unwrap();
+        assert_eq!(
+            explicit[1],
+            OsString::from("/path/db"),
+            "COORD_DB still wins"
+        );
+        let data_dir = |name: &str| (name == "COORD_DATA_DIR").then(|| "/srv/coord".to_owned());
+        let from_dir = with_default_db(argv, data_dir, |_| true).unwrap();
+        assert_eq!(from_dir[1], OsString::from("/srv/coord/coord.sqlite"));
     }
 
     #[test]
@@ -1002,7 +1047,7 @@ mod tests {
             &["coord"],
         ] {
             assert_eq!(
-                with_default_db(os_args(argv), coord_db_env).unwrap(),
+                with_default_db(os_args(argv), coord_db_env, |_| true).unwrap(),
                 os_args(argv)
             );
         }

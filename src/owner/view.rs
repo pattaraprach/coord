@@ -7,6 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Map, Value, json};
@@ -21,6 +22,10 @@ const MONITOR_STALE_SECS: i64 = 180;
 const CI_STALE_SECS: i64 = 180;
 const CI_HISTORY_WINDOW_SECS: i64 = 35 * 60;
 const DISPLAY_TITLE_LIMIT: usize = 80;
+/// A feed observed within this window still counts as watched; older ones are earlier sessions.
+const WATCHING_WINDOW_SECS: i64 = 30 * 60;
+/// Feed signals that mean the session is being read right now.
+const LIVE_FEED_SIGNALS: [&str; 4] = ["running", "idle", "catching_up", "quiet"];
 
 enum MonitorState {
     Absent,
@@ -68,6 +73,24 @@ pub(crate) async fn enrich_board(
     enrich_board_at(db_path, monitor_json_path, base_board, now_unix_secs()).await
 }
 
+/// Every file `enrich_board` reads besides environment variables, so a cache keyed on their
+/// size and mtime goes stale exactly when the board would change.
+pub(crate) fn board_input_paths(db_path: &str, monitor_json_path: Option<&str>) -> Vec<PathBuf> {
+    let mut paths = vec![
+        PathBuf::from(db_path),
+        PathBuf::from(format!("{db_path}-wal")),
+    ];
+    paths.extend(
+        monitor_candidate_paths(db_path, monitor_json_path)
+            .into_iter()
+            .map(PathBuf::from),
+    );
+    if let Some(file) = read_env("COORD_COORDINATOR_FILE") {
+        paths.push(PathBuf::from(file));
+    }
+    paths
+}
+
 async fn enrich_board_at(
     db_path: &str,
     monitor_json_path: Option<&str>,
@@ -76,7 +99,8 @@ async fn enrich_board_at(
 ) -> Value {
     let briefing = load_briefing(db_path, now_secs).await;
     let monitor_state = load_monitor_state(db_path, monitor_json_path);
-    let monitor = build_monitor(&base_board, &monitor_state, now_secs);
+    let configured = configured_coordinator_source(read_env);
+    let monitor = build_monitor(&base_board, &monitor_state, configured.as_deref(), now_secs);
     let operations = build_operations(&base_board, &monitor_state, &briefing, now_secs);
 
     if let Some(obj) = base_board.as_object_mut() {
@@ -113,11 +137,14 @@ async fn load_briefing(db_path: &str, now_secs: i64) -> LoadedBriefing {
     })
     .to_string();
 
-    let (workboard_reply, freshness_reply, history_reply) = tokio::join!(
+    let production_args = ["production".to_owned(), project.clone()];
+    let (workboard_reply, freshness_reply, history_reply, production_reply) = tokio::join!(
         coord_intake::administer(db_path, &workboard_cmd),
         coord_intake::administer(db_path, &freshness_cmd),
         coord_intake::list_recent_briefings(db_path, RECENT_BRIEFINGS_LIMIT),
+        coord_intake::work_cli(db_path, &production_args, now_secs),
     );
+    let production = parse_production(&production_reply);
 
     let freshness = parse_freshness(&freshness_reply, &project);
     let history = normalize_briefing_history(&history_reply);
@@ -140,6 +167,7 @@ async fn load_briefing(db_path: &str, now_secs: i64) -> LoadedBriefing {
                 "next": next_slot,
                 "latest": Value::Null,
                 "modified": Value::Null,
+                "production": production,
                 "unavailable": true
             }),
             availability: WorkboardAvailability::Unavailable,
@@ -164,6 +192,7 @@ async fn load_briefing(db_path: &str, now_secs: i64) -> LoadedBriefing {
             "next": next_slot,
             "latest": latest,
             "modified": modified,
+            "production": production,
             "unavailable": false
         }),
         availability: WorkboardAvailability::Available,
@@ -171,6 +200,25 @@ async fn load_briefing(db_path: &str, now_secs: i64) -> LoadedBriefing {
         freshness_status: freshness.status,
         freshness_error: freshness.error,
     }
+}
+
+/// `{ version, sha, at, message }` of the production branch head the last GitHub sync saw,
+/// or `null` before any sync recorded one. Hotfixes pushed straight to `production` show
+/// here even though no release PR names them.
+fn parse_production(reply: &coord_intake::Reply) -> Value {
+    reply
+        .succeeded()
+        .then(|| serde_json::from_str::<Value>(reply.json()).ok())
+        .flatten()
+        .and_then(|doc| doc.get("production").filter(|v| v.is_object()).cloned())
+        .map_or(Value::Null, |head| {
+            json!({
+                "version": head.get("version").cloned().unwrap_or(Value::Null),
+                "sha": head.get("sha").cloned().unwrap_or(Value::Null),
+                "at": head.get("at").cloned().unwrap_or(Value::Null),
+                "message": head.get("message").cloned().unwrap_or(Value::Null),
+            })
+        })
 }
 
 fn parse_freshness(reply: &coord_intake::Reply, project: &str) -> FreshnessInfo {
@@ -922,31 +970,101 @@ fn build_intake(base_board: &Value, briefing: &LoadedBriefing) -> Value {
     })
 }
 
-fn build_monitor(base_board: &Value, monitor: &MonitorState, now_secs: i64) -> Value {
-    let coordinator = base_board
+/// The feed of the coordinator this host is configured to watch.
+///
+/// `COORD_COORDINATOR_SERVER` with `COORD_COORDINATOR_FILE` (the file holds the current agent
+/// id) wins; `COORD_PASEO_SERVER` with `COORD_PASEO_AGENT` is the fixed-session form. The
+/// source is returned even before its first check, so a fresh rotation still shows it.
+fn configured_coordinator_source(get_env: impl Fn(&str) -> Option<String>) -> Option<String> {
+    let server = get_env("COORD_COORDINATOR_SERVER");
+    let file = get_env("COORD_COORDINATOR_FILE");
+    if let (Some(server), Some(file)) = (server, file)
+        && let Ok(config) = coord_intake::PaseoSessionsConfig::from_options(
+            Some(&server),
+            Some(Path::new(&file)),
+            &[],
+        )
+        && let Some(source) = coord_intake::resolve_sessions(&config).coordinator
+    {
+        return Some(source);
+    }
+    let server = get_env("COORD_PASEO_SERVER")?;
+    let agent = get_env("COORD_PASEO_AGENT")?;
+    coord_intake::PaseoSessionTarget::new(&server, &agent)
+        .ok()
+        .map(|target| target.source)
+}
+
+fn build_monitor(
+    base_board: &Value,
+    monitor: &MonitorState,
+    configured: Option<&str>,
+    now_secs: i64,
+) -> Value {
+    let feeds = base_board
+        .get("feeds")
+        .and_then(Value::as_array)
+        .map_or(&[][..], Vec::as_slice);
+    let rotation_session = base_board
         .get("rotation")
         .and_then(|rot| rot.get("active"))
         .and_then(|active| active.get("session"))
         .and_then(Value::as_str)
         .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map_or(Value::Null, |session| Value::String(session.to_owned()));
-    let watching: Vec<Value> = base_board
-        .get("feeds")
-        .and_then(Value::as_array)
-        .map(|feeds| {
-            feeds
-                .iter()
-                .filter_map(|f| f.get("source").and_then(Value::as_str))
-                .map(|source| Value::String(source.to_owned()))
-                .collect()
-        })
-        .unwrap_or_default();
+        .filter(|s| !s.is_empty());
+    let coordinator = active_coordinator(configured, rotation_session, feeds);
+
+    let mut watching: Vec<String> = coordinator.iter().map(|s| (*s).to_owned()).collect();
+    for feed in feeds {
+        let Some(source) = feed.get("source").and_then(Value::as_str) else {
+            continue;
+        };
+        let recent = feed
+            .get("observed_at")
+            .and_then(Value::as_i64)
+            .is_some_and(|at| now_secs.saturating_sub(at) <= WATCHING_WINDOW_SECS);
+        if recent && !watching.iter().any(|w| w == source) {
+            watching.push(source.to_owned());
+        }
+    }
     json!({
         "coordinator": coordinator,
         "missing": is_monitor_missing(monitor, now_secs),
         "watching": watching
     })
+}
+
+/// Pick the session the board presents as the coordinator: the configured one, else the
+/// rotation's active session while its feed is live, else the most recently observed live
+/// Paseo feed, else the rotation's session even if stale.
+fn active_coordinator<'a>(
+    configured: Option<&'a str>,
+    rotation_session: Option<&'a str>,
+    feeds: &'a [Value],
+) -> Option<&'a str> {
+    if configured.is_some() {
+        return configured;
+    }
+    let is_live = |feed: &Value| {
+        feed.get("signal")
+            .and_then(Value::as_str)
+            .is_some_and(|signal| LIVE_FEED_SIGNALS.contains(&signal))
+    };
+    let source_of = |feed: &'a Value| feed.get("source").and_then(Value::as_str);
+    if let Some(session) = rotation_session
+        && feeds
+            .iter()
+            .any(|feed| source_of(feed) == Some(session) && is_live(feed))
+    {
+        return Some(session);
+    }
+    feeds
+        .iter()
+        .filter(|feed| is_live(feed))
+        .filter(|feed| source_of(feed).is_some_and(|s| s.starts_with("paseo/")))
+        .max_by_key(|feed| feed.get("observed_at").and_then(Value::as_i64))
+        .and_then(source_of)
+        .or(rotation_session)
 }
 
 fn is_monitor_missing(monitor: &MonitorState, now_secs: i64) -> bool {
@@ -957,6 +1075,13 @@ fn is_monitor_missing(monitor: &MonitorState, now_secs: i64) -> bool {
             .and_then(Value::as_i64)
             .is_none_or(|at| now_secs.saturating_sub(at).abs() > MONITOR_STALE_SECS),
     }
+}
+
+fn read_env(name: &str) -> Option<String> {
+    std::env::var(name)
+        .ok()
+        .map(|raw| raw.trim().to_owned())
+        .filter(|raw| !raw.is_empty())
 }
 
 fn resolve_project() -> String {
@@ -1124,21 +1249,22 @@ mod tests {
         let board = json!({});
 
         assert_eq!(
-            build_monitor(&board, &MonitorState::Absent, now)["missing"],
+            build_monitor(&board, &MonitorState::Absent, None, now)["missing"],
             Value::Bool(true)
         );
         assert_eq!(
-            build_monitor(&board, &MonitorState::Corrupt, now)["missing"],
+            build_monitor(&board, &MonitorState::Corrupt, None, now)["missing"],
             Value::Bool(true)
         );
         assert_eq!(
-            build_monitor(&board, &MonitorState::Loaded(json!({})), now)["missing"],
+            build_monitor(&board, &MonitorState::Loaded(json!({})), None, now)["missing"],
             Value::Bool(true)
         );
         assert_eq!(
             build_monitor(
                 &board,
                 &MonitorState::Loaded(json!({ "at": now - MONITOR_STALE_SECS - 1 })),
+                None,
                 now,
             )["missing"],
             Value::Bool(true)
@@ -1147,6 +1273,7 @@ mod tests {
             build_monitor(
                 &board,
                 &MonitorState::Loaded(json!({ "at": now - MONITOR_STALE_SECS })),
+                None,
                 now,
             )["missing"],
             Value::Bool(false)
@@ -1184,5 +1311,194 @@ mod tests {
         let latest = summarize_latest(&[task], 1_000, 1_000);
         assert_eq!(latest["blockers"], json!([77]));
         assert_eq!(latest["needsAttention"], json!(["W99"]));
+    }
+
+    const LIVE_VPS: &str = "paseo/srv_7tuFhuo86P5u/81a6317a-0000-4000-8000-000000000001";
+    const RETIRED_MAC: &str = "paseo/srv_DaJvvFwylzdZ/ebc9cd5f-0a78-466a-9c07-6e7caf200936";
+    const OLD_MAC: &str = "paseo/srv_DaJvvFwylzdZ/0f0f0f0f-0000-4000-8000-000000000002";
+
+    fn feed(source: &str, observed_at: i64, signal: &str) -> Value {
+        json!({ "source": source, "observed_at": observed_at, "state": "running", "signal": signal })
+    }
+
+    fn live_board(now: i64) -> Value {
+        json!({
+            "rotation": { "active": { "session": RETIRED_MAC, "state": "gap", "signal": "stale" } },
+            "feeds": [
+                feed(LIVE_VPS, now - 20, "running"),
+                feed(RETIRED_MAC, now - 4 * 86_400, "stale"),
+                feed(OLD_MAC, now - 2 * 86_400, "stale"),
+            ]
+        })
+    }
+
+    #[test]
+    fn configured_vps_coordinator_overrides_stale_rotation_session() {
+        let now = 1_797_480_000_i64;
+        let dir = tempdir().unwrap();
+        let pointer = dir.path().join("coordinator-id");
+        fs::write(&pointer, "81a6317a-0000-4000-8000-000000000001\n").unwrap();
+        let pointer = pointer.to_str().unwrap().to_owned();
+        let env = |name: &str| match name {
+            "COORD_COORDINATOR_SERVER" => Some("srv_7tuFhuo86P5u".to_owned()),
+            "COORD_COORDINATOR_FILE" => Some(pointer.clone()),
+            _ => None,
+        };
+        let configured = configured_coordinator_source(env);
+        assert_eq!(configured.as_deref(), Some(LIVE_VPS));
+
+        let monitor = build_monitor(
+            &live_board(now),
+            &MonitorState::Absent,
+            configured.as_deref(),
+            now,
+        );
+        assert_eq!(monitor["coordinator"], LIVE_VPS);
+
+        // Configured but not yet checked: still the coordinator, and first in `watching`.
+        let fresh = json!({ "rotation": { "active": { "session": RETIRED_MAC } }, "feeds": [] });
+        let awaiting = build_monitor(&fresh, &MonitorState::Absent, Some(LIVE_VPS), now);
+        assert_eq!(awaiting["coordinator"], LIVE_VPS);
+        assert_eq!(awaiting["watching"], json!([LIVE_VPS]));
+
+        let fixed = |name: &str| match name {
+            "COORD_PASEO_SERVER" => Some("srv_7tuFhuo86P5u".to_owned()),
+            "COORD_PASEO_AGENT" => Some("81a6317a-0000-4000-8000-000000000001".to_owned()),
+            _ => None,
+        };
+        assert_eq!(
+            configured_coordinator_source(fixed).as_deref(),
+            Some(LIVE_VPS)
+        );
+        assert_eq!(configured_coordinator_source(|_| None), None);
+    }
+
+    #[test]
+    fn unconfigured_board_prefers_live_feed_over_stale_rotation_session() {
+        let now = 1_797_480_000_i64;
+        let monitor = build_monitor(&live_board(now), &MonitorState::Absent, None, now);
+        assert_eq!(monitor["coordinator"], LIVE_VPS);
+
+        let live_rotation = json!({
+            "rotation": { "active": { "session": RETIRED_MAC } },
+            "feeds": [feed(LIVE_VPS, now - 10, "running"), feed(RETIRED_MAC, now - 30, "idle")]
+        });
+        let kept = build_monitor(&live_rotation, &MonitorState::Absent, None, now);
+        assert_eq!(
+            kept["coordinator"], RETIRED_MAC,
+            "a live rotation session stays"
+        );
+
+        let all_dead = json!({
+            "rotation": { "active": { "session": RETIRED_MAC } },
+            "feeds": [feed(RETIRED_MAC, now - 86_400, "stale")]
+        });
+        let stale = build_monitor(&all_dead, &MonitorState::Absent, None, now);
+        assert_eq!(
+            stale["coordinator"], RETIRED_MAC,
+            "nothing live: show the rotation session"
+        );
+        assert_eq!(
+            build_monitor(&json!({}), &MonitorState::Absent, None, now)["coordinator"],
+            Value::Null
+        );
+    }
+
+    #[test]
+    fn dead_feeds_leave_watching_while_live_feeds_stay() {
+        let now = 1_797_480_000_i64;
+        let mut board = live_board(now);
+        board["feeds"].as_array_mut().unwrap().push(feed(
+            "paseo/srv_7tuFhuo86P5u/worker-1",
+            now - WATCHING_WINDOW_SECS,
+            "quiet",
+        ));
+        let monitor = build_monitor(&board, &MonitorState::Absent, Some(LIVE_VPS), now);
+        assert_eq!(
+            monitor["watching"],
+            json!([LIVE_VPS, "paseo/srv_7tuFhuo86P5u/worker-1"]),
+            "retired Mac sessions fall out of watching; the coordinator is listed once"
+        );
+    }
+
+    struct HotfixOnProduction;
+
+    impl coord_intake::GitHubClient for HotfixOnProduction {
+        fn list_open_prs(
+            &self,
+            _repo: &str,
+            _limit: usize,
+        ) -> Result<Vec<coord_domain::FetchedOpenPr>, String> {
+            Ok(Vec::new())
+        }
+
+        fn view_pr(
+            &self,
+            _repo: &str,
+            number: i64,
+        ) -> Result<coord_domain::FetchedClosedPr, String> {
+            Err(format!("unexpected view_pr({number})"))
+        }
+
+        fn compare_commit_included(
+            &self,
+            _repo: &str,
+            _merged_sha: &str,
+            _deploy_sha: &str,
+        ) -> Result<coord_intake::CommitInclusion, String> {
+            Ok(coord_intake::CommitInclusion::NotIncluded)
+        }
+
+        fn branch_commit_json(&self, _repo: &str, git_ref: &str) -> Result<Option<String>, String> {
+            if git_ref != "production" {
+                return Err(format!("unexpected ref {git_ref}"));
+            }
+            Ok(Some(
+                json!({
+                    "sha": "e1922a9b00000000000000000000000000000000",
+                    "commit": {
+                        "committer": { "date": "2026-12-17T08:41:12Z" },
+                        "message": "Release 0.26.2: hotfix\n\npushed directly"
+                    }
+                })
+                .to_string(),
+            ))
+        }
+
+        fn file_at_ref(
+            &self,
+            _repo: &str,
+            _path: &str,
+            _git_ref: &str,
+        ) -> Result<Option<String>, String> {
+            Ok(Some(r#"{"version":"0.26.2"}"#.to_owned()))
+        }
+    }
+
+    #[tokio::test]
+    async fn briefing_production_shows_direct_push_hotfix_version() {
+        let dir = tempdir().unwrap();
+        let db = dir.path().join("coord.sqlite");
+        let db = db.to_str().unwrap();
+        let now = 1_797_480_000_i64;
+
+        let _ = coord_intake::tick(db, now).await;
+        let empty = enrich_board_at(db, None, json!({}), now).await;
+        assert_eq!(empty["briefing"]["production"], Value::Null);
+
+        let project = resolve_project();
+        coord_intake::sync_github_workboard_with_client(db, &project, 50, now, &HotfixOnProduction)
+            .await
+            .unwrap();
+        let board = enrich_board_at(db, None, json!({}), now).await;
+        assert_eq!(
+            board["briefing"]["production"],
+            json!({
+                "version": "0.26.2",
+                "sha": "e1922a9b00000000000000000000000000000000",
+                "at": "2026-12-17T08:41:12Z",
+                "message": "Release 0.26.2: hotfix"
+            })
+        );
     }
 }

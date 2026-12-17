@@ -459,12 +459,20 @@ fn post_link_appends_follow_up_idempotently_and_rejects_stale_or_cross_source() 
 }
 
 fn open_sse_stream(port: u16, key: &str) -> (BufReader<TcpStream>, String) {
+    open_sse_stream_with(port, key, "")
+}
+
+fn open_sse_stream_with(
+    port: u16,
+    key: &str,
+    extra_headers: &str,
+) -> (BufReader<TcpStream>, String) {
     let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("connect sse");
     stream
         .set_read_timeout(Some(Duration::from_secs(5)))
         .expect("set sse timeout");
     let req = format!(
-        "GET /api/question-events HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {key}\r\n\r\n"
+        "GET /api/question-events HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {key}\r\n{extra_headers}\r\n"
     );
     stream.write_all(req.as_bytes()).expect("write sse req");
     stream.flush().expect("flush sse req");
@@ -931,4 +939,233 @@ fn open_sse_client_disconnects_and_server_shuts_down_promptly_on_sigterm() {
         elapsed < Duration::from_secs(2),
         "server took {elapsed:?} to shut down with open SSE client (limit 2s)"
     );
+}
+
+/// Send one request and return `(status, lowercased head, decoded body bytes)`, undoing
+/// chunked transfer encoding (compressed bodies stream without a content length).
+fn raw_http_bytes(port: u16, raw_request: &str) -> (u16, String, Vec<u8>) {
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("connect");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .expect("timeout");
+    stream.write_all(raw_request.as_bytes()).expect("write");
+    let mut raw = Vec::new();
+    stream.read_to_end(&mut raw).expect("read response");
+    let split = raw
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .expect("valid HTTP response");
+    let head = String::from_utf8_lossy(&raw[..split]).to_ascii_lowercase();
+    let mut body = raw[split + 4..].to_vec();
+    if head.contains("transfer-encoding: chunked") {
+        let mut decoded = Vec::new();
+        let mut rest = &body[..];
+        loop {
+            let line_end = rest
+                .windows(2)
+                .position(|w| w == b"\r\n")
+                .expect("chunk size line");
+            let size_text = String::from_utf8_lossy(&rest[..line_end]).to_string();
+            let size = usize::from_str_radix(size_text.trim(), 16).expect("hex chunk size");
+            rest = &rest[line_end + 2..];
+            if size == 0 {
+                break;
+            }
+            decoded.extend_from_slice(&rest[..size]);
+            rest = &rest[size + 2..];
+        }
+        body = decoded;
+    }
+    let status = head
+        .split_whitespace()
+        .nth(1)
+        .and_then(|s| s.parse().ok())
+        .expect("status code");
+    (status, head, body)
+}
+
+fn gunzip(bytes: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    flate2::read::GzDecoder::new(bytes)
+        .read_to_end(&mut out)
+        .expect("valid gzip body");
+    out
+}
+
+/// A server with a seeded board (over the compression threshold) and a large board page.
+fn spawn_board_server(dir: &Path) -> (u16, String, ServerGuard) {
+    let now_secs = i64::try_from(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_secs(),
+    )
+    .expect("i64 secs");
+    seed_workboard_and_monitor(dir, now_secs);
+    let db = dir.join("coord.sqlite");
+    for n in 0..40 {
+        run_cli_args(
+            &db,
+            &[
+                "work",
+                "new",
+                &format!("W{}", 2000 + n),
+                "Bulk task for board size",
+                "--state",
+                "doing",
+            ],
+        );
+    }
+    let html = dir.join("board.html");
+    fs::write(
+        &html,
+        format!(
+            "<html><head><meta content=\"default-src 'none'; img-src data:;\"></head><body>{}{}</body></html>",
+            "<div class=\"card\">Owner board widget markup</div>".repeat(2_000),
+            "<script id=\"snapshot\" type=\"application/json\">\"COORD_BOARD_DATA\"</script>"
+        ),
+    )
+    .expect("write board html");
+    spawn_server(
+        dir,
+        &SpawnOptions {
+            envs: &[],
+            unset_envs: &["COORD_REPO", "COORD_TRACKER_REPO", "COORD_WORKSPACE"],
+            board_html: Some(&html),
+        },
+    )
+}
+
+#[test]
+fn board_page_is_compressed_and_revalidated_by_etag() {
+    let dir = tempdir().expect("tempdir");
+    let (port, _key, _guard) = spawn_board_server(dir.path());
+    let host = format!("Host: 127.0.0.1:{port}\r\n");
+    // Board page: gzip on request, identical once decoded, revalidated by ETag.
+    let (status, plain_head, plain_page) =
+        raw_http_bytes(port, &format!("GET / HTTP/1.1\r\n{host}\r\n"));
+    assert_eq!(status, 200);
+    assert!(!plain_head.contains("content-encoding"), "{plain_head}");
+    let (status, gz_head, gz_page) = raw_http_bytes(
+        port,
+        &format!("GET / HTTP/1.1\r\n{host}Accept-Encoding: gzip\r\n\r\n"),
+    );
+    assert_eq!(status, 200);
+    assert!(gz_head.contains("content-encoding: gzip"), "{gz_head}");
+    assert!(gz_head.contains("cache-control: no-cache"), "{gz_head}");
+    assert!(
+        gz_page.len() * 10 < plain_page.len(),
+        "gzip {} vs plain {}",
+        gz_page.len(),
+        plain_page.len()
+    );
+    assert_eq!(gunzip(&gz_page), plain_page);
+    let etag = gz_head
+        .lines()
+        .find_map(|l| l.strip_prefix("etag: "))
+        .expect("etag")
+        .trim()
+        // The helper lowercases the head; the weak-tag prefix is case-sensitive.
+        .replacen("w/", "W/", 1);
+    let (status, not_modified_head, not_modified) = raw_http_bytes(
+        port,
+        &format!("GET / HTTP/1.1\r\n{host}If-None-Match: {etag}\r\n\r\n"),
+    );
+    assert_eq!(status, 304, "{not_modified_head}");
+    assert!(not_modified.is_empty());
+}
+
+#[test]
+fn board_snapshot_is_compressed_and_fresh_while_sse_streams_plain() {
+    let dir = tempdir().expect("tempdir");
+    let db = dir.path().join("coord.sqlite");
+    let (port, key, _guard) = spawn_board_server(dir.path());
+    let host = format!("Host: 127.0.0.1:{port}\r\n");
+    let auth = format!("Authorization: Bearer {key}\r\n");
+
+    // Board snapshot: gzip and brotli shrink it; gzip decodes to the same JSON.
+    let (status, _, plain_board) = raw_http_bytes(
+        port,
+        &format!("GET /api/board HTTP/1.1\r\n{host}{auth}\r\n"),
+    );
+    assert_eq!(status, 200);
+    let (status, board_head, gz_board) = raw_http_bytes(
+        port,
+        &format!("GET /api/board HTTP/1.1\r\n{host}{auth}Accept-Encoding: gzip\r\n\r\n"),
+    );
+    assert_eq!(status, 200);
+    assert!(
+        board_head.contains("content-encoding: gzip"),
+        "{board_head}"
+    );
+    assert!(
+        board_head.contains("cache-control: no-store"),
+        "{board_head}"
+    );
+    assert!(
+        gz_board.len() * 4 < plain_board.len(),
+        "gzip {} vs plain {}",
+        gz_board.len(),
+        plain_board.len()
+    );
+    let plain_json: Value = serde_json::from_slice(&plain_board).expect("board json");
+    let gz_json: Value = serde_json::from_slice(&gunzip(&gz_board)).expect("gzip board json");
+    assert_eq!(
+        gz_json["briefing"]["tasks"],
+        plain_json["briefing"]["tasks"]
+    );
+    let (_, br_head, _) = raw_http_bytes(
+        port,
+        &format!("GET /api/board HTTP/1.1\r\n{host}{auth}Accept-Encoding: br\r\n\r\n"),
+    );
+    assert!(br_head.contains("content-encoding: br"), "{br_head}");
+
+    // A CLI write lands in the very next snapshot despite the cache.
+    run_cli_args(
+        &db,
+        &[
+            "work",
+            "new",
+            "W9001",
+            "Fresh after cache",
+            "--state",
+            "doing",
+        ],
+    );
+    let (_, fresh) = get_json(port, "/api/board", &key);
+    assert!(
+        fresh["briefing"]["tasks"]
+            .as_array()
+            .expect("tasks")
+            .iter()
+            .any(|t| t["id"] == "W9001"),
+        "cached board missed a CLI write"
+    );
+
+    // SSE ignores Accept-Encoding and flushes each event as it happens.
+    let (mut sse, sse_head) = open_sse_stream_with(port, &key, "Accept-Encoding: gzip, br\r\n");
+    assert!(
+        sse_head.contains("content-type: text/event-stream"),
+        "{sse_head}"
+    );
+    assert!(!sse_head.contains("content-encoding"), "{sse_head}");
+    assert!(read_sse_until(&mut sse, ": ready").contains(": ready"));
+    let (status, _) = post_json(
+        port,
+        "/api/answers/enqueue",
+        &key,
+        &json!({
+            "id": "11111111-2222-3333-4444-555555555555",
+            "target": "ebc9cd5f-0a78-466a-9c07-6e7caf200936",
+            "answers": [{
+                "ref": "main.1",
+                "revision": "r1",
+                "question": { "kind": "q", "title": "Approve release" },
+                "choice": "A",
+                "note": "Proceed"
+            }]
+        }),
+    );
+    assert_eq!(status, 200);
+    assert!(read_sse_until(&mut sse, "data: 1").contains("event: refresh"));
 }

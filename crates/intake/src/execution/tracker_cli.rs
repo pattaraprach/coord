@@ -2,7 +2,8 @@
 //! directly against the single `coord.sqlite` database.
 
 use coord_domain::{format_unix_iso_utc, validate_owner_approval_paths};
-use serde_json::json;
+use serde_json::{Value, json};
+use sqlx::Row as _;
 
 use crate::{
     Reply, db,
@@ -10,13 +11,15 @@ use crate::{
 };
 
 use super::{
-    github_transport,
+    digest_store, github_transport,
     legacy_import::DEFAULT_PROJECT,
     owner_work_store::{self, OqListFilter, OwnerQuestionInput, OwnerWorkLinkInput},
     workboard_sync::{self, TaskListFilter, TaskPatch, TaskSyncRow},
 };
 
-/// Native Rust replacement for `work.py` (`new`, `set`, `note`, `ls`, `sync`, `deployed`).
+/// Native Rust replacement for `work.py` (`new`, `set`, `note`, `ls`, `sync`, `deployed`),
+/// plus `show` (one task with its PRs and notes) and `production` (the recorded production
+/// branch head).
 pub async fn work_cli(db_path: &str, args: &[String], now_secs: i64) -> Reply {
     run_work_cli(db_path, args, now_secs).await.into()
 }
@@ -41,11 +44,13 @@ async fn run_work_cli(
         return CommandReply::ok(&json!({
             "commands": [
                 "work new ID TITLE [--lane L] [--who W] [--state S] [--waits W] [--next N]",
-                "work set ID [--state S] [--who W] [--waits W] [--next N] [--lane L] [--eta E] [--title T]",
+                "work set ID [--state S] [--who W] [--waits W] [--next N] [--lane L] [--eta E] [--title T] [--pr N]...",
                 "work note ID TEXT...",
-                "work ls [--all | --state S]",
+                "work show ID",
+                "work ls [all | --all | --state S]",
                 "work sync [REPO]",
-                "work deployed SHA [REPO]"
+                "work deployed SHA [REPO]",
+                "work production [REPO]"
             ]
         }));
     };
@@ -55,6 +60,13 @@ async fn run_work_cli(
         "set" => work_set(db_path, rest, now_secs).await,
         "note" => work_note(db_path, rest, now_secs).await,
         "ls" => work_ls(db_path, rest).await,
+        "show" => work_show(db_path, rest).await,
+        "production" => {
+            let project = rest.first().map_or(DEFAULT_PROJECT, String::as_str);
+            let mut conn = db::open_reader(db_path).await?;
+            let head = digest_store::load_production_head(&mut conn, project).await?;
+            CommandReply::ok(&json!({ "project": project, "production": head }))
+        }
         "sync" => {
             let repo = rest.first().map_or(DEFAULT_PROJECT, String::as_str);
             let reply = github_transport::gh_sync(db_path, repo, now_secs).await;
@@ -139,12 +151,13 @@ async fn work_new(db_path: &str, rest: &[String], now_secs: i64) -> Result<Comma
 async fn work_set(db_path: &str, rest: &[String], now_secs: i64) -> Result<CommandReply, AppError> {
     let Some(task_id) = rest.first() else {
         return Err(AppError::Invalid(
-            "Use work set ID [--state S] [--who W] [--waits W] [--next N] [--lane L] [--eta E] [--title T]"
+            "Use work set ID [--state S] [--who W] [--waits W] [--next N] [--lane L] [--eta E] [--title T] [--pr N]..."
                 .into(),
         ));
     };
     let mut project = DEFAULT_PROJECT.to_owned();
     let mut patch = TaskPatch::default();
+    let mut prs: Vec<i64> = Vec::new();
     let mut i = 1_usize;
     while i < rest.len() {
         match rest[i].as_str() {
@@ -156,6 +169,7 @@ async fn work_set(db_path: &str, rest: &[String], now_secs: i64) -> Result<Comma
             "--waits" => patch.waits = Some(take_opt(rest, &mut i, "--waits")?),
             "--state" => patch.state = Some(take_opt(rest, &mut i, "--state")?),
             "--eta" => patch.eta = Some(take_opt(rest, &mut i, "--eta")?),
+            "--pr" => prs.push(parse_pr_number(&take_opt(rest, &mut i, "--pr")?)?),
             other => {
                 return Err(AppError::Invalid(format!(
                     "unknown work set option: {other}"
@@ -167,8 +181,91 @@ async fn work_set(db_path: &str, rest: &[String], now_secs: i64) -> Result<Comma
     let ts = format_unix_iso_utc(now_secs);
     let mut conn = db::open_writer(db_path).await?;
     db::begin_immediate(&mut conn).await?;
-    let res = workboard_sync::patch_single_task(&mut conn, &project, task_id, &patch, &ts).await;
+    let res = async {
+        let mut summary =
+            workboard_sync::patch_single_task(&mut conn, &project, task_id, &patch, &ts).await?;
+        if !prs.is_empty() {
+            let mut attached = Vec::with_capacity(prs.len());
+            for n in &prs {
+                attached.push(attach_pr(&mut conn, &project, task_id.trim(), *n).await?);
+            }
+            summary["prs"] = Value::Array(attached);
+        }
+        Ok(summary)
+    }
+    .await;
     finish_tx(&mut conn, res).await
+}
+
+fn parse_pr_number(raw: &str) -> Result<i64, AppError> {
+    raw.trim()
+        .trim_start_matches('#')
+        .parse::<i64>()
+        .ok()
+        .filter(|n| *n > 0)
+        .ok_or_else(|| AppError::Invalid(format!("invalid PR number: {raw}")))
+}
+
+async fn attach_pr(
+    conn: &mut sqlx::SqliteConnection,
+    project: &str,
+    task_id: &str,
+    n: i64,
+) -> Result<Value, AppError> {
+    let Some(previous) = workboard_sync::reassign_pr(conn, project, n, task_id).await? else {
+        return Err(AppError::Invalid(format!(
+            "PR #{n} is not tracked yet; run work sync first"
+        )));
+    };
+    let previous_task =
+        (!previous.is_empty() && previous != task_id).then_some(Value::String(previous));
+    Ok(json!({ "n": n, "previous_task": previous_task }))
+}
+
+async fn work_show(db_path: &str, rest: &[String]) -> Result<CommandReply, AppError> {
+    let mut project = DEFAULT_PROJECT.to_owned();
+    let mut task_id: Option<&str> = None;
+    let mut i = 0_usize;
+    while i < rest.len() {
+        match rest[i].as_str() {
+            "--project" => project = take_opt(rest, &mut i, "--project")?,
+            id if task_id.is_none() && !id.starts_with("--") => task_id = Some(id.trim()),
+            other => {
+                return Err(AppError::Invalid(format!(
+                    "unknown work show option: {other}"
+                )));
+            }
+        }
+        i += 1;
+    }
+    let Some(task_id) = task_id.filter(|id| !id.is_empty()) else {
+        return Err(AppError::Invalid("Use work show ID".into()));
+    };
+    let mut conn = db::open_reader(db_path).await?;
+    let board = workboard_sync::load_workboard(&mut conn, &project).await?;
+    let Some(mut task) = board["tasks"]
+        .as_array()
+        .and_then(|tasks| tasks.iter().find(|t| t["id"] == task_id))
+        .cloned()
+    else {
+        return Err(AppError::Invalid(format!("task not found: {task_id}")));
+    };
+    let notes: Vec<Value> = sqlx::query(
+        "SELECT at, text FROM tracker_task_notes \
+         WHERE project = ? AND task_id = ? ORDER BY at ASC",
+    )
+    .bind(&project)
+    .bind(task_id)
+    .fetch_all(&mut conn)
+    .await?
+    .into_iter()
+    .map(|row| json!({ "at": row.get::<String, _>("at"), "text": row.get::<String, _>("text") }))
+    .collect();
+    let followups = owner_work_store::list_owner_work_links(&mut conn, Some(task_id)).await?;
+    task["project"] = json!(project);
+    task["notes"] = Value::Array(notes);
+    task["followups"] = followups["links"].clone();
+    CommandReply::ok(&task)
 }
 
 async fn work_note(
@@ -204,7 +301,7 @@ async fn work_ls(db_path: &str, rest: &[String]) -> Result<CommandReply, AppErro
     let mut i = 0_usize;
     while i < rest.len() {
         match rest[i].as_str() {
-            "--all" => all = true,
+            "--all" | "all" => all = true,
             "--project" => project = take_opt(rest, &mut i, "--project")?,
             "--state" => state = Some(take_opt(rest, &mut i, "--state")?),
             other => {

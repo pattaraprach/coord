@@ -19,6 +19,7 @@ use crate::{
 };
 
 use super::{
+    digest_store::{self, ProductionHead},
     tracker::{self, SyncInput, SyncOutcome},
     workboard_sync::{self, DeployMarkInput, PrSyncRow, TaskSyncRow, WorkboardSyncBatch},
 };
@@ -28,6 +29,12 @@ const MAX_CONCURRENT_GH_CALLS: usize = 6;
 const OPEN_PR_FIELDS: &str = "number,title,state,isDraft,mergeStateStatus,headRefName,headRefOid,baseRefName,updatedAt,statusCheckRollup";
 
 const CLOSED_PR_FIELDS: &str = "state,title,mergeCommit,mergedAt,headRefName,baseRefName,updatedAt";
+
+/// Branch the deployed app is built from. Hotfixes can land here without a release PR.
+const PRODUCTION_BRANCH: &str = "production";
+
+/// GitHub answers these when a ref or file does not exist.
+const GH_NOT_FOUND_MARKERS: [&str; 2] = ["HTTP 404", "HTTP 422"];
 
 /// Whether a merged PR's commit is included in a deployed release commit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,6 +73,50 @@ pub trait GitHubClient: Send + Sync {
         merged_sha: &str,
         deploy_sha: &str,
     ) -> Result<CommitInclusion, String>;
+
+    /// Fetch the raw `GET repos/{repo}/commits/{git_ref}` JSON.
+    ///
+    /// Returns `Ok(None)` when the ref does not exist. The default reports no ref, so a
+    /// client that does not implement it never records a production head.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error string when the transport fails.
+    fn branch_commit_json(&self, repo: &str, git_ref: &str) -> Result<Option<String>, String> {
+        let _ = (repo, git_ref);
+        Ok(None)
+    }
+
+    /// Fetch the raw text of `path` at `git_ref`.
+    ///
+    /// Returns `Ok(None)` when the file or ref does not exist; the default reports none.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error string when the transport fails.
+    fn file_at_ref(&self, repo: &str, path: &str, git_ref: &str) -> Result<Option<String>, String> {
+        let _ = (repo, path, git_ref);
+        Ok(None)
+    }
+
+    /// Async variant of [`Self::branch_commit_json`], defaulting to the synchronous method.
+    fn branch_commit_json_async<'a>(
+        &'a self,
+        repo: &'a str,
+        git_ref: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<String>, String>> + Send + 'a>> {
+        Box::pin(async move { self.branch_commit_json(repo, git_ref) })
+    }
+
+    /// Async variant of [`Self::file_at_ref`], defaulting to the synchronous method.
+    fn file_at_ref_async<'a>(
+        &'a self,
+        repo: &'a str,
+        path: &'a str,
+        git_ref: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<String>, String>> + Send + 'a>> {
+        Box::pin(async move { self.file_at_ref(repo, path, git_ref) })
+    }
 
     /// Async variant of [`Self::list_open_prs`], defaulting to the synchronous method.
     fn list_open_prs_async<'a>(
@@ -258,6 +309,28 @@ impl GhCliClient {
         })
     }
 
+    fn commit_args(repo: &str, git_ref: &str) -> Vec<String> {
+        vec!["api".to_owned(), format!("repos/{repo}/commits/{git_ref}")]
+    }
+
+    fn file_args(repo: &str, path: &str, git_ref: &str) -> Vec<String> {
+        vec![
+            "api".to_owned(),
+            "-H".to_owned(),
+            "Accept: application/vnd.github.raw+json".to_owned(),
+            format!("repos/{repo}/contents/{path}?ref={git_ref}"),
+        ]
+    }
+
+    /// Map a missing ref or file to `None`, keeping every other failure an error.
+    fn found(result: Result<String, String>) -> Result<Option<String>, String> {
+        match result {
+            Ok(body) => Ok(Some(body)),
+            Err(err) if GH_NOT_FOUND_MARKERS.iter().any(|m| err.contains(m)) => Ok(None),
+            Err(err) => Err(err),
+        }
+    }
+
     fn parse_compare_inclusion(stdout: &str) -> CommitInclusion {
         match stdout.trim() {
             "ahead" | "identical" => CommitInclusion::Included,
@@ -267,6 +340,45 @@ impl GhCliClient {
 }
 
 impl GitHubClient for GhCliClient {
+    fn branch_commit_json(&self, repo: &str, git_ref: &str) -> Result<Option<String>, String> {
+        let args = Self::commit_args(repo, git_ref);
+        Self::found(Self::run_gh(
+            &args.iter().map(String::as_str).collect::<Vec<_>>(),
+        ))
+    }
+
+    fn file_at_ref(&self, repo: &str, path: &str, git_ref: &str) -> Result<Option<String>, String> {
+        let args = Self::file_args(repo, path, git_ref);
+        Self::found(Self::run_gh(
+            &args.iter().map(String::as_str).collect::<Vec<_>>(),
+        ))
+    }
+
+    fn branch_commit_json_async<'a>(
+        &'a self,
+        repo: &'a str,
+        git_ref: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<String>, String>> + Send + 'a>> {
+        Box::pin(async move {
+            let args = Self::commit_args(repo, git_ref);
+            let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+            Self::found(Self::run_gh_async(&refs).await)
+        })
+    }
+
+    fn file_at_ref_async<'a>(
+        &'a self,
+        repo: &'a str,
+        path: &'a str,
+        git_ref: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<String>, String>> + Send + 'a>> {
+        Box::pin(async move {
+            let args = Self::file_args(repo, path, git_ref);
+            let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+            Self::found(Self::run_gh_async(&refs).await)
+        })
+    }
+
     fn list_open_prs(&self, repo: &str, limit: usize) -> Result<Vec<FetchedOpenPr>, String> {
         let limit_str = limit.to_string();
         let stdout = Self::run_gh(&[
@@ -477,19 +589,149 @@ pub(super) async fn sync_github_workboard_inner<C: GitHubClient>(
     let new_tasks_created = reconciled.new_tasks_created;
     let tasks_promoted_merged = reconciled.tasks_promoted_merged;
     let tasks_marked_closed_pr = reconciled.tasks_marked_closed_pr;
-    let batch = build_sync_batch(repo, attempt_at_ms, open_pr_limit, reconciled)?;
+    let batch = build_sync_batch(repo.clone(), attempt_at_ms, open_pr_limit, reconciled)?;
 
     let mut conn = db::open_writer(path).await?;
     db::begin_immediate(&mut conn).await?;
-    match workboard_sync::sync_workboard(&mut conn, batch).await {
-        Ok(mut summary) => {
+    let mut summary = match workboard_sync::sync_workboard(&mut conn, batch).await {
+        Ok(summary) => {
             db::commit(&mut conn).await?;
-            summary["closed_prs_checked"] = json!(closed_prs.len());
-            summary["new_tasks_created"] = json!(new_tasks_created);
-            summary["tasks_promoted_merged"] = json!(tasks_promoted_merged);
-            summary["tasks_marked_closed_pr"] = json!(tasks_marked_closed_pr);
-            Ok(summary)
+            summary
         }
+        Err(err) => {
+            db::rollback(&mut conn).await?;
+            return Err(err);
+        }
+    };
+    drop(conn);
+    summary["closed_prs_checked"] = json!(closed_prs.len());
+    summary["new_tasks_created"] = json!(new_tasks_created);
+    summary["tasks_promoted_merged"] = json!(tasks_promoted_merged);
+    summary["tasks_marked_closed_pr"] = json!(tasks_marked_closed_pr);
+    attach_production_head(path, &repo, client, &mut summary).await;
+    Ok(summary)
+}
+
+#[derive(Deserialize)]
+struct GhCommitJson {
+    sha: String,
+    commit: GhCommitDetail,
+}
+
+#[derive(Deserialize)]
+struct GhCommitDetail {
+    #[serde(default)]
+    message: String,
+    #[serde(default)]
+    committer: Option<GhCommitActor>,
+    #[serde(default)]
+    author: Option<GhCommitActor>,
+}
+
+#[derive(Deserialize)]
+struct GhCommitActor {
+    #[serde(default)]
+    date: String,
+}
+
+/// Read the production branch head and record it; never fails the surrounding sync.
+///
+/// The outcome lands in `summary.production` (the stored head) or `summary.production_error`.
+async fn attach_production_head<C: GitHubClient>(
+    path: &str,
+    repo: &str,
+    client: &C,
+    summary: &mut Value,
+) {
+    let head = match fetch_production_head(repo, client).await {
+        Ok(Some(head)) => head,
+        Ok(None) => return,
+        Err(err) => {
+            summary["production_error"] = json!(err);
+            return;
+        }
+    };
+    match store_production_head(path, repo, &head).await {
+        Ok(()) => summary["production"] = json!(head),
+        Err(err) => summary["production_error"] = json!(err.message()),
+    }
+}
+
+async fn fetch_production_head<C: GitHubClient>(
+    repo: &str,
+    client: &C,
+) -> Result<Option<ProductionHead>, String> {
+    let Some(raw_commit) = client
+        .branch_commit_json_async(repo, PRODUCTION_BRANCH)
+        .await?
+    else {
+        return Ok(None);
+    };
+    let commit: GhCommitJson = serde_json::from_str(&raw_commit)
+        .map_err(|err| format!("invalid {PRODUCTION_BRANCH} commit json: {err}"))?;
+    let message = commit
+        .commit
+        .message
+        .lines()
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_owned();
+    let at = [commit.commit.committer, commit.commit.author]
+        .into_iter()
+        .flatten()
+        .map(|actor| actor.date)
+        .find(|date| !date.is_empty())
+        .unwrap_or_default();
+    let package_version = client
+        .file_at_ref_async(repo, "package.json", &commit.sha)
+        .await?
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .and_then(|doc| {
+            doc.get("version")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        })
+        .filter(|v| is_semver(v));
+    let version = package_version.or_else(|| semver_in(&message));
+    Ok(Some(ProductionHead {
+        version,
+        sha: commit.sha.to_ascii_lowercase(),
+        at,
+        message,
+    }))
+}
+
+fn is_semver(raw: &str) -> bool {
+    let core = raw.split(['-', '+']).next().unwrap_or("");
+    let parts: Vec<&str> = core.split('.').collect();
+    parts.len() == 3
+        && parts
+            .iter()
+            .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// First `MAJOR.MINOR.PATCH` token in `text`, with an optional leading `v` dropped.
+fn semver_in(text: &str) -> Option<String> {
+    text.split(|c: char| c.is_whitespace() || matches!(c, ':' | ',' | '(' | ')' | '[' | ']'))
+        .map(|word| word.trim_start_matches(['v', 'V']).trim_end_matches('.'))
+        .find(|word| is_semver(word))
+        .map(str::to_owned)
+}
+
+/// Replace the recorded production head for `project` in one transaction.
+async fn store_production_head(
+    path: &str,
+    project: &str,
+    head: &ProductionHead,
+) -> Result<(), AppError> {
+    let at = coord_domain::parse_iso_utc_millis(&head.at)
+        .map_or(0, |ms| ms.div_euclid(1_000))
+        .max(0);
+    let mut conn = db::open_writer(path).await?;
+    db::begin_immediate(&mut conn).await?;
+    match digest_store::record_production_head(&mut conn, project, at, head).await {
+        Ok(()) => db::commit(&mut conn).await,
         Err(err) => {
             db::rollback(&mut conn).await?;
             Err(err)
@@ -631,18 +873,20 @@ async fn mark_github_deployed_inner<C: GitHubClient>(
     let mut live_prs: Vec<i64> = matched.into_iter().flatten().collect();
     live_prs.sort_unstable();
     if live_prs.is_empty() {
-        return Ok(json!({
+        let mut summary = json!({
             "project": repo,
             "sha": sha.to_ascii_lowercase(),
             "checked_candidates": candidates.len(),
             "prs_updated": 0,
             "tasks_marked_live": 0
-        }));
+        });
+        attach_production_head(path, &repo, client, &mut summary).await;
+        return Ok(summary);
     }
 
     let short_sha: String = sha.to_ascii_lowercase().chars().take(8).collect();
     let input = DeployMarkInput {
-        project: repo,
+        project: repo.clone(),
         sha: short_sha,
         pr_numbers: live_prs,
         at_iso: format_unix_iso_utc(now_secs),
@@ -651,17 +895,20 @@ async fn mark_github_deployed_inner<C: GitHubClient>(
     let mut conn = db::open_writer(path).await?;
     db::begin_immediate(&mut conn).await?;
     let outcome = workboard_sync::mark_deployed(&mut conn, input).await;
-    match outcome {
-        Ok(mut summary) => {
+    let mut summary = match outcome {
+        Ok(summary) => {
             db::commit(&mut conn).await?;
-            summary["checked_candidates"] = json!(candidates.len());
-            Ok(summary)
+            summary
         }
         Err(err) => {
             db::rollback(&mut conn).await?;
-            Err(err)
+            return Err(err);
         }
-    }
+    };
+    drop(conn);
+    summary["checked_candidates"] = json!(candidates.len());
+    attach_production_head(path, &repo, client, &mut summary).await;
+    Ok(summary)
 }
 
 async fn record_sync_failure_tx(

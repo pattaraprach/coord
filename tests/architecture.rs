@@ -18,6 +18,7 @@ fn allowed(package: &str, dependency: &str) -> bool {
                 | "serde_json"
                 | "axum"
                 | "clap"
+                | "tower-http"
         ),
         "coord-intake" => matches!(
             dependency,

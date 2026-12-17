@@ -7,16 +7,21 @@ use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant, SystemTime};
 
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, FromRequest, Path as RoutePath, Request, State};
-use axum::http::{HeaderValue, Method, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
 use serde_json::{Value, json};
+use sha2::{Digest as _, Sha256};
 use tokio::net::TcpListener;
+use tower_http::compression::CompressionLayer;
+use tower_http::compression::predicate::{NotForContentType, Predicate as _, SizeAbove};
 
 use crate::owner::artifacts::{ARTIFACT_CSP, ArtifactStore};
 use crate::owner::questions;
@@ -30,6 +35,11 @@ const MAX_BODY_BYTES: usize = 128 * 1024;
 const SNAPSHOT_PLACEHOLDER: &str =
     "<script id=\"snapshot\" type=\"application/json\">\"COORD_BOARD_DATA\"</script>";
 const SNAPSHOT_NULL: &str = "<script id=\"snapshot\" type=\"application/json\">null</script>";
+/// Responses smaller than this are sent as-is; compressing them costs more than it saves.
+const MIN_COMPRESS_BYTES: u16 = 1024;
+/// Longest a cached `/api/board` snapshot is served before it is rebuilt, so time-derived
+/// fields (staleness, next briefing slot) never lag by more than this.
+const BOARD_CACHE_TTL: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Clone)]
 pub(crate) struct ServeConfig {
@@ -47,13 +57,90 @@ struct AppState {
     db_path: String,
     monitor_json_path: Option<String>,
     owner_key: String,
-    board_html: Option<String>,
+    board_html: Option<BoardShell>,
+    board_cache: BoardCache,
     allowed_hosts: Vec<String>,
     allowed_tailscale_hosts: Vec<String>,
     allowed_tailscale_users: Vec<String>,
     train: TrainReader,
     artifacts: ArtifactStore,
     question_events: QuestionEventBus,
+}
+
+/// The built owner UI, held as shared bytes with a content hash so reloads revalidate
+/// with `If-None-Match` instead of downloading the page again.
+///
+/// The tag is weak because gzip, Brotli and identity responses share it.
+struct BoardShell {
+    html: Bytes,
+    /// Quoted content hash, compared against `If-None-Match` with any `W/` prefix removed.
+    opaque_tag: String,
+    etag: HeaderValue,
+}
+
+impl BoardShell {
+    fn new(html: String) -> Self {
+        let digest = Sha256::digest(html.as_bytes());
+        let opaque_tag = format!("\"{}\"", hex::encode(&digest[..16]));
+        let etag = HeaderValue::from_str(&format!("W/{opaque_tag}"))
+            .expect("a quoted hex digest is a valid header value");
+        Self {
+            html: Bytes::from(html),
+            opaque_tag,
+            etag,
+        }
+    }
+
+    /// Weak comparison (RFC 9110 §13.1.2): `*` or any listed tag with the same opaque value.
+    fn matches(&self, if_none_match: &str) -> bool {
+        if_none_match
+            .split(',')
+            .map(str::trim)
+            .any(|tag| tag == "*" || tag.strip_prefix("W/").unwrap_or(tag) == self.opaque_tag)
+    }
+}
+
+/// Single-flight cache of the serialized `/api/board` snapshot.
+///
+/// A snapshot is reused only while all three hold: no owner mutation has run since it was
+/// built (`generation`), none of the files the board reads has changed size or mtime, and it
+/// is younger than [`BOARD_CACHE_TTL`]. The slot lock is held while rebuilding, so concurrent
+/// reloads wait for one build instead of each spending a full board read.
+#[derive(Default)]
+struct BoardCache {
+    generation: AtomicU64,
+    slot: tokio::sync::Mutex<Option<CachedBoard>>,
+}
+
+struct CachedBoard {
+    generation: u64,
+    inputs: Vec<FileStamp>,
+    built: Instant,
+    body: Bytes,
+}
+
+/// Size and modification time of one board input; `None` when the file is absent.
+type FileStamp = Option<(u64, SystemTime)>;
+
+impl BoardCache {
+    /// Drop the cached snapshot after any owner mutation.
+    fn invalidate(&self) {
+        self.generation.fetch_add(1, Ordering::AcqRel);
+    }
+}
+
+fn stamp_files(paths: &[PathBuf]) -> Vec<FileStamp> {
+    paths
+        .iter()
+        .map(|path| {
+            fs::metadata(path).ok().map(|meta| {
+                (
+                    meta.len(),
+                    meta.modified().unwrap_or(SystemTime::UNIX_EPOCH),
+                )
+            })
+        })
+        .collect()
 }
 
 struct JsonBody(Value);
@@ -136,7 +223,8 @@ where
         .board_html_path
         .as_deref()
         .map(load_board_shell)
-        .transpose()?;
+        .transpose()?
+        .map(BoardShell::new);
     let owner_key = load_or_create_owner_key(&config.owner_key_path)?;
     if !Path::new(&config.db_path).exists() {
         let _ = coord_intake::tick(&config.db_path, now_unix_secs()).await;
@@ -161,6 +249,7 @@ where
         monitor_json_path: config.monitor_json_path,
         owner_key,
         board_html,
+        board_cache: BoardCache::default(),
         allowed_hosts,
         allowed_tailscale_hosts,
         allowed_tailscale_users,
@@ -181,7 +270,9 @@ fn build_router(state: Arc<AppState>) -> Router {
     Router::new()
         .route(
             "/",
-            get(|State(s): State<Arc<AppState>>| std::future::ready(board_shell(&s))),
+            get(|State(s): State<Arc<AppState>>, headers: HeaderMap| {
+                std::future::ready(board_shell(&s, &headers))
+            }),
         )
         .route("/api/health", get(|| std::future::ready(health())))
         .route("/api/question-events", get(handle_question_events))
@@ -202,7 +293,17 @@ fn build_router(state: Arc<AppState>) -> Router {
             Arc::clone(&state),
             security_middleware,
         ))
+        .layer(CompressionLayer::new().compress_when(compression_predicate()))
         .with_state(state)
+}
+
+/// Compress large text and JSON bodies (the board page and `/api/board` are megabytes) but
+/// never `text/event-stream`: a compressed SSE stream buffers events instead of flushing them.
+fn compression_predicate() -> impl tower_http::compression::Predicate {
+    SizeAbove::new(MIN_COMPRESS_BYTES)
+        .and(NotForContentType::GRPC)
+        .and(NotForContentType::IMAGES)
+        .and(NotForContentType::SSE)
 }
 
 async fn security_middleware(
@@ -422,8 +523,10 @@ fn with_security_headers(mut res: Response) -> Response {
         .and_then(|ct| ct.split(';').next())
         .is_some_and(|media| media.trim().eq_ignore_ascii_case("text/event-stream"));
 
+    if !headers.contains_key(header::CACHE_CONTROL) {
+        headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    }
     for (name, val) in [
-        (header::CACHE_CONTROL, "no-store"),
         (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
         (header::X_FRAME_OPTIONS, "DENY"),
         (header::REFERRER_POLICY, "no-referrer"),
@@ -452,14 +555,65 @@ fn health() -> Response {
     )
 }
 
-fn board_shell(state: &AppState) -> Response {
-    match state.board_html.as_deref() {
-        Some(html) => Html(html.to_owned()).into_response(),
-        None => json_response(
+/// Serve the board page. It carries no owner data (the snapshot slot is `null`), so the
+/// browser may keep it as long as it revalidates: an unchanged build answers `304`.
+fn board_shell(state: &AppState, request_headers: &HeaderMap) -> Response {
+    let Some(shell) = state.board_html.as_ref() else {
+        return json_response(
             StatusCode::NOT_FOUND,
             json!({"error": "board UI not built"}),
-        ),
+        );
+    };
+    let unchanged = request_headers
+        .get_all(header::IF_NONE_MATCH)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .any(|v| shell.matches(v));
+    let mut res = if unchanged {
+        StatusCode::NOT_MODIFIED.into_response()
+    } else {
+        Html(shell.html.clone()).into_response()
+    };
+    let headers = res.headers_mut();
+    headers.insert(header::ETAG, shell.etag.clone());
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    res
+}
+
+/// `GET /api/board`: serve the cached snapshot when still valid, otherwise rebuild it.
+async fn board_snapshot(state: &AppState) -> Response {
+    let mut slot = state.board_cache.slot.lock().await;
+    let generation = state.board_cache.generation.load(Ordering::Acquire);
+    let inputs = stamp_files(&view::board_input_paths(
+        &state.db_path,
+        state.monitor_json_path.as_deref(),
+    ));
+    if let Some(cached) = slot.as_ref().filter(|cached| {
+        cached.generation == generation
+            && cached.inputs == inputs
+            && cached.built.elapsed() < BOARD_CACHE_TTL
+    }) {
+        return json_bytes_response(cached.body.clone());
     }
+    let board_reply = coord_intake::board(&state.db_path).await;
+    if !board_reply.succeeded() {
+        *slot = None;
+        return reply_to_http(&board_reply);
+    }
+    let base: Value = serde_json::from_str(board_reply.json()).unwrap_or_else(|_| json!({}));
+    let enriched =
+        view::enrich_board(&state.db_path, state.monitor_json_path.as_deref(), base).await;
+    let Ok(body) = serde_json::to_vec(&enriched).map(Bytes::from) else {
+        *slot = None;
+        return json_response(StatusCode::INTERNAL_SERVER_ERROR, json!({}));
+    };
+    *slot = Some(CachedBoard {
+        generation,
+        inputs,
+        built: Instant::now(),
+        body: body.clone(),
+    });
+    json_bytes_response(body)
 }
 
 async fn handle_question_events(State(state): State<Arc<AppState>>) -> Response {
@@ -474,13 +628,15 @@ async fn handle_questions_post(
     State(state): State<Arc<AppState>>,
     JsonBody(data): JsonBody,
 ) -> Response {
-    questions::handle_post(
+    let res = questions::handle_post(
         &state.db_path,
         &data,
         now_unix_secs(),
         &state.question_events,
     )
-    .await
+    .await;
+    state.board_cache.invalidate();
+    res
 }
 
 async fn handle_train(State(state): State<Arc<AppState>>) -> Response {
@@ -530,17 +686,7 @@ async fn handle_get(
 ) -> Response {
     let now_secs = now_unix_secs();
     let reply = match endpoint.as_str() {
-        "board" => {
-            let board_reply = coord_intake::board(&state.db_path).await;
-            if !board_reply.succeeded() {
-                return reply_to_http(&board_reply);
-            }
-            let base: Value =
-                serde_json::from_str(board_reply.json()).unwrap_or_else(|_| json!({}));
-            let enriched =
-                view::enrich_board(&state.db_path, state.monitor_json_path.as_deref(), base).await;
-            return json_response(StatusCode::OK, enriched);
-        }
+        "board" => return board_snapshot(&state).await,
         "status" => coord_intake::status(&state.db_path).await,
         "rotation" => coord_intake::rotation(&state.db_path).await,
         "answers" => {
@@ -569,7 +715,7 @@ async fn handle_post(
     JsonBody(mut data): JsonBody,
 ) -> Response {
     let now_secs = now_unix_secs();
-    match endpoint.as_str() {
+    let res = match endpoint.as_str() {
         "rotate" => handle_rotate(&state, &data).await,
         "inspect" => handle_inspect(&state, &data).await,
         "capture" => handle_capture(&state, &data).await,
@@ -587,8 +733,10 @@ async fn handle_post(
         "answers/report" => {
             handle_answers_mutation(&state, &mut data, "report_answer", now_secs).await
         }
-        _ => json_response(StatusCode::NOT_FOUND, json!({})),
-    }
+        _ => return json_response(StatusCode::NOT_FOUND, json!({})),
+    };
+    state.board_cache.invalidate();
+    res
 }
 
 async fn handle_rotate(state: &AppState, data: &Value) -> Response {
@@ -847,6 +995,18 @@ fn is_valid_uuid(raw: &str) -> bool {
 
 fn json_response(status: StatusCode, value: Value) -> Response {
     (status, Json(value)).into_response()
+}
+
+fn json_bytes_response(body: Bytes) -> Response {
+    (
+        StatusCode::OK,
+        [(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/json"),
+        )],
+        body,
+    )
+        .into_response()
 }
 
 fn reply_to_http(reply: &coord_intake::Reply) -> Response {
@@ -1153,6 +1313,20 @@ mod tests {
     }
 
     #[test]
+    fn board_shell_etag_is_weak_and_matches_either_form() {
+        let shell = BoardShell::new("<html>board</html>".to_owned());
+        let etag = shell.etag.to_str().expect("ascii etag");
+        assert!(etag.starts_with("W/\""), "{etag}");
+        assert!(shell.matches(etag));
+        assert!(shell.matches(&shell.opaque_tag));
+        assert!(shell.matches(&format!("\"other\", {etag}")));
+        assert!(shell.matches("*"));
+        assert!(!shell.matches("W/\"other\""));
+        let rebuilt = BoardShell::new("<html>new build</html>".to_owned());
+        assert!(!rebuilt.matches(etag), "a new build must not revalidate");
+    }
+
+    #[test]
     fn board_shell_reports_clear_error_for_missing_file() {
         let dir = tempdir().expect("tempdir");
         let missing = dir.path().join("does-not-exist.html");
@@ -1170,6 +1344,7 @@ mod tests {
             monitor_json_path: None,
             owner_key: "a".repeat(64),
             board_html: None,
+            board_cache: BoardCache::default(),
             allowed_hosts: build_allowed_hosts(local_addr, &configured),
             allowed_tailscale_hosts: build_remote_allowed_hosts(7840, &configured),
             allowed_tailscale_users: normalize_tailscale_users(&["Pattaraprach@GitHub".to_owned()]),

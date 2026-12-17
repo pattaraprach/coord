@@ -22,6 +22,9 @@ const MIN_CONSOLIDATED_SCHEMA_VERSION: i64 = 16;
 const MAX_BRIEFINGS_LIMIT: i64 = 100;
 const MAX_RELEASE_HISTORY_LIMIT: i64 = 500;
 const MAX_RELEASE_HISTORY_PER_PR: i64 = 12;
+/// `release_history.pr` reserved for the production branch head. PR rows are positive, so
+/// this key never collides with one; the row's body names its project.
+const PRODUCTION_HEAD_PR: i64 = 0;
 
 /// One pull request release history observation persisted in `release_history`.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -1282,7 +1285,7 @@ async fn read_release_history(
     let rows: Vec<ReleaseHistoryRow> = sqlx::query_as(
         "SELECT pr, at, body \
          FROM release_history \
-         WHERE at >= ? \
+         WHERE at >= ? AND pr > 0 \
          ORDER BY at DESC, pr DESC \
          LIMIT ?",
     )
@@ -1302,4 +1305,59 @@ async fn read_release_history(
         })
         .collect();
     CommandReply::ok(&json!({ "entries": entries }))
+}
+
+/// The commit at the head of the production branch and the app version it ships.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(super) struct ProductionHead {
+    /// Semver from `package.json` on the branch, else from the head commit message.
+    pub(super) version: Option<String>,
+    pub(super) sha: String,
+    /// Committer date of the head commit (ISO 8601, as GitHub reports it).
+    pub(super) at: String,
+    /// First line of the head commit message.
+    pub(super) message: String,
+}
+
+/// Replace the production head recorded for `project`; the caller owns the transaction.
+pub(super) async fn record_production_head(
+    conn: &mut SqliteConnection,
+    project: &str,
+    at_secs: i64,
+    head: &ProductionHead,
+) -> Result<(), AppError> {
+    let mut body = serde_json::to_value(head)?;
+    body["project"] = json!(project);
+    sqlx::query("DELETE FROM release_history WHERE pr = ? AND json_extract(body, '$.project') = ?")
+        .bind(PRODUCTION_HEAD_PR)
+        .bind(project)
+        .execute(&mut *conn)
+        .await?;
+    sqlx::query(
+        "INSERT INTO release_history (pr, at, body) VALUES (?, ?, ?) \
+         ON CONFLICT(pr, at) DO UPDATE SET body = excluded.body",
+    )
+    .bind(PRODUCTION_HEAD_PR)
+    .bind(at_secs)
+    .bind(body.to_string())
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+/// The production head last recorded for `project`, if any sync has seen one.
+pub(super) async fn load_production_head(
+    conn: &mut SqliteConnection,
+    project: &str,
+) -> Result<Option<ProductionHead>, AppError> {
+    let body: Option<String> = sqlx::query_scalar(
+        "SELECT body FROM release_history \
+         WHERE pr = ? AND json_extract(body, '$.project') = ? \
+         ORDER BY at DESC LIMIT 1",
+    )
+    .bind(PRODUCTION_HEAD_PR)
+    .bind(project)
+    .fetch_optional(conn)
+    .await?;
+    Ok(body.and_then(|raw| serde_json::from_str(&raw).ok()))
 }

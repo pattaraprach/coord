@@ -58,6 +58,12 @@ The workboard supplies a current PR snapshot. It cannot reconstruct past observa
 
 Use [ReUI Data Grid](https://reui.io/components/data-grid) with TanStack Table 9.3.1 for sortable rows with a history dialog. The earlier task list had a single status per PR and hid concurrent check and merge failures. The [grid](../../../mockup/src/components/ReleaseGrid.tsx) keeps those facts in separate columns. Registry sources use the existing local `cn` helper and omit unused bindings for strict TypeScript.
 
+## Owner board transfer
+
+The board page and `/api/board` each run to megabytes, and a reload over Tailscale stalled on them. `tower-http` 0.6 compression owns content negotiation, gzip and Brotli (quality 4) for the Axum router. Its predicate skips bodies under 1 KiB and `text/event-stream`, so question events still flush one at a time. Axum and the standard library cover the rest: the page revalidates with a content-hash ETag, and the server reuses one serialized board snapshot until an owner write, a change to a board input file or 10 seconds pass.
+
+The production branch can receive a hotfix without a release PR. GitHub sync records that branch's head commit and `package.json` version in `release_history` under the reserved PR number 0. This avoids a migration and keeps the reader of `briefing.production` independent of PR rows.
+
 ## Worker and monitor dependencies
 
 Reuse SQLite write transactions and unique indexes for claims and action replay. A separate broker cannot atomically validate current owner approval and reserve a slot in this database. The existing Tokio runtime now runs the blocking first-open file lock away from the executor. A synchronous waiter could otherwise block the task releasing the lock on a single-thread runtime. The [race test](../../../crates/intake/tests/dispatch.rs) exercises competing writers.
