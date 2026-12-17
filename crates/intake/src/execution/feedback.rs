@@ -881,13 +881,21 @@ async fn feedback_checks(
     now_secs: i64,
 ) -> Result<CommandReply, AppError> {
     let filter = rest.first().map(String::as_str);
-    let mut conn = db::open_reader(db_path).await?;
-    let mut digest = digest_store::read_checks_digest(&mut conn).await?;
+    let mut digest = {
+        let mut conn = db::open_reader(db_path).await?;
+        digest_store::read_checks_digest(&mut conn).await?
+    };
     let mut items = digest
         .get("items")
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
+
+    if !legacy_import::is_temp_db_path(db_path)
+        && let Some(now_ms) = now_secs.checked_mul(1_000).filter(|&ms| ms > 0)
+    {
+        items.extend(legacy_import::read_fresh_legacy_briefing_items(db_path, now_ms).await);
+    }
 
     if let Ok(dw) = run_dropped_work_check(
         db_path,
@@ -926,31 +934,40 @@ async fn feedback_checks(
 
     let filtered: Vec<Value> = match filter {
         None | Some("--all") => items,
-        Some("--stalled") => items
-            .into_iter()
-            .filter(|row| {
-                let reason = row.get("reason").and_then(Value::as_str).unwrap_or("");
-                let id = row.get("id").and_then(Value::as_str).unwrap_or("");
-                reason.contains("Still blocked")
-                    || reason.contains("Dropped owner work")
-                    || reason.contains("Owner work not picked")
-                    || reason.contains("Host overcap")
-                    || id.starts_with("dropped-owner-work/")
-                    || id.starts_with("owner-work-not-picked/")
-                    || id.starts_with("host-overcap/")
-            })
-            .collect(),
+        Some("--stalled") => items.into_iter().filter(is_stalled_check_item).collect(),
         Some(wanted) => items
             .into_iter()
             .filter(|row| {
-                let id = row.get("id").and_then(Value::as_str).unwrap_or("");
-                id == wanted || id.ends_with(&format!("/{wanted}"))
+                row.get("id")
+                    .and_then(Value::as_str)
+                    .is_some_and(|id| check_id_matches(id, wanted))
             })
             .collect(),
     };
     digest["count"] = json!(filtered.len());
     digest["items"] = json!(filtered);
     CommandReply::ok(&digest)
+}
+
+fn is_stalled_check_item(row: &Value) -> bool {
+    let reason = row.get("reason").and_then(Value::as_str).unwrap_or("");
+    let id = row.get("id").and_then(Value::as_str).unwrap_or("");
+    reason.contains("Still blocked")
+        || reason.contains("Dropped owner work")
+        || reason.contains("Owner work not picked")
+        || reason.contains("Host overcap")
+        || id.starts_with("dropped-owner-work/")
+        || id.starts_with("owner-work-not-picked/")
+        || id.starts_with("host-overcap/")
+}
+
+fn check_id_matches(id: &str, wanted: &str) -> bool {
+    id == wanted
+        || id.eq_ignore_ascii_case(wanted)
+        || id.ends_with(&format!("/{wanted}"))
+        || id
+            .rsplit_once('/')
+            .is_some_and(|(_, tail)| tail.eq_ignore_ascii_case(wanted))
 }
 
 fn dedup_check_items(items: Vec<Value>) -> Vec<Value> {
@@ -966,4 +983,117 @@ fn dedup_check_items(items: Vec<Value>) -> Vec<Value> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::execution::digest_store::PublishDigestInput;
+    use tempfile::tempdir;
+
+    #[tokio::test]
+    async fn feedback_checks_filters_exact_suffix_and_case_insensitive_ids_preserving_all_fields() {
+        let dir = tempdir().expect("tempdir");
+        let db_path = dir.path().join("coord.sqlite");
+        let db_str = db_path.to_str().expect("db str");
+        let now_secs = 1_797_484_000_i64;
+        let observed = now_secs * 1_000;
+
+        let mut conn = db::open_writer(db_str).await.expect("open db");
+        digest_store::publish_digest(
+            &mut conn,
+            PublishDigestInput {
+                target: "main".to_owned(),
+                observed,
+                version: None,
+                items: Some(vec![
+                    json!({
+                        "id": "message/2681",
+                        "reason": "Check result",
+                        "action": "Compare outcomes.",
+                        "results": [{"digest": "abcd", "reference": "W1526 #3010"}],
+                        "topics": ["bookings"],
+                        "category": "message",
+                        "severity": "high"
+                    }),
+                    json!({
+                        "id": "W1526",
+                        "reason": "PR ready",
+                        "action": "Review PR #3010.",
+                        "topics": ["ui"]
+                    }),
+                    json!({
+                        "id": "ci/review",
+                        "reason": "CI check",
+                        "action": "Inspect CI."
+                    }),
+                    json!({
+                        "id": "dropped-owner-work/W1293",
+                        "reason": "Dropped owner work",
+                        "action": "Assign worker.",
+                        "category": "dropped-owner-work",
+                        "severity": "high"
+                    }),
+                ]),
+                tracked_ids: None,
+                eligible_ids: vec![],
+            },
+        )
+        .await
+        .expect("publish digest");
+
+        let msg_reply = feedback(
+            db_str,
+            &["checks".to_owned(), "message/2681".to_owned()],
+            None,
+            now_secs + 10,
+        )
+        .await;
+        assert!(msg_reply.succeeded(), "{}", msg_reply.json());
+        let msg_body: Value = serde_json::from_str(msg_reply.json()).expect("json");
+        assert_eq!(msg_body["count"], 1);
+        assert_eq!(msg_body["items"][0]["id"], "message/2681");
+        assert_eq!(msg_body["items"][0]["topics"], json!(["bookings"]));
+        assert_eq!(
+            msg_body["items"][0]["results"][0]["reference"],
+            "W1526 #3010"
+        );
+        assert_eq!(msg_body["items"][0]["category"], "message");
+        assert_eq!(msg_body["items"][0]["severity"], "high");
+
+        let case_reply = feedback(
+            db_str,
+            &["checks".to_owned(), "w1526".to_owned()],
+            None,
+            now_secs + 10,
+        )
+        .await;
+        let case_body: Value = serde_json::from_str(case_reply.json()).expect("json");
+        assert_eq!(case_body["count"], 1);
+        assert_eq!(case_body["items"][0]["id"], "W1526");
+        assert_eq!(case_body["items"][0]["topics"], json!(["ui"]));
+
+        let suffix_reply = feedback(
+            db_str,
+            &["checks".to_owned(), "W1293".to_owned()],
+            None,
+            now_secs + 10,
+        )
+        .await;
+        let suffix_body: Value = serde_json::from_str(suffix_reply.json()).expect("json");
+        assert_eq!(suffix_body["count"], 1);
+        assert_eq!(suffix_body["items"][0]["id"], "dropped-owner-work/W1293");
+        assert_eq!(suffix_body["items"][0]["severity"], "high");
+
+        let ci_reply = feedback(
+            db_str,
+            &["checks".to_owned(), "CI/REVIEW".to_owned()],
+            None,
+            now_secs + 10,
+        )
+        .await;
+        let ci_body: Value = serde_json::from_str(ci_reply.json()).expect("json");
+        assert_eq!(ci_body["count"], 1);
+        assert_eq!(ci_body["items"][0]["id"], "ci/review");
+    }
 }

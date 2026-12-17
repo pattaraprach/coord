@@ -22,9 +22,12 @@ use crate::{
     error::{AppError, CommandReply},
 };
 
+use super::legacy_import::sibling_rust_monitor_path;
+
 const CI_PROBE_PY: &str = include_str!("../../../../scripts/ci-probe.py");
 const SSH_TIMEOUT_SECS: u64 = 13;
 const MAX_HOSTS: usize = 12;
+const PRIOR_AGENTS_MAX_AGE_SECS: u64 = 180;
 
 const ROSTER_PROBE: &str = r#"
 export PATH="$HOME/.local/bin:$PATH"
@@ -260,7 +263,7 @@ pub(super) async fn run_observe_fleet(
     now_secs: i64,
 ) -> Result<CommandReply, AppError> {
     config.validate()?;
-    let prior_ci = parse_prior_ci_readings(prior_monitor_json);
+    let prior = parse_prior_monitor_state(prior_monitor_json, now_secs);
     let worker_set: BTreeSet<String> = config.observe_hosts.iter().cloned().collect();
     let all_hosts: BTreeSet<String> = worker_set
         .iter()
@@ -301,26 +304,29 @@ pub(super) async fn run_observe_fleet(
                     if ci_mode != CiProbeMode::None {
                         let summary = summarize_ci_sample(
                             parsed.ci_sample.as_ref(),
-                            prior_ci.get(&host),
+                            prior.ci.get(&host),
                             now_secs,
                         );
                         acc.ci_hosts
                             .insert(host.clone(), ci_reading_to_json(&summary));
                     }
                     if role == HostRole::Worker {
-                        let mut row = build_worker_row(&host, parsed.roster_raw, now_secs);
-                        row["health"] = parsed.health_json;
-                        if let Some(name) = alias {
-                            row["placement"] = json!({ "name": name, "reasons": [] });
-                        }
+                        let row = build_observed_worker_row(
+                            &host,
+                            parsed.roster_raw,
+                            parsed.health_json,
+                            alias,
+                            prior.workers.get(&host),
+                            now_secs,
+                        );
                         acc.workers.insert(host.clone(), row);
                         acc.playbooks.extend(parsed.playbooks);
                     }
                     continue;
                 }
-                acc.record_failure(&host, role, ci_mode, &prior_ci, now_secs);
+                acc.record_failure(&host, role, ci_mode, &prior, now_secs);
             }
-            Err(_) => acc.record_failure(&host, role, ci_mode, &prior_ci, now_secs),
+            Err(_) => acc.record_failure(&host, role, ci_mode, &prior, now_secs),
         }
     }
 
@@ -343,6 +349,41 @@ pub(super) async fn run_observe_fleet(
     }))
 }
 
+#[derive(Clone)]
+struct PriorWorkerAgents {
+    at: i64,
+    agents: Vec<Value>,
+}
+
+#[derive(Default)]
+struct PriorMonitorState {
+    ci: BTreeMap<String, CiHostReading>,
+    workers: BTreeMap<String, PriorWorkerAgents>,
+}
+
+fn build_observed_worker_row(
+    host: &str,
+    roster_raw: &str,
+    health_json: Value,
+    alias: Option<String>,
+    prior_worker: Option<&PriorWorkerAgents>,
+    now_secs: i64,
+) -> Value {
+    let mut row = build_worker_row(host, roster_raw, now_secs);
+    if row.get("status").and_then(Value::as_str) == Some("unknown")
+        && let Some(prior) = prior_worker
+    {
+        row["at"] = json!(prior.at);
+        row["status"] = json!("stale");
+        row["agents"] = Value::Array(prior.agents.clone());
+    }
+    row["health"] = health_json;
+    if let Some(name) = alias {
+        row["placement"] = json!({ "name": name, "reasons": [] });
+    }
+    row
+}
+
 #[derive(Default)]
 struct ProbeAccumulator {
     failed: Vec<String>,
@@ -357,20 +398,27 @@ impl ProbeAccumulator {
         host: &str,
         role: HostRole,
         ci_mode: CiProbeMode,
-        prior_ci: &BTreeMap<String, CiHostReading>,
+        prior: &PriorMonitorState,
         now_secs: i64,
     ) {
         if ci_mode != CiProbeMode::None {
-            let summary = summarize_ci_sample(None, prior_ci.get(host), now_secs);
+            let summary = summarize_ci_sample(None, prior.ci.get(host), now_secs);
             self.ci_hosts
                 .insert(host.to_owned(), ci_reading_to_json(&summary));
         }
         if role == HostRole::Worker {
             self.failed.push(host.to_owned());
-            self.workers.insert(
-                host.to_owned(),
-                json!({ "host": host, "at": now_secs, "status": "unknown" }),
-            );
+            let row = if let Some(saved) = prior.workers.get(host) {
+                json!({
+                    "host": host,
+                    "at": saved.at,
+                    "status": "stale",
+                    "agents": saved.agents
+                })
+            } else {
+                json!({ "host": host, "at": now_secs, "status": "unknown" })
+            };
+            self.workers.insert(host.to_owned(), row);
         }
     }
 }
@@ -848,23 +896,33 @@ fn ci_reading_to_json(row: &CiHostReading) -> Value {
     obj
 }
 
-fn parse_prior_ci_readings(prior_monitor_json: Option<&str>) -> BTreeMap<String, CiHostReading> {
-    let mut out = BTreeMap::new();
+fn parse_prior_monitor_state(prior_monitor_json: Option<&str>, now_secs: i64) -> PriorMonitorState {
+    let mut state = PriorMonitorState::default();
     let Some(path) = prior_monitor_json else {
-        return out;
+        return state;
     };
-    let Ok(raw) = fs::read_to_string(path) else {
-        return out;
-    };
-    let Ok(doc) = serde_json::from_str::<Value>(&raw) else {
-        return out;
-    };
+    if let Ok(raw) = fs::read_to_string(path)
+        && let Ok(doc) = serde_json::from_str::<Value>(&raw)
+    {
+        collect_prior_ci_readings(&doc, &mut state.ci);
+        collect_prior_worker_agents(&doc, now_secs, &mut state.workers);
+    }
+    if let Some(sibling_path) = sibling_rust_monitor_path(path)
+        && let Ok(raw) = fs::read_to_string(&sibling_path)
+        && let Ok(doc) = serde_json::from_str::<Value>(&raw)
+    {
+        collect_prior_worker_agents(&doc, now_secs, &mut state.workers);
+    }
+    state
+}
+
+fn collect_prior_ci_readings(doc: &Value, out: &mut BTreeMap<String, CiHostReading>) {
     let Some(hosts) = doc
         .get("ci")
         .and_then(|c| c.get("hosts"))
         .and_then(Value::as_object)
     else {
-        return out;
+        return;
     };
     for (host, val) in hosts {
         let baseline = val.get("baseline").and_then(|b| {
@@ -889,7 +947,58 @@ fn parse_prior_ci_readings(prior_monitor_json: Option<&str>) -> BTreeMap<String,
             },
         );
     }
-    out
+}
+
+fn collect_prior_worker_agents(
+    doc: &Value,
+    now_secs: i64,
+    out: &mut BTreeMap<String, PriorWorkerAgents>,
+) {
+    let doc_at = doc.get("at").and_then(Value::as_i64);
+    let Some(workers) = doc
+        .get("observers")
+        .and_then(|o| o.get("workers"))
+        .and_then(Value::as_array)
+    else {
+        return;
+    };
+    for entry in workers {
+        let Some(host) = entry.get("host").and_then(Value::as_str) else {
+            continue;
+        };
+        if host.is_empty() {
+            continue;
+        }
+        let Some(prior_at) = entry.get("at").and_then(Value::as_i64).or(doc_at) else {
+            continue;
+        };
+        if prior_at <= 0 || now_secs.abs_diff(prior_at) > PRIOR_AGENTS_MAX_AGE_SECS {
+            continue;
+        }
+        let Some(agents) = entry.get("agents").and_then(Value::as_array) else {
+            continue;
+        };
+        let status = entry.get("status").and_then(Value::as_str).unwrap_or("");
+        if agents.is_empty() && status != "ok" {
+            continue;
+        }
+        let should_replace = match out.get(host) {
+            None => true,
+            Some(existing) => {
+                (!agents.is_empty() && existing.agents.is_empty())
+                    || (!agents.is_empty() && prior_at > existing.at)
+            }
+        };
+        if should_replace {
+            out.insert(
+                host.to_owned(),
+                PriorWorkerAgents {
+                    at: prior_at,
+                    agents: agents.clone(),
+                },
+            );
+        }
+    }
 }
 
 fn parse_env_json_map<T: for<'de> Deserialize<'de>>(key: &str) -> Result<T, String> {
@@ -916,4 +1025,65 @@ fn is_valid_cgroup_slice(slice: &str) -> bool {
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[test]
+    fn record_failure_retains_fresh_prior_worker_agents_as_stale_and_drops_expired() {
+        let dir = tempdir().expect("tempdir");
+        let prior_path = dir.path().join("coord.sqlite.monitor.json");
+        let prior_at = 1_797_484_000_i64;
+        fs::write(
+            &prior_path,
+            json!({
+                "at": prior_at,
+                "observers": {
+                    "workers": [{
+                        "host": "pat-dev3-ts",
+                        "at": prior_at,
+                        "status": "ok",
+                        "agents": [
+                            {"id": "11111111-0000-0000-0000-000000000000", "label": "WTRR1", "status": "running", "provider": "codex"},
+                            {"id": "22222222-0000-0000-0000-000000000000", "label": "WDBL1", "status": "running", "provider": "codex"}
+                        ]
+                    }]
+                }
+            })
+            .to_string(),
+        )
+        .expect("write prior monitor");
+
+        let fresh_prior = parse_prior_monitor_state(prior_path.to_str(), prior_at + 120);
+        let mut acc = ProbeAccumulator::default();
+        acc.record_failure(
+            "pat-dev3-ts",
+            HostRole::Worker,
+            CiProbeMode::None,
+            &fresh_prior,
+            prior_at + 120,
+        );
+        let row = acc.workers.get("pat-dev3-ts").expect("worker row");
+        assert_eq!(row["status"], "stale");
+        assert_eq!(row["at"], prior_at);
+        assert_eq!(row["agents"].as_array().expect("agents").len(), 2);
+        assert_eq!(row["agents"][0]["label"], "WTRR1");
+        assert_eq!(acc.failed, vec!["pat-dev3-ts"]);
+
+        let expired_prior = parse_prior_monitor_state(prior_path.to_str(), prior_at + 181);
+        let mut expired_acc = ProbeAccumulator::default();
+        expired_acc.record_failure(
+            "pat-dev3-ts",
+            HostRole::Worker,
+            CiProbeMode::None,
+            &expired_prior,
+            prior_at + 181,
+        );
+        let expired_row = expired_acc.workers.get("pat-dev3-ts").expect("worker row");
+        assert_eq!(expired_row["status"], "unknown");
+        assert!(expired_row.get("agents").is_none());
+    }
 }

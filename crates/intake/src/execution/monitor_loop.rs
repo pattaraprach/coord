@@ -146,18 +146,13 @@ async fn run_watch_cycle_inner<C: GitHubClient>(
     )
     .await;
 
-    let dropped_work = {
-        let reply = dropped_work_check(
-            &config.db_path,
-            Some(&repo),
-            config.monitor_json_path.as_deref(),
-            LegacySyncMode::CoordSqliteOnly,
-            now_secs,
-        )
-        .await;
-        serde_json::from_str::<Value>(reply.json())
-            .unwrap_or_else(|_| json!({ "error": "invalid dropped-work response" }))
-    };
+    let dropped_work = evaluate_watch_dropped_work(
+        &config.db_path,
+        &repo,
+        config.monitor_json_path.as_deref(),
+        now_secs,
+    )
+    .await;
 
     let (ledger_checks, ledger_findings) = match config.waiting_tsv_path.as_deref() {
         Some(path) => {
@@ -192,6 +187,23 @@ async fn run_watch_cycle_inner<C: GitHubClient>(
         "ledger_checks": ledger_checks,
         "digest": digest
     }))
+}
+
+async fn evaluate_watch_dropped_work(
+    db_path: &str,
+    repo: &str,
+    monitor_json_path: Option<&str>,
+    now_secs: i64,
+) -> Value {
+    let sync_mode = if legacy_import::is_temp_db_path(db_path) {
+        LegacySyncMode::CoordSqliteOnly
+    } else {
+        LegacySyncMode::RefreshIfPresent
+    };
+    let reply =
+        dropped_work_check(db_path, Some(repo), monitor_json_path, sync_mode, now_secs).await;
+    serde_json::from_str::<Value>(reply.json())
+        .unwrap_or_else(|_| json!({ "error": "invalid dropped-work response" }))
 }
 
 async fn observe_optional_fleet(
@@ -422,6 +434,26 @@ async fn publish_watch_digest(
     }
 }
 
+async fn resolve_publish_observed(
+    conn: &mut sqlx::SqliteConnection,
+    db_path: &str,
+    now_ms: i64,
+) -> i64 {
+    if legacy_import::is_temp_db_path(db_path) {
+        return now_ms;
+    }
+    let existing_observed = digest_store::read_checks_digest(conn)
+        .await
+        .ok()
+        .and_then(|doc| doc.get("observed").and_then(Value::as_i64))
+        .unwrap_or(0);
+    if existing_observed >= now_ms && existing_observed.saturating_sub(now_ms) < 60_000 {
+        existing_observed.saturating_add(1)
+    } else {
+        now_ms
+    }
+}
+
 async fn publish_watch_digest_tx(
     db_path: &str,
     monitor_json_path: Option<&str>,
@@ -430,22 +462,35 @@ async fn publish_watch_digest_tx(
     ledger_findings: &[Value],
     now_ms: i64,
 ) -> Result<Value, AppError> {
+    let legacy_items = if legacy_import::is_temp_db_path(db_path) {
+        Vec::new()
+    } else {
+        legacy_import::read_fresh_legacy_briefing_items(db_path, now_ms).await
+    };
     let mut conn = db::open_writer(db_path).await?;
     db::begin_immediate(&mut conn).await?;
     let res = async {
         let mut runs = workflow_store::load_active_playbook_runs(&mut conn).await?;
         let live = legacy_import::load_live_fleet_agents(monitor_json_path);
         workflow_cli::apply_live_pr_owner_yield(&mut runs, &live);
-        let items = collect_digest_items(ci_health, dropped_work, &runs, &live, ledger_findings);
+        let items = collect_digest_items(
+            legacy_items,
+            ci_health,
+            dropped_work,
+            &runs,
+            &live,
+            ledger_findings,
+        );
         let eligible_ids: Vec<String> = items
             .iter()
             .filter_map(|item| item.get("id").and_then(Value::as_str).map(str::to_owned))
             .collect();
+        let observed = resolve_publish_observed(&mut conn, db_path, now_ms).await;
         digest_store::publish_digest(
             &mut conn,
             PublishDigestInput {
                 target: "main".to_owned(),
-                observed: now_ms,
+                observed,
                 version: None,
                 items: Some(items),
                 tracked_ids: None,
@@ -477,6 +522,7 @@ fn push_unique_item(items: &mut Vec<Value>, seen_ids: &mut BTreeSet<String>, ite
 }
 
 fn collect_digest_items(
+    legacy_items: Vec<Value>,
     ci_health: Option<&Value>,
     dropped_work: &Value,
     playbook_runs: &[PlaybookRunSnapshot],
@@ -485,6 +531,10 @@ fn collect_digest_items(
 ) -> Vec<Value> {
     let mut items = Vec::new();
     let mut seen_ids = BTreeSet::new();
+
+    for item in legacy_items {
+        push_unique_item(&mut items, &mut seen_ids, item);
+    }
 
     if let Some(checks) = ci_health
         .and_then(|v| v.get("checks"))
@@ -549,4 +599,89 @@ fn collect_digest_items(
     }
 
     items
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn collect_digest_items_keeps_legacy_briefings_first_with_full_detail() {
+        let legacy_items = vec![
+            json!({
+                "id": "message/2681",
+                "reason": "Check result",
+                "action": "Compare outcomes to evidence.",
+                "results": [{"digest": "abcd", "reference": "W1526"}],
+                "topics": ["bookings"]
+            }),
+            json!({
+                "id": "W1526",
+                "reason": "PR ready",
+                "action": "Review PR #3010."
+            }),
+            json!({
+                "id": "ci/review",
+                "reason": "CI queued",
+                "action": "Wait for green."
+            }),
+        ];
+        let ci_health = json!({
+            "checks": [
+                {"id": "host-overcap/pat-dev2", "reason": "Host overcap", "action": "Drain host."}
+            ]
+        });
+        let dropped_work = json!({
+            "findings": [
+                {
+                    "id": "dropped-owner-work/W1293",
+                    "reason": "Dropped owner work",
+                    "action": "Assign worker.",
+                    "category": "dropped-owner-work",
+                    "severity": "high"
+                },
+                {
+                    "id": "W1526",
+                    "reason": "duplicate should be ignored",
+                    "action": "ignored",
+                    "category": "dup",
+                    "severity": "low"
+                }
+            ]
+        });
+        let ledger_findings = vec![json!({
+            "id": "verdict-format/line-1",
+            "reason": "Bad verdict",
+            "action": "Fix line.",
+            "category": "verdict-format",
+            "severity": "medium"
+        })];
+
+        let items = collect_digest_items(
+            legacy_items,
+            Some(&ci_health),
+            &dropped_work,
+            &[],
+            &LiveFleetAgents::default(),
+            &ledger_findings,
+        );
+        let ids: Vec<&str> = items
+            .iter()
+            .filter_map(|v| v.get("id").and_then(Value::as_str))
+            .collect();
+        assert_eq!(
+            ids,
+            vec![
+                "message/2681",
+                "W1526",
+                "ci/review",
+                "host-overcap/pat-dev2",
+                "dropped-owner-work/W1293",
+                "verdict-format/line-1"
+            ]
+        );
+        assert_eq!(items[0]["topics"], json!(["bookings"]));
+        assert_eq!(items[0]["results"][0]["reference"], "W1526");
+        assert_eq!(items[1]["reason"], "PR ready");
+    }
 }

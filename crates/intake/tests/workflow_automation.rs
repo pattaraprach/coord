@@ -861,3 +861,54 @@ async fn watch_cycle_publishes_digest_and_feedback_checks_dedups_before_seen_lat
     assert_eq!(seen_json["partial"], false);
     assert_eq!(seen_json["unread_newer"], 0);
 }
+
+#[tokio::test]
+async fn send_dry_run_preserves_shell_metacharacters_and_rejects_non_uuid_agent_ids() {
+    let dir = tempdir().unwrap();
+    let db_path = dir.path().join("coord.sqlite");
+    let db = db_path.to_str().unwrap();
+    let monitor_path = dir.path().join("monitor.json");
+    fs::write(
+        &monitor_path,
+        json!({
+            "observers": {
+                "workers": [
+                    {
+                        "host": "pat-dev-ts",
+                        "agents": [
+                            {"id": "1e072669-aaaa-4444-bbbb-111111111111", "label": "WREP1", "status": "running"},
+                            {"id": "not-a-uuid;id", "label": "WBAD1", "status": "running"}
+                        ]
+                    }
+                ]
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let mon = monitor_path.to_str().unwrap();
+
+    let hostile = "FINDING: (foo) $(rm -rf /) 'single' \"double\" ; | &";
+    let reply = fb(db, &["send", "WREP1", hostile, "--dry-run"], Some(mon), 100).await;
+    assert!(reply.succeeded(), "{}", reply.json());
+    let body = parse(&reply);
+    assert_eq!(body["dry_run"], true);
+    assert_eq!(body["id"], "1e072669-aaaa-4444-bbbb-111111111111");
+    assert_eq!(body["message"], hostile);
+
+    // Non-UUID agent IDs must be rejected before SSH (both dry-run and live).
+    let bad_dry = fb(db, &["send", "WBAD1", "hello", "--dry-run"], Some(mon), 100).await;
+    assert!(!bad_dry.succeeded(), "{}", bad_dry.json());
+    assert_eq!(parse(&bad_dry)["error"], "invalid_input");
+
+    let bad_live = fb(db, &["send", "WBAD1", "hello"], Some(mon), 100).await;
+    assert!(!bad_live.succeeded(), "{}", bad_live.json());
+    let bad_live_json = parse(&bad_live);
+    assert_eq!(bad_live_json["error"], "invalid_input");
+    assert!(
+        bad_live_json["message"]
+            .as_str()
+            .unwrap()
+            .contains("invalid worker UUID")
+    );
+}

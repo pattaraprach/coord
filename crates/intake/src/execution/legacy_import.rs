@@ -32,6 +32,9 @@ use super::{
 /// Default repository project key when migrating legacy `~/.rsh-coord/*.db` files.
 pub const DEFAULT_PROJECT: &str = "royalsilkholidays/rsh-erp";
 
+const SIBLING_MONITOR_MAX_AGE_SECS: u64 = 180;
+const LEGACY_BRIEFING_FRESH_WINDOW_MS: u64 = 300_000;
+
 /// Explicit paths for the three legacy `SQLite` databases being consolidated into `coord.sqlite`.
 #[derive(Debug, Clone)]
 pub struct LegacyDbPaths {
@@ -155,27 +158,61 @@ pub(super) async fn import_legacy_from_paths(
     }
 }
 
+pub(super) fn is_temp_db_path(db_path: &str) -> bool {
+    let path = Path::new(db_path);
+    path.starts_with(std::env::temp_dir())
+        || path.starts_with("/tmp")
+        || path.starts_with("/private/tmp")
+        || path.starts_with("/var/folders")
+        || path.starts_with("/private/var/folders")
+}
+
+pub(super) fn sibling_rust_monitor_path(monitor_json_path: &str) -> Option<String> {
+    monitor_json_path
+        .strip_suffix(".monitor.json")
+        .map(|stem| format!("{stem}.rust-monitor.json"))
+}
+
 pub(super) fn load_live_fleet_agents(monitor_json_path: Option<&str>) -> LiveFleetAgents {
     let Some(path) = monitor_json_path else {
         return LiveFleetAgents::default();
     };
-    let Ok(raw) = fs::read_to_string(path) else {
-        return LiveFleetAgents::default();
-    };
-    parse_live_fleet_agents(&raw)
+    let mut out = LiveFleetAgents::default();
+    let primary_doc = fs::read_to_string(path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok());
+    let primary_at = primary_doc
+        .as_ref()
+        .and_then(|doc| doc.get("at").and_then(Value::as_i64));
+    if let Some(doc) = primary_doc.as_ref() {
+        merge_live_fleet_agents(&mut out, doc);
+    }
+    if let Some(sibling_path) = sibling_rust_monitor_path(path)
+        && let Ok(raw) = fs::read_to_string(&sibling_path)
+        && let Ok(sibling_doc) = serde_json::from_str::<Value>(&raw)
+    {
+        let sibling_at = sibling_doc.get("at").and_then(Value::as_i64);
+        let allow_sibling = match (primary_at, sibling_at) {
+            (Some(p_at), Some(s_at)) => {
+                p_at > 0 && s_at > 0 && p_at.abs_diff(s_at) <= SIBLING_MONITOR_MAX_AGE_SECS
+            }
+            (None, Some(s_at)) => primary_doc.is_none() && s_at > 0,
+            _ => false,
+        };
+        if allow_sibling {
+            merge_live_fleet_agents(&mut out, &sibling_doc);
+        }
+    }
+    out
 }
 
-pub(super) fn parse_live_fleet_agents(raw: &str) -> LiveFleetAgents {
-    let mut out = LiveFleetAgents::default();
-    let Ok(parsed) = serde_json::from_str::<Value>(raw) else {
-        return out;
-    };
+fn merge_live_fleet_agents(out: &mut LiveFleetAgents, parsed: &Value) {
     let Some(workers) = parsed
         .get("observers")
         .and_then(|o| o.get("workers"))
         .and_then(Value::as_array)
     else {
-        return out;
+        return;
     };
     for host_entry in workers {
         let host = host_entry.get("host").and_then(Value::as_str).unwrap_or("");
@@ -198,13 +235,55 @@ pub(super) fn parse_live_fleet_agents(raw: &str) -> LiveFleetAgents {
                 out.labels.insert(trimmed);
             }
             if let Some(id) = agent.get("id").and_then(Value::as_str)
-                && id.len() >= 8
+                && let Some(prefix) = id.get(..8)
             {
-                out.id_prefixes.insert(id[..8].to_owned());
+                out.id_prefixes.insert(prefix.to_owned());
             }
         }
     }
-    out
+}
+
+/// Read fresh (`< 300s` old) `check_digest` items from sibling `<db_path>.briefings.sqlite`
+/// in one read-only `SQLite` query, preserving all item fields (`results`, `topics`, `action`, etc.).
+pub(super) async fn read_fresh_legacy_briefing_items(db_path: &str, now_ms: i64) -> Vec<Value> {
+    if now_ms <= 0 {
+        return Vec::new();
+    }
+    let path = PathBuf::from(format!("{db_path}.briefings.sqlite"));
+    if !path.exists() {
+        return Vec::new();
+    }
+    let Ok(mut conn) = open_legacy_readonly(&path).await else {
+        return Vec::new();
+    };
+    let Ok(Some(row)) = sqlx::query("SELECT observed, body FROM check_digest WHERE id = 1")
+        .fetch_optional(&mut conn)
+        .await
+    else {
+        return Vec::new();
+    };
+    let Ok(observed) = row.try_get::<i64, _>("observed") else {
+        return Vec::new();
+    };
+    if observed <= 0 || now_ms.abs_diff(observed) >= LEGACY_BRIEFING_FRESH_WINDOW_MS {
+        return Vec::new();
+    }
+    let Ok(body) = row.try_get::<String, _>("body") else {
+        return Vec::new();
+    };
+    let Ok(items) = serde_json::from_str::<Vec<Value>>(&body) else {
+        return Vec::new();
+    };
+    items
+        .into_iter()
+        .filter(|item| {
+            item.is_object()
+                && item
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .is_some_and(|id| !id.trim().is_empty())
+        })
+        .collect()
 }
 
 #[derive(sqlx::FromRow)]
@@ -544,4 +623,147 @@ async fn read_legacy_briefings_db(path: &Path) -> Result<Option<LegacyBriefingsI
         check_followup: sqlite_rows_to_json(&check_followup)?,
         topic_reports: sqlite_rows_to_json(&topic_reports)?,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::execution::digest_store::PublishDigestInput;
+    use tempfile::tempdir;
+
+    #[test]
+    fn load_live_fleet_agents_unions_fresh_sibling_rust_monitor_and_ignores_stale() {
+        let dir = tempdir().expect("tempdir");
+        let primary = dir.path().join("coord.sqlite.monitor.json");
+        let sibling = dir.path().join("coord.sqlite.rust-monitor.json");
+        let base_at = 1_797_484_000_i64;
+
+        fs::write(
+            &primary,
+            json!({
+                "at": base_at,
+                "observers": {
+                    "workers": [
+                        {
+                            "host": "pat-dev2-ts",
+                            "status": "ok",
+                            "agents": [
+                                {"id": "8a2931f9-0000-0000-0000-000000000000", "label": "WSPD1", "status": "running"},
+                                {"id": "11111111-0000-0000-0000-000000000000", "label": "WOLD1", "status": "closed"}
+                            ]
+                        },
+                        {"host": "pat-dev3-ts", "status": "unknown", "agents": []}
+                    ]
+                }
+            })
+            .to_string(),
+        )
+        .expect("write primary");
+
+        fs::write(
+            &sibling,
+            json!({
+                "at": base_at - 60,
+                "observers": {
+                    "workers": [
+                        {
+                            "host": "pat-dev3-ts",
+                            "status": "ok",
+                            "agents": [
+                                {"id": "22222222-0000-0000-0000-000000000000", "label": "WTRR1", "status": "running"},
+                                {"id": "33333333-0000-0000-0000-000000000000", "label": "WDBL1", "status": "initializing"},
+                                {"id": "44444444-0000-0000-0000-000000000000", "label": "WGRP5", "status": "idle"},
+                                {"id": "55555555-0000-0000-0000-000000000000", "label": "WDEAD", "status": "closed"}
+                            ]
+                        }
+                    ]
+                }
+            })
+            .to_string(),
+        )
+        .expect("write sibling");
+
+        let live = load_live_fleet_agents(primary.to_str());
+        assert!(live.labels.contains("WSPD1"));
+        assert!(live.labels.contains("WTRR1"));
+        assert!(live.labels.contains("WDBL1"));
+        assert!(live.labels.contains("WGRP5"));
+        assert!(!live.labels.contains("WOLD1"));
+        assert!(!live.labels.contains("WDEAD"));
+        assert!(live.id_prefixes.contains("8a2931f9"));
+        assert!(live.id_prefixes.contains("22222222"));
+        assert_eq!(
+            live.worker_hosts.get("WTRR1").map(String::as_str),
+            Some("pat-dev3-ts")
+        );
+        assert_eq!(
+            live.worker_hosts.get("WDBL1").map(String::as_str),
+            Some("pat-dev3-ts")
+        );
+        assert!(!live.worker_hosts.contains_key("WGRP5"));
+
+        // Stale sibling (> 180s away) must be ignored.
+        fs::write(
+            &sibling,
+            json!({
+                "at": base_at - 181,
+                "observers": {
+                    "workers": [{
+                        "host": "pat-dev3-ts",
+                        "status": "ok",
+                        "agents": [
+                            {"id": "22222222-0000-0000-0000-000000000000", "label": "WTRR1", "status": "running"}
+                        ]
+                    }]
+                }
+            })
+            .to_string(),
+        )
+        .expect("write stale sibling");
+
+        let stale_live = load_live_fleet_agents(primary.to_str());
+        assert!(stale_live.labels.contains("WSPD1"));
+        assert!(!stale_live.labels.contains("WTRR1"));
+    }
+
+    #[tokio::test]
+    async fn read_fresh_legacy_briefing_items_returns_full_detail_and_rejects_stale() {
+        let dir = tempdir().expect("tempdir");
+        let db_path = dir.path().join("coord.sqlite");
+        let db_str = db_path.to_str().expect("db str");
+        let briefings_path = format!("{db_str}.briefings.sqlite");
+        let observed = 1_797_484_000_000_i64;
+
+        let mut conn = db::open_writer(&briefings_path)
+            .await
+            .expect("open briefings");
+        digest_store::publish_digest(
+            &mut conn,
+            PublishDigestInput {
+                target: "main".to_owned(),
+                observed,
+                version: None,
+                items: Some(vec![json!({
+                    "id": "message/2681",
+                    "reason": "Check result",
+                    "action": "Compare outcomes to evidence.",
+                    "results": [{"digest": "abcd", "reference": "W1526 #3010"}],
+                    "topics": ["bookings"]
+                })]),
+                tracked_ids: None,
+                eligible_ids: vec![],
+            },
+        )
+        .await
+        .expect("publish legacy briefing");
+
+        let fresh = read_fresh_legacy_briefing_items(db_str, observed + 120_000).await;
+        assert_eq!(fresh.len(), 1);
+        assert_eq!(fresh[0]["id"], "message/2681");
+        assert_eq!(fresh[0]["topics"], json!(["bookings"]));
+        assert_eq!(fresh[0]["results"][0]["reference"], "W1526 #3010");
+
+        let stale = read_fresh_legacy_briefing_items(db_str, observed + 300_000).await;
+        assert!(stale.is_empty());
+    }
 }
