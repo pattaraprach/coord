@@ -135,6 +135,9 @@ pub struct RawStaffWorkerInput {
     pub state: String,
     /// Optional raw or cached task title associated with this worker.
     pub task_title: Option<String>,
+    /// Optional fallback title (such as the linked pull request title) tried when `task_title`
+    /// fails plain-English sanitization.
+    pub fallback_title: Option<String>,
     /// Bug hint for the worker's task, if known.
     pub task_bug_hint: BugHint,
     /// Stage or playbook step hint for the worker's task.
@@ -371,11 +374,15 @@ pub fn parse_touched_secs(raw: &str) -> Option<i64> {
 /// identifier, file extension, or internal path survives cleanup.
 pub fn simplify_staff_title(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
-    if trimmed.is_empty() || is_internal_jargon(trimmed) {
+    if trimmed.is_empty() {
+        return None;
+    }
+    let without_tech_parens = TECH_PAREN_RE.replace_all(trimmed, " ");
+    if is_internal_jargon(&without_tech_parens) {
         return None;
     }
 
-    let stripped = strip_technical_tokens(trimmed);
+    let stripped = strip_technical_tokens(&without_tech_parens);
     let cleaned = clean_edges_and_spaces(&stripped);
     if cleaned.len() < MIN_STAFF_TITLE_CHARS || !cleaned.chars().any(char::is_alphabetic) {
         return None;
@@ -873,7 +880,11 @@ fn project_worker(input: &RawStaffWorkerInput) -> Option<ProjectedWorker> {
         || input
             .task_title
             .as_deref()
-            .is_some_and(|title| BUG_SIGNAL_RE.is_match(title))
+            .is_some_and(title_signals_worker_bug)
+        || input
+            .fallback_title
+            .as_deref()
+            .is_some_and(title_signals_worker_bug)
     {
         "fixer"
     } else {
@@ -889,15 +900,8 @@ fn project_worker(input: &RawStaffWorkerInput) -> Option<ProjectedWorker> {
         });
     }
 
-    let named = input
-        .task_title
-        .as_deref()
-        .and_then(simplify_staff_title)
-        .map(|clean| condense_to_limit(&clean, MAX_WORKER_ACTIVITY_CHARS))
-        .filter(|short| {
-            short.chars().count() >= MIN_STAFF_TITLE_CHARS
-                && !contains_forbidden_staff_jargon(short)
-        });
+    let named =
+        resolve_worker_activity(input.task_title.as_deref(), input.fallback_title.as_deref());
 
     match named {
         Some(activity) => Some(ProjectedWorker {
@@ -913,6 +917,270 @@ fn project_worker(input: &RawStaffWorkerInput) -> Option<ProjectedWorker> {
             source: WorkerActivitySource::Generic,
         }),
     }
+}
+
+fn title_signals_worker_bug(title: &str) -> bool {
+    BUG_SIGNAL_RE.is_match(title) || WORKER_DEFECT_SIGNAL_RE.is_match(title)
+}
+
+/// Produce a plain-English worker badge activity from primary and optional fallback titles.
+///
+/// Tries strict `simplify_staff_title` across primary then fallback first so a clean PR title
+/// wins over a stale internal task title; falls back to the technical-to-plain-English worker
+/// rewriter when both titles contain engineering terms. Every returned string is strictly verified
+/// against [`contains_forbidden_staff_jargon`].
+fn resolve_worker_activity(primary: Option<&str>, fallback: Option<&str>) -> Option<String> {
+    let candidates = [primary, fallback];
+    for candidate in candidates.into_iter().flatten() {
+        if let Some(clean) = simplify_staff_title(candidate) {
+            let polished = polish_worker_activity(&clean, candidate);
+            if let Some(valid) = finalize_worker_activity(&polished) {
+                return Some(valid);
+            }
+        }
+    }
+    for candidate in candidates.into_iter().flatten() {
+        if let Some(rewritten) = rewrite_technical_worker_title(candidate)
+            && let Some(valid) = finalize_worker_activity(&rewritten)
+        {
+            return Some(valid);
+        }
+    }
+    None
+}
+
+fn finalize_worker_activity(candidate: &str) -> Option<String> {
+    let cleaned = clean_edges_and_spaces(candidate);
+    let capitalized = capitalize_first(&cleaned);
+    let short = condense_to_limit(&capitalized, MAX_WORKER_ACTIVITY_CHARS);
+    (short.chars().count() >= MIN_STAFF_TITLE_CHARS
+        && short.chars().any(char::is_alphabetic)
+        && !contains_forbidden_staff_jargon(&short))
+    .then_some(short)
+}
+
+fn polish_worker_activity(clean: &str, raw: &str) -> String {
+    if let Some(rewritten) =
+        match_known_worker_phrase(raw).or_else(|| match_known_worker_phrase(clean))
+    {
+        return rewritten.to_owned();
+    }
+    let without_version = VERSION_TAG_RE.replace_all(clean, " ");
+    clean_edges_and_spaces(&without_version)
+}
+
+fn rewrite_technical_worker_title(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    let without_truncated_paren = TRUNCATED_PAREN_RE.replace(trimmed, "");
+    let without_tech_parens = TECH_PAREN_RE.replace_all(&without_truncated_paren, " ");
+    let scope = extract_conventional_scope(&without_tech_parens);
+
+    if let Some(known) = match_known_worker_phrase(&without_tech_parens) {
+        return Some(known.to_owned());
+    }
+
+    let without_pr_slice = PR_SLICE_TAG_RE.replace_all(&without_tech_parens, " ");
+    let without_version = VERSION_TAG_RE.replace_all(&without_pr_slice, " ");
+    let stripped = clean_edges_and_spaces(&strip_technical_tokens(&without_version));
+
+    if let Some(known) = match_known_worker_phrase(&stripped) {
+        return Some(known.to_owned());
+    }
+
+    if WORKER_PERF_JARGON_RE.is_match(&without_tech_parens) {
+        if let Some(subject) = extract_perf_subject(&stripped) {
+            return Some(format!(
+                "Speeding up {}",
+                lowercase_leading_unless_acronym(&subject)
+            ));
+        }
+        if let Some(area_scope) = scope.as_deref().and_then(staff_scope_label) {
+            return Some(format!("Speeding up {area_scope}"));
+        }
+        return None;
+    }
+
+    if stripped.chars().count() >= MIN_STAFF_TITLE_CHARS {
+        let tightened = tighten_staff_phrases(&stripped);
+        let capitalized = capitalize_first(&tightened);
+        if !contains_forbidden_staff_jargon(&capitalized) {
+            return Some(capitalized);
+        }
+    }
+    None
+}
+
+fn match_known_worker_phrase(text: &str) -> Option<&'static str> {
+    let lower = text.to_ascii_lowercase();
+    if (lower.contains("sell price")
+        && (lower.contains("re-read")
+            || lower.contains("reread")
+            || lower.contains("whole booking")
+            || lower.contains("checks")))
+        || lower.contains("sell-only save")
+    {
+        return Some("Faster sell-price saves on bookings");
+    }
+    if (lower.contains("booking item edit") || lower.contains("booking line edit"))
+        && (lower.contains("sql")
+            || lower.contains("statement")
+            || lower.contains("quer")
+            || lower.contains("budget")
+            || lower.contains("round trip")
+            || lower.contains("n+1"))
+    {
+        return Some("Speeding up booking line edits");
+    }
+    if (lower.contains("architecture test") || lower.contains("test suite"))
+        && (lower.contains("memory")
+            || lower.contains("gib")
+            || lower.contains("mib")
+            || lower.contains("oom")
+            || lower.contains("peak")
+            || lower.contains("faster")
+            || lower.contains("speed")
+            || lower.contains("slow"))
+    {
+        return Some("Faster, lighter quality checks");
+    }
+    if lower.contains("itinerary")
+        && lower.contains("print")
+        && lower.contains("day")
+        && lower.contains("text")
+    {
+        return Some("Itinerary printing and day text");
+    }
+    if lower.contains("extra protection") && lower.contains("line") {
+        return Some("Protecting extras on booking lines");
+    }
+    None
+}
+
+fn extract_conventional_scope(raw: &str) -> Option<String> {
+    let caps = CONVENTIONAL_SCOPE_RE.captures(raw.trim())?;
+    let scope = caps.get(1)?.as_str().trim();
+    (!scope.is_empty()).then(|| scope.to_ascii_lowercase())
+}
+
+fn staff_scope_label(scope: &str) -> Option<&'static str> {
+    match scope {
+        "booking" | "bookings" => Some("bookings"),
+        "transfer" | "transfers" => Some("transfers"),
+        "hotel" | "hotels" => Some("hotels"),
+        "product" | "products" => Some("products"),
+        "invoice" | "invoices" | "billing" => Some("invoices and billing"),
+        "guide" | "guides" | "ops" => Some("guides and ops"),
+        "report" | "reports" => Some("reports"),
+        "itinerary" | "itineraries" => Some("itineraries"),
+        "pricing" | "price" | "rates" => Some("pricing"),
+        "voucher" | "vouchers" => Some("vouchers"),
+        _ => None,
+    }
+}
+
+fn extract_perf_subject(stripped: &str) -> Option<String> {
+    let head = stripped
+        .split([':', '—', '–'])
+        .next()
+        .map_or(stripped, str::trim);
+
+    if let Some(matched) = PERF_PREDICATE_RE.find(head) {
+        let before = clean_perf_subject_phrase(&head[..matched.start()]);
+        if is_clean_worker_subject(&before) {
+            return Some(before);
+        }
+    }
+
+    if let Some(caps) = PERF_TARGET_PREPOSITION_RE.captures(head)
+        && let Some(target) = caps.get(1)
+    {
+        let cleaned = clean_perf_subject_phrase(target.as_str());
+        if is_clean_worker_subject(&cleaned) {
+            return Some(cleaned);
+        }
+    }
+
+    None
+}
+
+fn clean_perf_subject_phrase(raw: &str) -> String {
+    let without_tech = PERF_NOISE_WORDS_RE.replace_all(raw, " ");
+    let without_article = strip_leading_article(&clean_edges_and_spaces(&without_tech));
+    strip_dangling_tail(&without_article)
+}
+
+fn is_clean_worker_subject(subject: &str) -> bool {
+    if subject.chars().count() < 4
+        || !subject.chars().any(char::is_alphabetic)
+        || contains_forbidden_staff_jargon(subject)
+    {
+        return false;
+    }
+    subject.split_whitespace().any(|word| {
+        let clean = word.trim_matches(|ch: char| !ch.is_ascii_alphanumeric());
+        clean.len() >= 3
+            && !matches!(
+                clean.to_ascii_lowercase().as_str(),
+                "the"
+                    | "and"
+                    | "for"
+                    | "with"
+                    | "from"
+                    | "database"
+                    | "query"
+                    | "queries"
+                    | "memory"
+                    | "cache"
+                    | "backend"
+                    | "frontend"
+                    | "api"
+                    | "server"
+                    | "client"
+                    | "code"
+                    | "app"
+                    | "system"
+                    | "optimize"
+                    | "reduce"
+                    | "avoid"
+                    | "cut"
+                    | "remove"
+                    | "keep"
+                    | "stay"
+                    | "under"
+                    | "too"
+                    | "many"
+                    | "extra"
+                    | "duplicate"
+                    | "slow"
+                    | "fast"
+                    | "load"
+                    | "loading"
+                    | "reads"
+                    | "read"
+            )
+    })
+}
+
+fn lowercase_leading_unless_acronym(text: &str) -> String {
+    let mut chars = text.chars();
+    let Some(first) = chars.next() else {
+        return String::new();
+    };
+    let rest = chars.as_str();
+    let second_is_upper = rest.chars().next().is_some_and(char::is_uppercase);
+    if !first.is_uppercase() || second_is_upper {
+        return text.to_owned();
+    }
+    let mut out = String::with_capacity(text.len());
+    for ch in first.to_lowercase() {
+        out.push(ch);
+    }
+    out.push_str(rest);
+    out
 }
 
 fn next_distinct_generic_activity(
@@ -1804,9 +2072,53 @@ static PROVE_SUFFIX_RE: LazyLock<Regex> = LazyLock::new(|| {
 
 static TECH_PAREN_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?i)\s*\([^)]*(?:\bpr\b|pat-dev|#\d+|\berp-\d+|\broy-\d+|\bw\d+\b|\b[a-z]{2,6}\d+[a-z]?\b|\b[0-9a-f]{7,40}\b|\.(?:ts|tsx|cs|sql|rs|js|json|yml|yaml)\b|(?-i:\b[A-Z]{2,6}[_-][A-Z0-9-]+\b)|(?-i:\b[a-z]{2,}[A-Z][A-Za-z0-9]*\b)|\b(?:true|false|null)\b|\bprod\b|\bmain\s+fix\b|\bowner\b|\binherited\b|\bfound\s+by\b|\bit\s+was\s+there\s+before\b|\bfixture\b|\brepro\b|\bstaging\b|\blocal\b|->)[^)]*\)",
+        r"(?i)\s*\([^)]*(?:\bpr\b|pat-dev|#\d+|\berp-\d+|\broy-\d+|\bw\d+\b|\br\d+[a-z0-9]*\b|\b[a-z]{2,10}\d+[a-z0-9]*\b|\b[0-9a-f]{7,40}\b|\.(?:ts|tsx|cs|sql|rs|js|json|yml|yaml)\b|(?-i:\b[A-Z]{2,6}[_-][A-Z0-9-]+\b)|(?-i:\b[a-z]{2,}[A-Z][A-Za-z0-9]*\b)|\b(?:true|false|null)\b|\bprod\b|\bmain\s+fix\b|\bowner\b|\binherited\b|\bfound\s+by\b|\bit\s+was\s+there\s+before\b|\bfixture\b|\brepro\b|\bstaging\b|\blocal\b|->)[^)]*\)",
     )
     .expect("valid tech paren regex")
+});
+
+static TRUNCATED_PAREN_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\s*\([^)]*(?:\.{2,3}|…)?\s*$").expect("valid truncated paren regex")
+});
+
+static PR_SLICE_TAG_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\bPR-[a-z0-9]+(?:\.\.PR-[a-z0-9]+)?:?").expect("valid pr slice regex")
+});
+
+static VERSION_TAG_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\bv\d+(?:\.\d+)?\b").expect("valid version tag regex"));
+
+static CONVENTIONAL_SCOPE_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^(?:fix|feat|chore|perf|docs|refactor|hotfix|bug)\(([^)]+)\)\s*(?::|—|–|-)")
+        .expect("valid conventional scope regex")
+});
+
+static WORKER_PERF_JARGON_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)(?:\bsql\b|\bstatements?\b|\bquer(?:y|ies)\b|\bround\s+trips?\b|\bn\+1\b|\bre-?reads?\b|\breads\s+(?:on|its|the|from)\b|\bread\s+models?\b|\brefetch(?:es|ing)?\b|\bre-?renders?\b|\bquery\s+count\b)",
+    )
+    .expect("valid worker perf jargon regex")
+});
+
+static PERF_PREDICATE_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)\b(?:runs?\s+too\s+many|stays?\s+under|makes?\s+too\s+many|uses?\s+too\s+many|re-?reads?|avoids?\s+(?:duplicate|redundant|extra)?\s*(?:sql|db|database|n\+1|queries|reads|round\s+trips)|cuts?\s+(?:sql|db|database|n\+1|queries|reads|round\s+trips)|reduces?\s+(?:sql|db|database|n\+1|queries|reads|round\s+trips))\b",
+    )
+    .expect("valid perf predicate regex")
+});
+
+static PERF_TARGET_PREPOSITION_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)\b(?:when\s+loading|when\s+opening|when\s+saving|during|on|for|in)\s+([a-z0-9][a-z0-9\s'-]{2,48})$",
+    )
+    .expect("valid perf target preposition regex")
+});
+
+static PERF_NOISE_WORDS_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)\b(?:sql|db|database|ef\s+core|efcore|ef|n\+1|statements?|budgets?|queries|query|round\s+trips?|reads?)\b",
+    )
+    .expect("valid perf noise words regex")
 });
 
 static BOOKING_HEX_RE: LazyLock<Regex> = LazyLock::new(|| {
@@ -1815,7 +2127,7 @@ static BOOKING_HEX_RE: LazyLock<Regex> = LazyLock::new(|| {
 
 static TECH_ID_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?:\b(?:ERP|ROY|erp|roy)-\d+:?|\b(?:PR|pr)\s*#\d+:?|\bW\d+:?|\bV\d+[a-z]?:?|#\d+\b|\bS\d+(?:/\d+)?:?|\b[A-Z]{2,6}\d+[a-z]?:?)",
+        r"(?:\b(?:ERP|ROY|erp|roy)-\d+:?|\b(?:PR|pr)\s*#\d+:?|\b[WRV]\d+[a-z0-9]*:?|#\d+\b|\bS\d+(?:/\d+)?:?|\b[A-Z]{2,10}\d+[a-z0-9]*:?)",
     )
     .expect("valid tech id regex")
 });
@@ -1910,9 +2222,14 @@ static SPACE_BEFORE_PUNCT_RE: LazyLock<Regex> =
 
 static SURVIVING_JARGON_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?:\bW\d+\b|\bV\d+[a-z]?\b|\b[A-Z]{2,6}\d+[a-z]?\b|(?i)\b(?:erp|roy)-\d+|(?i)\brsh(?:[-_a-z0-9]*)?\b|#\d+|(?i)\bpat-dev[a-z0-9-]*\b|(?i)\b[a-z0-9-]+-ts\b|(?i)\blocalhost\b|\b127\.0\.0\.1\b|(?i)\bsha\b|(?i)\.(?:ts|tsx|cs|sql|rs|js|jsx|json|yml|yaml|sh|md)\b|(?i)(?:^|[\s(])(?:src|app|backend|crates|scripts|docs|tests|migrations|tools)/|/Users/|~/)",
+        r"(?:\b[WRV]\d+[a-z0-9]*\b|\b[A-Z]{2,10}\d+[a-z0-9]*\b|(?i)\b(?:erp|roy)-\d+|(?i)\brsh(?:[-_a-z0-9]*)?\b|#\d+|(?i)\b(?:oom|gib|mib|kib|ef|pr)\b|(?i)\bpat-dev[a-z0-9-]*\b|(?i)\b[a-z0-9-]+-ts\b|(?i)\blocalhost\b|\b127\.0\.0\.1\b|(?i)\bsha\b|(?i)\.(?:ts|tsx|cs|sql|rs|js|jsx|json|yml|yaml|sh|md)\b|(?i)(?:^|[\s(])(?:src|app|backend|crates|scripts|docs|tests|migrations|tools)/|/Users/|~/)",
     )
     .expect("valid surviving jargon regex")
+});
+
+static WORKER_DEFECT_SIGNAL_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\b(?:too\s+many|re-?reads?|tests?\s+red|main\s+red|oom)\b")
+        .expect("valid worker defect signal regex")
 });
 
 static BUG_SIGNAL_RE: LazyLock<Regex> = LazyLock::new(|| {
@@ -2303,12 +2620,14 @@ mod tests {
                 task_title: Some(
                     "Bug: W1526 Package transfers vehicle picker on pat-dev2-ts".to_owned(),
                 ),
+                fallback_title: None,
                 task_bug_hint: BugHint::Bug,
                 task_stage_hint: "building".to_owned(),
             },
             RawStaffWorkerInput {
                 state: "initializing".to_owned(),
                 task_title: Some("Optimize EF Core SQL query budget for RSH".to_owned()),
+                fallback_title: None,
                 task_bug_hint: BugHint::Normal,
                 task_stage_hint: "review".to_owned(),
             },
@@ -2317,12 +2636,14 @@ mod tests {
                 task_title: Some(
                     "WDBL1 pat-dev3-ts 8a2931f9-0000-0000-0000-000000000000".to_owned(),
                 ),
+                fallback_title: None,
                 task_bug_hint: BugHint::Normal,
                 task_stage_hint: String::new(),
             },
             RawStaffWorkerInput {
                 state: "closed".to_owned(),
                 task_title: Some("Closed worker".to_owned()),
+                fallback_title: None,
                 task_bug_hint: BugHint::Normal,
                 task_stage_hint: String::new(),
             },
@@ -2579,6 +2900,7 @@ mod tests {
             .map(|_| RawStaffWorkerInput {
                 state: "running".to_owned(),
                 task_title: None,
+                fallback_title: None,
                 task_bug_hint: BugHint::Normal,
                 task_stage_hint: String::new(),
             })
@@ -2607,18 +2929,21 @@ mod tests {
                     "Main fix: Save refreshes the booking workspace after a colleague's change (W1513)"
                         .to_owned(),
                 ),
+                fallback_title: None,
                 task_bug_hint: BugHint::Bug,
                 task_stage_hint: "building".to_owned(),
             },
             RawStaffWorkerInput {
                 state: "running".to_owned(),
                 task_title: None,
+                fallback_title: None,
                 task_bug_hint: BugHint::Normal,
                 task_stage_hint: String::new(),
             },
             RawStaffWorkerInput {
                 state: "running".to_owned(),
                 task_title: None,
+                fallback_title: None,
                 task_bug_hint: BugHint::Normal,
                 task_stage_hint: String::new(),
             },
@@ -2879,5 +3204,119 @@ mod tests {
             infer_staff_area("Price search on invoices"),
             StaffArea::InvoicesAndBilling
         );
+    }
+
+    #[test]
+    fn rewrites_technical_worker_titles_to_specific_plain_english_without_jargon() {
+        let cases = [
+            (
+                "perf(bookings): booking item edit stays under its SQL statement budget (WMF6)",
+                None,
+                "building",
+                "builder",
+                "Speeding up booking line edits",
+            ),
+            (
+                "Booking line edit runs too many SQL statements: 2 main tests red since #2971",
+                Some(
+                    "perf(bookings): booking item edit stays under its SQL statement budget (WMF6)",
+                ),
+                "building",
+                "fixer",
+                "Speeding up booking line edits",
+            ),
+            (
+                "Saving only a sell price re-reads the whole booking and its checks (service edit...",
+                Some("fix(bookings): a sell-only save checks for unsettled changes once (WSELL1)"),
+                "review",
+                "checker",
+                "Faster sell-price saves on bookings",
+            ),
+            (
+                "Saving only a sell price re-reads the whole booking and its checks (service edit)",
+                None,
+                "building",
+                "fixer",
+                "Faster sell-price saves on bookings",
+            ),
+            (
+                "Architecture tests: peak memory 8.0 GiB -> 2.75 GiB (W1537)",
+                None,
+                "building",
+                "builder",
+                "Faster, lighter quality checks",
+            ),
+            (
+                "Itinerary v5 S5: Print from the Days view and Day text to write",
+                None,
+                "building",
+                "builder",
+                "Itinerary printing and day text",
+            ),
+            (
+                "W1479 PR-4: Extra protection checks only its own lines",
+                None,
+                "building",
+                "builder",
+                "Protecting extras on booking lines",
+            ),
+            (
+                "W1479 PR-4: Extra protection checks only its own lines",
+                Some("Buttons follow the density, one height per place (W1567, resume of #2560)"),
+                "building",
+                "builder",
+                "Buttons follow the density, one height per place",
+            ),
+            (
+                "Cut database round trips when loading hotel availability search",
+                None,
+                "building",
+                "builder",
+                "Speeding up hotel availability search",
+            ),
+            (
+                "Fix N+1 queries on transfer schedules (WTRLANG1)",
+                None,
+                "building",
+                "fixer",
+                "Speeding up transfer schedules",
+            ),
+        ];
+
+        for (task_title, fallback_title, stage_hint, expected_role, expected_activity) in cases {
+            let input = RawStaffWorkerInput {
+                state: "running".to_owned(),
+                task_title: Some(task_title.to_owned()),
+                fallback_title: fallback_title.map(str::to_owned),
+                task_bug_hint: BugHint::Normal,
+                task_stage_hint: stage_hint.to_owned(),
+            };
+            let snapshot = build_staff_status(&[], &[input], NOW);
+            assert_eq!(snapshot.workers.len(), 1, "for {task_title}");
+            let badge = &snapshot.workers[0];
+            assert_eq!(badge.role, expected_role, "role mismatch for {task_title}");
+            assert_eq!(
+                badge.activity, expected_activity,
+                "activity mismatch for {task_title}"
+            );
+            assert!(
+                !contains_forbidden_staff_jargon(&badge.activity),
+                "jargon leaked for {task_title}: {}",
+                badge.activity
+            );
+        }
+    }
+
+    #[test]
+    fn forbidden_staff_jargon_rejects_internal_codes_units_and_acronyms() {
+        for forbidden in [
+            "W1514", "W1554", "#3028", "SQL", "OOM", "8.0 GiB", "PR", "CI", "EF", "Paseo",
+            "WSELL1", "WMF6", "R3028", "1a2b3c4d",
+        ] {
+            assert!(
+                contains_forbidden_staff_jargon(forbidden),
+                "expected forbidden jargon detector to reject: {forbidden}"
+            );
+        }
     }
 }

@@ -6,12 +6,12 @@
 //! [`coord_domain::build_staff_status`].
 //!
 //! A live worker's topic resolves in this order: its task or playbook run, its PR-owner
-//! claim (`pr_owners` table and `pr-owners.tsv`), a known PR number inside its label, and
-//! finally an unclaimed playbook run for a generic session label.
+//! claim (`pr_owners` table and `pr-owners.tsv`), a known PR number inside its label, a
+//! recent `waiting.tsv` claim, and finally an unclaimed playbook run for a generic session label.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, OpenOptions};
-use std::io::{self, Write as _};
+use std::io::{self, Read as _, Seek as _, SeekFrom, Write as _};
 #[cfg(unix)]
 use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
@@ -21,7 +21,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use coord_domain::{
     BugHint, LiveStatus, PrChecksState, PrPresence, RawStaffTaskInput, RawStaffWorkerInput,
     StaffStatusSnapshot, WorkerAssignment, build_staff_status, parse_touched_secs,
-    sanitize_staff_cached_title, sanitize_staff_update,
+    parse_waiting_tsv, sanitize_staff_cached_title, sanitize_staff_update,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -41,6 +41,8 @@ const MIN_STAFF_COPY_SCHEMA_VERSION: i64 = 15;
 const MIN_PR_OWNER_SCHEMA_VERSION: i64 = 18;
 const MONITOR_STALE_LIMIT_SECS: i64 = 300;
 const MILLIS_CUTOFF: i64 = 10_000_000_000;
+const MAX_WAITING_TSV_TAIL_BYTES: u64 = 64 * 1024;
+const MAX_WAITING_TSV_TAIL_LINES: usize = 250;
 static SNAPSHOT_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 #[derive(sqlx::FromRow)]
@@ -145,6 +147,20 @@ struct PrOwnerLookup {
     by_worker: BTreeMap<String, PrOwnerEntry>,
 }
 
+/// Newest task or PR claim extracted from recent `waiting.tsv` rows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct WaitingClaim {
+    task_id: Option<String>,
+    pr: Option<i64>,
+}
+
+/// Newest recent `waiting.tsv` claim per 8-char session prefix and per worker code (lowercase).
+#[derive(Default)]
+struct WaitingTsvLookup {
+    by_session: BTreeMap<String, WaitingClaim>,
+    by_worker: BTreeMap<String, WaitingClaim>,
+}
+
 struct UnmatchedRun {
     worker_key: String,
     task_id: String,
@@ -239,6 +255,7 @@ async fn load_staff_status(db_path: &str, now_secs: i64) -> Result<CommandReply,
     let pr_lookup = summarize_prs(prs);
     let playbook_lookup = index_playbooks(playbooks, &pr_lookup.pr_to_task);
     let owner_lookup = index_pr_owners(owner_claims);
+    let waiting_lookup = load_waiting_tsv_lookup().await;
     let copy_map = index_staff_copy(copies);
     let live_agents = load_fresh_live_agents(db_path, now_secs).await;
     let (worker_inputs, live_assigned_tasks) = join_workers(
@@ -247,6 +264,7 @@ async fn load_staff_status(db_path: &str, now_secs: i64) -> Result<CommandReply,
         &pr_lookup,
         &playbook_lookup,
         &owner_lookup,
+        &waiting_lookup,
         &copy_map,
     );
     let inputs = join_inputs(
@@ -636,6 +654,233 @@ fn note_worker_code(note: &str) -> Option<&str> {
     is_worker_code(head).then_some(head)
 }
 
+/// `COORD_WAITING_TSV`, else `~/coord/waiting.tsv`.
+fn waiting_tsv_path() -> Option<PathBuf> {
+    let non_empty = |name: &str| {
+        std::env::var(name)
+            .ok()
+            .map(|val| val.trim().to_owned())
+            .filter(|val| !val.is_empty())
+    };
+    non_empty("COORD_WAITING_TSV")
+        .map(PathBuf::from)
+        .or_else(|| non_empty("HOME").map(|home| Path::new(&home).join("coord/waiting.tsv")))
+}
+
+async fn load_waiting_tsv_lookup() -> WaitingTsvLookup {
+    let Some(path) = waiting_tsv_path() else {
+        return WaitingTsvLookup::default();
+    };
+    let read_path = path.clone();
+    match tokio::task::spawn_blocking(move || read_tail_lines(&read_path)).await {
+        Ok(Ok(tail)) => parse_waiting_tsv_claims(&tail),
+        Ok(Err(err)) => {
+            if err.kind() == io::ErrorKind::PermissionDenied {
+                let _ = writeln!(
+                    io::stderr().lock(),
+                    "coord-intake: permission denied reading waiting.tsv {}: {err}",
+                    path.display()
+                );
+            }
+            WaitingTsvLookup::default()
+        }
+        Err(_) => WaitingTsvLookup::default(),
+    }
+}
+
+/// Read at most the tail [`MAX_WAITING_TSV_TAIL_BYTES`] and last [`MAX_WAITING_TSV_TAIL_LINES`]
+/// lines from `path` without loading the entire file.
+fn read_tail_lines(path: &Path) -> io::Result<String> {
+    let mut file = fs::File::open(path)?;
+    let len = file.metadata()?.len();
+    let trimmed_head = len > MAX_WAITING_TSV_TAIL_BYTES;
+    if trimmed_head {
+        file.seek(SeekFrom::Start(len - MAX_WAITING_TSV_TAIL_BYTES))?;
+    }
+    let mut buf = Vec::new();
+    file.take(MAX_WAITING_TSV_TAIL_BYTES)
+        .read_to_end(&mut buf)?;
+    let text = String::from_utf8_lossy(&buf);
+    let body = if trimmed_head {
+        text.split_once('\n').map_or("", |(_, rest)| rest)
+    } else {
+        text.as_ref()
+    };
+    let lines: Vec<&str> = body.lines().collect();
+    let keep_from = lines.len().saturating_sub(MAX_WAITING_TSV_TAIL_LINES);
+    Ok(lines[keep_from..].join("\n"))
+}
+
+/// Extract recent worker-code and 8-char session claims from `waiting.tsv` rows.
+///
+/// Rows are processed in chronological order so the newest claim per worker wins. Multi-item
+/// `PASS` summary broadcasts are ignored so unrelated workers and tasks never cross-link.
+fn parse_waiting_tsv_claims(raw: &str) -> WaitingTsvLookup {
+    let mut lookup = WaitingTsvLookup::default();
+    for row in parse_waiting_tsv(raw) {
+        if row.status.eq_ignore_ascii_case("PASS") {
+            continue;
+        }
+        let task_id = extract_task_ids_in_text(&row.text).into_iter().next();
+        let pr = extract_pr_number_in_text(&row.text);
+        if task_id.is_none() && pr.is_none() {
+            continue;
+        }
+        let claim = WaitingClaim { task_id, pr };
+
+        let sender = row.sender.trim();
+        let mut matched_actor = false;
+        let mut text_workers_count: Option<usize> = None;
+        if let Some(prefix) = owner_session_prefix(sender) {
+            lookup.by_session.insert(prefix, claim.clone());
+            matched_actor = true;
+        } else if is_worker_code(sender) {
+            lookup
+                .by_worker
+                .insert(sender.to_ascii_lowercase(), claim.clone());
+            matched_actor = true;
+        } else if is_coordinator_actor(sender) {
+            for recipient in &row.recipients {
+                let recipient = recipient.trim();
+                if let Some(prefix) = owner_session_prefix(recipient) {
+                    lookup.by_session.insert(prefix, claim.clone());
+                    matched_actor = true;
+                } else if is_worker_code(recipient) {
+                    lookup
+                        .by_worker
+                        .insert(recipient.to_ascii_lowercase(), claim.clone());
+                    matched_actor = true;
+                }
+            }
+            if !matched_actor {
+                let text_workers = extract_text_worker_codes(&row.text);
+                text_workers_count = Some(text_workers.len());
+                if text_workers.len() == 1 {
+                    lookup
+                        .by_worker
+                        .insert(text_workers[0].to_ascii_lowercase(), claim.clone());
+                    matched_actor = true;
+                }
+            }
+        }
+
+        if matched_actor || is_coordinator_actor(sender) {
+            let count =
+                text_workers_count.unwrap_or_else(|| extract_text_worker_codes(&row.text).len());
+            if matched_actor || count <= 1 {
+                for prefix in extract_text_session_prefixes(&row.text) {
+                    lookup.by_session.insert(prefix, claim.clone());
+                }
+            }
+        }
+    }
+    lookup
+}
+
+impl WaitingTsvLookup {
+    fn claim_for(&self, agent: &ObservedAgent) -> Option<&WaitingClaim> {
+        if let Some(claim) = agent
+            .id_prefix
+            .as_ref()
+            .and_then(|prefix| self.by_session.get(prefix))
+        {
+            return Some(claim);
+        }
+        agent
+            .label_key
+            .iter()
+            .chain(agent.label_tokens.iter())
+            .find_map(|key| self.by_worker.get(key).or_else(|| self.by_session.get(key)))
+    }
+}
+
+fn is_coordinator_actor(token: &str) -> bool {
+    matches!(
+        token.to_ascii_lowercase().as_str(),
+        "main" | "pp" | "coord" | "owner" | "monitor"
+    )
+}
+
+/// True for a tracker task ID such as `W1553` or `W1269` (uppercase `W` + 2..=6 digits only).
+fn is_task_id(token: &str) -> bool {
+    let Some(digits) = token.strip_prefix('W') else {
+        return false;
+    };
+    (2..=6).contains(&digits.len()) && digits.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// Extract distinct `W####` task IDs mentioned in text, preserving order of appearance.
+fn extract_task_ids_in_text(text: &str) -> Vec<String> {
+    let mut ids = Vec::new();
+    for raw_token in text.split(|ch: char| !ch.is_ascii_alphanumeric()) {
+        if is_task_id(raw_token) && !ids.iter().any(|existing| existing == raw_token) {
+            ids.push(raw_token.to_owned());
+        }
+    }
+    ids
+}
+
+/// Extract the first `#NNNN` pull request number mentioned in text.
+fn extract_pr_number_in_text(text: &str) -> Option<i64> {
+    let bytes = text.as_bytes();
+    let mut idx = 0_usize;
+    while idx < bytes.len() {
+        if bytes[idx] == b'#' {
+            let preceded_by_alnum = idx > 0 && bytes[idx - 1].is_ascii_alphanumeric();
+            if !preceded_by_alnum {
+                let start = idx + 1;
+                let mut end = start;
+                while end < bytes.len() && bytes[end].is_ascii_digit() {
+                    end += 1;
+                }
+                let digit_len = end - start;
+                let followed_by_alpha = end < bytes.len() && bytes[end].is_ascii_alphabetic();
+                if (2..=6).contains(&digit_len)
+                    && !followed_by_alpha
+                    && let Ok(num) = text[start..end].parse::<i64>()
+                    && num > 0
+                {
+                    return Some(num);
+                }
+            }
+        }
+        idx += 1;
+    }
+    None
+}
+
+/// Extract distinct non-task worker codes (such as `WITFX1`, `WMAN9`, `R3028`) from ledger text.
+fn extract_text_worker_codes(text: &str) -> Vec<String> {
+    let mut codes = Vec::new();
+    for token in text.split(|ch: char| !ch.is_ascii_alphanumeric()) {
+        if is_worker_code(token)
+            && !is_task_id(token)
+            && !codes
+                .iter()
+                .any(|existing: &String| existing.eq_ignore_ascii_case(token))
+        {
+            codes.push(token.to_owned());
+        }
+    }
+    codes
+}
+
+/// Extract 8-char hex session prefixes from ledger text (standalone 8-hex or UUID prefixes).
+fn extract_text_session_prefixes(text: &str) -> Vec<String> {
+    let mut prefixes = Vec::new();
+    for token in text.split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '-')) {
+        let trimmed = token.trim_matches('-');
+        let Some(prefix) = owner_session_prefix(trimmed) else {
+            continue;
+        };
+        let valid_len = trimmed.len() == 8 || (trimmed.len() > 8 && trimmed.as_bytes()[8] == b'-');
+        if valid_len && !prefixes.iter().any(|existing| existing == &prefix) {
+            prefixes.push(prefix);
+        }
+    }
+    prefixes
+}
+
 async fn fetch_staff_copy(conn: &mut SqliteConnection) -> Result<Vec<StaffCopyRow>, AppError> {
     let rows = sqlx::query_as::<_, StaffCopyRow>(
         "SELECT task_id, source_hash, staff_title, staff_update, updated_at \
@@ -910,17 +1155,25 @@ fn is_working_agent_status(status: &str) -> bool {
     matches!(status, "running" | "initializing" | "working" | "active")
 }
 
-/// What a live worker is on: a tracked task, or a PR that has no task in view.
+/// What a live worker is on: a tracked task (with optional linked PR fallback title),
+/// or a PR that has no matching task in view.
 enum WorkerTopic<'a> {
-    Task(&'a StaffTaskRow, String),
-    Pr { title: &'a str, step: String },
+    Task {
+        task: &'a StaffTaskRow,
+        step: String,
+        fallback_pr_title: Option<&'a str>,
+    },
+    Pr {
+        title: &'a str,
+        step: String,
+    },
 }
 
 impl WorkerTopic<'_> {
     fn with_step(mut self, run_step: &str) -> Self {
         if !run_step.is_empty() {
             match &mut self {
-                Self::Task(_, step) | Self::Pr { step, .. } => run_step.clone_into(step),
+                Self::Task { step, .. } | Self::Pr { step, .. } => run_step.clone_into(step),
             }
         }
         self
@@ -941,27 +1194,66 @@ struct TopicIndex<'a> {
     prs: &'a PrLookup,
     playbooks: &'a PlaybookLookup,
     owners: &'a PrOwnerLookup,
+    waiting: &'a WaitingTsvLookup,
 }
 
 impl<'a> TopicIndex<'a> {
-    /// The PR's task when it is in view, else the PR's own title; unknown PRs yield `None`.
+    /// The PR's task when it is in view (with the PR title as fallback), else the PR's own title.
+    ///
+    /// When the PR title explicitly names a different `W####` task than the stale `SQLite` link,
+    /// prefer that named task or the PR's own title so a stale task attachment cannot override it.
     fn pr_topic(&self, pr: i64) -> Option<WorkerTopic<'a>> {
         let step = self.playbooks.by_pr.get(&pr).cloned().unwrap_or_default();
+        let pr_title = self.prs.pr_title_by_num.get(&pr).map(String::as_str);
         if let Some(task) = self
             .prs
             .pr_to_task
             .get(&pr)
-            .and_then(|task_id| self.tasks_by_id.get(task_id.as_str()))
+            .and_then(|task_id| self.tasks_by_id.get(task_id.as_str()).copied())
         {
-            return Some(WorkerTopic::Task(task, step));
-        }
-        self.prs
-            .pr_title_by_num
-            .get(&pr)
-            .map(|title| WorkerTopic::Pr {
-                title: title.as_str(),
+            if let Some(title) = pr_title {
+                let named_tasks = extract_task_ids_in_text(title);
+                if !named_tasks.is_empty()
+                    && !named_tasks
+                        .iter()
+                        .any(|id| id.eq_ignore_ascii_case(&task.id))
+                {
+                    if let Some(named_task) = named_tasks
+                        .iter()
+                        .find_map(|id| self.tasks_by_id.get(id.as_str()).copied())
+                    {
+                        return Some(WorkerTopic::Task {
+                            task: named_task,
+                            step,
+                            fallback_pr_title: Some(title),
+                        });
+                    }
+                    return Some(WorkerTopic::Pr { title, step });
+                }
+            }
+            return Some(WorkerTopic::Task {
+                task,
                 step,
-            })
+                fallback_pr_title: pr_title,
+            });
+        }
+        pr_title.map(|title| WorkerTopic::Pr { title, step })
+    }
+
+    fn waiting_topic(&self, claim: &WaitingClaim) -> Option<WorkerTopic<'a>> {
+        if let Some(task_id) = claim.task_id.as_deref()
+            && let Some(task) = self.tasks_by_id.get(task_id).copied()
+        {
+            let fallback_pr_title = claim
+                .pr
+                .and_then(|pr| self.prs.pr_title_by_num.get(&pr).map(String::as_str));
+            return Some(WorkerTopic::Task {
+                task,
+                step: String::new(),
+                fallback_pr_title,
+            });
+        }
+        claim.pr.and_then(|pr| self.pr_topic(pr))
     }
 
     fn resolve(
@@ -975,7 +1267,11 @@ impl<'a> TopicIndex<'a> {
             &self.tasks_by_id,
             self.playbooks,
         )
-        .map(|(task, step)| WorkerTopic::Task(task, step))
+        .map(|(task, step)| WorkerTopic::Task {
+            task,
+            step,
+            fallback_pr_title: None,
+        })
         .or_else(|| claim.and_then(|entry| self.pr_topic(entry.pr)))
         .or_else(|| {
             agent
@@ -983,6 +1279,11 @@ impl<'a> TopicIndex<'a> {
                 .as_deref()
                 .and_then(|label| embedded_label_pr(label, &self.prs.pr_title_by_num))
                 .and_then(|pr| self.pr_topic(pr))
+        })
+        .or_else(|| {
+            self.waiting
+                .claim_for(agent)
+                .and_then(|entry| self.waiting_topic(entry))
         })
     }
 }
@@ -993,6 +1294,7 @@ fn join_workers(
     prs: &PrLookup,
     playbooks: &PlaybookLookup,
     owners: &PrOwnerLookup,
+    waiting: &WaitingTsvLookup,
     copy_map: &BTreeMap<String, StaffCopyRow>,
 ) -> (Vec<RawStaffWorkerInput>, BTreeSet<String>) {
     let index = TopicIndex {
@@ -1001,6 +1303,7 @@ fn join_workers(
         prs,
         playbooks,
         owners,
+        waiting,
     };
     let mut live_assigned_tasks = BTreeSet::new();
     let mut worker_inputs = Vec::with_capacity(agents.len());
@@ -1016,8 +1319,12 @@ fn join_workers(
         {
             topic = claim_next_playbook_task(&index, &mut used_playbook_workers);
         }
-        let (task_title, task_stage_hint, task_bug_hint) = match topic {
-            Some(WorkerTopic::Task(task, step_override)) => {
+        let (task_title, fallback_title, task_stage_hint, task_bug_hint) = match topic {
+            Some(WorkerTopic::Task {
+                task,
+                step: step_override,
+                fallback_pr_title,
+            }) => {
                 live_assigned_tasks.insert(task.id.clone());
                 let title = matching_copy(task, copy_map)
                     .map_or_else(|| task.title.clone(), |copy| copy.staff_title.clone());
@@ -1028,25 +1335,38 @@ fn join_workers(
                     step_override
                 };
                 let pr_presence = pr_summary.map_or(PrPresence::None, |pr| pr.pr_presence);
-                let pr_titles = pr_summary
-                    .into_iter()
-                    .flat_map(|pr| pr.pr_numbers.iter())
-                    .filter_map(|n| prs.pr_title_by_num.get(n))
-                    .map(String::as_str);
+                let fallback = fallback_pr_title
+                    .or_else(|| {
+                        pr_summary
+                            .into_iter()
+                            .flat_map(|pr| pr.pr_numbers.iter())
+                            .find_map(|n| prs.pr_title_by_num.get(n).map(String::as_str))
+                    })
+                    .map(str::to_owned);
+                let pr_titles = fallback_pr_title.into_iter().chain(
+                    pr_summary
+                        .into_iter()
+                        .flat_map(|pr| pr.pr_numbers.iter())
+                        .filter_map(|n| prs.pr_title_by_num.get(n))
+                        .map(String::as_str),
+                );
                 let bug_hint =
                     worker_bug_hint(duty, std::iter::once(task.title.as_str()).chain(pr_titles));
                 (
                     Some(title),
+                    fallback,
                     worker_stage_hint(duty, step, pr_presence, &task.state),
                     bug_hint,
                 )
             }
             Some(WorkerTopic::Pr { title, step }) => (
                 Some(title.to_owned()),
+                None,
                 worker_stage_hint(duty, step, PrPresence::None, "building"),
                 worker_bug_hint(duty, std::iter::once(title)),
             ),
             None => (
+                None,
                 None,
                 worker_stage_hint(duty, String::new(), PrPresence::None, ""),
                 BugHint::Normal,
@@ -1056,6 +1376,7 @@ fn join_workers(
         worker_inputs.push(RawStaffWorkerInput {
             state: agent.status.clone(),
             task_title,
+            fallback_title,
             task_bug_hint,
             task_stage_hint,
         });
@@ -1120,6 +1441,15 @@ const BUG_TITLE_WORDS: &[&str] = &[
 ];
 
 fn title_signals_bug(title: &str) -> bool {
+    let lower = title.to_ascii_lowercase();
+    if lower.contains("too many")
+        || lower.contains("re-read")
+        || lower.contains("reread")
+        || lower.contains("tests red")
+        || lower.contains("main red")
+    {
+        return true;
+    }
     title
         .split(|ch: char| !ch.is_ascii_alphanumeric())
         .any(|word| {
@@ -1209,7 +1539,13 @@ fn claim_next_playbook_task<'a>(
             .then(|| index.tasks_by_id.get(run.task_id.as_str()).copied())
             .flatten()
             .or_else(|| index.tasks_by_worker.get(&run.worker_key).copied())
-            .map(|task| WorkerTopic::Task(task, String::new()))
+            .map(|task| WorkerTopic::Task {
+                task,
+                step: String::new(),
+                fallback_pr_title: run
+                    .pr_number
+                    .and_then(|pr| index.prs.pr_title_by_num.get(&pr).map(String::as_str)),
+            })
             .or_else(|| run.pr_number.and_then(|pr| index.pr_topic(pr)))
             .or_else(|| {
                 collect_worker_index_keys(&run.worker_key)
@@ -1607,6 +1943,7 @@ mod tests {
             &pr_lookup,
             &playbooks,
             &PrOwnerLookup::default(),
+            &WaitingTsvLookup::default(),
             &BTreeMap::new(),
         );
         assert!(assigned.contains("W1533"));
@@ -1663,6 +2000,7 @@ mod tests {
             &pr_lookup,
             &playbooks,
             &PrOwnerLookup::default(),
+            &WaitingTsvLookup::default(),
             &BTreeMap::new(),
         );
         assert!(assigned.is_empty());
@@ -1789,6 +2127,7 @@ mod tests {
             &fleet.prs,
             &fleet.playbooks,
             &fleet.owners,
+            &WaitingTsvLookup::default(),
             &BTreeMap::new(),
         )
         .0
@@ -1947,5 +2286,92 @@ mod tests {
         assert_eq!(note_duty("second-pass verifier"), AgentDuty::Checker);
         assert_eq!(note_duty("W3027p implementer"), AgentDuty::Implementer);
         assert_eq!(note_duty("queued"), AgentDuty::Unknown);
+    }
+
+    #[test]
+    fn waiting_tsv_tail_maps_worker_codes_and_sessions_and_ignores_pass_broadcasts() {
+        let raw = "\
+2026-12-17T06:10:00Z\tWITFX1->main\tSTATUS\tW1553 Itinerary v5 S5 building Days view print\t-
+2026-12-17T06:12:00Z\tmain->WMAN9\tDELTA\t#2847 tighten manual service description\t-
+2026-12-17T06:15:00Z\tmain->all\tLAUNCH\tWMAN9 747014a9 #2847\t-
+2026-12-17T06:20:00Z\tmain->all\tPASS\tWITFX1 on #9999; WMAN9 on W9999\t-
+";
+        let lookup = parse_waiting_tsv_claims(raw);
+        assert_eq!(
+            lookup.by_worker.get("witfx1"),
+            Some(&WaitingClaim {
+                task_id: Some("W1553".to_owned()),
+                pr: None,
+            })
+        );
+        assert_eq!(
+            lookup.by_worker.get("wman9"),
+            Some(&WaitingClaim {
+                task_id: None,
+                pr: Some(2847),
+            })
+        );
+        assert_eq!(
+            lookup.by_session.get("747014a9"),
+            Some(&WaitingClaim {
+                task_id: None,
+                pr: Some(2847),
+            })
+        );
+    }
+
+    #[test]
+    fn read_tail_lines_bounds_large_waiting_tsv_to_last_250_lines() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("waiting.tsv");
+        let mut content = String::new();
+        for idx in 1..=600 {
+            use std::fmt::Write as _;
+            let _ = writeln!(
+                content,
+                "2026-12-17T06:00:00Z\tW{idx}->main\tSTATUS\tW{idx} padding line to exceed sixty-four kilobytes for bounded tail read verification\t-"
+            );
+        }
+        fs::write(&path, &content).unwrap();
+
+        let tail = read_tail_lines(&path).unwrap();
+        let lines: Vec<&str> = tail.lines().collect();
+        assert_eq!(lines.len(), MAX_WAITING_TSV_TAIL_LINES);
+        assert!(lines.first().unwrap().contains("W351->main"));
+        assert!(lines.last().unwrap().contains("W600->main"));
+    }
+
+    #[test]
+    fn pr_title_fallback_rescues_stale_or_jargon_linked_task() {
+        let tasks = vec![sample_task(
+            "W1568",
+            "W1479 PR-4: Extra protection checks only its own lines",
+            "",
+            "building",
+        )];
+        let prs = summarize_prs(vec![pr_row(
+            3026,
+            "W1568",
+            "Buttons follow the density, one height per place (W1567, resume of #2560)",
+        )]);
+        let owners = index_pr_owners(parse_pr_owners_tsv(
+            "3026\ta8dcd41c\tWBTN1 implementer\t2026-12-17T06:30:00Z\n",
+        ));
+        let agents = vec![sample_agent("a8dcd41c", "RSH", "running")];
+        let (workers, _) = join_workers(
+            &agents,
+            &tasks,
+            &prs,
+            &index_playbooks(Vec::new(), &prs.pr_to_task),
+            &owners,
+            &WaitingTsvLookup::default(),
+            &BTreeMap::new(),
+        );
+        let badge = badge_for(&workers[0]);
+        assert_eq!(badge.role, "builder");
+        assert_eq!(
+            badge.activity,
+            "Buttons follow the density, one height per place"
+        );
     }
 }
