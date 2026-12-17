@@ -34,6 +34,7 @@ mod monitor_loop;
 pub use monitor_loop::{
     WatchConfig, WatchMode, run_watch_cycle_with_client, run_watch_loop_with_client, watch,
 };
+pub mod oq_rich;
 mod owner_work_store;
 mod placement;
 pub use placement::placement;
