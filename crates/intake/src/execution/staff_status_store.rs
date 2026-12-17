@@ -52,7 +52,9 @@ struct StaffPrRow {
     n: i64,
     task: String,
     state: String,
+    draft: i64,
     checks: String,
+    pushed: String,
     live: String,
 }
 
@@ -62,6 +64,7 @@ struct StaffPlaybookRow {
     task_id: String,
     worker: String,
     current_step: String,
+    updated_at: i64,
 }
 
 #[derive(sqlx::FromRow, Serialize)]
@@ -75,8 +78,10 @@ struct StaffCopyRow {
 
 struct TaskPrSummary {
     pr_presence: PrPresence,
+    has_draft_pr: bool,
     pr_checks: PrChecksState,
     live_status: LiveStatus,
+    latest_pushed_secs: Option<i64>,
     pr_numbers: Vec<i64>,
 }
 
@@ -84,8 +89,10 @@ impl Default for TaskPrSummary {
     fn default() -> Self {
         Self {
             pr_presence: PrPresence::None,
+            has_draft_pr: false,
             pr_checks: PrChecksState::Other,
             live_status: LiveStatus::NotLive,
+            latest_pushed_secs: None,
             pr_numbers: Vec::new(),
         }
     }
@@ -99,7 +106,10 @@ struct PrLookup {
 struct PlaybookLookup {
     by_task: BTreeMap<String, String>,
     by_pr: BTreeMap<i64, String>,
+    updated_by_task: BTreeMap<String, i64>,
+    updated_by_pr: BTreeMap<i64, i64>,
     worker_task: BTreeMap<String, (String, String)>,
+    unmatched_runs: Vec<(String, String, String)>,
 }
 
 struct ObservedAgent {
@@ -381,7 +391,7 @@ async fn fetch_tasks(conn: &mut SqliteConnection) -> Result<Vec<StaffTaskRow>, A
 
 async fn fetch_prs(conn: &mut SqliteConnection) -> Result<Vec<StaffPrRow>, AppError> {
     let rows = sqlx::query_as::<_, StaffPrRow>(
-        "SELECT n, task, state, checks, live \
+        "SELECT n, task, state, draft, checks, pushed, live \
          FROM tracker_prs \
          WHERE project = 'royalsilkholidays/rsh-erp' \
            AND task != '' \
@@ -395,7 +405,7 @@ async fn fetch_prs(conn: &mut SqliteConnection) -> Result<Vec<StaffPrRow>, AppEr
 
 async fn fetch_playbooks(conn: &mut SqliteConnection) -> Result<Vec<StaffPlaybookRow>, AppError> {
     let rows = sqlx::query_as::<_, StaffPlaybookRow>(
-        "SELECT pr_number, task_id, worker, current_step \
+        "SELECT pr_number, task_id, worker, current_step, updated_at \
          FROM playbook_runs \
          WHERE status IN ('running', 'waiting')",
     )
@@ -429,10 +439,21 @@ fn summarize_prs(rows: Vec<StaffPrRow>) -> PrLookup {
             .or_insert_with(|| task_id.to_owned());
         let entry = by_task.entry(task_id.to_owned()).or_default();
         entry.pr_numbers.push(row.n);
+        if let Some(pushed_secs) = parse_touched_secs(&row.pushed) {
+            entry.latest_pushed_secs = Some(
+                entry
+                    .latest_pushed_secs
+                    .map_or(pushed_secs, |prev| prev.max(pushed_secs)),
+            );
+        }
         if row.state.trim().eq_ignore_ascii_case("open") {
-            entry.pr_presence = PrPresence::Open;
-            if is_passing_check(row.checks.trim()) {
-                entry.pr_checks = PrChecksState::Passing;
+            if row.draft != 0 {
+                entry.has_draft_pr = true;
+            } else {
+                entry.pr_presence = PrPresence::Open;
+                if is_passing_check(row.checks.trim()) {
+                    entry.pr_checks = PrChecksState::Passing;
+                }
             }
         }
         if !row.live.trim().is_empty() {
@@ -457,7 +478,10 @@ fn index_playbooks(
 ) -> PlaybookLookup {
     let mut by_task = BTreeMap::new();
     let mut by_pr = BTreeMap::new();
+    let mut updated_by_task = BTreeMap::new();
+    let mut updated_by_pr = BTreeMap::new();
     let mut worker_task = BTreeMap::new();
+    let mut unmatched_runs = Vec::new();
     for row in rows {
         let step = row.current_step.trim();
         let resolved_task = if row.task_id.trim().is_empty() {
@@ -468,14 +492,29 @@ fn index_playbooks(
             row.task_id.trim()
         };
         let worker = row.worker.trim();
-        if !step.is_empty() {
-            if !resolved_task.is_empty() {
+        let updated_secs = normalize_unix_secs(row.updated_at);
+        if !resolved_task.is_empty() {
+            if !step.is_empty() {
                 by_task
                     .entry(resolved_task.to_owned())
                     .or_insert_with(|| step.to_owned());
             }
-            if let Some(pr_number) = row.pr_number {
+            if let Some(ts) = updated_secs {
+                updated_by_task
+                    .entry(resolved_task.to_owned())
+                    .and_modify(|prev: &mut i64| *prev = (*prev).max(ts))
+                    .or_insert(ts);
+            }
+        }
+        if let Some(pr_number) = row.pr_number {
+            if !step.is_empty() {
                 by_pr.entry(pr_number).or_insert_with(|| step.to_owned());
+            }
+            if let Some(ts) = updated_secs {
+                updated_by_pr
+                    .entry(pr_number)
+                    .and_modify(|prev: &mut i64| *prev = (*prev).max(ts))
+                    .or_insert(ts);
             }
         }
         if !worker.is_empty() && !resolved_task.is_empty() {
@@ -485,12 +524,33 @@ fn index_playbooks(
                     .or_insert_with(|| (resolved_task.to_owned(), step.to_owned()));
             }
         }
+        if !worker.is_empty() {
+            unmatched_runs.push((
+                worker.to_ascii_lowercase(),
+                resolved_task.to_owned(),
+                step.to_owned(),
+            ));
+        }
     }
     PlaybookLookup {
         by_task,
         by_pr,
+        updated_by_task,
+        updated_by_pr,
         worker_task,
+        unmatched_runs,
     }
+}
+
+fn normalize_unix_secs(raw: i64) -> Option<i64> {
+    if raw <= 0 {
+        return None;
+    }
+    Some(if raw >= MILLIS_CUTOFF {
+        raw / 1_000
+    } else {
+        raw
+    })
 }
 
 fn index_staff_copy(rows: Vec<StaffCopyRow>) -> BTreeMap<String, StaffCopyRow> {
@@ -626,8 +686,20 @@ fn join_workers(
     let mut live_assigned_tasks = BTreeSet::new();
     let mut worker_inputs = Vec::with_capacity(agents.len());
 
+    let mut used_playbook_workers = BTreeSet::new();
     for agent in agents {
-        let matched = resolve_agent_task(agent, &tasks_by_worker, &tasks_by_id, playbooks);
+        let mut matched = resolve_agent_task(agent, &tasks_by_worker, &tasks_by_id, playbooks);
+        if matched.is_none()
+            && is_working_agent_status(&agent.status)
+            && agent.label_key.as_deref() == Some("rsh")
+        {
+            matched = claim_next_playbook_task(
+                playbooks,
+                &tasks_by_id,
+                &tasks_by_worker,
+                &mut used_playbook_workers,
+            );
+        }
         let (task_title, task_stage_hint) = match matched {
             Some((task, step_override)) => {
                 live_assigned_tasks.insert(task.id.clone());
@@ -660,6 +732,28 @@ fn join_workers(
     }
 
     (worker_inputs, live_assigned_tasks)
+}
+
+fn claim_next_playbook_task<'a>(
+    playbooks: &PlaybookLookup,
+    tasks_by_id: &BTreeMap<&str, &'a StaffTaskRow>,
+    tasks_by_worker: &BTreeMap<String, &'a StaffTaskRow>,
+    used: &mut BTreeSet<String>,
+) -> Option<(&'a StaffTaskRow, String)> {
+    for (worker_key, task_id, step) in &playbooks.unmatched_runs {
+        if used.contains(worker_key) {
+            continue;
+        }
+        let task = (!task_id.is_empty())
+            .then(|| tasks_by_id.get(task_id.as_str()).copied())
+            .flatten()
+            .or_else(|| tasks_by_worker.get(worker_key).copied());
+        if let Some(found) = task {
+            used.insert(worker_key.clone());
+            return Some((found, step.clone()));
+        }
+    }
+    None
 }
 
 fn index_tasks_by_worker(tasks: &[StaffTaskRow]) -> BTreeMap<String, &StaffTaskRow> {
@@ -838,16 +932,44 @@ fn join_inputs(
         .map(|task| {
             let pr_summary = pr_map.get(&task.id);
             let playbook_step = resolve_playbook_step(&task.id, pr_summary, playbooks);
-            let (pr_presence, pr_checks, live_status) = pr_summary.map_or(
-                (PrPresence::None, PrChecksState::Other, LiveStatus::NotLive),
-                |summary| (summary.pr_presence, summary.pr_checks, summary.live_status),
-            );
-            let worker_assignment =
-                if !task.who.trim().is_empty() || live_assigned_tasks.contains(&task.id) {
-                    WorkerAssignment::Assigned
-                } else {
-                    WorkerAssignment::Unassigned
-                };
+            let (pr_presence, has_draft_pr, pr_checks, live_status, pr_pushed_secs) = pr_summary
+                .map_or(
+                    (
+                        PrPresence::None,
+                        false,
+                        PrChecksState::Other,
+                        LiveStatus::NotLive,
+                        None,
+                    ),
+                    |summary| {
+                        (
+                            summary.pr_presence,
+                            summary.has_draft_pr,
+                            summary.pr_checks,
+                            summary.live_status,
+                            summary.latest_pushed_secs,
+                        )
+                    },
+                );
+            let worker_assignment = if !task.who.trim().is_empty()
+                || live_assigned_tasks.contains(&task.id)
+                || has_draft_pr
+                || !playbook_step.is_empty()
+            {
+                WorkerAssignment::Assigned
+            } else {
+                WorkerAssignment::Unassigned
+            };
+            let playbook_updated_secs =
+                resolve_playbook_updated_secs(&task.id, pr_summary, playbooks);
+            let touched_secs = [
+                parse_touched_secs(&task.touched),
+                pr_pushed_secs,
+                playbook_updated_secs,
+            ]
+            .into_iter()
+            .flatten()
+            .max();
             let matched_copy = matching_copy(&task, copy_map);
             let cached_title = matched_copy.map(|copy| copy.staff_title.clone());
             let cached_update = matched_copy.map(|copy| copy.staff_update.clone());
@@ -860,13 +982,29 @@ fn join_inputs(
                 live_status,
                 worker_assignment,
                 created_secs: parse_touched_secs(&task.created),
-                touched_secs: parse_touched_secs(&task.touched),
+                touched_secs,
                 playbook_step,
                 cached_title,
                 cached_update,
             }
         })
         .collect()
+}
+
+fn resolve_playbook_updated_secs(
+    task_id: &str,
+    pr_summary: Option<&TaskPrSummary>,
+    playbooks: &PlaybookLookup,
+) -> Option<i64> {
+    let mut best = playbooks.updated_by_task.get(task_id).copied();
+    if let Some(summary) = pr_summary {
+        for pr_number in &summary.pr_numbers {
+            if let Some(&ts) = playbooks.updated_by_pr.get(pr_number) {
+                best = Some(best.map_or(ts, |prev| prev.max(ts)));
+            }
+        }
+    }
+    best
 }
 
 fn resolve_playbook_step(
@@ -955,7 +1093,9 @@ mod tests {
             n: 2910,
             task: "W1536".to_owned(),
             state: "open".to_owned(),
+            draft: 0,
             checks: "success".to_owned(),
+            pushed: "2026-12-17T03:55:00Z".to_owned(),
             live: String::new(),
         }]);
         let playbooks = index_playbooks(
@@ -964,6 +1104,7 @@ mod tests {
                 task_id: String::new(),
                 worker: "WITRD1".to_owned(),
                 current_step: "verify".to_owned(),
+                updated_at: 1_797_494_300,
             }],
             &pr_lookup.pr_to_task,
         );

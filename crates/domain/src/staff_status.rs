@@ -14,13 +14,14 @@ pub const RECENT_LIVE_WINDOW_SECS: i64 = 7 * 86_400;
 pub const LIVE_TODAY_WINDOW_SECS: i64 = 86_400;
 
 /// Maximum number of staff-facing items returned in one snapshot.
-pub const MAX_STAFF_ITEMS: usize = 24;
+pub const MAX_STAFF_ITEMS: usize = 36;
 
 /// Maximum number of sanitized worker badges returned in one snapshot.
 pub const MAX_STAFF_WORKERS: usize = 16;
 
-const MAX_ACTIVE_STAFF_ITEMS: usize = 14;
-const MAX_LIVE_STAFF_ITEMS: usize = 10;
+const MAX_ACTIVE_STAFF_ITEMS: usize = 24;
+const MAX_LIVE_STAFF_ITEMS: usize = 12;
+const MAX_IDLE_STAFF_WORKERS: usize = 2;
 
 /// Maximum character length for a simplified staff-facing work title.
 pub const MAX_STAFF_TITLE_CHARS: usize = 64;
@@ -588,14 +589,6 @@ fn project_workers(inputs: &[RawStaffWorkerInput]) -> (Vec<StaffWorkerBadge>, us
         .iter()
         .filter(|worker| worker.state == "working")
         .count();
-    let presence = if projected
-        .iter()
-        .any(|worker| worker.source == WorkerActivitySource::Named)
-    {
-        NamedPresence::HasNamed
-    } else {
-        NamedPresence::GenericOnly
-    };
 
     projected.sort_by(|left, right| {
         worker_source_rank(left.source)
@@ -604,30 +597,32 @@ fn project_workers(inputs: &[RawStaffWorkerInput]) -> (Vec<StaffWorkerBadge>, us
             .then_with(|| left.activity.cmp(&right.activity))
     });
 
-    let badges = collect_worker_badges(projected, presence);
+    let badges = collect_worker_badges(projected);
     (badges, workers_active)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum NamedPresence {
-    HasNamed,
-    GenericOnly,
-}
-
-fn collect_worker_badges(
-    projected: Vec<ProjectedWorker>,
-    presence: NamedPresence,
-) -> Vec<StaffWorkerBadge> {
+fn collect_worker_badges(projected: Vec<ProjectedWorker>) -> Vec<StaffWorkerBadge> {
     let mut badges = Vec::with_capacity(projected.len().min(MAX_STAFF_WORKERS));
     let mut seen_generic = BTreeSet::new();
-    let mut generic_emitted = 0_usize;
+    let mut idle_emitted = 0_usize;
 
     for worker in projected {
         if badges.len() >= MAX_STAFF_WORKERS {
             break;
         }
         match worker.source {
-            WorkerActivitySource::Named | WorkerActivitySource::Idle => {
+            WorkerActivitySource::Named => {
+                badges.push(StaffWorkerBadge {
+                    role: worker.role,
+                    activity: worker.activity,
+                    state: worker.state,
+                });
+            }
+            WorkerActivitySource::Idle => {
+                if idle_emitted >= MAX_IDLE_STAFF_WORKERS {
+                    continue;
+                }
+                idle_emitted += 1;
                 badges.push(StaffWorkerBadge {
                     role: worker.role,
                     activity: worker.activity,
@@ -635,14 +630,10 @@ fn collect_worker_badges(
                 });
             }
             WorkerActivitySource::Generic => {
-                if presence == NamedPresence::HasNamed && generic_emitted >= 1 {
-                    continue;
-                }
                 let Some(message) = next_distinct_generic_activity(worker.role, &mut seen_generic)
                 else {
                     continue;
                 };
-                generic_emitted += 1;
                 badges.push(StaffWorkerBadge {
                     role: worker.role,
                     activity: message.to_owned(),
@@ -803,7 +794,15 @@ fn classify_stage(input: &RawStaffTaskInput, now_secs: i64) -> Option<StaffStage
                 Some(StaffStage::Received)
             }
         }
-        "planned" | "untriaged" => Some(StaffStage::Received),
+        "planned" | "untriaged" => {
+            if input.pr_presence == PrPresence::Open || is_checking_step(&step) {
+                Some(StaffStage::Checking)
+            } else if input.worker_assignment == WorkerAssignment::Assigned || !step.is_empty() {
+                Some(StaffStage::Working)
+            } else {
+                Some(StaffStage::Received)
+            }
+        }
         _ => None,
     }
 }
@@ -1565,6 +1564,10 @@ const INTERNAL_SUBSTRINGS: &[&str] = &[
     "deadlock",
     "stack slot",
     "n+1",
+    "verify:",
+    "--waive",
+    "capture ui",
+    "cli flag",
 ];
 
 static INTERNAL_WORD_RE: LazyLock<Regex> = LazyLock::new(|| {
@@ -1987,7 +1990,7 @@ mod tests {
     #[test]
     fn active_bugs_are_not_crowded_out_by_many_recent_live_items() {
         let mut inputs = Vec::new();
-        for idx in 1..=30 {
+        for idx in 1..=40 {
             let mut live_item =
                 sample_input(&format!("Bug: Hotel voucher print bug {idx}"), "live");
             live_item.live_status = LiveStatus::Live;
@@ -2379,13 +2382,14 @@ mod tests {
         ];
         let snapshot_mixed = build_staff_status(&[], &mixed, NOW);
         assert_eq!(snapshot_mixed.workers_active, 3);
-        assert_eq!(snapshot_mixed.workers.len(), 2);
+        assert_eq!(snapshot_mixed.workers.len(), 3);
         assert_eq!(
             snapshot_mixed.workers[0].activity,
             "Save refreshes bookings"
         );
         assert!(!snapshot_mixed.workers[0].activity.contains('…'));
         assert_eq!(snapshot_mixed.workers[1].activity, "Improving the app");
+        assert_eq!(snapshot_mixed.workers[2].activity, "Preparing updates");
     }
 
     #[test]
@@ -2420,9 +2424,9 @@ mod tests {
     }
 
     #[test]
-    fn caps_output_to_24_and_deduplicates_identical_titles() {
+    fn caps_output_to_max_and_deduplicates_identical_titles() {
         let mut inputs = Vec::new();
-        for idx in 1..=30 {
+        for idx in 1..=45 {
             inputs.push(sample_input(
                 &format!("Bug: Booking screen option {idx} stays blank"),
                 "building",
