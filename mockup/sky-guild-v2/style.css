@@ -523,3 +523,7 @@ html[data-theme="sky-guild"] dialog#report {
     url(assets/dialog-frame.webp) center/100% 100% no-repeat,
     var(--paper);
 }
+
+#crew canvas {
+  aspect-ratio: 1;
+}

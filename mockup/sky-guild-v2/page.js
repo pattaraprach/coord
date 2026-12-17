@@ -1,4 +1,4 @@
-import { roles, player, loaded } from "./player.js";
+import { roles, player, loaded } from "./sky-guild-player.mjs";
 const $ = (s) => document.querySelector(s);
 function add(parent, tag, text = "", cls = "") {
   const el = document.createElement(tag);
@@ -256,7 +256,6 @@ roles.forEach((role, i) => {
   const box = add($("#crew"), "div"),
     name = ["Coordinator", "Fixer", "Checker", "Builder"][i];
   const canvas = add(box, "canvas");
-  canvas.width = canvas.height = 520;
   canvas.tabIndex = 0;
   canvas.role = "button";
   canvas.ariaLabel = name + " reaction";
