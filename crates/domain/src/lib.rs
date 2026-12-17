@@ -12,6 +12,7 @@ mod launchd;
 mod owner_work;
 mod passages;
 mod placement;
+mod staff_status;
 mod workflow_automation;
 pub use answers::{
     AnswerFlag, AnswerRuleError, AnswerStage, MAX_ANSWER_NOTE_CHARS, MAX_ANSWERS_PER_BATCH,
@@ -85,6 +86,12 @@ pub use placement::{
     ADMIT_ONLY_REASON, CapacityClause, CapacityWait, CapacityWaitState, HostObservation,
     HostStatus, PlacementCheck, TaskWaitInput, evaluate_capacity_waits, parse_capacity_clause,
     placement_checks,
+};
+pub use staff_status::{
+    BugHint, LIVE_TODAY_WINDOW_SECS, LiveStatus, MAX_STAFF_ITEMS, MAX_STAFF_TITLE_CHARS,
+    PrChecksState, PrPresence, RECENT_LIVE_WINDOW_SECS, RawStaffTaskInput, StaffArea, StaffItem,
+    StaffStage, StaffStatusSnapshot, StaffSummary, StaffWorkKind, build_staff_status,
+    infer_staff_area, parse_touched_secs, simplify_staff_title,
 };
 pub use workflow_automation::{
     ALLOWED_PLAYBOOK_PROVIDERS, EnqueueDecision, EnqueueGateInput, GateCheck, LedgerTriageClass,

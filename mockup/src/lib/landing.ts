@@ -63,6 +63,63 @@ const clockSkew = 60000;
 const live = (pr: Pull) => pr.state === "deployed";
 const merged = (pr: Pull) => pr.state === "merged on main" || live(pr);
 
+type Semver = readonly [number, number, number];
+type ParsedVersion = { version: string; parsed: Semver };
+
+function parseExactSemver(value: string | null | undefined): ParsedVersion | null {
+  if (!value) return null;
+  const match = /^\s*v?(\d{1,5})\.(\d{1,5})\.(\d{1,5})\s*$/i.exec(value);
+  if (!match) return null;
+  const parsed: Semver = [Number(match[1]), Number(match[2]), Number(match[3])];
+  return { version: `${parsed[0]}.${parsed[1]}.${parsed[2]}`, parsed };
+}
+
+function extractReleaseSemver(value: string | null | undefined): ParsedVersion | null {
+  if (!value) return null;
+  const exact = parseExactSemver(value);
+  if (exact) return exact;
+  const titleMatch =
+    /(?:^|[\s:(/-])(?:release(?:\s+notes)?|chore\(release\)|cut|deploy(?:ed)?|prod(?:uction)?|ship(?:ped)?)\s*[:/-]?\s*v?(\d{1,5})\.(\d{1,5})\.(\d{1,5})\b/i.exec(
+      value,
+    );
+  if (titleMatch) {
+    const parsed: Semver = [Number(titleMatch[1]), Number(titleMatch[2]), Number(titleMatch[3])];
+    return { version: `${parsed[0]}.${parsed[1]}.${parsed[2]}`, parsed };
+  }
+  const branchMatch = /(?:^|\/)release[-/]v?(\d{1,5})\.(\d{1,5})\.(\d{1,5})(?:$|[-/])/i.exec(value);
+  if (branchMatch) {
+    const parsed: Semver = [Number(branchMatch[1]), Number(branchMatch[2]), Number(branchMatch[3])];
+    return { version: `${parsed[0]}.${parsed[1]}.${parsed[2]}`, parsed };
+  }
+  return null;
+}
+
+function compareSemver(a: Semver, b: Semver): number {
+  return a[0] - b[0] || a[1] - b[1] || a[2] - b[2];
+}
+
+function latestShippedVersion(data: Briefings, previous?: string): ParsedVersion | null {
+  const shipped: ParsedVersion[] = [];
+  const add = (candidate: ParsedVersion | null) => {
+    if (candidate) shipped.push(candidate);
+  };
+  add(parseExactSemver(previous));
+  for (const task of data.tasks) {
+    for (const pr of task.prs) {
+      if (!live(pr)) continue;
+      add(parseExactSemver(pr.live));
+      add(extractReleaseSemver(pr.title));
+      add(extractReleaseSemver(pr.branch));
+    }
+    if (task.state === "live" && (task.prs.length === 0 || task.prs.every(live))) {
+      add(extractReleaseSemver(task.display?.title));
+      add(extractReleaseSemver(task.title));
+    }
+  }
+  shipped.sort((a, b) => compareSemver(b.parsed, a.parsed));
+  return shipped[0] ?? null;
+}
+
 function recorded(task: Task, now: number, stale: boolean) {
   const eta = task.eta?.trim();
   if (!eta) return "No ETA";
@@ -189,7 +246,27 @@ export function landing(data: Briefings, now: number) {
   }
 
   const candidates = items.filter((i) => i.item?.scope === "candidate");
-  const delivered = !plan?.reported && !!candidates.length && candidates.every((i) => i.scope === "live");
+  const planSemver = parseExactSemver(plan?.version);
+  const latestShipped = stale ? null : latestShippedVersion(data, plan?.notes?.previous);
+  const versionAlreadyShipped =
+    !!planSemver && !!latestShipped && compareSemver(planSemver.parsed, latestShipped.parsed) <= 0;
+  const candidatesDelivered = candidates.length > 0 && candidates.every((i) => i.scope === "live");
+  const prGates = (plan?.gates ?? []).filter((g) => g.pr !== undefined);
+  const gatePrsLive =
+    candidates.length === 0 &&
+    prGates.length > 0 &&
+    prGates.every((g) => {
+      const pr = owners.get(g.pr!)?.prs.find((p) => p.n === g.pr);
+      return !!pr && live(pr);
+    });
+  const delivered = !stale && !!plan && (candidatesDelivered || versionAlreadyShipped || gatePrsLive);
+  const liveVersion =
+    latestShipped && (!delivered || !planSemver || compareSemver(latestShipped.parsed, planSemver.parsed) >= 0)
+      ? latestShipped.version
+      : delivered
+        ? planSemver?.version
+        : latestShipped?.version;
+  const mergedWaiting = items.filter((i) => i.status === "Merged");
   const gates = (plan?.gates ?? []).map((gate) => {
     const pr = gate.pr ? owners.get(gate.pr)?.prs.find((p) => p.n === gate.pr) : undefined;
     return {
@@ -203,8 +280,9 @@ export function landing(data: Briefings, now: number) {
     };
   });
   const atRisk =
-    candidates.some((i) => i.scope !== "live" && (i.blocked || i.missed || i.changed)) ||
-    gates.some((g) => g.missing || g.blocked);
+    !delivered &&
+    (candidates.some((i) => i.scope !== "live" && (i.blocked || i.missed || i.changed)) ||
+      gates.some((g) => g.missing || g.blocked));
   const production = timing(plan?.eta, now, outdated || atRisk);
   let estimate = plan?.estimate;
   const after = /^(\d{1,2})h after #(\d+) merges$/.exec(estimate ?? "");
@@ -223,6 +301,8 @@ export function landing(data: Briefings, now: number) {
     gates,
     items,
     delivered,
+    liveVersion,
+    mergedWaiting,
     atRisk,
     production: delivered || (!candidates.length && !plan?.reported) ? "Not scheduled"
       : plan?.eta ? production.text

@@ -28,6 +28,8 @@ mod owner_work_store;
 mod placement;
 pub use placement::placement;
 mod resume;
+mod staff_status_store;
+pub use staff_status_store::staff_status;
 mod tracker;
 mod tracker_cli;
 pub use tracker_cli::{followup_cli, oq_cli, work_cli};

@@ -62,7 +62,8 @@ export function Releases({
   const rows = useMemo(() => (data ? releaseRows(data) : []), [data]);
   const trains = data?.releasePlan?.trains ?? [];
   const first = (Object.keys(filters) as Filter[]).find((key) => key === initial);
-  const hasDraft = !!(data && !data.unavailable && landing(data, Date.now()).plan?.notes);
+  const releaseView = data && !data.unavailable ? landing(data, Date.now()) : null;
+  const hasDraft = !!(releaseView && !releaseView.delivered && releaseView.plan?.notes);
   const [view, setView] = useState(data && !data.unavailable ? (initial === "trains" ? "Trains" : first || initial ? "PRs" : hasDraft ? "Scope" : "Trains") : "CI journey");
   const [status, setStatus] = useState<Filter>(first ?? "All PRs");
   const [kind, setKind] = useState<string>("");

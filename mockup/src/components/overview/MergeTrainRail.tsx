@@ -1,14 +1,18 @@
 import { useEffect, useState } from "react";
 import { ArrowUpRight, GitMerge } from "lucide-react";
-import { open, blocked, type Release } from "@/lib/releases";
+import type { Release } from "@/lib/releases";
+import {
+  buildMergePipeline,
+  formatPipelineSummary,
+  type PipelineItem,
+  type Train,
+} from "@/lib/merge-pipeline";
 import type { Navigate } from "../Briefing";
 import { api } from "../Owner";
 import { DetailDialog } from "../DetailDialog";
+import { Badge } from "../reui/badge";
 import { Button } from "../ui/button";
-import { RailTimeline, type RailStep } from "./RailTimeline";
-
-type Entry = { n: number; head?: string; after?: number };
-type Train = { at: number; queue: Entry[]; held: Entry[]; migrations: Entry[] } | { unavailable: true } | null;
+import { RailTimeline, type RailStep, type Tone } from "./RailTimeline";
 
 const ownerKey = () => location.hash.slice(1) || sessionStorage.getItem("owner") || "";
 
@@ -39,57 +43,94 @@ function useTrain() {
   return train;
 }
 
-/** Merge train: live queue order when the owner key can read it, otherwise ready PRs marked as unordered. */
+/** Merge train: live queue order plus active merge-bound pipeline stages from the workboard. */
 export function MergeTrainRail({ rows, go }: { rows: Release[]; go: Navigate }) {
   const train = useTrain();
-  const byN = new Map(rows.map((r) => [r.n, r]));
-  const name = (n: number) => byN.get(n)?.title || byN.get(n)?.task.title || "Title unavailable";
   const known = train && !("unavailable" in train) ? train : null;
-  const ready = rows.filter((r) => open(r) && !r.draft && !blocked(r) && r.state === "checks passed");
-  const step = (e: Entry, i: number): RailStep => {
-    const r = byN.get(e.n);
-    return {
-      key: String(e.n),
-      title: (
-        <>
-          <span className="tabular text-muted-foreground">#{e.n}</span> {name(e.n)}
-        </>
-      ),
-      detail: i === 0 ? "Next to merge" : e.after ? "After #" + e.after : undefined,
-      tone: r && blocked(r) ? "blocked" : i === 0 ? "current" : "pending",
-      onOpen: r ? () => go("work", r.task.id) : undefined,
-    };
-  };
-  const lane = (title: string, items: Entry[]) =>
+  const pipeline = buildMergePipeline(rows, known);
+  const checked =
+    known &&
+    new Date(known.at).toLocaleTimeString("en-GB", {
+      hour: "2-digit",
+      minute: "2-digit",
+      timeZone: "Asia/Bangkok",
+    });
+
+  const toStep = (item: PipelineItem, tone: Tone): RailStep => ({
+    key: String(item.n),
+    title: (
+      <>
+        <span className="tabular text-muted-foreground">#{item.n}</span> {item.title}
+      </>
+    ),
+    detail: item.detail,
+    tone: item.blocked ? "blocked" : tone,
+    onOpen: item.row ? () => go("work", item.row!.task.id) : undefined,
+  });
+
+  const limitSteps = (items: PipelineItem[], max: number, tone: Tone, moreLabel: string): RailStep[] => [
+    ...items.slice(0, max).map((item, index) => toStep(item, tone === "current" && index > 0 ? "pending" : tone)),
+    ...(items.length > max
+      ? [{ key: `more-${moreLabel}`, title: `+${items.length - max} more ${moreLabel}`, tone: "pending" as const }]
+      : []),
+  ];
+
+  const dialogLane = (title: string, items: PipelineItem[], badge?: string) =>
     items.length > 0 && (
       <section className="space-y-1">
-        <h3 className="text-sm font-medium">
-          {title} · {items.length}
+        <h3 className="flex items-center gap-2 text-sm font-medium">
+          <span>
+            {title} · {items.length}
+          </span>
+          {badge && (
+            <Badge size="xs" variant="success-light">
+              {badge}
+            </Badge>
+          )}
         </h3>
         <ol className="divide-y text-[13px] tabular">
-          {items.map((e, i) => (
-            <li key={i} className="flex flex-wrap items-baseline gap-x-2 py-2">
+          {items.map((item, i) => (
+            <li key={item.n} className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 py-2">
               <span className="w-5 text-muted-foreground">{i + 1}</span>
-              <span className="font-medium">#{e.n}</span>
-              <span className="min-w-36 flex-1 [overflow-wrap:anywhere]">{name(e.n)}</span>
-              <span className="text-xs text-muted-foreground" title={e.head}>
-                {e.head?.slice(0, 8) ?? (e.after && "After #" + e.after)}
-              </span>
+              <span className="font-medium">#{item.n}</span>
+              {item.row ? (
+                <button
+                  type="button"
+                  onClick={() => go("work", item.row!.task.id)}
+                  className="min-w-36 flex-1 cursor-pointer text-left [overflow-wrap:anywhere] hover:underline"
+                >
+                  {item.title}
+                </button>
+              ) : (
+                <span className="min-w-36 flex-1 [overflow-wrap:anywhere]">{item.title}</span>
+              )}
+              {(item.detail || item.head) && (
+                <span
+                  className={"text-xs " + (item.blocked ? "text-exception-ink" : "text-muted-foreground")}
+                  title={item.head}
+                >
+                  {[item.detail, item.head?.slice(0, 8)].filter(Boolean).join(" · ")}
+                </span>
+              )}
             </li>
           ))}
         </ol>
       </section>
     );
-  const checked = known && new Date(known.at).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", timeZone: "Asia/Bangkok" });
+
+  const stageCap = pipeline.queued.length === 0 ? 4 : 2;
+  const showStages = pipeline.queued.length < 4;
+
   return (
     <section aria-label="Merge train" className="space-y-3">
       <div className="flex items-center justify-between gap-2">
         <h2 className="flex items-center gap-2 text-sm font-semibold">
           <GitMerge className="size-4 text-muted-foreground" /> Merge train
         </h2>
-        {known ? (
+        {known || pipeline.totalActive > 0 ? (
           <DetailDialog
             title="Merge train"
+            className="sm:max-w-2xl"
             trigger={
               <Button size="xs" variant="ghost" className="-me-1.5 text-muted-foreground">
                 Order <ArrowUpRight />
@@ -97,11 +138,16 @@ export function MergeTrainRail({ rows, go }: { rows: Release[]; go: Navigate }) 
             }
           >
             <div className="space-y-4">
-              <p className="text-xs text-muted-foreground">Checked {checked} Bangkok</p>
-              {!known.queue.length && <p className="text-[13px]">No PRs queued for merge.</p>}
-              {lane("Queue order", known.queue)}
-              {lane("Held for review", known.held)}
-              {lane("Migration order · separate from the merge queue", known.migrations)}
+              <p className="text-xs text-muted-foreground tabular">
+                {formatPipelineSummary(pipeline, checked ? `${checked} Bangkok` : undefined)}
+                {!known && " · queue order unavailable"}
+              </p>
+              {pipeline.totalActive === 0 && <p className="text-[13px] text-muted-foreground">No active merge-bound PRs.</p>}
+              {dialogLane("Queued to merge", pipeline.queued, "Queued to merge")}
+              {dialogLane("Ready / Awaiting approval", pipeline.ready)}
+              {dialogLane("In review / Verifying", pipeline.review)}
+              {dialogLane("Held", pipeline.held)}
+              {dialogLane("Migration line · separate from the merge queue", pipeline.migrations)}
             </div>
           </DetailDialog>
         ) : (
@@ -110,56 +156,102 @@ export function MergeTrainRail({ rows, go }: { rows: Release[]; go: Navigate }) 
           </Button>
         )}
       </div>
+
       {train === undefined ? (
         <p role="status" className="text-xs text-muted-foreground">
           Checking merge train…
         </p>
-      ) : known ? (
-        <>
-          <p className="text-xs text-muted-foreground tabular">
-            {known.queue.length} queued · {known.held.length} held · checked {checked}
-          </p>
-          {known.queue.length ? (
-            <RailTimeline
-              label="Merge queue order"
-              steps={[
-                ...known.queue.slice(0, 4).map(step),
-                ...(known.queue.length > 4
-                  ? [{ key: "more", title: "+" + (known.queue.length - 4) + " more queued", tone: "pending" as const }]
-                  : []),
-              ]}
-            />
-          ) : (
-            <p className="text-xs text-muted-foreground">No PRs queued for merge.</p>
-          )}
-          {known.queue.length < 3 && !!known.migrations.length && (
-            <div className="hidden space-y-3 border-t pt-4 @[60rem]:block">
-              <h3 className="text-sm font-medium">Migration order <span className="ml-1 text-xs text-muted-foreground">{known.migrations.length}</span></h3>
-              <RailTimeline label="Migration order" steps={known.migrations.slice(0, 3 - known.queue.length).map((entry, i) => ({
-                ...step(entry, i), tone: "pending", detail: undefined
-              }))} />
-            </div>
-          )}
-        </>
       ) : (
         <>
-          <p role="status" className="text-xs leading-4 text-attention-ink">
-            Queue order unavailable. {ready.length} PRs pass checks and wait for merge, in no confirmed order.
+          <p className="text-xs text-muted-foreground tabular">
+            {formatPipelineSummary(pipeline, checked)}
           </p>
-          {!!ready.length && (
-            <RailTimeline
-              label="PRs ready to merge, unordered"
-              steps={ready.slice(0, 3).map((r) => ({
-                key: String(r.n),
-                title: (
-                  <>
-                    <span className="tabular text-muted-foreground">#{r.n}</span> {r.title || r.task.title}
-                  </>
-                ),
-                tone: "unknown",
-                onOpen: () => go("work", r.task.id),
-              }))}
-            />
+          {!known && (
+            <p role="status" className="text-xs leading-4 text-attention-ink">
+              Queue order unavailable. Showing live merge-bound PRs from the workboard.
+            </p>
+          )}
+
+          {pipeline.queued.length > 0 && (
+            <div className="space-y-2">
+              <div className="flex items-center gap-2">
+                <Badge size="xs" variant="success-light">
+                  Queued to merge
+                </Badge>
+                <span className="text-xs text-muted-foreground tabular">{pipeline.queued.length}</span>
+              </div>
+              <RailTimeline
+                label="Queued to merge"
+                steps={limitSteps(pipeline.queued, 4, "current", "queued")}
+              />
+            </div>
+          )}
+
+          {showStages && pipeline.ready.length > 0 && (
+            <div className={pipeline.queued.length > 0 ? "space-y-2 border-t pt-3" : "space-y-2"}>
+              <h3 className="text-xs font-medium text-muted-foreground">
+                Ready / Awaiting approval <span className="tabular">· {pipeline.ready.length}</span>
+              </h3>
+              <RailTimeline
+                label="Ready and awaiting approval"
+                steps={limitSteps(pipeline.ready, stageCap, known ? "current" : "unknown", "ready")}
+              />
+            </div>
+          )}
+
+          {showStages && pipeline.review.length > 0 && (
+            <div className={pipeline.queued.length > 0 || pipeline.ready.length > 0 ? "space-y-2 border-t pt-3" : "space-y-2"}>
+              <h3 className="text-xs font-medium text-muted-foreground">
+                In review / Verifying <span className="tabular">· {pipeline.review.length}</span>
+              </h3>
+              <RailTimeline
+                label="In review and verifying"
+                steps={limitSteps(pipeline.review, stageCap, "pending", "in review")}
+              />
+            </div>
+          )}
+
+          {pipeline.held.length > 0 && (
+            <div
+              className={
+                pipeline.queued.length > 0 || pipeline.ready.length > 0 || pipeline.review.length > 0
+                  ? "space-y-2 border-t pt-3"
+                  : "space-y-2"
+              }
+            >
+              <h3 className="text-xs font-medium text-exception-ink">
+                Held <span className="tabular">· {pipeline.held.length}</span>
+              </h3>
+              <RailTimeline
+                label="Held pull requests"
+                steps={limitSteps(pipeline.held, stageCap, "blocked", "held")}
+              />
+            </div>
+          )}
+
+          {pipeline.migrations.length > 0 && (
+            <div
+              className={
+                pipeline.queued.length > 0 ||
+                pipeline.ready.length > 0 ||
+                pipeline.review.length > 0 ||
+                pipeline.held.length > 0
+                  ? "space-y-2 border-t pt-3"
+                  : "space-y-2"
+              }
+            >
+              <h3 className="text-xs font-medium text-muted-foreground">
+                Migration line <span className="tabular">· {pipeline.migrations.length}</span>
+              </h3>
+              <RailTimeline
+                label="Migration line"
+                steps={limitSteps(pipeline.migrations, 3, "pending", "in migration line")}
+              />
+            </div>
+          )}
+
+          {pipeline.totalActive === 0 && (
+            <p className="text-xs text-muted-foreground">No active merge-bound PRs.</p>
           )}
         </>
       )}

@@ -26,20 +26,24 @@ export function Landing({
   go: Navigate;
   full?: boolean;
 }) {
-  const { plan, stale, outdated, items, gates, invalid, delivered, production, atRisk } = landing(data, now);
-  const expected = useReportedTiming(data, plan, now);
+  const { plan, stale, outdated, items, gates, invalid, delivered, liveVersion, mergedWaiting, production, atRisk } =
+    landing(data, now);
+  const expected = useReportedTiming(data, delivered ? null : plan, now);
   if (!data.latest || data.unavailable) return <p role="alert">Release data unavailable. Waiting for the workboard.</p>;
   const candidate = items.filter((i) => i.scope === "candidate");
   const groups = {
     candidate: outdated ? "Last planned scope" : "Planned for this release",
     later: outdated || delivered ? "Previously deferred" : "Outside this release",
-    unassigned: "Release not assigned",
+    unassigned: delivered ? "Merged & active work · not yet assigned" : "Release not assigned",
     live: "Already live",
   };
   const warning = invalid
     ? "Could not read the release plan."
     : delivered
-      ? "All tracked changes for " + plan?.name + " are live. No next release recorded."
+      ? (liveVersion ? liveVersion + " is already live." : "All tracked changes for " + plan?.name + " are live.") +
+        (mergedWaiting.length
+          ? ` ${mergedWaiting.length} merged ${mergedWaiting.length === 1 ? "item" : "items"} waiting for the next release cut.`
+          : " No next release planned yet.")
       : outdated && plan
         ? "Last plan · " + plan.name + ". Reconfirm dates and scope."
         : atRisk && !gates.some(g => g.blocked || g.missing)
@@ -53,12 +57,37 @@ export function Landing({
             <PackageOpen className="size-4" /> Next production release · Bangkok time
           </div>
           <h2 className="mt-1 text-2xl font-semibold tracking-tight">
-            {plan?.version && !delivered && (outdated ? "Last plan · " : "") + plan.version + " · "}{plan?.notes ? "Draft changes" : plan?.reported ? "Coordinator report" : plan && !outdated && candidate.length ? plan.name : "Scope not confirmed"}
+            {delivered
+              ? (liveVersion ? `Live ${liveVersion} · ` : "") + "Next release not planned yet"
+              : (plan?.version ? (outdated ? "Last plan · " : "") + plan.version + " · " : "") +
+                (plan?.notes
+                  ? "Draft changes"
+                  : plan?.reported
+                    ? "Coordinator report"
+                    : plan && !outdated && candidate.length
+                      ? plan.name
+                      : "Scope not confirmed")}
           </h2>
         </div>
         <div className="max-w-sm sm:text-right">
-          <div className="text-xs text-muted-foreground">{expected && !outdated ? "Main’s estimate" : plan?.estimate && !plan.eta ? "Earliest production estimate" : "Production ETA"}</div>
-          <strong className="text-sm sm:text-base tabular">{expected && !outdated ? expected : production}</strong>
+          <div className="text-xs text-muted-foreground">
+            {delivered
+              ? "Next release"
+              : expected && !outdated
+                ? "Main’s estimate"
+                : plan?.estimate && !plan.eta
+                  ? "Earliest production estimate"
+                  : "Production ETA"}
+          </div>
+          <strong className="text-sm sm:text-base tabular">
+            {delivered
+              ? mergedWaiting.length
+                ? `${mergedWaiting.length} merged on main`
+                : "Not planned yet"
+              : expected && !outdated
+                ? expected
+                : production}
+          </strong>
         </div>
       </div>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
@@ -113,10 +142,10 @@ export function Landing({
           ))}
         </div>
       )}
-      <ReleaseUpdate data={data} plan={plan} />
+      <ReleaseUpdate data={data} plan={delivered ? null : plan} />
       {(["candidate", "later", "unassigned", "live"] as const).map((group) => {
         const list = items.filter((i) => i.scope === group);
-        if (!list.length || (plan?.notes && (group === "unassigned" || group === "live"))) return null;
+        if (!list.length || (!delivered && plan?.notes && (group === "unassigned" || group === "live"))) return null;
         return (
           <div key={group}>
             <div className="border-b pb-2 text-[13px] font-semibold">

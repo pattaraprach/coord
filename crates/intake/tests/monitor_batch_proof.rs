@@ -71,6 +71,7 @@ fn zero_n_plus_one_sql_queries_in_batch_sync_and_digest_modules() {
         "tracker_cli.rs",
         "github_transport.rs",
         "monitor_loop.rs",
+        "staff_status_store.rs",
         "workflow_store.rs",
         "workflow_cli.rs",
     ] {
@@ -302,4 +303,91 @@ async fn batch_digest_publish_dedup_and_topic_reports_scale_cleanly() {
     )
     .await;
     assert_eq!(loaded["reports"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn staff_status_store_projects_sanitized_readonly_snapshot() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("coord.sqlite");
+    let db = path.to_str().unwrap();
+    let project = "royalsilkholidays/rsh-erp";
+    let now_secs = 1_797_480_000_i64;
+    let now_ms = now_secs * 1_000;
+
+    // Missing database returns an empty snapshot without creating the file.
+    let empty_reply = coord_intake::staff_status(db, now_secs).await;
+    assert!(empty_reply.succeeded(), "{}", empty_reply.json());
+    let empty_body = parse(&empty_reply);
+    assert_eq!(empty_body["items"].as_array().unwrap().len(), 0);
+    assert!(!path.exists(), "read-only staff_status must not create db");
+
+    // Seed mixed user-facing and internal tasks plus linked PRs.
+    admin(
+        db,
+        json!({
+            "kind": "sync_workboard",
+            "project": project,
+            "attempt_at": now_ms - 5_000,
+            "completed_at": now_ms,
+            "tasks": [
+                {
+                    "id": "W1526",
+                    "title": "Bug: ERP-161 Package transfers can set the smallest vehicle (#2837)",
+                    "state": "building",
+                    "touched": "2026-12-17T03:50:00Z"
+                },
+                {
+                    "id": "W1527",
+                    "title": "Optimize EF Core StoredCopySql query budget in CI runner",
+                    "state": "building",
+                    "touched": "2026-12-17T03:55:00Z"
+                },
+                {
+                    "id": "W1528",
+                    "title": "Hotfix: WDBL1 Hotel room check-in date shows wrong timezone (pat-dev-12)",
+                    "state": "live",
+                    "touched": "2026-12-17T03:00:00Z"
+                }
+            ],
+            "prs": [
+                {
+                    "n": 2837,
+                    "task": "W1526",
+                    "title": "Package transfers vehicle",
+                    "state": "open",
+                    "draft": false,
+                    "checks": "success"
+                },
+                {
+                    "n": 2838,
+                    "task": "W1528",
+                    "title": "Hotel room timezone",
+                    "state": "merged",
+                    "draft": false,
+                    "live": "36bc962a"
+                }
+            ]
+        }),
+    )
+    .await;
+
+    let reply = coord_intake::staff_status(db, now_secs).await;
+    assert!(reply.succeeded(), "{}", reply.json());
+    let snapshot = parse(&reply);
+    let items = snapshot["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2);
+    assert_eq!(
+        items[0]["title"],
+        "Package transfers can set the smallest vehicle"
+    );
+    assert_eq!(items[0]["stage"], "Double-checking");
+    assert_eq!(items[0]["area"], "Transfers");
+    assert_eq!(
+        items[1]["title"],
+        "Hotel room check-in date shows wrong timezone"
+    );
+    assert_eq!(items[1]["stage"], "Fixed & live!");
+    assert_eq!(items[1]["area"], "Hotels");
+    assert_eq!(snapshot["summary"]["live_recently"], 1);
+    assert_eq!(snapshot["summary"]["checking"], 1);
 }

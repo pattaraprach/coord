@@ -1,19 +1,21 @@
 import { ChevronRight, Radio } from "lucide-react";
 import type { Snapshot } from "@/lib/snapshot";
+import { describeWorkers, type RosterAgent } from "@/lib/worker-activity";
 import { DetailDialog } from "./DetailDialog";
 import { WorkerIcon } from "./WorkerIcon";
 import { Badge } from "./reui/badge";
 
 type Host = NonNullable<NonNullable<Snapshot["operations"]>["workers"]>[number];
 
-function activeRoster(hosts: Host[], now: number) {
+function activeRoster(hosts: Host[], now: number, data: Snapshot) {
   const fresh = hosts.filter((host) => host.status === "ok" && host.agents && now >= host.at && now - host.at < 120);
-  const agents = fresh.flatMap(({ host, agents }) =>
-    (agents ?? []).map((agent) => ({ ...agent, host, name: agent.label || agent.id.slice(0, 8) })),
+  const rawAgents: RosterAgent[] = fresh.flatMap(({ host, agents }) =>
+    (agents ?? []).map((agent) => ({ ...agent, host })),
   );
-  const running = agents.filter((agent) => agent.status === "running");
-  const idle = agents.filter((agent) => agent.status === "idle");
-  const other = agents.filter((agent) => agent.status !== "idle" && agent.status !== "running");
+  const described = describeWorkers(rawAgents, data.briefing?.tasks ?? []);
+  const running = described.filter((agent) => agent.status === "running");
+  const idle = described.filter((agent) => agent.status === "idle");
+  const other = described.filter((agent) => agent.status !== "idle" && agent.status !== "running");
   const unknown = hosts.filter((host) => !fresh.includes(host));
   return { running, idle, other, unknown };
 }
@@ -21,9 +23,9 @@ function activeRoster(hosts: Host[], now: number) {
 export function WorkerStrip({ data, now }: { data: Snapshot; now: number }) {
   const hosts = data.operations?.workers;
   if (!hosts?.length) return null;
-  const { running, idle, other, unknown } = activeRoster(hosts, now);
+  const { running, idle, other, unknown } = activeRoster(hosts, now, data);
   const unavailable = unknown.length === hosts.length;
-  const visible = running.length ? running.slice(0, 5) : idle.slice(0, 1);
+  const visible = running.length ? running.slice(0, 4) : idle.slice(0, 2);
   const status = unavailable ? "Status unknown" : running.length + " running";
   const scope = unavailable ? "" : idle.length + " idle";
   const missing = unknown.length ? unknown.length + (unknown.length === 1 ? " host unknown" : " hosts unknown") : "";
@@ -33,6 +35,7 @@ export function WorkerStrip({ data, now }: { data: Snapshot; now: number }) {
   return (
     <DetailDialog
       title="Worker activity"
+      className="sm:max-w-2xl"
       trigger={
         <button
           type="button"
@@ -43,17 +46,22 @@ export function WorkerStrip({ data, now }: { data: Snapshot; now: number }) {
             <span className="block text-sm font-semibold">Workers</span>
             <span className="block text-xs text-muted-foreground tabular">{status}</span>
           </span>
-          <span className="flex min-w-0 flex-1 items-center justify-evenly gap-3 sm:gap-6">
-            {visible.map(({ name, host, id }, index) => (
+          <span className="flex min-w-0 flex-1 items-center justify-evenly gap-3 sm:gap-5">
+            {visible.map((worker, index) => (
               <span
-                key={host + id}
-                title={name + " · " + host}
-                className={`min-w-0 items-center gap-2 ${["flex", "hidden sm:flex", "hidden lg:flex", "hidden xl:flex", "hidden 2xl:flex"][index]}`}
+                key={worker.host + worker.id}
+                title={[worker.headline, worker.phase, worker.code, worker.host].filter(Boolean).join(" · ")}
+                className={`min-w-0 items-center gap-2 ${["flex", "hidden sm:flex", "hidden lg:flex", "hidden xl:flex"][index]}`}
               >
-                <WorkerIcon state={running.length ? "running" : "held"} label={running.length ? "Running" : "Idle"} />
+                <WorkerIcon
+                  state={worker.status === "running" ? "running" : "held"}
+                  label={worker.phase}
+                />
                 <span className="hidden min-w-0 min-[390px]:block">
-                  <span className="block max-w-24 truncate text-xs font-medium">{name}</span>
-                  <span className="block truncate text-xs text-muted-foreground">{host}</span>
+                  <span className="block max-w-44 truncate text-xs font-medium">{worker.headline}</span>
+                  <span className="block max-w-44 truncate text-xs text-muted-foreground">
+                    {[worker.phase, worker.code || worker.host].filter(Boolean).join(" · ")}
+                  </span>
                 </span>
               </span>
             ))}
@@ -85,21 +93,24 @@ export function WorkerStrip({ data, now }: { data: Snapshot; now: number }) {
           </p>
         )}
         <ul className="divide-y">
-          {[...running, ...other, ...idle].map(({ name, id, status, provider, host }) => (
-            <li key={host + id} className="flex min-w-0 items-center gap-3 py-2">
-              {status === "running" && <WorkerIcon state="running" />}
-              {status === "idle" && <WorkerIcon state="held" label="Idle" />}
-              <span className="min-w-0 flex-1 text-sm font-medium">
-                {name}
-                <span className="block text-xs font-normal text-muted-foreground">
-                  {[host, provider, name !== id.slice(0, 8) ? id.slice(0, 8) : ""].filter(Boolean).join(" · ")}
+          {[...running, ...other, ...idle].map((worker) => (
+            <li key={worker.host + worker.id} className="flex min-w-0 items-center gap-3 py-2.5">
+              {worker.status === "running" && <WorkerIcon state="running" label={worker.phase} />}
+              {worker.status === "idle" && <WorkerIcon state="held" label="Idle" />}
+              <span className="min-w-0 flex-1 space-y-0.5">
+                <span className="block text-sm font-medium leading-snug [overflow-wrap:anywhere]">
+                  {worker.headline}
+                </span>
+                {worker.detail && (
+                  <span className="block line-clamp-2 text-xs text-muted-foreground [overflow-wrap:anywhere]">
+                    {worker.detail}
+                  </span>
+                )}
+                <span className="block text-xs font-normal text-muted-foreground tabular">
+                  {[worker.code, worker.host, worker.provider, worker.id.slice(0, 8)].filter(Boolean).join(" · ")}
                 </span>
               </span>
-              <Badge
-                variant={status === "running" ? "success-light" : status === "idle" ? "secondary" : "warning-light"}
-              >
-                {status.replaceAll("_", " ")}
-              </Badge>
+              <Badge variant={worker.phaseVariant}>{worker.phase}</Badge>
             </li>
           ))}
         </ul>

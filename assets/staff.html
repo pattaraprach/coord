@@ -1,0 +1,1662 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>What we're fixing for you</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='20' fill='%23ffedd5'/%3E%3Cpath d='M32 12l4.8 14.2L51 31l-14.2 4.8L32 50l-4.8-14.2L13 31l14.2-4.8z' fill='%23f59e0b'/%3E%3C/svg%3E">
+<style>
+  :root {
+    --bg: #faf8f5;
+    --surface: #ffffff;
+    --surface-soft: #f5f1ea;
+    --border: #ede6dc;
+    --border-strong: #dfd6c8;
+    --ink: #29241f;
+    --ink-soft: #6e655c;
+    --ink-muted: #988e82;
+
+    --working-fg: #b45309;
+    --working-bg: #fef3c7;
+    --working-bar: #f59e0b;
+    --working-ring: rgba(245, 158, 11, 0.25);
+
+    --checking-fg: #1d4ed8;
+    --checking-bg: #dbeafe;
+    --checking-bar: #3b82f6;
+    --checking-ring: rgba(59, 130, 246, 0.24);
+
+    --ready-fg: #6d28d9;
+    --ready-bg: #ede9fe;
+    --ready-bar: #8b5cf6;
+    --ready-ring: rgba(139, 92, 246, 0.24);
+
+    --live-fg: #047857;
+    --live-bg: #d1fae5;
+    --live-bar: #10b981;
+    --live-border: #b7ebd4;
+    --live-ring: rgba(16, 185, 129, 0.25);
+
+    --bug-fg: #c2410c;
+    --bug-bg: #ffedd5;
+    --imp-fg: #0369a1;
+    --imp-bg: #e0f2fe;
+
+    --shadow-sm: 0 2px 10px rgba(41, 36, 31, 0.04);
+    --shadow-md: 0 8px 24px rgba(41, 36, 31, 0.07);
+    --radius-card: 22px;
+    --radius-pill: 999px;
+  }
+
+  * {
+    box-sizing: border-box;
+  }
+
+  html, body {
+    margin: 0;
+    padding: 0;
+  }
+
+  body {
+    min-height: 100vh;
+    background-color: var(--bg);
+    background-image:
+      radial-gradient(ellipse 85% 42% at 50% -8%, #fff1df 0%, rgba(255, 241, 223, 0) 72%),
+      radial-gradient(circle at 88% 12%, rgba(209, 250, 229, 0.45) 0%, transparent 30%);
+    color: var(--ink);
+    font-family: ui-rounded, "SF Pro Rounded", "Hiragino Maru Gothic ProN", "Nunito", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+    line-height: 1.45;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .wrap {
+    max-width: 820px;
+    margin: 0 auto;
+    padding: 34px 20px 64px;
+  }
+
+  /* Header */
+  .hero {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    margin-bottom: 24px;
+  }
+
+  .hero-top {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+
+  .live-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 13px;
+    border-radius: var(--radius-pill);
+    background: var(--surface);
+    border: 1px solid var(--border);
+    box-shadow: var(--shadow-sm);
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--ink-soft);
+  }
+
+  .live-dot {
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
+    background: var(--live-bar);
+    position: relative;
+    flex-shrink: 0;
+  }
+
+  .live-dot::after {
+    content: "";
+    position: absolute;
+    inset: -4px;
+    border-radius: 50%;
+    background: var(--live-bar);
+    opacity: 0.35;
+    animation: pulseRing 2.2s ease-out infinite;
+  }
+
+  .live-pill.is-soft .live-dot {
+    background: var(--working-bar);
+  }
+
+  .live-pill.is-soft .live-dot::after {
+    background: var(--working-bar);
+  }
+
+  .live-sep {
+    color: var(--border-strong);
+  }
+
+  .refresh-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--ink-soft);
+    border-radius: var(--radius-pill);
+    padding: 6px 13px;
+    font: inherit;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    box-shadow: var(--shadow-sm);
+    transition: transform 0.16s ease, border-color 0.16s ease, color 0.16s ease;
+  }
+
+  .refresh-btn:hover {
+    border-color: var(--border-strong);
+    color: var(--ink);
+    transform: translateY(-1px);
+  }
+
+  .refresh-btn:active {
+    transform: translateY(0);
+  }
+
+  .refresh-btn svg {
+    width: 14px;
+    height: 14px;
+    transition: transform 0.5s ease;
+  }
+
+  .refresh-btn.is-spinning svg {
+    animation: spinOnce 0.75s linear infinite;
+  }
+
+  .hero-title {
+    margin: 2px 0 0;
+    font-size: clamp(27px, 4.8vw, 36px);
+    font-weight: 800;
+    letter-spacing: -0.025em;
+    line-height: 1.15;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+
+  .hero-spark {
+    width: 30px;
+    height: 30px;
+    flex-shrink: 0;
+    color: var(--working-bar);
+  }
+
+  .hero-sub {
+    margin: 0;
+    color: var(--ink-soft);
+    font-size: 15.5px;
+    font-weight: 500;
+  }
+
+  /* Summary Pills */
+  .summary-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 12px;
+    margin-bottom: 22px;
+  }
+
+  .summary-pill {
+    position: relative;
+    overflow: visible;
+    text-align: left;
+    border: 1.5px solid var(--border);
+    background: var(--surface);
+    border-radius: 20px;
+    padding: 14px 16px;
+    cursor: pointer;
+    font: inherit;
+    color: inherit;
+    box-shadow: var(--shadow-sm);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    transition: transform 0.18s ease, box-shadow 0.18s ease, border-color 0.18s ease, background-color 0.18s ease;
+  }
+
+  .summary-pill:hover {
+    transform: translateY(-2px);
+    box-shadow: var(--shadow-md);
+  }
+
+  .summary-pill:focus-visible,
+  .filter-pill:focus-visible,
+  .refresh-btn:focus-visible,
+  .empty-btn:focus-visible {
+    outline: 3px solid rgba(245, 158, 11, 0.45);
+    outline-offset: 2px;
+  }
+
+  .summary-pill.is-active {
+    transform: translateY(-1px);
+  }
+
+  .summary-pill[data-stage="working"].is-active {
+    border-color: var(--working-bar);
+    background: #fffbeb;
+    box-shadow: 0 0 0 3px var(--working-ring);
+  }
+
+  .summary-pill[data-stage="checking"].is-active {
+    border-color: var(--checking-bar);
+    background: #eff6ff;
+    box-shadow: 0 0 0 3px var(--checking-ring);
+  }
+
+  .summary-pill[data-stage="almost_ready"].is-active {
+    border-color: var(--ready-bar);
+    background: #f5f3ff;
+    box-shadow: 0 0 0 3px var(--ready-ring);
+  }
+
+  .summary-pill[data-stage="live"].is-active {
+    border-color: var(--live-bar);
+    background: #ecfdf5;
+    box-shadow: 0 0 0 3px var(--live-ring);
+  }
+
+  .summary-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .summary-icon {
+    width: 30px;
+    height: 30px;
+    border-radius: 11px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+
+  .summary-icon svg {
+    width: 17px;
+    height: 17px;
+  }
+
+  .summary-pill[data-stage="working"] .summary-icon {
+    background: var(--working-bg);
+    color: var(--working-fg);
+  }
+
+  .summary-pill[data-stage="checking"] .summary-icon {
+    background: var(--checking-bg);
+    color: var(--checking-fg);
+  }
+
+  .summary-pill[data-stage="almost_ready"] .summary-icon {
+    background: var(--ready-bg);
+    color: var(--ready-fg);
+  }
+
+  .summary-pill[data-stage="live"] .summary-icon {
+    background: var(--live-bg);
+    color: var(--live-fg);
+  }
+
+  .summary-count {
+    font-size: 27px;
+    font-weight: 800;
+    letter-spacing: -0.03em;
+    line-height: 1;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .summary-pill[data-stage="live"] .summary-count {
+    color: var(--live-fg);
+  }
+
+  .summary-label {
+    font-size: 13.5px;
+    font-weight: 700;
+    color: var(--ink-soft);
+  }
+
+  .summary-pill.is-celebrating {
+    animation: popCheer 0.55s cubic-bezier(0.22, 1.4, 0.36, 1);
+  }
+
+  .confetti-layer {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    overflow: visible;
+  }
+
+  .sparkle-bit {
+    position: absolute;
+    left: 50%;
+    top: 40%;
+    width: 8px;
+    height: 8px;
+    border-radius: 3px;
+    opacity: 0;
+    animation: burstOut 0.9s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  }
+
+  /* Area Filter Pills */
+  .filters {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-bottom: 22px;
+  }
+
+  .filter-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 8px 15px;
+    border-radius: var(--radius-pill);
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--ink-soft);
+    font: inherit;
+    font-size: 13.5px;
+    font-weight: 700;
+    cursor: pointer;
+    box-shadow: var(--shadow-sm);
+    transition: background-color 0.16s ease, color 0.16s ease, border-color 0.16s ease, transform 0.16s ease;
+  }
+
+  .filter-pill:hover {
+    border-color: var(--border-strong);
+    color: var(--ink);
+    transform: translateY(-1px);
+  }
+
+  .filter-pill.is-active {
+    background: var(--ink);
+    border-color: var(--ink);
+    color: #ffffff;
+    box-shadow: 0 4px 14px rgba(41, 36, 31, 0.16);
+  }
+
+  .filter-pill[data-filter="live"].is-active {
+    background: var(--live-fg);
+    border-color: var(--live-fg);
+  }
+
+  .filter-pill[data-filter="bugs"].is-active {
+    background: var(--bug-fg);
+    border-color: var(--bug-fg);
+  }
+
+  .filter-count {
+    font-size: 12px;
+    font-weight: 800;
+    padding: 1px 7px;
+    border-radius: var(--radius-pill);
+    background: var(--surface-soft);
+    color: var(--ink-soft);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .filter-pill.is-active .filter-count {
+    background: rgba(255, 255, 255, 0.22);
+    color: #ffffff;
+  }
+
+  /* Cards */
+  .cards {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+
+  .card {
+    background: var(--surface);
+    border: 1.5px solid var(--border);
+    border-radius: var(--radius-card);
+    padding: 20px 22px;
+    box-shadow: var(--shadow-sm);
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    transition: transform 0.18s ease, box-shadow 0.18s ease, border-color 0.18s ease;
+    animation: cardIn 0.34s ease both;
+  }
+
+  .card:hover {
+    transform: translateY(-2px);
+    box-shadow: var(--shadow-md);
+  }
+
+  .card.is-live {
+    border-color: var(--live-border);
+    background: linear-gradient(180deg, #ffffff 0%, #f6fef9 100%);
+  }
+
+  .card-head {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .card-tags {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 7px;
+  }
+
+  .tag {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 11px;
+    border-radius: var(--radius-pill);
+    font-size: 12.5px;
+    font-weight: 700;
+    line-height: 1.25;
+  }
+
+  .tag svg {
+    width: 13px;
+    height: 13px;
+    flex-shrink: 0;
+  }
+
+  .tag-bug {
+    background: var(--bug-bg);
+    color: var(--bug-fg);
+  }
+
+  .tag-improvement {
+    background: var(--imp-bg);
+    color: var(--imp-fg);
+  }
+
+  .tag-area {
+    background: var(--surface-soft);
+    color: var(--ink-soft);
+  }
+
+  .card-title {
+    margin: 0;
+    font-size: 17.5px;
+    font-weight: 750;
+    letter-spacing: -0.012em;
+    line-height: 1.35;
+    color: var(--ink);
+    word-break: break-word;
+  }
+
+  /* 4-Step Progress Track */
+  .progress-box {
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+    padding-top: 2px;
+  }
+
+  .progress-meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .stage-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    padding: 4px 11px 4px 9px;
+    border-radius: var(--radius-pill);
+    font-size: 13px;
+    font-weight: 750;
+  }
+
+  .stage-badge svg {
+    width: 15px;
+    height: 15px;
+    flex-shrink: 0;
+  }
+
+  .stage-dot-pulse {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: currentColor;
+    position: relative;
+    margin: 0 2px;
+  }
+
+  .stage-dot-pulse::after {
+    content: "";
+    position: absolute;
+    inset: -4px;
+    border-radius: 50%;
+    background: currentColor;
+    opacity: 0.35;
+    animation: pulseRing 1.9s ease-out infinite;
+  }
+
+  .stage-working .stage-badge {
+    background: var(--working-bg);
+    color: var(--working-fg);
+  }
+
+  .stage-checking .stage-badge {
+    background: var(--checking-bg);
+    color: var(--checking-fg);
+  }
+
+  .stage-almost_ready .stage-badge {
+    background: var(--ready-bg);
+    color: var(--ready-fg);
+  }
+
+  .stage-live .stage-badge {
+    background: var(--live-bg);
+    color: var(--live-fg);
+  }
+
+  .card-time {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--ink-muted);
+  }
+
+  .bar-track {
+    position: relative;
+    width: 100%;
+    height: 9px;
+    border-radius: var(--radius-pill);
+    background: var(--surface-soft);
+    overflow: hidden;
+  }
+
+  .bar-fill {
+    position: relative;
+    height: 100%;
+    border-radius: var(--radius-pill);
+    transition: width 0.65s cubic-bezier(0.22, 1, 0.36, 1);
+    overflow: hidden;
+  }
+
+  .stage-working .bar-fill {
+    background: linear-gradient(90deg, #fbbf24, #f59e0b);
+  }
+
+  .stage-checking .bar-fill {
+    background: linear-gradient(90deg, #60a5fa, #3b82f6);
+  }
+
+  .stage-almost_ready .bar-fill {
+    background: linear-gradient(90deg, #a78bfa, #8b5cf6);
+  }
+
+  .stage-live .bar-fill {
+    background: linear-gradient(90deg, #34d399, #10b981);
+  }
+
+  .bar-fill.is-active-shimmer::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(
+      110deg,
+      rgba(255, 255, 255, 0) 20%,
+      rgba(255, 255, 255, 0.45) 50%,
+      rgba(255, 255, 255, 0) 80%
+    );
+    transform: translateX(-100%);
+    animation: barShimmer 2.8s ease-in-out infinite;
+  }
+
+  .steps-row {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 6px;
+  }
+
+  .step-item {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 12px;
+    font-weight: 650;
+    color: var(--ink-muted);
+    min-width: 0;
+  }
+
+  .step-pip {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--border-strong);
+    flex-shrink: 0;
+  }
+
+  .step-text {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .step-item.is-done {
+    color: var(--ink-soft);
+  }
+
+  .stage-working .step-item.is-current,
+  .stage-working .step-item.is-done {
+    color: var(--working-fg);
+  }
+  .stage-working .step-item.is-current .step-pip,
+  .stage-working .step-item.is-done .step-pip {
+    background: var(--working-bar);
+  }
+
+  .stage-checking .step-item.is-current {
+    color: var(--checking-fg);
+  }
+  .stage-checking .step-item.is-current .step-pip,
+  .stage-checking .step-item.is-done .step-pip {
+    background: var(--checking-bar);
+  }
+
+  .stage-almost_ready .step-item.is-current {
+    color: var(--ready-fg);
+  }
+  .stage-almost_ready .step-item.is-current .step-pip,
+  .stage-almost_ready .step-item.is-done .step-pip {
+    background: var(--ready-bar);
+  }
+
+  .stage-live .step-item.is-current,
+  .stage-live .step-item.is-done {
+    color: var(--live-fg);
+  }
+  .stage-live .step-item.is-current .step-pip,
+  .stage-live .step-item.is-done .step-pip {
+    background: var(--live-bar);
+  }
+
+  .step-item.is-current .step-pip {
+    box-shadow: 0 0 0 3px rgba(41, 36, 31, 0.08);
+    transform: scale(1.15);
+  }
+
+  /* Calm Empty State */
+  .empty-card {
+    background: var(--surface);
+    border: 1.5px dashed var(--border-strong);
+    border-radius: 26px;
+    padding: 44px 24px;
+    text-align: center;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 12px;
+    box-shadow: var(--shadow-sm);
+    animation: cardIn 0.3s ease both;
+  }
+
+  .empty-art {
+    width: 68px;
+    height: 68px;
+    border-radius: 24px;
+    background: linear-gradient(135deg, #fef3c7, #d1fae5);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--working-fg);
+  }
+
+  .empty-art svg {
+    width: 36px;
+    height: 36px;
+  }
+
+  .empty-title {
+    margin: 2px 0 0;
+    font-size: 20px;
+    font-weight: 800;
+    color: var(--ink);
+  }
+
+  .empty-sub {
+    margin: 0;
+    max-width: 420px;
+    font-size: 14.5px;
+    color: var(--ink-soft);
+  }
+
+  .empty-btn {
+    margin-top: 6px;
+    border: none;
+    background: var(--ink);
+    color: #ffffff;
+    border-radius: var(--radius-pill);
+    padding: 10px 18px;
+    font: inherit;
+    font-size: 14px;
+    font-weight: 700;
+    cursor: pointer;
+    transition: transform 0.16s ease, opacity 0.16s ease;
+  }
+
+  .empty-btn:hover {
+    transform: translateY(-1px);
+    opacity: 0.92;
+  }
+
+  /* Loading Skeleton */
+  .skeleton-card {
+    background: var(--surface);
+    border: 1.5px solid var(--border);
+    border-radius: var(--radius-card);
+    padding: 20px 22px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+
+  .skel-line {
+    height: 14px;
+    border-radius: var(--radius-pill);
+    background: linear-gradient(90deg, #f3eee6 25%, #faf7f2 50%, #f3eee6 75%);
+    background-size: 200% 100%;
+    animation: skelPulse 1.5s ease-in-out infinite;
+  }
+
+  .skel-w-sm { width: 32%; height: 22px; }
+  .skel-w-lg { width: 78%; height: 20px; }
+  .skel-w-full { width: 100%; height: 10px; }
+
+  /* Footer */
+  .foot {
+    margin-top: 32px;
+    text-align: center;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--ink-muted);
+  }
+
+  @keyframes pulseRing {
+    0% { transform: scale(0.8); opacity: 0.55; }
+    80%, 100% { transform: scale(2.1); opacity: 0; }
+  }
+
+  @keyframes barShimmer {
+    0% { transform: translateX(-100%); }
+    55%, 100% { transform: translateX(120%); }
+  }
+
+  @keyframes cardIn {
+    from { opacity: 0; transform: translateY(8px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+
+  @keyframes popCheer {
+    0% { transform: scale(1); }
+    40% { transform: scale(1.06); }
+    100% { transform: scale(1); }
+  }
+
+  @keyframes burstOut {
+    0% {
+      opacity: 1;
+      transform: translate(-50%, -50%) translate(0, 0) rotate(0deg) scale(1);
+    }
+    100% {
+      opacity: 0;
+      transform: translate(-50%, -50%) translate(var(--dx), var(--dy)) rotate(var(--rot)) scale(0.4);
+    }
+  }
+
+  @keyframes spinOnce {
+    from { transform: rotate(0deg); }
+    to { transform: rotate(360deg); }
+  }
+
+  @keyframes skelPulse {
+    0% { background-position: 200% 0; }
+    100% { background-position: -200% 0; }
+  }
+
+  @media (max-width: 680px) {
+    .wrap {
+      padding: 20px 14px 48px;
+    }
+
+    .summary-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px;
+    }
+
+    .summary-pill {
+      padding: 13px 14px;
+      border-radius: 18px;
+    }
+
+    .summary-count {
+      font-size: 24px;
+    }
+
+    .card {
+      padding: 17px 16px;
+      border-radius: 20px;
+    }
+
+    .card-title {
+      font-size: 16.5px;
+    }
+
+    .steps-row {
+      gap: 4px;
+    }
+
+    .step-item {
+      font-size: 11.5px;
+      justify-content: flex-start;
+    }
+
+    .step-pip {
+      width: 6px;
+      height: 6px;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+    }
+  }
+</style>
+</head>
+<body>
+  <main class="wrap">
+    <header class="hero">
+      <div class="hero-top">
+        <div class="live-pill" id="live-pill" aria-live="polite">
+          <span class="live-dot" aria-hidden="true"></span>
+          <span id="live-status-text">Live updates</span>
+          <span class="live-sep" aria-hidden="true">·</span>
+          <span id="updated-text">Checking...</span>
+        </div>
+        <button type="button" class="refresh-btn" id="refresh-btn" aria-label="Refresh status">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 12a9 9 0 1 1-2.64-6.36"/>
+            <path d="M21 3v6h-6"/>
+          </svg>
+          <span>Refresh</span>
+        </button>
+      </div>
+
+      <h1 class="hero-title">
+        <svg class="hero-spark" viewBox="0 0 32 32" fill="none" aria-hidden="true">
+          <path d="M16 3l2.9 8.7L28 14.6l-8.7 2.9L16 26.5l-2.9-9L4 14.6l9.1-2.9L16 3z" fill="currentColor"/>
+          <circle cx="25.5" cy="7" r="2.2" fill="#10b981"/>
+        </svg>
+        <span>What we're fixing for you</span>
+      </h1>
+      <p class="hero-sub">Simple live progress on the bugs and improvements your team is waiting on.</p>
+    </header>
+
+    <section class="summary-grid" aria-label="Progress overview">
+      <button type="button" class="summary-pill" data-stage="working" aria-pressed="false">
+        <div class="summary-top">
+          <span class="summary-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/>
+            </svg>
+          </span>
+          <span class="summary-count" id="count-working">0</span>
+        </div>
+        <span class="summary-label">Working on it</span>
+      </button>
+
+      <button type="button" class="summary-pill" data-stage="checking" aria-pressed="false">
+        <div class="summary-top">
+          <span class="summary-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="11" cy="11" r="7"/>
+              <path d="m20 20-3.5-3.5"/>
+              <path d="m8.5 11.2 1.7 1.7 3.3-3.4"/>
+            </svg>
+          </span>
+          <span class="summary-count" id="count-checking">0</span>
+        </div>
+        <span class="summary-label">Double-checking</span>
+      </button>
+
+      <button type="button" class="summary-pill" data-stage="almost_ready" aria-pressed="false">
+        <div class="summary-top">
+          <span class="summary-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M4.5 16.5c-1.5 1.26-2 5-2 5s3.74-.5 5-2c.71-.84.7-2.13-.09-2.91a2.18 2.18 0 0 0-2.91-.09z"/>
+              <path d="m12 15-3-3a22 22 0 0 1 2-3.95A12.88 12.88 0 0 1 22 2c0 2.72-.78 7.5-6 11a22.35 22.35 0 0 1-4 2z"/>
+              <path d="M9 12H4s.55-3.03 2-4c1.62-1.08 5 0 5 0"/>
+              <path d="M12 15v5s3.03-.55 4-2c1.08-1.62 0-5 0-5"/>
+            </svg>
+          </span>
+          <span class="summary-count" id="count-almost_ready">0</span>
+        </div>
+        <span class="summary-label">Almost ready</span>
+      </button>
+
+      <button type="button" class="summary-pill" data-stage="live" id="pill-live" aria-pressed="false">
+        <div class="confetti-layer" id="confetti-layer" aria-hidden="true"></div>
+        <div class="summary-top">
+          <span class="summary-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 2.5l1.9 5.4L19.3 9.8l-5.4 1.9L12 17.1l-1.9-5.4L4.7 9.8l5.4-1.9L12 2.5z"/>
+              <path d="M5.5 16.5l.7 1.8 1.8.7-1.8.7-.7 1.8-.7-1.8-1.8-.7 1.8-.7.7-1.8z"/>
+              <path d="M18.8 15.5l.6 1.5 1.5.6-1.5.6-.6 1.5-.6-1.5-1.5-.6 1.5-.6.6-1.5z"/>
+            </svg>
+          </span>
+          <span class="summary-count" id="count-live">0</span>
+        </div>
+        <span class="summary-label">Fixed &amp; live!</span>
+      </button>
+    </section>
+
+    <nav class="filters" id="filter-bar" aria-label="Filter by area"></nav>
+
+    <section class="cards" id="cards-list" aria-live="polite">
+      <div class="skeleton-card" aria-hidden="true">
+        <div class="skel-line skel-w-sm"></div>
+        <div class="skel-line skel-w-lg"></div>
+        <div class="skel-line skel-w-full"></div>
+      </div>
+      <div class="skeleton-card" aria-hidden="true">
+        <div class="skel-line skel-w-sm"></div>
+        <div class="skel-line skel-w-lg"></div>
+        <div class="skel-line skel-w-full"></div>
+      </div>
+    </section>
+
+    <footer class="foot">Updates automatically every 30 seconds</footer>
+  </main>
+
+<script>
+(function () {
+  "use strict";
+
+  var POLL_MS = 30000;
+  var CLOCK_MS = 15000;
+
+  var STAGES = [
+    { key: "working", label: "Working on it", shortLabel: "Working on it", pct: 26 },
+    { key: "checking", label: "Double-checking", shortLabel: "Double-checking", pct: 55 },
+    { key: "almost_ready", label: "Almost ready", shortLabel: "Almost ready", pct: 82 },
+    { key: "live", label: "Fixed & live!", shortLabel: "Live!", pct: 100 }
+  ];
+
+  var CORE_AREAS = ["Bookings", "Transfers", "Hotels", "Products", "Reports"];
+
+  var state = {
+    items: [],
+    counts: null,
+    activeFilter: "all",
+    activeStageFilter: null,
+    lastFetchedAtMs: 0,
+    serverUpdatedAtMs: 0,
+    prevLiveCount: null,
+    hasLoadedOnce: false,
+    isFetching: false
+  };
+
+  var livePillEl = document.getElementById("live-pill");
+  var liveStatusEl = document.getElementById("live-status-text");
+  var updatedTextEl = document.getElementById("updated-text");
+  var refreshBtnEl = document.getElementById("refresh-btn");
+  var filterBarEl = document.getElementById("filter-bar");
+  var cardsListEl = document.getElementById("cards-list");
+  var liveSummaryBtnEl = document.getElementById("pill-live");
+  var confettiLayerEl = document.getElementById("confetti-layer");
+
+  function svgEl(tag, attrs) {
+    var el = document.createElementNS("http://www.w3.org/2000/svg", tag);
+    var keys = Object.keys(attrs || {});
+    for (var i = 0; i < keys.length; i++) {
+      el.setAttribute(keys[i], attrs[keys[i]]);
+    }
+    return el;
+  }
+
+  function buildIcon(kind) {
+    var svg = svgEl("svg", {
+      viewBox: "0 0 24 24",
+      fill: "none",
+      stroke: "currentColor",
+      "stroke-width": "2.2",
+      "stroke-linecap": "round",
+      "stroke-linejoin": "round",
+      "aria-hidden": "true"
+    });
+    var paths = [];
+    if (kind === "bug") {
+      paths = [
+        ["path", { d: "M8 6h8a4 4 0 0 1 4 4v4a8 8 0 0 1-16 0v-4a4 4 0 0 1 4-4z" }],
+        ["path", { d: "M9 6V4a3 3 0 0 1 6 0v2" }],
+        ["path", { d: "M4 13h16" }],
+        ["path", { d: "M2 10h2" }],
+        ["path", { d: "M20 10h2" }],
+        ["path", { d: "M2 16h2" }],
+        ["path", { d: "M20 16h2" }]
+      ];
+    } else if (kind === "improvement") {
+      paths = [
+        ["path", { d: "M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8L12 3z" }]
+      ];
+    } else if (kind === "checking") {
+      paths = [
+        ["circle", { cx: "11", cy: "11", r: "7" }],
+        ["path", { d: "m20 20-3.5-3.5" }],
+        ["path", { d: "m8.5 11.2 1.7 1.7 3.3-3.4" }]
+      ];
+    } else if (kind === "almost_ready") {
+      paths = [
+        ["path", { d: "M4.5 16.5c-1.5 1.26-2 5-2 5s3.74-.5 5-2c.71-.84.7-2.13-.09-2.91a2.18 2.18 0 0 0-2.91-.09z" }],
+        ["path", { d: "m12 15-3-3a22 22 0 0 1 2-3.95A12.88 12.88 0 0 1 22 2c0 2.72-.78 7.5-6 11a22.35 22.35 0 0 1-4 2z" }]
+      ];
+    } else if (kind === "live") {
+      paths = [
+        ["circle", { cx: "12", cy: "12", r: "9" }],
+        ["path", { d: "m8.5 12.5 2.4 2.4 4.8-5.2" }]
+      ];
+    } else if (kind === "sun") {
+      paths = [
+        ["circle", { cx: "12", cy: "12", r: "4.5" }],
+        ["path", { d: "M12 2.5v2.2" }],
+        ["path", { d: "M12 19.3v2.2" }],
+        ["path", { d: "m4.9 4.9 1.6 1.6" }],
+        ["path", { d: "m17.5 17.5 1.6 1.6" }],
+        ["path", { d: "M2.5 12h2.2" }],
+        ["path", { d: "M19.3 12h2.2" }],
+        ["path", { d: "m4.9 19.1 1.6-1.6" }],
+        ["path", { d: "m17.5 6.5 1.6-1.6" }]
+      ];
+    }
+    for (var i = 0; i < paths.length; i++) {
+      svg.appendChild(svgEl(paths[i][0], paths[i][1]));
+    }
+    return svg;
+  }
+
+  function normalizeStage(raw) {
+    var v = String(raw || "").trim().toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "");
+    if (v === "live" || v === "fixed" || v === "fixed_live" || v === "fixed_and_live" || v === "done" || v === "deployed" || v === "shipped" || v === "merged") {
+      return "live";
+    }
+    if (v === "almost_ready" || v === "ready" || v === "shipping" || v === "merging" || v === "deploying" || v === "queued_for_release") {
+      return "almost_ready";
+    }
+    if (v === "checking" || v === "double_checking" || v === "review" || v === "reviewing" || v === "verifying" || v === "testing") {
+      return "checking";
+    }
+    return "working";
+  }
+
+  function normalizeKind(raw, isBugFlag) {
+    if (isBugFlag === true) {
+      return "bug";
+    }
+    var v = String(raw || "").trim().toLowerCase().replace(/[\s-]+/g, "_");
+    if (v === "bug" || v === "bug_fix" || v === "bugfix" || v === "fix") {
+      return "bug";
+    }
+    return "improvement";
+  }
+
+  function normalizeArea(raw) {
+    var s = String(raw || "").trim();
+    if (!s) {
+      return "General";
+    }
+    var lower = s.toLowerCase();
+    for (var i = 0; i < CORE_AREAS.length; i++) {
+      if (CORE_AREAS[i].toLowerCase() === lower) {
+        return CORE_AREAS[i];
+      }
+    }
+    return s.charAt(0).toUpperCase() + s.slice(1);
+  }
+
+  function parseTimestampMs(raw) {
+    if (raw === null || raw === undefined || raw === "") {
+      return 0;
+    }
+    if (typeof raw === "number" && isFinite(raw)) {
+      return raw > 1e11 ? raw : raw * 1000;
+    }
+    var str = String(raw).trim();
+    if (/^\d+$/.test(str)) {
+      var n = Number(str);
+      return n > 1e11 ? n : n * 1000;
+    }
+    var parsed = Date.parse(str);
+    return isNaN(parsed) ? 0 : parsed;
+  }
+
+  function formatRelativeTime(ms, prefix) {
+    if (!ms) {
+      return "";
+    }
+    var diffSec = Math.max(0, Math.floor((Date.now() - ms) / 1000));
+    var body;
+    if (diffSec < 45) {
+      body = "just now";
+    } else if (diffSec < 3600) {
+      body = Math.floor(diffSec / 60) + "m ago";
+    } else if (diffSec < 86400) {
+      body = Math.floor(diffSec / 3600) + "h ago";
+    } else if (diffSec < 172800) {
+      body = "yesterday";
+    } else {
+      body = Math.floor(diffSec / 86400) + "d ago";
+    }
+    return prefix ? prefix + " " + body : body;
+  }
+
+  function stageInfo(stageKey) {
+    for (var i = 0; i < STAGES.length; i++) {
+      if (STAGES[i].key === stageKey) {
+        return { index: i, meta: STAGES[i] };
+      }
+    }
+    return { index: 0, meta: STAGES[0] };
+  }
+
+  function formatUpdatedLabel(rawText) {
+    var trimmed = String(rawText || "").trim();
+    if (!trimmed) {
+      return "";
+    }
+    if (trimmed.toLowerCase().indexOf("updated ") === 0) {
+      return trimmed;
+    }
+    return "Updated " + trimmed.charAt(0).toLowerCase() + trimmed.slice(1);
+  }
+
+  function parseItem(raw) {
+    if (!raw || typeof raw !== "object") {
+      return null;
+    }
+    var title = String(raw.title || raw.summary || raw.label || "").trim();
+    if (!title) {
+      return null;
+    }
+    var stage = normalizeStage(raw.stage_key || raw.stage || raw.status || raw.state);
+    var stageLabel = typeof raw.stage === "string" && raw.stage.trim() && raw.stage_key
+      ? raw.stage.trim()
+      : stageInfo(stage).meta.label;
+    var kind = normalizeKind(raw.kind || raw.type || raw.category, raw.is_bug);
+    var area = normalizeArea(raw.area || raw.module || raw.group);
+    var tsMs = parseTimestampMs(raw.updated_at || raw.updated_at_secs || raw.updated_secs || raw.last_updated_at || raw.last_activity_secs);
+    var rawRel = raw.updated_label || raw.updated_ago || raw.relative_time || raw.age_text;
+    var relativeLabel = typeof rawRel === "string" && rawRel.trim() ? rawRel.trim() : "";
+
+    var pct = stageInfo(stage).meta.pct;
+    var rawProgress = typeof raw.progress === "number" ? raw.progress : raw.step;
+    if (typeof rawProgress === "number" && isFinite(rawProgress)) {
+      if (rawProgress >= 1 && rawProgress <= 4) {
+        pct = STAGES[Math.min(3, Math.max(0, Math.round(rawProgress) - 1))].pct;
+      } else if (rawProgress > 4 && rawProgress <= 100) {
+        pct = Math.round(rawProgress);
+      }
+    }
+
+    return {
+      title: title,
+      stage: stage,
+      stageLabel: stageLabel,
+      kind: kind,
+      area: area,
+      updatedAtMs: tsMs,
+      relativeLabel: relativeLabel,
+      pct: pct
+    };
+  }
+
+  function computeCounts(items, summaryObj) {
+    var counts = { working: 0, checking: 0, almost_ready: 0, live: 0 };
+    if (summaryObj && typeof summaryObj === "object") {
+      var w = summaryObj.working ?? summaryObj.working_on_it ?? summaryObj.in_progress;
+      var c = summaryObj.checking ?? summaryObj.double_checking ?? summaryObj.reviewing;
+      var a = summaryObj.almost_ready ?? summaryObj.ready ?? summaryObj.shipping;
+      var l = summaryObj.live_recently ?? summaryObj.live ?? summaryObj.fixed ?? summaryObj.fixed_and_live ?? summaryObj.done;
+      if (typeof w === "number" && typeof c === "number" && typeof a === "number" && typeof l === "number") {
+        return { working: w, checking: c, almost_ready: a, live: l };
+      }
+    }
+    for (var i = 0; i < items.length; i++) {
+      counts[items[i].stage] = (counts[items[i].stage] || 0) + 1;
+    }
+    return counts;
+  }
+
+  function triggerConfetti() {
+    if (!confettiLayerEl || !liveSummaryBtnEl) {
+      return;
+    }
+    if (window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      return;
+    }
+    liveSummaryBtnEl.classList.remove("is-celebrating");
+    void liveSummaryBtnEl.offsetWidth;
+    liveSummaryBtnEl.classList.add("is-celebrating");
+
+    var colors = ["#10b981", "#f59e0b", "#3b82f6", "#8b5cf6", "#f97316", "#ec4899"];
+    confettiLayerEl.textContent = "";
+    for (var i = 0; i < 14; i++) {
+      var bit = document.createElement("span");
+      bit.className = "sparkle-bit";
+      var angle = (Math.PI * 2 * i) / 14 + (Math.random() * 0.35 - 0.175);
+      var dist = 34 + Math.random() * 34;
+      bit.style.background = colors[i % colors.length];
+      bit.style.setProperty("--dx", Math.round(Math.cos(angle) * dist) + "px");
+      bit.style.setProperty("--dy", Math.round(Math.sin(angle) * dist - 12) + "px");
+      bit.style.setProperty("--rot", Math.round(Math.random() * 240 - 120) + "deg");
+      if (i % 3 === 0) {
+        bit.style.borderRadius = "50%";
+      }
+      confettiLayerEl.appendChild(bit);
+    }
+    window.setTimeout(function () {
+      confettiLayerEl.textContent = "";
+      liveSummaryBtnEl.classList.remove("is-celebrating");
+    }, 950);
+  }
+
+  function updateSummaryPills(counts) {
+    document.getElementById("count-working").textContent = String(counts.working);
+    document.getElementById("count-checking").textContent = String(counts.checking);
+    document.getElementById("count-almost_ready").textContent = String(counts.almost_ready);
+    document.getElementById("count-live").textContent = String(counts.live);
+
+    var buttons = document.querySelectorAll(".summary-pill");
+    for (var i = 0; i < buttons.length; i++) {
+      var st = buttons[i].getAttribute("data-stage");
+      var active = state.activeStageFilter === st;
+      buttons[i].classList.toggle("is-active", active);
+      buttons[i].setAttribute("aria-pressed", active ? "true" : "false");
+    }
+
+    if (state.prevLiveCount === null) {
+      if (counts.live > 0) {
+        triggerConfetti();
+      }
+    } else if (counts.live > state.prevLiveCount) {
+      triggerConfetti();
+    }
+    state.prevLiveCount = counts.live;
+  }
+
+  function buildFilterSpecs() {
+    var specs = [
+      { id: "all", label: "All" },
+      { id: "bugs", label: "Bug fixes" }
+    ];
+    for (var i = 0; i < CORE_AREAS.length; i++) {
+      specs.push({ id: "area:" + CORE_AREAS[i], label: CORE_AREAS[i] });
+    }
+    var seen = {};
+    for (var j = 0; j < CORE_AREAS.length; j++) {
+      seen[CORE_AREAS[j].toLowerCase()] = true;
+    }
+    for (var k = 0; k < state.items.length; k++) {
+      var a = state.items[k].area;
+      var low = a.toLowerCase();
+      if (a && low !== "general" && !seen[low]) {
+        seen[low] = true;
+        specs.push({ id: "area:" + a, label: a });
+      }
+    }
+    specs.push({ id: "live", label: "Live!" });
+    return specs;
+  }
+
+  function matchesAreaFilter(item, filterId) {
+    if (filterId === "all") {
+      return true;
+    }
+    if (filterId === "bugs") {
+      return item.kind === "bug";
+    }
+    if (filterId === "live") {
+      return item.stage === "live";
+    }
+    if (filterId.indexOf("area:") === 0) {
+      return item.area.toLowerCase() === filterId.slice(5).toLowerCase();
+    }
+    return true;
+  }
+
+  function renderFilterBar() {
+    var specs = buildFilterSpecs();
+    filterBarEl.textContent = "";
+    for (var i = 0; i < specs.length; i++) {
+      var spec = specs[i];
+      var count = 0;
+      for (var j = 0; j < state.items.length; j++) {
+        if (matchesAreaFilter(state.items[j], spec.id)) {
+          count++;
+        }
+      }
+      var btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "filter-pill" + (state.activeFilter === spec.id ? " is-active" : "");
+      btn.setAttribute("data-filter", spec.id);
+      btn.setAttribute("aria-pressed", state.activeFilter === spec.id ? "true" : "false");
+
+      var lbl = document.createElement("span");
+      lbl.textContent = spec.label;
+      btn.appendChild(lbl);
+
+      if (count > 0) {
+        var badge = document.createElement("span");
+        badge.className = "filter-count";
+        badge.textContent = String(count);
+        btn.appendChild(badge);
+      }
+
+      btn.addEventListener("click", (function (id) {
+        return function () {
+          state.activeFilter = id;
+          if (id === "live") {
+            state.activeStageFilter = null;
+          }
+          renderAll();
+        };
+      })(spec.id));
+
+      filterBarEl.appendChild(btn);
+    }
+  }
+
+  function createCard(item, idx) {
+    var info = stageInfo(item.stage);
+    var card = document.createElement("article");
+    card.className = "card stage-" + item.stage + (item.stage === "live" ? " is-live" : "");
+    card.style.animationDelay = Math.min(idx * 35, 240) + "ms";
+
+    var head = document.createElement("div");
+    head.className = "card-head";
+
+    var tags = document.createElement("div");
+    tags.className = "card-tags";
+
+    var kindTag = document.createElement("span");
+    kindTag.className = "tag " + (item.kind === "bug" ? "tag-bug" : "tag-improvement");
+    kindTag.appendChild(buildIcon(item.kind));
+    var kindText = document.createElement("span");
+    kindText.textContent = item.kind === "bug" ? "Bug fix" : "Improvement";
+    kindTag.appendChild(kindText);
+    tags.appendChild(kindTag);
+
+    var areaTag = document.createElement("span");
+    areaTag.className = "tag tag-area";
+    areaTag.textContent = item.area;
+    tags.appendChild(areaTag);
+
+    var title = document.createElement("h2");
+    title.className = "card-title";
+    title.textContent = item.title;
+
+    head.appendChild(tags);
+    head.appendChild(title);
+    card.appendChild(head);
+
+    var progressBox = document.createElement("div");
+    progressBox.className = "progress-box";
+
+    var meta = document.createElement("div");
+    meta.className = "progress-meta";
+
+    var stageBadge = document.createElement("span");
+    stageBadge.className = "stage-badge";
+    if (item.stage === "working") {
+      var dot = document.createElement("span");
+      dot.className = "stage-dot-pulse";
+      dot.setAttribute("aria-hidden", "true");
+      stageBadge.appendChild(dot);
+    } else {
+      stageBadge.appendChild(buildIcon(item.stage));
+    }
+    var stageLabel = document.createElement("span");
+    stageLabel.textContent = item.stageLabel || info.meta.label;
+    stageBadge.appendChild(stageLabel);
+    meta.appendChild(stageBadge);
+
+    var timeText = item.updatedAtMs
+      ? formatRelativeTime(item.updatedAtMs, "Updated")
+      : formatUpdatedLabel(item.relativeLabel);
+    if (timeText) {
+      var timeEl = document.createElement("span");
+      timeEl.className = "card-time";
+      timeEl.textContent = timeText;
+      meta.appendChild(timeEl);
+    }
+
+    var track = document.createElement("div");
+    track.className = "bar-track";
+    track.setAttribute("role", "progressbar");
+    track.setAttribute("aria-valuemin", "0");
+    track.setAttribute("aria-valuemax", "100");
+    track.setAttribute("aria-valuenow", String(item.pct));
+    track.setAttribute("aria-label", info.meta.label);
+
+    var fill = document.createElement("div");
+    fill.className = "bar-fill" + (item.stage !== "live" ? " is-active-shimmer" : "");
+    fill.style.width = item.pct + "%";
+    track.appendChild(fill);
+
+    var stepsRow = document.createElement("div");
+    stepsRow.className = "steps-row";
+    for (var s = 0; s < STAGES.length; s++) {
+      var step = document.createElement("div");
+      var stepCls = "step-item";
+      if (s < info.index) {
+        stepCls += " is-done";
+      } else if (s === info.index) {
+        stepCls += " is-current";
+      }
+      step.className = stepCls;
+
+      var pip = document.createElement("span");
+      pip.className = "step-pip";
+      pip.setAttribute("aria-hidden", "true");
+      step.appendChild(pip);
+
+      var stText = document.createElement("span");
+      stText.className = "step-text";
+      stText.textContent = STAGES[s].shortLabel;
+      step.appendChild(stText);
+
+      stepsRow.appendChild(step);
+    }
+
+    progressBox.appendChild(meta);
+    progressBox.appendChild(track);
+    progressBox.appendChild(stepsRow);
+    card.appendChild(progressBox);
+
+    return card;
+  }
+
+  function renderEmpty(isFiltered) {
+    var box = document.createElement("div");
+    box.className = "empty-card";
+
+    var art = document.createElement("div");
+    art.className = "empty-art";
+    art.appendChild(buildIcon("sun"));
+    box.appendChild(art);
+
+    var h = document.createElement("h2");
+    h.className = "empty-title";
+    h.textContent = isFiltered
+      ? "Nothing in this view right now!"
+      : "Everything looks quiet and smooth right now!";
+    box.appendChild(h);
+
+    var p = document.createElement("p");
+    p.className = "empty-sub";
+    p.textContent = isFiltered
+      ? "Try another filter or jump back to see everything the team is working on."
+      : "All caught up — new fixes and updates will pop up right here as soon as they get started.";
+    box.appendChild(p);
+
+    if (isFiltered) {
+      var btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "empty-btn";
+      btn.textContent = "Show everything";
+      btn.addEventListener("click", function () {
+        state.activeFilter = "all";
+        state.activeStageFilter = null;
+        renderAll();
+      });
+      box.appendChild(btn);
+    }
+
+    cardsListEl.appendChild(box);
+  }
+
+  function renderCards() {
+    cardsListEl.textContent = "";
+    var visible = [];
+    for (var i = 0; i < state.items.length; i++) {
+      var item = state.items[i];
+      if (!matchesAreaFilter(item, state.activeFilter)) {
+        continue;
+      }
+      if (state.activeStageFilter && item.stage !== state.activeStageFilter) {
+        continue;
+      }
+      visible.push(item);
+    }
+
+    if (visible.length === 0) {
+      var isFiltered = state.items.length > 0 && (state.activeFilter !== "all" || state.activeStageFilter !== null);
+      renderEmpty(isFiltered);
+      return;
+    }
+
+    for (var j = 0; j < visible.length; j++) {
+      cardsListEl.appendChild(createCard(visible[j], j));
+    }
+  }
+
+  function updateClockText() {
+    var refMs = state.lastFetchedAtMs || state.serverUpdatedAtMs;
+    if (!refMs) {
+      updatedTextEl.textContent = state.hasLoadedOnce ? "Updated just now" : "Checking...";
+      return;
+    }
+    updatedTextEl.textContent = formatRelativeTime(refMs, "Updated");
+  }
+
+  function renderAll() {
+    var counts = computeCounts(state.items, state.counts);
+    updateSummaryPills(counts);
+    renderFilterBar();
+    renderCards();
+    updateClockText();
+  }
+
+  function fetchStatus() {
+    if (state.isFetching) {
+      return;
+    }
+    state.isFetching = true;
+    refreshBtnEl.classList.add("is-spinning");
+
+    fetch("/api/staff-status", {
+      method: "GET",
+      headers: { Accept: "application/json" },
+      cache: "no-store"
+    })
+      .then(function (res) {
+        if (!res.ok) {
+          throw new Error("status " + res.status);
+        }
+        return res.json();
+      })
+      .then(function (data) {
+        var rawItems = Array.isArray(data && data.items)
+          ? data.items
+          : (Array.isArray(data && data.work) ? data.work : (Array.isArray(data && data.entries) ? data.entries : []));
+
+        var parsed = [];
+        for (var i = 0; i < rawItems.length; i++) {
+          var item = parseItem(rawItems[i]);
+          if (item) {
+            parsed.push(item);
+          }
+        }
+
+        state.items = parsed;
+        state.counts = (data && (data.summary || data.counts)) || null;
+        state.serverUpdatedAtMs = parseTimestampMs(data && (data.updated_at || data.generated_at || data.as_of || data.now_secs));
+        state.lastFetchedAtMs = Date.now();
+        state.hasLoadedOnce = true;
+
+        livePillEl.classList.remove("is-soft");
+        liveStatusEl.textContent = "Live updates";
+        renderAll();
+      })
+      .catch(function () {
+        livePillEl.classList.add("is-soft");
+        liveStatusEl.textContent = "Reconnecting soon";
+        if (!state.hasLoadedOnce) {
+          state.hasLoadedOnce = true;
+          renderAll();
+        } else {
+          updateClockText();
+        }
+      })
+      .finally(function () {
+        state.isFetching = false;
+        refreshBtnEl.classList.remove("is-spinning");
+      });
+  }
+
+  var summaryButtons = document.querySelectorAll(".summary-pill");
+  for (var i = 0; i < summaryButtons.length; i++) {
+    summaryButtons[i].addEventListener("click", function () {
+      var st = this.getAttribute("data-stage");
+      state.activeStageFilter = state.activeStageFilter === st ? null : st;
+      if (state.activeStageFilter && state.activeFilter === "live") {
+        state.activeFilter = "all";
+      }
+      renderAll();
+    });
+  }
+
+  refreshBtnEl.addEventListener("click", fetchStatus);
+
+  document.addEventListener("visibilitychange", function () {
+    if (document.visibilityState === "visible" && Date.now() - state.lastFetchedAtMs > 15000) {
+      fetchStatus();
+    }
+  });
+
+  fetchStatus();
+  window.setInterval(fetchStatus, POLL_MS);
+  window.setInterval(updateClockText, CLOCK_MS);
+})();
+</script>
+</body>
+</html>

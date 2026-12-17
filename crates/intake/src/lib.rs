@@ -18,7 +18,7 @@ pub use execution::{
     LegacyDbPaths, LegacySyncMode, WatchConfig, WatchMode, administer, check_brief, check_rules,
     ci_health, dispatch, dropped_work_check, feedback, followup_cli, gh_deployed, gh_sync,
     launchd_plist, mark_github_deployed_with_client, migrate_legacy_dbs, observe_fleet, oq_cli,
-    placement, rotation, run_watch_cycle_with_client, run_watch_loop_with_client,
+    placement, rotation, run_watch_cycle_with_client, run_watch_loop_with_client, staff_status,
     sync_github_workboard_with_client, watch, work_cli,
 };
 mod fault;

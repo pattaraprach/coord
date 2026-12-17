@@ -1,6 +1,7 @@
 //! Local CLI and MCP host. The intake crate owns validation, transactions and all decisions.
 mod http_server;
 mod mcp;
+mod staff_server;
 
 use std::io::{self, IsTerminal as _, Write};
 use std::process::ExitCode;
@@ -18,6 +19,7 @@ async fn main() -> io::Result<ExitCode> {
         "mcp" => run_mcp(db, sub).await,
         "watch" => run_watch(db, sub).await,
         "serve" => run_serve(db, sub).await,
+        "serve-staff" => run_serve_staff(db, sub).await,
         "feedback" => run_feedback(db, sub).await,
         _ => write_reply(&dispatch_command(db, name, sub).await?),
     }
@@ -80,6 +82,7 @@ fn arg_subcommands() -> Vec<ClapCommand> {
         mcp_subcommand(),
         watch_subcommand(),
         serve_subcommand(),
+        serve_staff_subcommand(),
         ClapCommand::new("feedback")
             .about("Run native coord-feedback operations")
             .arg(flag_path("monitor-json"))
@@ -168,6 +171,29 @@ fn serve_subcommand() -> ClapCommand {
         .arg(flag_path("monitor-json"))
         .arg(flag_path("owner-key-file"))
         .arg(flag_path("board-html"))
+}
+
+fn serve_staff_subcommand() -> ClapCommand {
+    ClapCommand::new("serve-staff")
+        .about("Run the isolated read-only Staff Status HTTP server")
+        .arg(
+            Arg::new("port")
+                .long("port")
+                .value_parser(value_parser!(u16))
+                .default_value("7841"),
+        )
+        .arg(
+            Arg::new("bind")
+                .long("bind")
+                .value_name("ADDR")
+                .default_value("127.0.0.1"),
+        )
+        .arg(
+            Arg::new("allow-host")
+                .long("allow-host")
+                .value_name("HOST")
+                .action(ArgAction::Append),
+        )
 }
 
 fn check_rules_subcommand() -> ClapCommand {
@@ -332,6 +358,23 @@ async fn run_serve(db_path: &str, m: &ArgMatches) -> io::Result<ExitCode> {
         monitor_json_path: m.get_one::<String>("monitor-json").cloned(),
         owner_key_path,
         board_html_path: m.get_one::<String>("board-html").cloned(),
+    })
+    .await
+}
+
+async fn run_serve_staff(db_path: &str, m: &ArgMatches) -> io::Result<ExitCode> {
+    let port = m.get_one::<u16>("port").copied().unwrap_or(7841);
+    let bind = m
+        .get_one::<String>("bind")
+        .map_or("127.0.0.1", String::as_str);
+    let allowed_hosts = m
+        .get_many::<String>("allow-host")
+        .map(|vals| vals.cloned().collect())
+        .unwrap_or_default();
+    staff_server::serve_staff(staff_server::StaffServeConfig {
+        db_path: db_path.to_owned(),
+        bind_addr: format!("{bind}:{port}"),
+        allowed_hosts,
     })
     .await
 }
