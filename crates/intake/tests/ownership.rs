@@ -160,6 +160,7 @@ fn permitted_execution(file: &str, table: &str, stmt: &Statement) -> bool {
             ) =>
         {
             file == "execution/owner_work_store.rs"
+                || (table == "owner_questions" && file == "execution/oq_rich.rs")
         }
         Statement::Insert(_) | Statement::Update(_) | Statement::Delete(_)
             if matches!(

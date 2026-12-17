@@ -14,6 +14,7 @@ mod error;
 mod evidence;
 mod execution;
 pub use execution::ledger_bus;
+pub use execution::oq_rich;
 pub use execution::{
     CommitInclusion, Coordinator, DEFAULT_PROJECT, FleetObserverConfig, GhCliClient, GitHubClient,
     LegacyDbPaths, LegacySyncMode, ReleaseHistoryEntry, SQLITE_ONLY_ENV, WatchConfig, WatchMode,

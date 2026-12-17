@@ -1,0 +1,253 @@
+//! Owner questions keep their choices, recommendation and context through `oq add`, `oq update`
+//! and `oq ls`, and migration 0019 upgrades databases that already hold questions.
+
+use std::borrow::Cow;
+
+use coord_intake::oq_rich::oq_cli_rich;
+use serde_json::{Value, json};
+use sqlx::{Connection, SqliteConnection};
+use tempfile::tempdir;
+
+fn args(items: &[&str]) -> Vec<String> {
+    items.iter().map(|s| (*s).to_owned()).collect()
+}
+
+fn parse(reply: &coord_intake::Reply) -> Value {
+    serde_json::from_str(reply.json()).expect("valid JSON reply")
+}
+
+async fn open_items(db: &str, now: i64) -> Vec<Value> {
+    let listed = oq_cli_rich(db, &args(&["ls"]), now).await;
+    assert!(listed.succeeded(), "{}", listed.json());
+    parse(&listed)["items"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+}
+
+#[tokio::test]
+async fn migration_0019_keeps_existing_questions_and_adds_empty_decisions() {
+    let dir = tempdir().unwrap();
+    let db = dir.path().join("coord.sqlite");
+    let db = db.to_str().unwrap();
+
+    // Build the schema a live database had before 0019 and store a question in it.
+    let mut conn = SqliteConnection::connect(&format!("sqlite://{db}?mode=rwc"))
+        .await
+        .unwrap();
+    let mut before = sqlx::migrate!("./migrations");
+    let kept: Vec<_> = before
+        .migrations
+        .iter()
+        .filter(|m| m.version < 19)
+        .cloned()
+        .collect();
+    assert!(
+        kept.len() < before.migrations.len(),
+        "0019 must exist to test it"
+    );
+    before.migrations = Cow::Owned(kept);
+    before.run(&mut conn).await.unwrap();
+    sqlx::query(
+        "INSERT INTO owner_questions (ref, task_id, prs, title, status, created_at, updated_at) \
+         VALUES ('T1217M.13', 'W1', '#88', 'Ship it to production now as a hotfix on its own?', 'open', 10, 20)",
+    )
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    conn.close().await.unwrap();
+
+    // Any writer applies 0019; the old row survives with empty decision fields.
+    let touch = oq_cli_rich(db, &args(&["add", "T2.1", "Second?"]), 30).await;
+    assert!(touch.succeeded(), "{}", touch.json());
+    let items = open_items(db, 31).await;
+    let old = items
+        .iter()
+        .find(|q| q["ref"] == "T1217M.13")
+        .expect("pre-migration row survives");
+    assert_eq!(
+        old["title"],
+        "Ship it to production now as a hotfix on its own?"
+    );
+    assert_eq!(old["task_id"], "W1");
+    assert_eq!(old["prs"], "#88");
+    assert_eq!(old["updated_at"], 20);
+    assert_eq!(old["body"], "");
+    assert_eq!(old["kind"], "q");
+    assert_eq!(old["choices"], json!([]));
+    assert_eq!(old["rec"], "");
+    assert_eq!(old["why"], "");
+
+    // `oq update` prepares choices on the question that is already open.
+    let updated = oq_cli_rich(
+        db,
+        &args(&[
+            "update",
+            "T1217M.13",
+            "--choice",
+            "yes:Ship the hotfix now",
+            "--choice",
+            "no:Wait for the train|Lands Friday with the rest",
+            "--rec",
+            "yes",
+            "--why",
+            "The fix is isolated and tested",
+            "--body",
+            "Bookings fail on mobile checkout.",
+        ]),
+        25,
+    )
+    .await;
+    assert!(updated.succeeded(), "{}", updated.json());
+    let items = open_items(db, 40).await;
+    let q = items.iter().find(|q| q["ref"] == "T1217M.13").unwrap();
+    assert_eq!(
+        q["choices"],
+        json!([
+            {"key": "yes", "label": "Ship the hotfix now"},
+            {"key": "no", "label": "Wait for the train", "detail": "Lands Friday with the rest"}
+        ])
+    );
+    assert_eq!(q["rec"], "yes");
+    assert_eq!(q["why"], "The fix is isolated and tested");
+    assert_eq!(q["body"], "Bookings fail on mobile checkout.");
+    assert_eq!(
+        q["title"],
+        "Ship it to production now as a hotfix on its own?"
+    );
+    assert_eq!(q["task_id"], "W1", "update leaves unnamed fields alone");
+    assert_eq!(q["updated_at"], 25, "an edit moves the revision forward");
+}
+
+#[tokio::test]
+async fn add_stores_choices_recommendation_and_context() {
+    let dir = tempdir().unwrap();
+    let db = dir.path().join("coord.sqlite");
+    let db = db.to_str().unwrap();
+
+    let added = oq_cli_rich(
+        db,
+        &args(&[
+            "add",
+            "T9.1",
+            "Which cache should checkout use?",
+            "--task",
+            "W9",
+            "--prs",
+            "12",
+            "--body",
+            "Checkout reads prices twice.",
+            "--choice",
+            "Keep memory",
+            "--choices-json",
+            r#"[{"key": "redis", "label": "Move to Redis", "pros": "Shared across hosts", "cons": "One more service"}]"#,
+            "--rec",
+            "Move to Redis",
+            "--why",
+            "Three hosts already disagree on prices",
+        ]),
+        100,
+    )
+    .await;
+    assert!(added.succeeded(), "{}", added.json());
+    let stored = parse(&added);
+    assert_eq!(
+        stored["rec"], "redis",
+        "a recommended label resolves to its key"
+    );
+
+    let listed = oq_cli_rich(db, &args(&["ls", "--all"]), 101).await;
+    let items = parse(&listed)["items"].as_array().cloned().unwrap();
+    assert_eq!(items.len(), 1);
+    let q = &items[0];
+    assert_eq!(q["status"], "open");
+    assert_eq!(q["kind"], "q");
+    assert_eq!(q["body"], "Checkout reads prices twice.");
+    assert_eq!(
+        q["choices"],
+        json!([
+            {"key": "keep-memory", "label": "Keep memory"},
+            {"key": "redis", "label": "Move to Redis", "benefit": "Shared across hosts", "cost": "One more service"}
+        ])
+    );
+    assert_eq!(q["why"], "Three hosts already disagree on prices");
+
+    // A parked note keeps its kind; answering closes it out of the open list.
+    let parked = oq_cli_rich(
+        db,
+        &args(&["add", "P3", "Revisit fonts after launch", "--kind", "later"]),
+        102,
+    )
+    .await;
+    assert!(parked.succeeded(), "{}", parked.json());
+    assert_eq!(parse(&parked)["kind"], "later");
+    let answered = oq_cli_rich(db, &args(&["answer", "T9.1"]), 103).await;
+    assert!(answered.succeeded(), "{}", answered.json());
+    let open: Vec<Value> = open_items(db, 104).await;
+    assert_eq!(open.len(), 1);
+    assert_eq!(open[0]["ref"], "P3");
+
+    // Clearing choices on update keeps the question but leaves it choice-less.
+    let cleared = oq_cli_rich(
+        db,
+        &args(&["update", "T9.1", "--clear-choices", "--rec", ""]),
+        105,
+    )
+    .await;
+    assert!(cleared.succeeded(), "{}", cleared.json());
+    assert_eq!(parse(&cleared)["choices"], json!([]));
+    assert_eq!(parse(&cleared)["status"], "answered");
+}
+
+#[tokio::test]
+async fn invalid_input_is_rejected_without_writing() {
+    let dir = tempdir().unwrap();
+    let db = dir.path().join("coord.sqlite");
+    let db = db.to_str().unwrap();
+
+    let cases: [(&[&str], &str); 7] = [
+        (
+            &["add", "T1.1", "Ship?", "--choices-json", "[{\"label\": "],
+            "not valid JSON",
+        ),
+        (
+            &[
+                "add",
+                "T1.1",
+                "Ship?",
+                "--choices-json",
+                "{\"label\": \"x\"}",
+            ],
+            "must be a JSON array",
+        ),
+        (
+            &["add", "T1.1", "Ship?", "--choice", "Yes", "--rec", "yes"],
+            "--rec needs --why",
+        ),
+        (
+            &[
+                "add", "T1.1", "Ship?", "--choice", "Yes", "--rec", "maybe", "--why", "w",
+            ],
+            "matches no choice",
+        ),
+        (
+            &["add", "T1.1", "Ship?", "--kind", "look"],
+            "invalid --kind",
+        ),
+        (&["update", "T404", "--body", "x"], "not found"),
+        (&["update", "T1.1"], "at least one change"),
+    ];
+    for (argv, needle) in cases {
+        let reply = oq_cli_rich(db, &args(argv), 10).await;
+        assert!(!reply.succeeded(), "{argv:?} should fail");
+        assert!(
+            reply.json().contains(needle),
+            "{argv:?} -> {} (wanted {needle})",
+            reply.json()
+        );
+    }
+    assert!(
+        open_items(db, 11).await.is_empty(),
+        "no rejected add was stored"
+    );
+}
