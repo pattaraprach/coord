@@ -2,7 +2,8 @@
 //!
 //! Remote workers on the tailnet call it with `Authorization: Bearer <COORD_BUS_TOKEN>`.
 //! Every route refuses with 401 unless the header matches a configured token; with no
-//! token configured, every request is refused. Merge it after the owner router's layers
+//! token configured, every request is refused. The owner key acts as the owner: only it may
+//! place or clear owner merge holds. Merge it after the owner router's layers
 //! (`build_router(state).merge(bus_api::bus_router(bus))`) so the browser-only Origin
 //! checks of the owner middleware do not apply to it.
 
@@ -12,7 +13,7 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::extract::rejection::{JsonRejection, PathRejection, QueryRejection};
-use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
+use axum::extract::{DefaultBodyLimit, Extension, Path, Query, Request, State};
 use axum::http::{StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -40,17 +41,28 @@ pub(crate) struct BusState(Arc<Inner>);
 
 struct Inner {
     db_path: String,
-    tokens: Vec<String>,
+    tokens: Vec<(String, Principal)>,
     reports_dir: Option<PathBuf>,
 }
 
+/// Who a bearer token speaks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Principal {
+    /// A worker or coordinator holding the shared `COORD_BUS_TOKEN`.
+    Worker,
+    /// The owner, holding the owner key.
+    Owner,
+}
+
 impl BusState {
-    /// Accept the given tokens; blank tokens and tokens under 32 characters are dropped.
-    pub(crate) fn new(db_path: String, tokens: Vec<String>) -> Self {
-        let tokens = tokens
+    /// Accept worker and owner tokens; blank tokens and tokens under 32 characters are dropped.
+    pub(crate) fn new(db_path: String, workers: Vec<String>, owners: Vec<String>) -> Self {
+        let tokens = workers
             .into_iter()
-            .map(|t| t.trim().to_owned())
-            .filter(|t| t.chars().count() >= MIN_TOKEN_CHARS)
+            .map(|t| (t, Principal::Worker))
+            .chain(owners.into_iter().map(|t| (t, Principal::Owner)))
+            .map(|(t, who)| (t.trim().to_owned(), who))
+            .filter(|(t, _)| t.chars().count() >= MIN_TOKEN_CHARS)
             .collect();
         Self(Arc::new(Inner {
             db_path,
@@ -69,10 +81,14 @@ impl BusState {
         }))
     }
 
-    /// Accept `COORD_BUS_TOKEN` and, when given, the owner key.
+    /// Accept `COORD_BUS_TOKEN` as a worker and, when given, the owner key as the owner.
     pub(crate) fn from_env(db_path: String, owner_key: Option<String>) -> Self {
         let env_token = std::env::var(BUS_TOKEN_ENV).ok();
-        Self::new(db_path, env_token.into_iter().chain(owner_key).collect())
+        Self::new(
+            db_path,
+            env_token.into_iter().collect(),
+            owner_key.into_iter().collect(),
+        )
     }
 
     fn db(&self) -> &str {
@@ -87,12 +103,26 @@ impl BusState {
     }
 
     /// Compare against every token without stopping early, each comparison constant-time.
-    fn accepts(&self, header: &str) -> bool {
-        self.0
+    /// The owner wins when a token is configured for both roles.
+    fn principal(&self, header: &str) -> Option<Principal> {
+        let (worker, owner) = self
+            .0
             .tokens
             .iter()
-            .map(|token| coord_intake::verify_owner_bearer(header, token))
-            .fold(false, |any, hit| any | hit)
+            .fold((false, false), |(w, o), (token, who)| {
+                let hit = coord_intake::verify_owner_bearer(header, token);
+                match who {
+                    Principal::Worker => (w | hit, o),
+                    Principal::Owner => (w, o | hit),
+                }
+            });
+        if owner {
+            Some(Principal::Owner)
+        } else if worker {
+            Some(Principal::Worker)
+        } else {
+            None
+        }
     }
 }
 
@@ -135,13 +165,14 @@ pub(crate) fn bus_router(state: BusState) -> Router {
         .with_state(state)
 }
 
-async fn require_token(State(bus): State<BusState>, req: Request, next: Next) -> Response {
+async fn require_token(State(bus): State<BusState>, mut req: Request, next: Next) -> Response {
     let presented = req
         .headers()
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
-    if bus.accepts(presented) {
+    if let Some(principal) = bus.principal(presented) {
+        req.extensions_mut().insert(principal);
         next.run(req).await
     } else {
         refusal(
@@ -150,6 +181,17 @@ async fn require_token(State(bus): State<BusState>, req: Request, next: Next) ->
             "send Authorization: Bearer <COORD_BUS_TOKEN>",
         )
     }
+}
+
+/// Refuse a worker on an owner-only route.
+fn owner_only(principal: Principal) -> Option<Response> {
+    (principal != Principal::Owner).then(|| {
+        refusal(
+            StatusCode::FORBIDDEN,
+            "denied",
+            "only the owner key may place or clear owner holds",
+        )
+    })
 }
 
 #[derive(Debug, Deserialize)]
@@ -289,14 +331,28 @@ async fn holds(State(bus): State<BusState>) -> Response {
     respond(&ledger_bus::owner_hold_list(bus.db()).await)
 }
 
-async fn set_hold(State(bus): State<BusState>, body: JsonBody<OwnerHoldInput>) -> Response {
+async fn set_hold(
+    State(bus): State<BusState>,
+    Extension(principal): Extension<Principal>,
+    body: JsonBody<OwnerHoldInput>,
+) -> Response {
+    if let Some(refused) = owner_only(principal) {
+        return refused;
+    }
     match body {
         Ok(Json(input)) => respond(&ledger_bus::owner_hold_set(bus.db(), &input).await),
         Err(e) => invalid(&e.body_text()),
     }
 }
 
-async fn clear_hold(State(bus): State<BusState>, pr: PrPath) -> Response {
+async fn clear_hold(
+    State(bus): State<BusState>,
+    Extension(principal): Extension<Principal>,
+    pr: PrPath,
+) -> Response {
+    if let Some(refused) = owner_only(principal) {
+        return refused;
+    }
     match pr {
         Ok(Path(pr)) => respond(&ledger_bus::owner_hold_clear(bus.db(), pr).await),
         Err(e) => invalid(&e.body_text()),
@@ -397,7 +453,7 @@ mod tests {
     #[test]
     fn bus_state_with_reports_dir_overrides_env() {
         let dir = PathBuf::from("/tmp/coord-bus-reports-test");
-        let state = BusState::new("coord.sqlite".into(), vec!["a".repeat(32)])
+        let state = BusState::new("coord.sqlite".into(), vec!["a".repeat(32)], vec![])
             .with_reports_dir(dir.clone());
         assert_eq!(state.reports_root(), Some(dir));
     }

@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 use tempfile::tempdir;
 
 const TOKEN: &str = "0123456789abcdef0123456789abcdef";
+const OWNER: &str = "fedcba9876543210fedcba9876543210";
 
 async fn serve(router: Router) -> u16 {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -86,6 +87,7 @@ async fn bus_refuses_missing_wrong_and_unconfigured_tokens() {
     let open = serve(bus_api::bus_router(bus_api::BusState::new(
         db.clone(),
         vec![TOKEN.into()],
+        vec![OWNER.into()],
     )))
     .await;
     assert_eq!(
@@ -108,6 +110,7 @@ async fn bus_refuses_missing_wrong_and_unconfigured_tokens() {
     let weak = serve(bus_api::bus_router(bus_api::BusState::new(
         db.clone(),
         vec!["short".into(), String::new()],
+        vec![],
     )))
     .await;
     assert_eq!(
@@ -147,7 +150,7 @@ async fn bus() -> (tempfile::TempDir, u16) {
         .to_str()
         .expect("utf-8 path")
         .to_owned();
-    let state = bus_api::BusState::new(db, vec![TOKEN.into()]);
+    let state = bus_api::BusState::new(db, vec![TOKEN.into()], vec![OWNER.into()]);
     let port = serve(bus_api::bus_router(state)).await;
     (dir, port)
 }
@@ -223,21 +226,50 @@ async fn owner_and_stack_routes() {
 async fn train_and_hold_routes() {
     let (_dir, port) = bus().await;
     let hold = json!({"pr": 3030, "reason": "wait"});
-    assert_eq!(post(port, "/api/bus/holds", hold).await.0, 200);
+    let (status, refused) = post(port, "/api/bus/holds", hold.clone()).await;
+    assert_eq!(status, 403, "a worker token cannot place an owner hold");
+    assert_eq!(refused["error"], "denied");
+    let owner = Some(OWNER);
+    let placed = call(port, "POST", "/api/bus/holds", owner, Some(hold)).await;
+    assert_eq!(placed.0, 200);
     let pr = json!({"pr": 3030});
     assert_eq!(
         post(port, "/api/bus/train/enqueue", pr.clone()).await.0,
         409
     );
     assert_eq!(get(port, "/api/bus/holds").await.1["holds"][0]["pr"], 3030);
-    assert_eq!(delete(port, "/api/bus/holds/3030").await.1["cleared"], true);
-    assert_eq!(delete(port, "/api/bus/holds/x").await.0, 400);
+    let (clear_status, clear_refused) = delete(port, "/api/bus/holds/3030").await;
+    assert_eq!(
+        clear_status, 403,
+        "a worker token cannot clear an owner hold"
+    );
+    assert_eq!(clear_refused["error"], "denied");
+    let cleared = call(port, "DELETE", "/api/bus/holds/3030", owner, None).await;
+    assert_eq!(cleared.1["cleared"], true);
+    assert_eq!(
+        call(port, "DELETE", "/api/bus/holds/x", owner, None)
+            .await
+            .0,
+        400
+    );
 
     assert_eq!(
         post(port, "/api/bus/train/enqueue", pr.clone()).await.0,
         200
     );
     assert_eq!(get(port, "/api/bus/train").await.1["queue"][0]["pr"], 3030);
+    assert_eq!(post(port, "/api/bus/train/drop", pr.clone()).await.0, 200);
+    assert_eq!(post(port, "/api/bus/train/drop", pr).await.0, 404);
+}
+
+#[tokio::test]
+async fn train_state_routes_respect_owner_holds() {
+    let (_dir, port) = bus().await;
+    let pr = json!({"pr": 3030});
+    assert_eq!(
+        post(port, "/api/bus/train/enqueue", pr.clone()).await.0,
+        200
+    );
 
     // State transitions via POST /api/bus/train/state
     let (st, body) = post(
@@ -260,10 +292,12 @@ async fn train_and_hold_routes() {
 
     // Owner hold blocks queued/running via /api/bus/train/state.
     assert_eq!(
-        post(
+        call(
             port,
+            "POST",
             "/api/bus/holds",
-            json!({"pr": 3031, "reason": "stop"})
+            Some(OWNER),
+            Some(json!({"pr": 3031, "reason": "stop"}))
         )
         .await
         .0,
@@ -309,7 +343,7 @@ async fn train_and_hold_routes() {
         .0,
         404
     );
-    assert_eq!(post(port, "/api/bus/train/drop", pr.clone()).await.0, 200);
+    assert_eq!(post(port, "/api/bus/train/drop", pr).await.0, 200);
     assert_eq!(
         post(
             port,
@@ -320,7 +354,6 @@ async fn train_and_hold_routes() {
         .0,
         409
     );
-    assert_eq!(post(port, "/api/bus/train/drop", pr).await.0, 404);
 }
 
 fn run_coord(db: &str, args: &[&str]) -> (bool, Value) {
@@ -524,6 +557,7 @@ async fn bus_merges_beside_an_owner_router_without_its_layers() {
     let merged = owner.merge(bus_api::bus_router(bus_api::BusState::new(
         db,
         vec![TOKEN.into()],
+        vec![OWNER.into()],
     )));
     let port = serve(merged).await;
 
@@ -608,7 +642,8 @@ async fn bus_artifact_upload_rejects_unauth_and_invalid_inputs() {
         .to_str()
         .expect("db")
         .to_owned();
-    let state = bus_api::BusState::new(db, vec![TOKEN.into()]).with_reports_dir(reports);
+    let state = bus_api::BusState::new(db, vec![TOKEN.into()], vec![OWNER.into()])
+        .with_reports_dir(reports);
     let port = serve(bus_api::bus_router(state)).await;
 
     let valid = json!({
@@ -674,7 +709,7 @@ async fn bus_artifact_upload_matches_artifact_store_file_id_and_feeds_oq_add() {
         .to_str()
         .expect("db")
         .to_owned();
-    let state = bus_api::BusState::new(db_str.clone(), vec![TOKEN.into()])
+    let state = bus_api::BusState::new(db_str.clone(), vec![TOKEN.into()], vec![OWNER.into()])
         .with_reports_dir(reports.clone());
     let bus_port = serve(bus_api::bus_router(state)).await;
 

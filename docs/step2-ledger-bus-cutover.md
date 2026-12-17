@@ -80,7 +80,8 @@ The merge must come after `build_router`'s layers, as written above, so the owne
 
 ### Authentication
 
-- The bus accepts `Authorization: Bearer <token>`, where `<token>` is `COORD_BUS_TOKEN` or the owner key. Comparison is constant-time.
+- The bus accepts `Authorization: Bearer <token>`. `COORD_BUS_TOKEN` authenticates as a worker and the owner key as the owner. Comparison is constant-time against every configured token.
+- Only the owner key may place or clear owner holds (`POST /api/bus/holds`, `DELETE /api/bus/holds/{pr}`); a worker token gets `403`. Every other route accepts either.
 - Tokens shorter than 32 characters are ignored. With no usable token configured, every request gets `401`.
 - Set `COORD_BUS_TOKEN` in the server's environment (for example `openssl rand -hex 32`). Give workers the same value, never the owner key.
 - `serve` binds `127.0.0.1` by default. To reach the bus from `pat-dev*` workers, publish the port on the tailnet with `tailscale serve`, or start `serve` with `--bind` set to the VPS tailnet address.
@@ -114,7 +115,7 @@ bus -X DELETE "$COORD_BUS_URL/api/bus/holds/3024"
 | `GET /api/bus/train`, `POST /api/bus/train/enqueue`, `POST /api/bus/train/state`, `POST /api/bus/train/drop` | `pr`, `state` (for `/state`), optional `by`, `note` | `train_list` / `train_enqueue` / `train_set_state` / `train_drop` |
 | `GET` / `POST /api/bus/holds`, `DELETE /api/bus/holds/{pr}` | `pr`, optional `reason`, `held_by` | `owner_hold_list` / `owner_hold_set` / `owner_hold_clear` |
 
-Errors are JSON `{"error", "message"}`: `400` invalid input, `401` bad token, `404` not found, `409` conflict (owner hold, reused `request_id`), `500` storage error. `ledger_tail` without `since_id` returns the newest `limit` rows, oldest first. With `since_id` it pages forward; poll with the returned `next_since_id`.
+Errors are JSON `{"error", "message"}`: `400` invalid input, `401` bad token, `403` worker token on an owner-only route, `404` not found, `409` conflict (owner hold, reused `request_id`), `500` storage error. `ledger_tail` without `since_id` returns the newest `limit` rows, oldest first. With `since_id` it pages forward; poll with the returned `next_since_id`.
 
 ## Cutover
 
@@ -142,6 +143,7 @@ The order keeps every legacy reader working at each step. Each step can be rolle
 
 ## Known limits
 
+- **Senders are self-asserted.** All workers share one `COORD_BUS_TOKEN`, so `from` is whatever the caller sends. A token holder can post a `VERDICT` as any reviewer, drop another PR from the train or remove a PR owner. The old `waiting.tsv` had the same exposure for anyone who could push it. Closing it needs a token per agent, with `from` taken from the authenticated token and `VERDICT` rows accepted only from that PR's reviewer. *Open decision; not in this branch.*
 - Malformed status columns such as `VERDICT APPROVE` are not read as verdicts. `check-rules` already flags those lines.
 - Timestamps are stored to the second. Imported timestamps with fractions are truncated.
 - `pr_owner_set`, `stack_take` and `stack_free` take no `request_id`. A retried call adds a second row, but the projections are idempotent: the same owner, a slot already held, or a slot already free.
