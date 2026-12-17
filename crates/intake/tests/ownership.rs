@@ -20,6 +20,7 @@ const OWNERS: &[(&str, &str)] = &[
     ("coordinator_terms", "execution"),
     ("coordinator_notes", "execution"),
     ("tracker_view", "execution"),
+    ("tracker_sync_state", "execution"),
     ("suggestions", "requests"),
     ("due_snapshot", "work"),
     ("feed_checkpoints", "messaging"),
@@ -73,7 +74,9 @@ fn permitted(file: &str, table: &str, stmt: &Statement) -> bool {
             Statement::Update(_) => file == "execution/dispatch/attempts.rs",
             _ => false,
         },
-        Statement::Insert(_) | Statement::Update(_) if table == "tracker_view" => {
+        Statement::Insert(_) | Statement::Update(_)
+            if matches!(table, "tracker_view" | "tracker_sync_state") =>
+        {
             file == "execution/tracker.rs"
         }
         Statement::Insert(_) if *owner == "execution" => file == "execution/handoffs.rs",
@@ -203,6 +206,11 @@ fn reject_foreign_reads_and_alternate_writers() {
             "execution/handoffs.rs",
             "UPDATE tracker_view SET observed=42",
         ),
+        (
+            "execution/handoffs.rs",
+            "UPDATE tracker_sync_state SET last_status='ok'",
+        ),
+        ("work/items.rs", "SELECT * FROM tracker_sync_state"),
         ("work/items.rs", "SELECT * FROM coordinator_terms"),
         ("work/items.rs", "SELECT * FROM project_binding"),
         (

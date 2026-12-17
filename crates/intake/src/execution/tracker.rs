@@ -1,4 +1,148 @@
 use super::{AppError, SqliteConnection, Value, json};
+use coord_domain::{FreshnessPolicy, FreshnessReport, SyncRecord, SyncStatus, evaluate_sync_state};
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum SyncOutcome {
+    Ok,
+    Failed,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct SyncInput {
+    pub(super) project: String,
+    pub(super) outcome: SyncOutcome,
+    pub(super) attempt_at: i64,
+    pub(super) completed_at: Option<i64>,
+    pub(super) open_pr_count: Option<i64>,
+    pub(super) error: Option<String>,
+}
+
+#[derive(sqlx::FromRow)]
+struct SyncRow {
+    project: String,
+    last_success_at: Option<i64>,
+    last_attempt_at: i64,
+    last_status: String,
+    last_error: String,
+}
+
+pub(super) async fn record_sync(
+    db: &mut SqliteConnection,
+    input: SyncInput,
+) -> Result<Value, AppError> {
+    let project = input.project.trim();
+    if project.is_empty() || project.len() > 128 || input.attempt_at < 1 {
+        return Err(AppError::Invalid("invalid sync state input".into()));
+    }
+    let updated_at = input.completed_at.unwrap_or(input.attempt_at);
+    if updated_at < 1 {
+        return Err(AppError::Invalid("invalid sync timestamp".into()));
+    }
+    match input.outcome {
+        SyncOutcome::Ok => {
+            let count = input.open_pr_count.unwrap_or(0);
+            if count < 0 {
+                return Err(AppError::Invalid("open_pr_count cannot be negative".into()));
+            }
+            sqlx::query(
+                "INSERT INTO tracker_sync_state \
+                 (project, last_success_at, last_attempt_at, last_status, last_error, open_pr_count, updated_at) \
+                 VALUES (?, ?, ?, 'ok', '', ?, ?) \
+                 ON CONFLICT(project) DO UPDATE SET \
+                 last_success_at = excluded.last_success_at, \
+                 last_attempt_at = excluded.last_attempt_at, \
+                 last_status = 'ok', \
+                 last_error = '', \
+                 open_pr_count = excluded.open_pr_count, \
+                 updated_at = excluded.updated_at",
+            )
+            .bind(project)
+            .bind(updated_at)
+            .bind(input.attempt_at)
+            .bind(count)
+            .bind(updated_at)
+            .execute(db)
+            .await?;
+        }
+        SyncOutcome::Failed => {
+            let error: String = input
+                .error
+                .as_deref()
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+                .unwrap_or("sync failed")
+                .chars()
+                .take(200)
+                .collect();
+            sqlx::query(
+                "INSERT INTO tracker_sync_state \
+                 (project, last_success_at, last_attempt_at, last_status, last_error, open_pr_count, updated_at) \
+                 VALUES (?, NULL, ?, 'failed', ?, 0, ?) \
+                 ON CONFLICT(project) DO UPDATE SET \
+                 last_attempt_at = excluded.last_attempt_at, \
+                 last_status = 'failed', \
+                 last_error = excluded.last_error, \
+                 updated_at = excluded.updated_at",
+            )
+            .bind(project)
+            .bind(input.attempt_at)
+            .bind(error)
+            .bind(updated_at)
+            .execute(db)
+            .await?;
+        }
+    }
+    Ok(json!({"recorded": true, "project": project}))
+}
+
+pub(super) async fn freshness(
+    db: &mut SqliteConnection,
+    project: Option<&str>,
+    now_ms: i64,
+    max_age_seconds: Option<i64>,
+) -> Result<Value, AppError> {
+    if now_ms < 1 {
+        return Err(AppError::Invalid("invalid freshness clock".into()));
+    }
+    let policy = match max_age_seconds {
+        Some(secs) => FreshnessPolicy::from_max_age_seconds(secs)
+            .ok_or_else(|| AppError::Invalid("invalid max_age_seconds".into()))?,
+        None => FreshnessPolicy::default(),
+    };
+    let rows: Vec<SyncRow> = sqlx::query_as(
+        "SELECT project, last_success_at, last_attempt_at, last_status, last_error \
+         FROM tracker_sync_state ORDER BY project",
+    )
+    .fetch_all(db)
+    .await?;
+    let records: Vec<SyncRecord> = rows
+        .into_iter()
+        .map(|row| SyncRecord {
+            project: row.project,
+            last_success_at: row.last_success_at,
+            last_attempt_at: Some(row.last_attempt_at),
+            status: SyncStatus::parse_stored(&row.last_status).unwrap_or(SyncStatus::Failed),
+            error: (!row.last_error.is_empty()).then_some(row.last_error),
+        })
+        .collect();
+    let report = evaluate_sync_state(&records, project, now_ms, policy);
+    Ok(freshness_json(&report))
+}
+
+fn freshness_json(report: &FreshnessReport) -> Value {
+    json!({
+        "source": report.source.as_str(),
+        "project": report.project,
+        "state": report.state.as_str(),
+        "status": report.status.as_str(),
+        "lastSuccessAt": report.last_success_at,
+        "lastAttemptAt": report.last_attempt_at,
+        "error": report.error,
+        "modified": report.modified_ms
+    })
+}
 
 pub(super) async fn observe(
     db: &mut SqliteConnection,

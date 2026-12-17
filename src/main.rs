@@ -38,6 +38,9 @@ async fn main() -> io::Result<ExitCode> {
         [path, cmd] if cmd == "admin" => {
             coord_intake::administer(path, &io::read_to_string(io::stdin().lock())?).await
         }
+        [_, cmd] if cmd == "placement" => {
+            coord_intake::placement(&io::read_to_string(io::stdin().lock())?)
+        }
         [path, cmd] if cmd == "rotation" => coord_intake::rotation(path).await,
         [path, cmd] if cmd == "suggest" => {
             coord_intake::suggest(path, &io::read_to_string(io::stdin().lock())?).await
@@ -71,7 +74,7 @@ async fn main() -> io::Result<ExitCode> {
         }
         _ => {
             return Err(io::Error::other(
-                "usage: coord <db> capture|resolve|inbox|inspect <receipt>|review|track|waits <unix-seconds>|tick <unix-seconds>|status|board|suggest|sync|admin|rotation|dispatch [unix-seconds]|mcp [--reporter ID | --coordinator SESSION GENERATION | --attempt WORKER NUMBER GENERATION]",
+                "usage: coord <db> capture|resolve|inbox|inspect <receipt>|review|track|waits <unix-seconds>|tick <unix-seconds>|status|board|suggest|sync|admin|placement|rotation|dispatch [unix-seconds]|mcp [--reporter ID | --coordinator SESSION GENERATION | --attempt WORKER NUMBER GENERATION]",
             ));
         }
     };

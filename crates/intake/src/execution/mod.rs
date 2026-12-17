@@ -5,6 +5,8 @@ pub use dispatch::dispatch;
 pub(crate) use dispatch::{overview, schedule};
 mod exceptions;
 mod handoffs;
+mod placement;
+pub use placement::placement;
 mod resume;
 mod tracker;
 pub(crate) use tracker::check_count;
@@ -116,6 +118,12 @@ enum Admin {
         observed: i64,
         tasks: Option<Vec<Value>>,
     },
+    RecordSync(tracker::SyncInput),
+    TrackerFreshness {
+        project: Option<String>,
+        now_ms: i64,
+        max_age_seconds: Option<i64>,
+    },
 }
 
 enum Change<'a> {
@@ -176,6 +184,16 @@ async fn apply(conn: &mut SqliteConnection, change: Change<'_>) -> Result<Value,
         }
         Change::Owner(Admin::Tracker { observed, tasks }) => {
             return tracker::observe(conn, observed, tasks).await;
+        }
+        Change::Owner(Admin::RecordSync(sync)) => {
+            return tracker::record_sync(conn, sync).await;
+        }
+        Change::Owner(Admin::TrackerFreshness {
+            project,
+            now_ms,
+            max_age_seconds,
+        }) => {
+            return tracker::freshness(conn, project.as_deref(), now_ms, max_age_seconds).await;
         }
         Change::Activate(binding, checkpoint) => {
             if terms.authorize(binding, now)? == handoffs::Access::Candidate {

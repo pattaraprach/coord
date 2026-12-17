@@ -13,7 +13,7 @@ mod decisions;
 mod error;
 mod evidence;
 mod execution;
-pub use execution::{Coordinator, administer, dispatch, rotation};
+pub use execution::{Coordinator, administer, dispatch, placement, rotation};
 mod fault;
 mod messaging;
 mod project;
