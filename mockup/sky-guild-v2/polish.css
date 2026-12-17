@@ -1,0 +1,130 @@
+button.guild-close {
+  position: absolute;
+  top: 14px;
+  right: 16px;
+  z-index: 3;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  box-sizing: border-box;
+  cursor: pointer;
+  border-radius: 50%;
+  border: 1px solid #764218;
+  color: #633612;
+  font:
+    900 26px/1 Georgia,
+    serif;
+  background:
+    radial-gradient(
+      circle,
+      #fffcdf 0%,
+      #fae6b4 44%,
+      #c89148 50%,
+      #7c4318 53%,
+      transparent 55%
+    ),
+    conic-gradient(
+      from 25deg,
+      #9c5a22,
+      #ffe4a0,
+      #af6420,
+      #ffdf89,
+      #874619,
+      #ffedab,
+      #9c5a22
+    );
+  box-shadow:
+    inset 0 2px 1px #fff6c9,
+    inset 0 -2px 1px #65300e,
+    0 3px 5px #53280559;
+  text-shadow: 0 1px #fff;
+  transition:
+    transform 0.14s,
+    filter 0.14s;
+}
+button.guild-close:hover {
+  transform: translateY(-2px);
+  filter: brightness(1.08);
+}
+button.guild-close:active {
+  transform: translateY(1px) scale(0.96);
+  filter: brightness(0.96);
+}
+button.guild-close:focus-visible {
+  outline: 2px solid #2187a2;
+  outline-offset: 3px;
+}
+html[data-theme="starlight"] button.guild-close {
+  color: #ffe39a;
+  text-shadow: 0 2px #100c20;
+  background:
+    radial-gradient(
+      circle,
+      #393951 20%,
+      #14162a 50%,
+      #bc8646 54%,
+      transparent 56%
+    ),
+    conic-gradient(#704318, #ffd57e, #6b3613, #e3b86b, #704318);
+}
+html:is([data-theme="simple"], [data-theme="paper"]) button.guild-close {
+  background: transparent;
+  color: inherit;
+  box-shadow: none;
+  text-shadow: none;
+  border: 1px solid currentColor;
+  border-radius: 10px;
+}
+.seal.active {
+  filter: drop-shadow(0 2px 1px #75451b69) drop-shadow(0 0 2px #ffc138);
+}
+.seal-socket {
+  position: relative;
+  isolation: isolate;
+}
+.seal-socket:has(.active)::before,
+.seal-socket.arrival::after {
+  content: "";
+  position: absolute;
+  inset: 0 4% 10%;
+  border-radius: 50%;
+  border: 2px solid #c58b28;
+  box-shadow:
+    0 0 0 2px #ffe7a0,
+    inset 0 0 5px #c78524;
+  z-index: -1;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .seal-socket.arrival::before {
+    animation: seat 0.15s var(--landing) backwards;
+  }
+  .seal-socket.arrival::after {
+    opacity: 0;
+    animation: arrival 0.34s var(--landing) backwards;
+  }
+  @keyframes seat {
+    from {
+      opacity: 0;
+    }
+  }
+  @keyframes arrival {
+    from {
+      transform: scale(0.87);
+      opacity: 0;
+    }
+    25% {
+      opacity: 0.82;
+    }
+    to {
+      transform: scale(1.36);
+      opacity: 0;
+    }
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  button.guild-close {
+    transition: none;
+  }
+}
