@@ -93,6 +93,15 @@ async fn dispatch_command(args: &[String]) -> io::Result<coord_intake::Reply> {
         [path, cmd, project] if cmd == "migrate-legacy" => {
             coord_intake::migrate_legacy_dbs(path, Some(project), now()?).await
         }
+        [path, cmd] if cmd == "observe-hosts" => run_observe_hosts(path, None).await?,
+        [path, cmd, flag, prior] if cmd == "observe-hosts" && flag == "--prior" => {
+            run_observe_hosts(path, Some(prior)).await?
+        }
+        [path, cmd, rest @ ..] if cmd == "work" => coord_intake::work_cli(path, rest, now()?).await,
+        [path, cmd, rest @ ..] if cmd == "oq" => coord_intake::oq_cli(path, rest, now()?).await,
+        [path, cmd, rest @ ..] if cmd == "followup" => {
+            coord_intake::followup_cli(path, rest, now()?).await
+        }
         [_, cmd] if cmd == "launchd-plist" => {
             coord_intake::launchd_plist(&io::read_to_string(io::stdin().lock())?)
         }
@@ -468,4 +477,14 @@ fn now() -> io::Result<i64> {
         .duration_since(std::time::UNIX_EPOCH)
         .map_err(io::Error::other)?;
     i64::try_from(elapsed.as_secs()).map_err(io::Error::other)
+}
+
+async fn run_observe_hosts(
+    db_path: &str,
+    explicit_prior: Option<&str>,
+) -> io::Result<coord_intake::Reply> {
+    let config = coord_intake::FleetObserverConfig::from_env().map_err(io::Error::other)?;
+    let fallback_prior = (db_path != "_").then(|| format!("{db_path}.monitor.json"));
+    let prior = explicit_prior.or(fallback_prior.as_deref());
+    Ok(coord_intake::observe_fleet(config, prior, now()?).await)
 }

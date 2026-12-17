@@ -178,3 +178,102 @@ async fn db_strict_dropped_owner_work_and_wdbg2_launch_sla_work_without_markdown
         .collect();
     assert!(!after_ids.contains(&"owner-work-not-picked/W1442/WDBG2"));
 }
+
+#[tokio::test]
+async fn native_work_oq_and_followup_writers_work_and_allow_ci_workflow_approval_gates() {
+    let dir = tempdir().expect("tempdir");
+    let db_path = dir.path().join("coord.sqlite");
+    let db = db_path.to_str().expect("db path");
+    let now = 1_797_485_000_i64;
+
+    let created = coord_intake::work_cli(
+        db,
+        &[
+            "new",
+            "W1531",
+            "CI speedup",
+            "--state",
+            "building",
+            "--who",
+            "WCI9",
+        ]
+        .map(str::to_owned),
+        now,
+    )
+    .await;
+    assert!(created.succeeded(), "{}", created.json());
+
+    let updated = coord_intake::work_cli(
+        db,
+        &[
+            "set",
+            "W1531",
+            "--state",
+            "waiting-owner",
+            "--waits",
+            "T1217.2",
+        ]
+        .map(str::to_owned),
+        now + 10,
+    )
+    .await;
+    assert!(updated.succeeded(), "{}", updated.json());
+
+    let noted = coord_intake::work_cli(
+        db,
+        &["note", "W1531", "#3004", "ready", "at", "eba5dc61"].map(str::to_owned),
+        now + 20,
+    )
+    .await;
+    assert!(noted.succeeded(), "{}", noted.json());
+
+    // #3004 CI workflow approval ask must be ACCEPTED (fixing legacy oq_gate.py refusal).
+    let oq_ok = coord_intake::oq_cli(
+        db,
+        &[
+            "add",
+            "T1217.2",
+            "Approve #3004 at eba5dc61",
+            "--task",
+            "W1531",
+            "--prs",
+            "3004",
+            "--owned-path",
+            ".github/workflows/backend-ci.yml",
+        ]
+        .map(str::to_owned),
+        now + 30,
+    )
+    .await;
+    assert!(oq_ok.succeeded(), "{}", oq_ok.json());
+
+    // Non-protected code path approval ask must still be REFUSED.
+    let oq_bad = coord_intake::oq_cli(
+        db,
+        &[
+            "add",
+            "T1217.3",
+            "Approve #3099",
+            "--prs",
+            "3099",
+            "--owned-path",
+            "src/features/bookings/foo.ts",
+        ]
+        .map(str::to_owned),
+        now + 31,
+    )
+    .await;
+    assert!(!oq_bad.succeeded());
+
+    let linked = coord_intake::followup_cli(
+        db,
+        &["link", "W1531", "owner/12-17", "CI speedup ask"].map(str::to_owned),
+        now + 40,
+    )
+    .await;
+    assert!(linked.succeeded(), "{}", linked.json());
+
+    let listed = coord_intake::oq_cli(db, &["ls".to_owned()], now + 50).await;
+    assert!(listed.succeeded(), "{}", listed.json());
+    assert_eq!(parse(&listed)["count"], 1);
+}

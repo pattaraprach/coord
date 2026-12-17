@@ -558,3 +558,168 @@ pub(super) async fn load_workboard(
         "tasks": joined,
     }))
 }
+
+/// Optional field updates for a single tracker task (`coord <db> work set`).
+#[derive(Debug, Default)]
+pub(super) struct TaskPatch {
+    pub(super) title: Option<String>,
+    pub(super) lane: Option<String>,
+    pub(super) who: Option<String>,
+    pub(super) next: Option<String>,
+    pub(super) waits: Option<String>,
+    pub(super) state: Option<String>,
+    pub(super) eta: Option<String>,
+}
+
+/// Insert or replace one tracker task natively in `coord.sqlite`.
+pub(super) async fn create_single_task(
+    db: &mut SqliteConnection,
+    project: &str,
+    row: &TaskSyncRow,
+) -> Result<Value, AppError> {
+    if row.id.trim().is_empty() || row.title.trim().is_empty() {
+        return Err(AppError::Invalid(
+            "task id and title must not be empty".into(),
+        ));
+    }
+    sqlx::query(
+        "INSERT INTO tracker_tasks (project, id, title, lane, who, next, waits, state, eta, created, touched) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
+         ON CONFLICT(project, id) DO UPDATE SET \
+           title = excluded.title, lane = excluded.lane, who = excluded.who, \
+           next = excluded.next, waits = excluded.waits, state = excluded.state, \
+           eta = excluded.eta, touched = excluded.touched",
+    )
+    .bind(project)
+    .bind(row.id.trim())
+    .bind(row.title.trim())
+    .bind(row.lane.trim())
+    .bind(row.who.trim())
+    .bind(row.next.trim())
+    .bind(row.waits.trim())
+    .bind(row.state.trim())
+    .bind(row.eta.trim())
+    .bind(row.created.trim())
+    .bind(row.touched.trim())
+    .execute(db)
+    .await?;
+    Ok(
+        json!({ "project": project, "id": row.id.trim(), "state": row.state.trim(), "touched": row.touched.trim() }),
+    )
+}
+
+/// Patch selected fields on an existing tracker task and advance `touched` in 1 SQL statement.
+pub(super) async fn patch_single_task(
+    db: &mut SqliteConnection,
+    project: &str,
+    task_id: &str,
+    patch: &TaskPatch,
+    touched_iso: &str,
+) -> Result<Value, AppError> {
+    let res = sqlx::query(
+        "UPDATE tracker_tasks \
+         SET title = COALESCE(?, title), \
+             lane = COALESCE(?, lane), \
+             who = COALESCE(?, who), \
+             next = COALESCE(?, next), \
+             waits = COALESCE(?, waits), \
+             state = COALESCE(?, state), \
+             eta = COALESCE(?, eta), \
+             touched = ? \
+         WHERE project = ? AND id = ?",
+    )
+    .bind(patch.title.as_deref())
+    .bind(patch.lane.as_deref())
+    .bind(patch.who.as_deref())
+    .bind(patch.next.as_deref())
+    .bind(patch.waits.as_deref())
+    .bind(patch.state.as_deref())
+    .bind(patch.eta.as_deref())
+    .bind(touched_iso)
+    .bind(project)
+    .bind(task_id.trim())
+    .execute(db)
+    .await?;
+    if res.rows_affected() == 0 {
+        return Err(AppError::NotFound(format!(
+            "task not found: {}",
+            task_id.trim()
+        )));
+    }
+    Ok(json!({ "project": project, "id": task_id.trim(), "touched": touched_iso }))
+}
+
+/// Update `tracker_tasks.touched` when a note is appended to a task.
+pub(super) async fn touch_task(
+    db: &mut SqliteConnection,
+    project: &str,
+    task_id: &str,
+    touched_iso: &str,
+) -> Result<u64, AppError> {
+    let res = sqlx::query("UPDATE tracker_tasks SET touched = ? WHERE project = ? AND id = ?")
+        .bind(touched_iso)
+        .bind(project)
+        .bind(task_id.trim())
+        .execute(db)
+        .await?;
+    Ok(res.rows_affected())
+}
+
+/// Filter mode when listing tasks via `coord <db> work ls`.
+#[derive(Clone, Copy)]
+pub(super) enum TaskListFilter<'a> {
+    Open,
+    All,
+    State(&'a str),
+}
+
+/// List tasks from `tracker_tasks` in 1 query.
+pub(super) async fn list_tasks(
+    db: &mut SqliteConnection,
+    project: &str,
+    filter: TaskListFilter<'_>,
+) -> Result<Value, AppError> {
+    let rows: Vec<StoredTaskRow> = match filter {
+        TaskListFilter::Open => {
+            sqlx::query_as(
+                "SELECT id, title, lane, who, next, waits, state, eta, created, touched \
+                 FROM tracker_tasks \
+                 WHERE project = ? AND state NOT IN ('live', 'done', 'merged', 'dropped', 'parked') \
+                 ORDER BY touched DESC, id",
+            )
+            .bind(project)
+            .fetch_all(db)
+            .await?
+        }
+        TaskListFilter::All => {
+            sqlx::query_as(
+                "SELECT id, title, lane, who, next, waits, state, eta, created, touched \
+                 FROM tracker_tasks WHERE project = ? ORDER BY touched DESC, id",
+            )
+            .bind(project)
+            .fetch_all(db)
+            .await?
+        }
+        TaskListFilter::State(state) => {
+            sqlx::query_as(
+                "SELECT id, title, lane, who, next, waits, state, eta, created, touched \
+                 FROM tracker_tasks WHERE project = ? AND state = ? ORDER BY touched DESC, id",
+            )
+            .bind(project)
+            .bind(state)
+            .fetch_all(db)
+            .await?
+        }
+    };
+    let tasks: Vec<Value> = rows
+        .into_iter()
+        .map(|t| {
+            json!({
+                "id": t.id, "title": t.title, "lane": t.lane, "who": t.who,
+                "next": t.next, "waits": t.waits, "state": t.state,
+                "eta": t.eta, "touched": t.touched
+            })
+        })
+        .collect();
+    Ok(json!({ "project": project, "count": tasks.len(), "tasks": tasks }))
+}

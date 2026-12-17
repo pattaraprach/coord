@@ -566,3 +566,183 @@ async fn load_task_evidence(
 
     Ok((latest_note_by_task, open_prs_by_task, latest_push_by_task))
 }
+
+/// Append one task note in `tracker_task_notes` natively.
+pub(super) async fn append_task_note(
+    conn: &mut SqliteConnection,
+    project: &str,
+    task_id: &str,
+    at_iso: &str,
+    text: &str,
+) -> Result<Value, AppError> {
+    let tid = task_id.trim();
+    let body = text.trim();
+    if tid.is_empty() || body.is_empty() {
+        return Err(AppError::Invalid(
+            "task_id and note text must not be empty".into(),
+        ));
+    }
+    sqlx::query(
+        "INSERT OR IGNORE INTO tracker_task_notes (project, task_id, at, text) VALUES (?, ?, ?, ?)",
+    )
+    .bind(project)
+    .bind(tid)
+    .bind(at_iso)
+    .bind(body)
+    .execute(conn)
+    .await?;
+    Ok(json!({ "project": project, "task_id": tid, "at": at_iso, "text": body }))
+}
+
+/// Insert or update one structured owner question (`oq`) item natively.
+pub(super) async fn upsert_owner_question(
+    conn: &mut SqliteConnection,
+    input: &OwnerQuestionInput,
+) -> Result<Value, AppError> {
+    let item_ref = input.item_ref.trim();
+    if item_ref.is_empty() || input.title.trim().is_empty() {
+        return Err(AppError::Invalid(
+            "oq ref and title must not be empty".into(),
+        ));
+    }
+    if !matches!(input.status.as_str(), "open" | "answered" | "closed") {
+        return Err(AppError::Invalid(format!(
+            "invalid oq status: {}",
+            input.status
+        )));
+    }
+    sqlx::query(
+        "INSERT INTO owner_questions (ref, task_id, prs, title, status, created_at, updated_at) \
+         VALUES (?, ?, ?, ?, ?, ?, ?) \
+         ON CONFLICT(ref) DO UPDATE SET \
+           task_id = excluded.task_id, prs = excluded.prs, title = excluded.title, \
+           status = excluded.status, updated_at = excluded.updated_at",
+    )
+    .bind(item_ref)
+    .bind(input.task_id.trim())
+    .bind(input.prs.trim())
+    .bind(input.title.trim())
+    .bind(&input.status)
+    .bind(input.created_at)
+    .bind(input.updated_at)
+    .execute(conn)
+    .await?;
+    Ok(json!({
+        "ref": item_ref,
+        "task_id": input.task_id.trim(),
+        "prs": input.prs.trim(),
+        "title": input.title.trim(),
+        "status": input.status,
+        "updated_at": input.updated_at
+    }))
+}
+
+/// Transition an owner question (`oq`) item to `answered` or `closed`.
+pub(super) async fn update_owner_question_status(
+    conn: &mut SqliteConnection,
+    item_ref: &str,
+    status: &str,
+    now_secs: i64,
+) -> Result<Value, AppError> {
+    if !matches!(status, "open" | "answered" | "closed") {
+        return Err(AppError::Invalid(format!("invalid oq status: {status}")));
+    }
+    let res = sqlx::query("UPDATE owner_questions SET status = ?, updated_at = ? WHERE ref = ?")
+        .bind(status)
+        .bind(now_secs)
+        .bind(item_ref.trim())
+        .execute(conn)
+        .await?;
+    if res.rows_affected() == 0 {
+        return Err(AppError::NotFound(format!(
+            "oq item not found: {}",
+            item_ref.trim()
+        )));
+    }
+    Ok(json!({ "ref": item_ref.trim(), "status": status, "updated_at": now_secs }))
+}
+
+/// Filter mode for `coord <db> oq ls`.
+#[derive(Clone, Copy)]
+pub(super) enum OqListFilter {
+    OpenOnly,
+    All,
+}
+
+/// List owner questions from `coord.sqlite` in 1 query.
+pub(super) async fn list_owner_questions(
+    conn: &mut SqliteConnection,
+    filter: OqListFilter,
+) -> Result<Value, AppError> {
+    let rows = match filter {
+        OqListFilter::OpenOnly => {
+            sqlx::query(
+                "SELECT ref, task_id, prs, title, status, created_at, updated_at \
+                 FROM owner_questions WHERE status = 'open' ORDER BY ref",
+            )
+            .fetch_all(conn)
+            .await?
+        }
+        OqListFilter::All => {
+            sqlx::query(
+                "SELECT ref, task_id, prs, title, status, created_at, updated_at \
+                 FROM owner_questions ORDER BY updated_at DESC, ref",
+            )
+            .fetch_all(conn)
+            .await?
+        }
+    };
+    let items: Vec<Value> = rows
+        .into_iter()
+        .map(|row| {
+            json!({
+                "ref": row.get::<String, _>("ref"),
+                "task_id": row.get::<String, _>("task_id"),
+                "prs": row.get::<String, _>("prs"),
+                "title": row.get::<String, _>("title"),
+                "status": row.get::<String, _>("status"),
+                "created_at": row.get::<i64, _>("created_at"),
+                "updated_at": row.get::<i64, _>("updated_at")
+            })
+        })
+        .collect();
+    Ok(json!({ "count": items.len(), "items": items }))
+}
+
+/// List structured owner-work links from `owner_work_links` in 1 query.
+pub(super) async fn list_owner_work_links(
+    conn: &mut SqliteConnection,
+    task_filter: Option<&str>,
+) -> Result<Value, AppError> {
+    let rows = match task_filter {
+        Some(tid) => {
+            sqlx::query(
+                "SELECT task_id, source_ref, summary, linked_at \
+                 FROM owner_work_links WHERE task_id = ? ORDER BY linked_at DESC",
+            )
+            .bind(tid.trim())
+            .fetch_all(conn)
+            .await?
+        }
+        None => {
+            sqlx::query(
+                "SELECT task_id, source_ref, summary, linked_at \
+                 FROM owner_work_links ORDER BY linked_at DESC LIMIT 200",
+            )
+            .fetch_all(conn)
+            .await?
+        }
+    };
+    let links: Vec<Value> = rows
+        .into_iter()
+        .map(|row| {
+            json!({
+                "task_id": row.get::<String, _>("task_id"),
+                "source_ref": row.get::<String, _>("source_ref"),
+                "summary": row.get::<String, _>("summary"),
+                "linked_at": row.get::<i64, _>("linked_at")
+            })
+        })
+        .collect();
+    Ok(json!({ "count": links.len(), "links": links }))
+}

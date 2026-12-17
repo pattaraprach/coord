@@ -10,7 +10,9 @@ use crate::{Reply, db, error::AppError, error::CommandReply};
 
 use super::{
     checks_cli,
+    feedback::{LegacySyncMode, dropped_work_check},
     github_transport::{GhCliClient, GitHubClient, sync_github_workboard_inner},
+    host_observer::{FleetObserverConfig, run_observe_fleet},
     tracker,
 };
 
@@ -133,6 +135,21 @@ async fn run_watch_cycle_inner<C: GitHubClient>(
         .as_deref()
         .map(|path| evaluate_optional_ci_health(path, now_secs));
 
+    let rust_fleet = observe_optional_fleet(config.monitor_json_path.as_deref(), now_secs).await;
+
+    let dropped_work = {
+        let reply = dropped_work_check(
+            &config.db_path,
+            Some(&repo),
+            config.monitor_json_path.as_deref(),
+            LegacySyncMode::CoordSqliteOnly,
+            now_secs,
+        )
+        .await;
+        serde_json::from_str::<Value>(reply.json())
+            .unwrap_or_else(|_| json!({ "error": "invalid dropped-work response" }))
+    };
+
     let ledger_checks = config
         .waiting_tsv_path
         .as_deref()
@@ -148,8 +165,32 @@ async fn run_watch_cycle_inner<C: GitHubClient>(
         "github_sync": github_sync,
         "freshness": freshness,
         "ci_health": ci_health,
+        "rust_fleet": rust_fleet,
+        "dropped_work": dropped_work,
         "ledger_checks": ledger_checks
     }))
+}
+
+async fn observe_optional_fleet(prior_monitor_json: Option<&str>, now_secs: i64) -> Option<Value> {
+    let config = FleetObserverConfig::from_env().ok()?;
+    if config.observe_hosts.is_empty() && config.ci_hosts.is_empty() {
+        return None;
+    }
+    let reply = run_observe_fleet(&config, prior_monitor_json, now_secs)
+        .await
+        .ok()?;
+    let parsed: Value = serde_json::from_str(&reply.json).ok()?;
+    if let Ok(out_path) = std::env::var("COORD_RUST_MONITOR_OUT")
+        && !out_path.trim().is_empty()
+    {
+        let tmp_path = format!("{out_path}.tmp");
+        if fs::write(&tmp_path, &reply.json).is_ok() {
+            let _ = fs::rename(&tmp_path, &out_path);
+        }
+    }
+    let failed = parsed["observers"]["failed"].clone();
+    let configured = parsed["observers"]["configured"].clone();
+    Some(json!({ "ok": true, "configured": configured, "failed": failed }))
 }
 
 /// Run the native Rust monitor loop using injected client, clock, sleeper, and cycle sink.

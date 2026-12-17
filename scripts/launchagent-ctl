@@ -51,6 +51,12 @@ spec = {
     "environment": {
         "HOME": home,
         "PATH": f"{home}/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin",
+        "COORD_OBSERVE_HOSTS": "pat-dev-ts,pat-dev2-ts,pat-dev3-ts,pat-dev4",
+        "COORD_CI_HOSTS": '{"pat-dev-ts":null,"pat-dev2-ts":null,"pat-dev3-ts":null,"pat-dev4":"rsh.slice/rsh-ci.slice","pat-ci":"rsh.slice/rsh-ci.slice"}',
+        "COORD_DISK_MIN_GIB": '{"pat-dev-ts":40,"pat-dev2-ts":40,"pat-dev3-ts":40,"pat-dev4":10}',
+        "COORD_OBSERVER_JUMPS": '{"pat-dev2-ts":"pat-dev-ts","pat-dev3-ts":"pat-dev-ts"}',
+        "COORD_PLACEMENT_ROUTES": '{"pat-dev-ts":"pat-dev","pat-dev2-ts":"pat-dev2","pat-dev3-ts":"pat-dev3"}',
+        "COORD_RUST_MONITOR_OUT": f"{data_dir}/coord.sqlite.rust-monitor.json",
     },
 }
 print(json.dumps(spec))

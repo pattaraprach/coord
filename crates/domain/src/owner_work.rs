@@ -106,6 +106,62 @@ pub struct OwnerWorkWatchInput {
     pub queued_launch_at_secs: Option<i64>,
 }
 
+/// Protected repository prefixes and exact files that legitimately require a GitHub owner approval gate.
+///
+/// Includes both auth/permissions paths and protected CI/workflow rules (fixing the `#3004` owner-page refusal).
+pub const CODE_OWNED_APPROVAL_PREFIXES: [&str; 5] = [
+    "src/lib/auth/",
+    "scripts/auth/",
+    "tests/auth/",
+    ".github/workflows/",
+    "scripts/ci/",
+];
+
+/// Exact repository files that legitimately require a GitHub owner approval gate.
+pub const CODE_OWNED_APPROVAL_FILES: [&str; 4] = [
+    "docs/architecture/permission-matrix.md",
+    ".github/CODEOWNERS",
+    "backend/Directory.Build.props",
+    "backend/Directory.Build.targets",
+];
+
+/// Return whether a changed repository path is a legitimate GitHub code-owner approval gate
+/// allowed on the owner question page (auth, permissions, CODEOWNERS, or protected CI/workflow rules).
+pub fn is_allowed_owner_approval_path(path: &str) -> bool {
+    let clean = path.trim().trim_start_matches("./");
+    CODE_OWNED_APPROVAL_FILES.contains(&clean)
+        || CODE_OWNED_APPROVAL_PREFIXES
+            .iter()
+            .any(|prefix| clean.starts_with(prefix))
+}
+
+/// Validate a PR approval ask against the PR's changed code-owned paths.
+///
+/// Returns `Ok(())` when every listed code-owned path belongs to an allowed owner-approval gate
+/// (auth/permissions OR protected CI/workflow rules such as `.github/workflows/backend-ci.yml`).
+///
+/// # Errors
+/// Returns an error naming any disallowed paths when a PR approval ask names paths outside
+/// allowed owner-approval gates.
+pub fn validate_owner_approval_paths(
+    pr_number: u64,
+    code_owned_paths: &[String],
+) -> Result<(), String> {
+    let disallowed: Vec<&str> = code_owned_paths
+        .iter()
+        .map(String::as_str)
+        .filter(|path| !is_allowed_owner_approval_path(path))
+        .collect();
+    if disallowed.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "PR #{pr_number} approval ask changes files outside allowed owner-approval gates (auth, permissions, CODEOWNERS, or CI workflows): {}",
+            disallowed.join(", ")
+        ))
+    }
+}
+
 /// Return whether a tracker task state is terminal and excluded from dropped-work alerts.
 pub fn is_terminal_task_state(state: &str) -> bool {
     matches!(
@@ -505,5 +561,32 @@ mod tests {
         let findings = check_dropped_owner_work(&items, now);
         assert_eq!(findings.len(), 1);
         assert_eq!(findings[0].id, "dropped-owner-work/W442");
+    }
+
+    #[test]
+    fn allows_ci_workflow_and_auth_approval_gates_like_pr_3004() {
+        assert!(
+            validate_owner_approval_paths(
+                3004,
+                &[
+                    ".github/workflows/backend-ci.yml".to_owned(),
+                    "scripts/ci/backend-image-inputs.py".to_owned(),
+                ]
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_owner_approval_paths(
+                2999,
+                &[
+                    "src/lib/auth/session.ts".to_owned(),
+                    "docs/architecture/permission-matrix.md".to_owned(),
+                ]
+            )
+            .is_ok()
+        );
+        let err = validate_owner_approval_paths(3010, &["src/features/bookings/foo.ts".to_owned()])
+            .expect_err("non-protected file should be refused");
+        assert!(err.contains("src/features/bookings/foo.ts"));
     }
 }

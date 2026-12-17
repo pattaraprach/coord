@@ -67,6 +67,8 @@ fn zero_n_plus_one_sql_queries_in_batch_sync_and_digest_modules() {
         "digest_store.rs",
         "answer_store.rs",
         "owner_work_store.rs",
+        "host_observer.rs",
+        "tracker_cli.rs",
         "github_transport.rs",
         "monitor_loop.rs",
     ] {

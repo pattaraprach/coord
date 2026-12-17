@@ -1,3 +1,4 @@
+use sqlx::Row as _;
 use std::collections::{BTreeMap, BTreeSet};
 
 use coord_domain::{is_urgent_check_id, normalize_message_action};
@@ -871,4 +872,148 @@ pub(super) async fn load_topic_reports(
         })
         .collect();
     Ok(json!({"reports": reports}))
+}
+
+/// Raw sidecar `.briefings.sqlite` batch import payload (all tables written in O(1) batch SQL).
+#[derive(serde::Serialize)]
+pub(super) struct LegacyBriefingsImport {
+    pub(super) status_clocks: Vec<Value>,
+    pub(super) check_digest: Vec<Value>,
+    pub(super) check_receipt: Vec<Value>,
+    pub(super) check_followup: Vec<Value>,
+    pub(super) topic_reports: Vec<Value>,
+}
+
+/// Import legacy `.briefings.sqlite` monitor state into `coord.sqlite` in at most 5 O(1) SQL statements.
+pub(super) async fn import_legacy_briefings(
+    db: &mut SqliteConnection,
+    input: &LegacyBriefingsImport,
+) -> Result<Value, AppError> {
+    if !input.status_clocks.is_empty() {
+        let raw = serde_json::to_string(&input.status_clocks)?;
+        sqlx::query(
+            "INSERT INTO status_clocks (singleton, observed, body) \
+             SELECT 1, CAST(json_extract(j.value, '$.observed') AS INTEGER), \
+                    json_extract(j.value, '$.body') \
+             FROM json_each(?) AS j \
+             WHERE true \
+             ON CONFLICT(singleton) DO UPDATE SET \
+               observed = CASE WHEN excluded.observed >= status_clocks.observed THEN excluded.observed ELSE status_clocks.observed END, \
+               body = CASE WHEN excluded.observed >= status_clocks.observed THEN excluded.body ELSE status_clocks.body END",
+        )
+        .bind(raw)
+        .execute(&mut *db)
+        .await?;
+    }
+    if !input.check_digest.is_empty() {
+        let raw = serde_json::to_string(&input.check_digest)?;
+        sqlx::query(
+            "INSERT INTO check_digest (id, version, target, observed, body, seen, attempted, delivery) \
+             SELECT 1, COALESCE(json_extract(j.value, '$.version'), ''), \
+                    COALESCE(json_extract(j.value, '$.target'), ''), \
+                    COALESCE(CAST(json_extract(j.value, '$.observed') AS INTEGER), 0), \
+                    COALESCE(json_extract(j.value, '$.body'), '[]'), \
+                    json_extract(j.value, '$.seen'), \
+                    json_extract(j.value, '$.attempted'), \
+                    CASE WHEN json_extract(j.value, '$.delivery') IN ('pending','uncertain','sent','clear') \
+                         THEN json_extract(j.value, '$.delivery') ELSE 'clear' END \
+             FROM json_each(?) AS j \
+             WHERE true \
+             ON CONFLICT(id) DO UPDATE SET \
+               version = CASE WHEN excluded.observed >= check_digest.observed THEN excluded.version ELSE check_digest.version END, \
+               target = CASE WHEN excluded.observed >= check_digest.observed THEN excluded.target ELSE check_digest.target END, \
+               observed = CASE WHEN excluded.observed >= check_digest.observed THEN excluded.observed ELSE check_digest.observed END, \
+               body = CASE WHEN excluded.observed >= check_digest.observed THEN excluded.body ELSE check_digest.body END, \
+               seen = CASE WHEN excluded.observed >= check_digest.observed THEN excluded.seen ELSE check_digest.seen END, \
+               attempted = CASE WHEN excluded.observed >= check_digest.observed THEN excluded.attempted ELSE check_digest.attempted END, \
+               delivery = CASE WHEN excluded.observed >= check_digest.observed THEN excluded.delivery ELSE check_digest.delivery END",
+        )
+        .bind(raw)
+        .execute(&mut *db)
+        .await?;
+    }
+    if !input.check_receipt.is_empty() {
+        let raw = serde_json::to_string(&input.check_receipt)?;
+        sqlx::query(
+            "INSERT INTO check_receipt (id, target, body) \
+             SELECT 1, json_extract(j.value, '$.target'), json_extract(j.value, '$.body') \
+             FROM json_each(?) AS j \
+             WHERE true \
+             ON CONFLICT(id) DO UPDATE SET target = excluded.target, body = excluded.body",
+        )
+        .bind(raw)
+        .execute(&mut *db)
+        .await?;
+    }
+    if !input.check_followup.is_empty() {
+        let raw = serde_json::to_string(&input.check_followup)?;
+        sqlx::query(
+            "INSERT OR IGNORE INTO check_followup (id, original, acknowledged, first_seen) \
+             SELECT json_extract(j.value, '$.id'), json_extract(j.value, '$.original'), \
+                    json_extract(j.value, '$.acknowledged'), \
+                    COALESCE(CAST(json_extract(j.value, '$.first_seen') AS INTEGER), 0) \
+             FROM json_each(?) AS j",
+        )
+        .bind(raw)
+        .execute(&mut *db)
+        .await?;
+    }
+    if !input.topic_reports.is_empty() {
+        let raw = serde_json::to_string(&input.topic_reports)?;
+        sqlx::query(
+            "INSERT OR IGNORE INTO topic_reports (digest, source, topic, revision, actor, reference, summary, at) \
+             SELECT json_extract(j.value, '$.digest'), json_extract(j.value, '$.source'), \
+                    json_extract(j.value, '$.topic'), CAST(json_extract(j.value, '$.revision') AS INTEGER), \
+                    json_extract(j.value, '$.actor'), json_extract(j.value, '$.reference'), \
+                    json_extract(j.value, '$.summary'), CAST(json_extract(j.value, '$.at') AS INTEGER) \
+             FROM json_each(?) AS j",
+        )
+        .bind(raw)
+        .execute(&mut *db)
+        .await?;
+    }
+    Ok(json!({
+        "status_clocks": input.status_clocks.len(),
+        "check_digest": input.check_digest.len(),
+        "check_receipt": input.check_receipt.len(),
+        "check_followup": input.check_followup.len(),
+        "topic_reports": input.topic_reports.len()
+    }))
+}
+
+/// Read the active stored check digest from `coord.sqlite` in 1 query.
+pub(super) async fn read_checks_digest(db: &mut SqliteConnection) -> Result<Value, AppError> {
+    let row = sqlx::query(
+        "SELECT version, target, observed, body, seen, attempted, delivery \
+         FROM check_digest WHERE id = 1",
+    )
+    .fetch_optional(db)
+    .await?;
+    let Some(row) = row else {
+        return Ok(json!({
+            "version": Value::Null,
+            "target": Value::Null,
+            "observed": 0,
+            "seen": Value::Null,
+            "delivery": "clear",
+            "items": []
+        }));
+    };
+    let body: String = row.try_get("body")?;
+    let items: Value = serde_json::from_str(&body).unwrap_or_else(|_| json!([]));
+    let version: String = row.try_get("version")?;
+    let target: String = row.try_get("target")?;
+    let observed: i64 = row.try_get("observed")?;
+    let seen: Option<i64> = row.try_get("seen")?;
+    let attempted: Option<i64> = row.try_get("attempted")?;
+    let delivery: String = row.try_get("delivery")?;
+    Ok(json!({
+        "version": version,
+        "target": target,
+        "observed": observed,
+        "seen": seen,
+        "attempted": attempted,
+        "delivery": delivery,
+        "items": items
+    }))
 }

@@ -65,6 +65,8 @@ async fn run_feedback(
             "commands": [
                 "admit [HOST]",
                 "ci [HOST]",
+                "fleet",
+                "checks [--all | --stalled | ID]",
                 "dropped-work [--project REPO] [--no-sync]",
                 "queue-launch WORKER TASK_ID [--brief PATH] [--queued-at SECS] [--deadline SECS]",
                 "start-launch WORKER [HOST]",
@@ -90,6 +92,8 @@ async fn run_feedback(
     match cmd {
         "admit" => feedback_admit(rest, monitor_json_path, now_secs),
         "ci" => feedback_ci(rest, monitor_json_path, now_secs),
+        "fleet" => feedback_fleet(monitor_json_path, now_secs),
+        "checks" => feedback_checks(db_path, rest, monitor_json_path, now_secs).await,
         "dropped-work" => feedback_dropped_work(db_path, rest, monitor_json_path, now_secs).await,
         "queue-launch" => feedback_queue_launch(db_path, rest, now_secs).await,
         "start-launch" => {
@@ -735,4 +739,133 @@ async fn feedback_migrate_legacy(
         .ok_or_else(|| AppError::Invalid("HOME environment variable not set".into()))?;
     let summary = legacy_import::import_legacy_from_paths(db_path, &paths, now_secs).await?;
     CommandReply::ok(&summary)
+}
+
+fn feedback_fleet(
+    monitor_json_path: Option<&str>,
+    now_secs: i64,
+) -> Result<CommandReply, AppError> {
+    let path = monitor_json_path
+        .ok_or_else(|| AppError::Invalid("monitor snapshot path required".into()))?;
+    let raw = fs::read_to_string(path)?;
+    let health = read_ci_assessment(Some(path), now_secs)?;
+    let snapshot: Value = serde_json::from_str(&raw)?;
+    let mut hosts = Vec::new();
+    if let Some(workers) = snapshot
+        .get("observers")
+        .and_then(|o| o.get("workers"))
+        .and_then(Value::as_array)
+    {
+        for worker in workers {
+            let ssh_host = worker.get("host").and_then(Value::as_str).unwrap_or("");
+            let alias = worker
+                .get("placement")
+                .and_then(|p| p.get("name"))
+                .and_then(Value::as_str)
+                .unwrap_or(ssh_host);
+            let unified = health.get("unified_hosts").and_then(|m| m.get(alias));
+            let ci_row = health["hosts"].get(ssh_host);
+            let agents = worker
+                .get("agents")
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len);
+            let running = worker
+                .get("agents")
+                .and_then(Value::as_array)
+                .map_or(0, |list| {
+                    list.iter()
+                        .filter(|a| a.get("status").and_then(Value::as_str) == Some("running"))
+                        .count()
+                });
+            hosts.push(json!({
+                "alias": alias,
+                "ssh_host": ssh_host,
+                "status": worker.get("status").cloned().unwrap_or(Value::Null),
+                "eligible": unified.and_then(|u| u.get("eligible")).cloned().unwrap_or(json!(false)),
+                "blockers": unified.and_then(|u| u.get("blockers")).cloned().unwrap_or(json!([])),
+                "ci_state": ci_row.and_then(|r| r.get("state")).cloned().unwrap_or(Value::Null),
+                "block_signal": ci_row.and_then(|r| r.get("block_signal")).cloned().unwrap_or(Value::Null),
+                "running_agents": running,
+                "total_agents": agents,
+                "health": worker.get("health").cloned().unwrap_or(Value::Null)
+            }));
+        }
+    }
+    CommandReply::ok(&json!({
+        "liveness": health["liveness"],
+        "stopped_since_utc": health["stopped_since_utc"],
+        "admissible_hosts": health["admissible_hosts"],
+        "hosts": hosts,
+        "checks": health["checks"]
+    }))
+}
+
+async fn feedback_checks(
+    db_path: &str,
+    rest: &[String],
+    monitor_json_path: Option<&str>,
+    now_secs: i64,
+) -> Result<CommandReply, AppError> {
+    let filter = rest.first().map(String::as_str);
+    let mut conn = db::open_reader(db_path).await?;
+    let mut digest = digest_store::read_checks_digest(&mut conn).await?;
+    let mut items = digest
+        .get("items")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+
+    if let Ok(dw) = run_dropped_work_check(
+        db_path,
+        None,
+        monitor_json_path,
+        LegacySyncMode::CoordSqliteOnly,
+        now_secs,
+    )
+    .await
+        && let Ok(parsed) = serde_json::from_str::<Value>(&dw.json)
+        && let Some(findings) = parsed.get("findings").and_then(Value::as_array)
+    {
+        for f in findings {
+            items.push(json!({
+                "id": f["id"],
+                "reason": f["reason"],
+                "action": f["action"],
+                "category": f["category"],
+                "severity": f["severity"]
+            }));
+        }
+    }
+    if let Ok(health) = read_ci_assessment(monitor_json_path, now_secs)
+        && health.get("liveness").and_then(Value::as_str) == Some("stopped")
+        && let Some(checks) = health.get("checks").and_then(Value::as_array)
+    {
+        items.extend(checks.iter().cloned());
+    }
+
+    let filtered: Vec<Value> = match filter {
+        None | Some("--all") => items,
+        Some("--stalled") => items
+            .into_iter()
+            .filter(|row| {
+                let reason = row.get("reason").and_then(Value::as_str).unwrap_or("");
+                let id = row.get("id").and_then(Value::as_str).unwrap_or("");
+                reason.contains("Still blocked")
+                    || reason.contains("Dropped owner work")
+                    || reason.contains("Owner work not picked")
+                    || id.starts_with("dropped-owner-work/")
+                    || id.starts_with("owner-work-not-picked/")
+            })
+            .collect(),
+        Some(wanted) => items
+            .into_iter()
+            .filter(|row| {
+                let id = row.get("id").and_then(Value::as_str).unwrap_or("");
+                id == wanted || id.ends_with(&format!("/{wanted}"))
+            })
+            .collect(),
+    };
+    digest["count"] = json!(filtered.len());
+    digest["items"] = json!(filtered);
+    CommandReply::ok(&digest)
 }

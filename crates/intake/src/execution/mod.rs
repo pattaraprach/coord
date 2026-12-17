@@ -16,6 +16,8 @@ pub use github_transport::{
     mark_github_deployed_with_client, sync_github_workboard_with_client,
 };
 mod handoffs;
+mod host_observer;
+pub use host_observer::{FleetObserverConfig, observe_fleet};
 mod legacy_import;
 pub use legacy_import::{DEFAULT_PROJECT, LegacyDbPaths, migrate_legacy_dbs};
 mod monitor_loop;
@@ -27,6 +29,8 @@ mod placement;
 pub use placement::placement;
 mod resume;
 mod tracker;
+mod tracker_cli;
+pub use tracker_cli::{followup_cli, oq_cli, work_cli};
 mod workboard_sync;
 pub(crate) use tracker::check_count;
 

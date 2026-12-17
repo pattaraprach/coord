@@ -18,6 +18,8 @@ use crate::{
 };
 
 use super::{
+    answer_store::{self, LegacyAnswersImport},
+    digest_store::{self, LegacyBriefingsImport},
     owner_work_store::{
         self, OwnerQuestionInput, OwnerWorkImportBatch, OwnerWorkLinkInput, TaskNoteInput,
     },
@@ -89,6 +91,9 @@ pub(super) async fn import_legacy_from_paths(
     let (tasks, prs, notes) = read_legacy_work_db(&paths.work_db)?;
     let links = read_legacy_followup_db(&paths.followup_db, now_secs)?;
     let questions = read_legacy_owner_questions_db(&paths.owner_questions_db, now_secs)?;
+    let sidecar_answers = read_legacy_answers_db(Path::new(&format!("{db_path}.answers.sqlite")))?;
+    let sidecar_briefings =
+        read_legacy_briefings_db(Path::new(&format!("{db_path}.briefings.sqlite")))?;
 
     let mut conn = db::open_writer(db_path).await?;
     db::begin_immediate(&mut conn).await?;
@@ -116,10 +121,20 @@ pub(super) async fn import_legacy_from_paths(
             },
         )
         .await?;
+        let answers_res = match &sidecar_answers {
+            Some(import) => Some(answer_store::import_legacy_answers(&mut conn, import).await?),
+            None => None,
+        };
+        let briefings_res = match &sidecar_briefings {
+            Some(import) => Some(digest_store::import_legacy_briefings(&mut conn, import).await?),
+            None => None,
+        };
         Ok::<Value, AppError>(json!({
             "project": paths.project,
             "workboard": sync_res,
-            "owner_work": meta_res
+            "owner_work": meta_res,
+            "answers": answers_res,
+            "briefings": briefings_res
         }))
     }
     .await;
@@ -418,6 +433,51 @@ fn read_legacy_owner_questions_db(
         });
     }
     Ok(out)
+}
+
+fn read_legacy_answers_db(path: &Path) -> Result<Option<LegacyAnswersImport>, AppError> {
+    if !path.exists() {
+        return Ok(None);
+    }
+    Ok(Some(LegacyAnswersImport {
+        batches: query_sqlite_json(
+            path,
+            "SELECT id, digest, target, state, created FROM batches",
+        )?,
+        answers: query_sqlite_json(
+            path,
+            "SELECT batch, ref, revision, question, choice, note, stage, at FROM answers",
+        )?,
+        events: query_sqlite_json(path, "SELECT id, batch, ref, stage, at, detail FROM events")?,
+        review_outcomes: query_sqlite_json(
+            path,
+            "SELECT batch, ref, revision, evidence FROM review_outcomes",
+        )?,
+        source_decisions: query_sqlite_json(path, "SELECT ref, observed FROM source_decisions")?,
+        source_reopened: query_sqlite_json(path, "SELECT ref, observed FROM source_reopened")?,
+    }))
+}
+
+fn read_legacy_briefings_db(path: &Path) -> Result<Option<LegacyBriefingsImport>, AppError> {
+    if !path.exists() {
+        return Ok(None);
+    }
+    Ok(Some(LegacyBriefingsImport {
+        status_clocks: query_sqlite_json(path, "SELECT observed, body FROM status_clocks")?,
+        check_digest: query_sqlite_json(
+            path,
+            "SELECT version, target, observed, body, seen, attempted, delivery FROM check_digest",
+        )?,
+        check_receipt: query_sqlite_json(path, "SELECT target, body FROM check_receipt")?,
+        check_followup: query_sqlite_json(
+            path,
+            "SELECT id, original, acknowledged, first_seen FROM check_followup",
+        )?,
+        topic_reports: query_sqlite_json(
+            path,
+            "SELECT digest, source, topic, revision, actor, reference, summary, at FROM topic_reports",
+        )?,
+    }))
 }
 
 fn query_sqlite_json<T: for<'de> Deserialize<'de>>(

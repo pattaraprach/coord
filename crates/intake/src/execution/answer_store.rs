@@ -515,3 +515,103 @@ fn build_answer_view(
         "history": history
     })
 }
+
+/// Raw sidecar `.answers.sqlite` batch import payload (all tables written in O(1) batch SQL).
+#[derive(serde::Serialize)]
+pub(super) struct LegacyAnswersImport {
+    pub(super) batches: Vec<Value>,
+    pub(super) answers: Vec<Value>,
+    pub(super) events: Vec<Value>,
+    pub(super) review_outcomes: Vec<Value>,
+    pub(super) source_decisions: Vec<Value>,
+    pub(super) source_reopened: Vec<Value>,
+}
+
+/// Import legacy `.answers.sqlite` tables into `coord.sqlite` in at most 6 O(1) batch SQL statements.
+pub(super) async fn import_legacy_answers(
+    db: &mut SqliteConnection,
+    input: &LegacyAnswersImport,
+) -> Result<Value, AppError> {
+    if !input.batches.is_empty() {
+        let raw = serde_json::to_string(&input.batches)?;
+        sqlx::query(
+            "INSERT OR IGNORE INTO answer_batches (id, digest, target, state, created) \
+             SELECT json_extract(j.value, '$.id'), json_extract(j.value, '$.digest'), \
+                    json_extract(j.value, '$.target'), json_extract(j.value, '$.state'), \
+                    CAST(json_extract(j.value, '$.created') AS INTEGER) \
+             FROM json_each(?) AS j",
+        )
+        .bind(raw)
+        .execute(&mut *db)
+        .await?;
+    }
+    if !input.answers.is_empty() {
+        let raw = serde_json::to_string(&input.answers)?;
+        sqlx::query(
+            "INSERT OR IGNORE INTO answer_items (batch, ref, revision, question, choice, note, stage, at) \
+             SELECT json_extract(j.value, '$.batch'), json_extract(j.value, '$.ref'), \
+                    json_extract(j.value, '$.revision'), json_extract(j.value, '$.question'), \
+                    json_extract(j.value, '$.choice'), json_extract(j.value, '$.note'), \
+                    json_extract(j.value, '$.stage'), CAST(json_extract(j.value, '$.at') AS INTEGER) \
+             FROM json_each(?) AS j",
+        )
+        .bind(raw)
+        .execute(&mut *db)
+        .await?;
+    }
+    if !input.events.is_empty() {
+        let raw = serde_json::to_string(&input.events)?;
+        sqlx::query(
+            "INSERT OR IGNORE INTO answer_events (id, batch, ref, stage, at, detail) \
+             SELECT CAST(json_extract(j.value, '$.id') AS INTEGER), json_extract(j.value, '$.batch'), \
+                    json_extract(j.value, '$.ref'), json_extract(j.value, '$.stage'), \
+                    CAST(json_extract(j.value, '$.at') AS INTEGER), COALESCE(json_extract(j.value, '$.detail'), '') \
+             FROM json_each(?) AS j",
+        )
+        .bind(raw)
+        .execute(&mut *db)
+        .await?;
+    }
+    if !input.review_outcomes.is_empty() {
+        let raw = serde_json::to_string(&input.review_outcomes)?;
+        sqlx::query(
+            "INSERT OR IGNORE INTO answer_review_outcomes (batch, ref, revision, evidence) \
+             SELECT json_extract(j.value, '$.batch'), json_extract(j.value, '$.ref'), \
+                    json_extract(j.value, '$.revision'), json_extract(j.value, '$.evidence') \
+             FROM json_each(?) AS j",
+        )
+        .bind(raw)
+        .execute(&mut *db)
+        .await?;
+    }
+    if !input.source_decisions.is_empty() {
+        let raw = serde_json::to_string(&input.source_decisions)?;
+        sqlx::query(
+            "INSERT OR IGNORE INTO answer_source_decisions (ref, observed) \
+             SELECT json_extract(j.value, '$.ref'), CAST(json_extract(j.value, '$.observed') AS INTEGER) \
+             FROM json_each(?) AS j",
+        )
+        .bind(raw)
+        .execute(&mut *db)
+        .await?;
+    }
+    if !input.source_reopened.is_empty() {
+        let raw = serde_json::to_string(&input.source_reopened)?;
+        sqlx::query(
+            "INSERT OR IGNORE INTO answer_source_reopened (ref, observed) \
+             SELECT json_extract(j.value, '$.ref'), CAST(json_extract(j.value, '$.observed') AS INTEGER) \
+             FROM json_each(?) AS j",
+        )
+        .bind(raw)
+        .execute(&mut *db)
+        .await?;
+    }
+    Ok(json!({
+        "batches": input.batches.len(),
+        "answers": input.answers.len(),
+        "events": input.events.len(),
+        "review_outcomes": input.review_outcomes.len(),
+        "source_decisions": input.source_decisions.len(),
+        "source_reopened": input.source_reopened.len()
+    }))
+}

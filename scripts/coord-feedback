@@ -5,7 +5,7 @@ dir="$HOME/Library/Application Support/Coord"
 rust_bin="${COORD_BIN:-$HOME/App/coord/target/release/coord}"
 if [[ -x "$rust_bin" ]]; then
   case "${1:-}" in
-    admit|ci|dropped-work|queue-launch|start-launch|cancel-launch|link-owner|migrate-legacy)
+    admit|ci|fleet|queue|dropped-work|queue-launch|start-launch|cancel-launch|link-owner|migrate-legacy)
       exec "$rust_bin" "$dir/coord.sqlite" feedback "$@"
       ;;
   esac
