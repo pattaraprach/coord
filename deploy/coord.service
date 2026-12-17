@@ -10,8 +10,11 @@ Wants=network-online.target
 Type=simple
 User=coord
 Group=coord
+Environment=HOME=/home/coord
+Environment=PATH=/home/coord/.local/bin:/home/coord/.cargo/bin:/home/coord/.bun/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 StateDirectory=coord coord/staff
 StateDirectoryMode=0750
+ReadWritePaths=/var/lib/coord /home/coord/.config/launch-worker
 WorkingDirectory=/opt/coord
 EnvironmentFile=-/etc/coord.env
 # Optional: for Tailscale Serve proxying to 127.0.0.1:7840, append:
@@ -27,7 +30,7 @@ NoNewPrivileges=yes
 PrivateTmp=yes
 PrivateDevices=yes
 ProtectSystem=strict
-ProtectHome=yes
+ProtectHome=read-only
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectControlGroups=yes
