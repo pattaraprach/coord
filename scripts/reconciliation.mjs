@@ -124,6 +124,7 @@ export function intakeChecks(intake) {
     row.results ??= []
     row.results.push({
       digest: result.digest, fingerprint: result.fingerprint,
+      stableFingerprint: result.stableFingerprint,
       reference: result.reference, outstanding: result.outstanding
     })
     row.results.sort((a, b) => a.digest.localeCompare(b.digest))

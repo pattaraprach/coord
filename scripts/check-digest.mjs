@@ -4,6 +4,30 @@ import { randomUUID } from 'node:crypto'
 
 const minute = 60000
 const escalationDelay = 60 * minute
+
+function compareKey(item) {
+  if (!item?.id?.startsWith('message/')) return JSON.stringify(item)
+  const normalized = { ...item }
+  if (typeof normalized.action === 'string') {
+    normalized.action = normalized.action.replace(
+      /( is marked )(?:done|merged|live)(\. Check for a new request\.)/g,
+      '$1closed$2'
+    )
+  }
+  if (Array.isArray(normalized.results)) {
+    normalized.results = normalized.results
+      .map((r) => ({
+        key:
+          r.stableFingerprint ??
+          (typeof r.reference === 'string'
+            ? r.reference.replace(/\b(?:merged|live) [0-9a-f]{7,64}\b/gi, 'landed')
+            : r.digest),
+        outstanding: r.outstanding
+      }))
+      .sort((a, b) => String(a.key).localeCompare(String(b.key)))
+  }
+  return JSON.stringify(normalized)
+}
 function withDigest(path, fn) {
   const db = new DatabaseSync(path, { timeout: 1500 })
   try {
@@ -51,11 +75,11 @@ function followUp(db, items, tracked, eligible, observed, row) {
   const drop = db.prepare('DELETE FROM check_followup WHERE id=?')
   const remember = db.prepare('INSERT OR REPLACE INTO check_followup VALUES(?,?,?,?)')
   const receipts = sameRecipient && db.prepare('SELECT body FROM check_receipt WHERE id=1').get()
-  const known = new Set(receipts ? JSON.parse(receipts.body).map(item => JSON.stringify(item)) : [])
+  const known = new Set(receipts ? JSON.parse(receipts.body).map(compareKey) : [])
   const seen = row?.seen
   for (const item of items) {
     if (!tracked.has(item.id)) continue
-    const original = JSON.stringify(item)
+    const original = compareKey(item)
     const saved = prior.get(item.id)
     prior.delete(item.id)
     if (!sameRecipient || saved?.original !== original) {
@@ -145,11 +169,11 @@ export function publishChecks(path, target, briefing, extraChecks = [], handoff,
         db.prepare('UPDATE check_receipt SET body=? WHERE id=1').run(JSON.stringify(baseline))
       }
     }
-    const known = new Set(same ? JSON.parse(prior.body).map((item) => JSON.stringify(item)) : [])
+    const known = new Set(same ? JSON.parse(prior.body).map(compareKey) : [])
     const opportunity = items.some(item =>
-      (item.id.startsWith('capacity/') || /^gate\/\d+$/.test(item.id)) && !known.has(JSON.stringify(item)))
+      (item.id.startsWith('capacity/') || /^gate\/\d+$/.test(item.id)) && !known.has(compareKey(item)))
     const attempted = same && !opportunity ? prior.attempted : null
-    const subset = items.length > 0 && items.every((item) => known.has(JSON.stringify(item)))
+    const subset = items.length > 0 && items.every((item) => known.has(compareKey(item)))
     db.prepare('INSERT OR REPLACE INTO check_digest VALUES(1,?,?,?,?,?,?,?)').run(
       randomUUID(),
       target,
@@ -175,8 +199,8 @@ export function checkStatus(path, target, now = Date.now()) {
 
 function changes(row, db, items, all = false) {
   const last = db.prepare('SELECT body FROM check_receipt WHERE id=1 AND target=?').get(row.target)
-  const baseline = new Map((last ? JSON.parse(last.body) : []).map((item) => [item.id, JSON.stringify(item)]))
-  const changed = items.filter((item) => baseline.get(item.id) !== JSON.stringify(item))
+  const baseline = new Map((last ? JSON.parse(last.body) : []).map((item) => [item.id, compareKey(item)]))
+  const changed = items.filter((item) => baseline.get(item.id) !== compareKey(item))
   const groups = {}
   for (const { reason, id } of all ? items : changed) (groups[reason] ??= []).push(id)
   const open = new Set(items.map((item) => item.id))
@@ -194,13 +218,27 @@ function checkNotice(row, db) {
   const summary = lines.join('\n')
   const command = '~/Applications/coord-feedback'
   const intro = '[Coord alpha] ' + items.length + ' work and host checks.'
-  const safe = changed.every(({ id, reason }) =>
+  const isSafeItem = ({ id, reason }) =>
     /^(W[0-9]+|(attempt|handoff|message)\/[0-9]+|(host|ci|capacity|gate|permit)\/[a-zA-Z0-9_.-]+)$/.test(id) &&
     /^[a-zA-Z0-9 .#·_-]{1,96}$/.test(reason)
-  ) && cleared.every((id) => /^[a-zA-Z0-9_./-]{1,80}$/.test(id))
+  const safe = changed.every(isSafeItem) && cleared.every((id) => /^[a-zA-Z0-9_./-]{1,80}$/.test(id))
   if (handoff) return intro + ' ' + command + ' resume, list, checks, then ready CHECKPOINT after review. Confirm active and check the pass timer with handoff. No new authority.'
-  if (!safe || summary.length > 420)
+  if (!safe || summary.length > 420) {
+    const urgent = changed.filter(({ id }) => id.startsWith('capacity/') || /^gate\/\d+$/.test(id))
+    if (urgent.length && urgent.every(isSafeItem)) {
+      const urgentGroups = {}
+      for (const { reason, id } of urgent) (urgentGroups[reason] ??= []).push(id)
+      const urgentSummary = Object.entries(urgentGroups).map(([reason, ids]) => reason + '  ' + ids.join(' ')).join('\n')
+      if (urgentSummary.length <= 420) {
+        return [
+          intro + ' Urgent changes only. No new authority.',
+          urgentSummary,
+          command + ' checks for all changes. After review run seen ' + row.version
+        ].join('\n')
+      }
+    }
     return intro + ' ' + command + ' checks. Inspect checks ID, then seen VERSION. No new authority.'
+  }
   return [
     intro + ' Changes only. No new authority.',
     summary,
@@ -227,7 +265,7 @@ function readAttention(path, target, now, current) {
     if (!db.prepare("SELECT 1 FROM pragma_table_info('check_followup') WHERE name='first_seen'").get()) return
     const row = db.prepare('SELECT * FROM check_digest WHERE id=1').get()
     if (!fresh(row, now) || (target && row.target !== target)) return
-    const originals = current && new Map(current.map(item => [item.id, JSON.stringify(item)]))
+    const originals = current && new Map(current.map(item => [item.id, compareKey(item)]))
     return { observed: row.observed, items: attention(db, row, originals) }
   } finally {
     db.close()

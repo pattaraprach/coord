@@ -124,7 +124,7 @@ export function briefings(dbPath, workboard, suggestions, now = Date.now(), work
     }
     return {
       hours, next, latest, sinceSaved, unavailable: !current, history, journeys, releasePlan, reports, releaseWindow: current ? window : undefined,
-      tasks, modified: current?.modified ?? null
+      tasks, modified: current?.modified ?? null, freshness: current?.freshness ?? null
     }
   } finally {
     db.close()

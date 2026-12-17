@@ -61,27 +61,71 @@ export async function pickSession(db, health, queue, launcher, path) {
   return { state: 'waiting' }
 }
 
+const namedCapacity = /^capacity ([A-Z][A-Z0-9_-]{1,31}[a-z]?)(?: on ([\w.-]+))?$/
+const openCapacity = /^(?:(?:launch|host)\s+)?capacity(?: on ([\w.-]+))?(?:\s*:\s*\S.*)?$/i
+const capacityClause = /^(?:(?:launch|host)\s+)?capacity(?:\b|$)/i
+
+function matchesHost(row, target) {
+  return !target || target === row.host || target === row.placement?.name
+}
+
 export function capacityWaits(tasks, rows) {
   const candidates = rows.filter(r => r.placement && r.status === 'ok')
+  const fresh = !rows.some(r => ['stale', 'unknown'].includes(r.status))
   const waits = []
   for (const t of tasks ?? []) {
     if (!['waiting', 'waiting-worker', 'building', 'review'].includes(t.state)) continue
-    const clauses = (t.waits ?? '').split(';').map(part => part.trim()).filter(part => part.startsWith('capacity '))
+    const clauses = (t.waits ?? '').split(';').map(part => part.trim()).filter(part => capacityClause.test(part))
     if (clauses.length !== 1) continue
-    const match = /^capacity ([A-Z][A-Z0-9_-]{1,31}[a-z]?)(?: on ([\w.-]+))?$/.exec(clauses[0])
-    if (!match) continue
-    const [, title, target] = match
-    const found = candidates.some(r => r.agents.some(a => a.label === title))
-    const fits = !rows.some(r => ['stale', 'unknown'].includes(r.status)) && candidates.some(r => (!target || target === r.host) && !r.placement.reasons.length)
+    const named = namedCapacity.exec(clauses[0])
+    const open = named ? null : openCapacity.exec(clauses[0])
+    if (!named && !open) continue
+    const title = named ? named[1] : null
+    const target = named ? named[2] : open[1]
+    const found = !!title && candidates.some(r => r.agents.some(a => a.label === title))
+    const hosts = fresh
+      ? candidates
+          .filter(r => matchesHost(r, target) && !r.placement.reasons.length)
+          .map(r => r.placement.name ?? r.host)
+          .sort()
+      : []
+    const fits = hosts.length > 0
     const state = found ? 'check existing worker' : fits ? 'capacity available' : 'waiting for capacity'
-    waits.push({ id: 'capacity/' + t.id, title, state, target, lane: t.lane })
+    waits.push({ id: 'capacity/' + t.id, title, state, target, lane: t.lane, ...(hosts.length && { hosts }) })
   }
   return waits
 }
 
-export function placementChecks(waits) {
-  return waits.filter(w => w.state !== 'waiting for capacity').map(({ id, title, state }) => ({
-    id, reason: title + ' ' + state,
-    action: 'Check the existing session and current work before using launch-worker. Capacity grants no approval.'
+export function placementChecks(waits, rows = []) {
+  const checks = waits.filter(w => w.state !== 'waiting for capacity').map(({ id, title, state, hosts }) => ({
+    id,
+    reason: (title ? title : 'Launch') + ' ' + state,
+    action:
+      (state === 'capacity available' && hosts?.length ? 'Open hosts: ' + hosts.join(', ') + '. ' : '') +
+      'Check the existing session and current work before using launch-worker. Capacity grants no approval.'
   }))
+  const waiting = waits.filter(w => w.state === 'waiting for capacity')
+  if (waiting.length && rows.length) {
+    for (const row of rows) {
+      if (
+        row.status !== 'ok' ||
+        row.placement?.reasons?.length !== 1 ||
+        row.placement.reasons[0] !== 'CI pressure or unknown'
+      )
+        continue
+      if (!waiting.some(w => matchesHost(row, w.target))) continue
+      const alias = row.placement.name ?? row.host
+      checks.push({
+        id: 'capacity/' + row.host,
+        reason: 'Host blocked only by admit',
+        action:
+          'Check coord-feedback ci ' +
+          row.host +
+          ' and admit ' +
+          alias +
+          '. Open worker slots while launches wait. Capacity grants no approval.'
+      })
+    }
+  }
+  return checks
 }

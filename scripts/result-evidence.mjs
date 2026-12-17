@@ -12,8 +12,10 @@ export function resultEvidence(item, tasks) {
   if (!linked.every(task => task && closed.has(task.state))) return
   const reference = []
   const changes = []
+  const stableChanges = []
   const missing = []
   const observed = []
+  const stableObserved = []
   let merged = 0
   let deployed = 0
   for (const task of linked) {
@@ -35,9 +37,11 @@ export function resultEvidence(item, tasks) {
         missing.push(id)
       }
       changes.push([task.id, pr.n, pr.rawState, pr.base, commit, pr.mergedAt, pr.live, pr.pushed])
+      stableChanges.push([task.id, pr.n, pr.rawState, pr.base, commit, pr.mergedAt, pr.pushed])
     }
     reference.push([task.id, ...labels].join(' '))
     observed.push([task.id, task.state, task.title, prs.length ? undefined : task.touched])
+    stableObserved.push([task.id, task.title, prs.length ? undefined : task.touched])
   }
   const outcomes = item.outcomes?.length || 1
   const outstanding = []
@@ -45,6 +49,10 @@ export function resultEvidence(item, tasks) {
   if (item.depends) outstanding.push('Check the prerequisite')
   outstanding.push(outcomes === 1 ? 'Check the requested result' : 'Check all ' + outcomes + ' requested outcomes')
   const fingerprint = createHash('sha256').update(JSON.stringify([observed, changes])).digest('hex').slice(0,24)
+  const stableFingerprint = createHash('sha256')
+    .update(JSON.stringify([stableObserved, stableChanges, outstanding]))
+    .digest('hex')
+    .slice(0, 24)
   const summary = [merged && merged + ' on main', deployed && deployed + ' deployed'].filter(Boolean).join(' · ')
-  return { reference: reference.join(' · '), summary: summary || 'Only the workboard status is available', outstanding, fingerprint }
+  return { reference: reference.join(' · '), summary: summary || 'Only the workboard status is available', outstanding, fingerprint, stableFingerprint }
 }

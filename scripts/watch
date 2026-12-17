@@ -238,8 +238,11 @@ async function cycle() {
           .finally(() => { comparison = null })
       }
       if (published) {
+        if (published.freshness) health.workboard = published.freshness
         if (launcher && !options.once && !published.unavailable && !staleTracker(published.modified)) {
           health.capacityWaits = capacityWaits(published.tasks, roster(health))
+        }
+        if (published.freshness || (launcher && !options.once && !published.unavailable && !staleTracker(published.modified))) {
           publishHealth(db, health)
         }
         health.coordinator_checks_due = published.latest?.coordinatorChecks?.length
@@ -259,7 +262,7 @@ async function cycle() {
               : published,
             [
               ...gateChecks(health.gates, published.tasks, excluded),
-              ...placementChecks(waits),
+              ...placementChecks(waits, roster(health)),
               ...ciChecks(health.ci),
               ...auditChecks(health.audit),
               ...hostChecks(observers?.workers ?? []),

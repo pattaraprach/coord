@@ -370,3 +370,24 @@ test('gate failure bypasses the routine cooldown once for that specific revision
   assert.match(sent[1], /#5 aaaaaaaa/)
   assert.match(sent[2], /#5 bbbbbbbb/)
 })
+
+test('urgent capacity notices stay inline when routine checks exceed the 420-character summary limit', async t => {
+  const path = database(t)
+  const sent = []
+  const send = async (_, text) => sent.push(text)
+  const many = Array.from({ length: 80 }, (_, i) => 'W' + (1000 + i))
+  publishChecks(path, 'main', scan(now, many))
+  await notifyChecks(path, 'main', send, now)
+  assert.equal(sent.length, 1)
+  assert.doesNotMatch(sent[0], /Urgent changes only/)
+  const extra = [
+    { id: 'capacity/W1385', reason: 'Launch capacity available', action: 'Open hosts: pat-dev3.' },
+    { id: 'capacity/pat-dev3-ts', reason: 'Host blocked only by admit', action: 'Check admit.' }
+  ]
+  publishChecks(path, 'main', scan(now + 60000, many), extra)
+  await notifyChecks(path, 'main', send, now + 60000)
+  assert.equal(sent.length, 2)
+  assert.match(sent[1], /Urgent changes only/)
+  assert.match(sent[1], /Launch capacity available  capacity\/W1385/)
+  assert.match(sent[1], /Host blocked only by admit  capacity\/pat-dev3-ts/)
+})

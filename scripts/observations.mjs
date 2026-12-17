@@ -1,8 +1,8 @@
 import { DatabaseSync } from 'node:sqlite'
-import { statSync } from 'node:fs'
+import { readFreshness } from '../adapters/workboard.mjs'
 import { staleTracker } from './operations.mjs'
 
-export function refreshEvidence(entries, waits, observe) {
+export function refreshEvidence(entries, waits, observe, now = Date.now()) {
   const result = { saved: 0, failed: false }
   if (!entries.length) return result
   for (const { repo, workboard } of entries) {
@@ -18,15 +18,14 @@ export function refreshEvidence(entries, waits, observe) {
         result.failed = true
         continue
       }
-      const seq = Math.floor(
-        Math.max(...[workboard, workboard + '-wal'].map((file) => statSync(file, { throwIfNoEntry: false })?.mtimeMs ?? 0))
-      )
-      if (staleTracker(seq)) {
+      db = new DatabaseSync(workboard, { readOnly: true, timeout: 500 })
+      db.exec('PRAGMA query_only=ON; BEGIN')
+      const { modified } = readFreshness(db, workboard, now, repo)
+      const seq = Math.floor(modified)
+      if (staleTracker(seq, now)) {
         result.failed = true
         continue
       }
-      db = new DatabaseSync(workboard, { readOnly: true, timeout: 500 })
-      db.exec('PRAGMA query_only=ON; BEGIN')
       const found = new Map(db.prepare(`SELECT n,MIN(state) AS state,COUNT(*) AS matches FROM prs
         WHERE n IN (SELECT value FROM json_each(?)) GROUP BY n`)
         .all(JSON.stringify([...links.keys()])).map(row => [row.n, row]))

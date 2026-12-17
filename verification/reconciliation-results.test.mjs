@@ -184,3 +184,56 @@ test('an adjacent, single reference helps a status question only in the same ses
   assert.equal(review('Go back').reason,'ambiguous')
   assert.equal(review('A separate thought').candidate,undefined)
 })
+
+test('moving linked tasks from merged to live does not re-raise seen message checks, while new commit or task evidence does', async t => {
+  const { checkList, notifyChecks } = await import('../scripts/check-digest.mjs')
+  const ledger = database(t)
+  const sent = []
+  const send = async (_, text) => sent.push(text)
+  const now = 1800000000000
+  const view = {
+    history: [],
+    messages: [
+      { id: 1, source, text: 'Fix W42' },
+      { id: 2, source, text: 'Stop #82' }
+    ],
+    suggestions: [{
+      source, key: 'example', revision: 1, kind: 'request', title: 'Fix W42',
+      related: ['W42'], outcomes: ['Fix W42'], evidence: [{ quote: 'Fix W42', receipt: 1, role: 'ask' }]
+    }]
+  }
+  const publish = (at, tasks, viewSnapshot = view) => {
+    const intake = reconciliation(viewSnapshot, { tasks }, [], false)
+    publishChecks(ledger, 'main', { latest: { readAt: at, coordinatorChecks: [] }, tasks }, intakeChecks(intake))
+    return checkList(ledger, { now: at })
+  }
+  const merged = [{ id: 'W42', state: 'merged', prs: [{ n: 82, rawState: 'merged', base: 'main', mergedSha: sha, live: '' }] }]
+  const first = publish(now, merged)
+  assert.deepEqual(first.groups, { 'Check result': ['message/1'], 'Possible change of scope': ['message/2'] })
+  await notifyChecks(ledger, 'main', send, now)
+  checkList(ledger, { now, seen: first.version })
+  assert.equal(sent.length, 1)
+
+  // Deploy moves W42 merged -> live and tags PR #82 with live sha: no re-raise, no new wake.
+  const deployed = [{ id: 'W42', state: 'live', prs: [{ n: 82, rawState: 'merged', base: 'main', mergedSha: sha, live: '36bc962a' }] }]
+  const afterDeploy = publish(now + 3600000, deployed)
+  assert.equal(afterDeploy.changed, 0)
+  assert.deepEqual(afterDeploy.groups, {})
+  await notifyChecks(ledger, 'main', send, now + 3600000)
+  assert.equal(sent.length, 1)
+  assert.match(checkList(ledger, { now: now + 3600000, task: 'message/1' }).results[0].reference, /live 36bc962a/)
+  assert.match(checkList(ledger, { now: now + 3600000, task: 'message/2' }).action, /marked live/)
+
+  // A new merged commit DOES re-raise message/1.
+  const newCommit = [{ id: 'W42', state: 'live', prs: [{ n: 82, rawState: 'merged', base: 'main', mergedSha: 'b'.repeat(40), live: '36bc962a' }] }]
+  const afterCommit = publish(now + 3601000, newCommit)
+  assert.deepEqual(afterCommit.groups, { 'Check result': ['message/1'] })
+  checkList(ledger, { now: now + 3601000, seen: afterCommit.version })
+
+  // A new linked task DOES re-raise message/1.
+  const withSecondTask = structuredClone(view)
+  withSecondTask.suggestions[0].related.push('W43')
+  const twoTasks = [...newCommit, { id: 'W43', state: 'live', prs: [{ n: 83, rawState: 'merged', base: 'main', mergedSha: sha, live: '36bc962a' }] }]
+  const afterNewTask = publish(now + 3602000, twoTasks, withSecondTask)
+  assert.deepEqual(afterNewTask.groups, { 'Check result': ['message/1'] })
+})

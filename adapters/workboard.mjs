@@ -5,6 +5,78 @@ import { DatabaseSync } from 'node:sqlite'
 import { statSync } from 'node:fs'
 import { referencePattern, taskIdPattern, waitingPr } from './identifiers.mjs'
 
+function parseTimestamp(value) {
+  if (typeof value === 'number' && Number.isSafeInteger(value) && value > 0) return value
+  if (typeof value === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:?\d\d)$/.test(value)) {
+    const parsed = Date.parse(value)
+    if (Number.isFinite(parsed) && parsed > 0) return parsed
+  }
+  return null
+}
+
+function isExpired(timestamp, now) {
+  const seconds = Number(process.env.COORD_TRACKER_MAX_AGE ?? 1800)
+  return (
+    !Number.isFinite(timestamp) ||
+    timestamp <= 0 ||
+    !Number.isSafeInteger(seconds) ||
+    seconds < 1 ||
+    timestamp > now + 60000 ||
+    now - timestamp > seconds * 1000
+  )
+}
+
+export function readFreshness(db, path, now = Date.now(), project = process.env.COORD_TRACKER_REPO) {
+  let rows
+  try {
+    rows = db
+      .prepare('SELECT project, last_success_at, last_attempt_at, last_status, last_error FROM sync_state')
+      .all()
+  } catch {
+    const modified = Math.max(
+      ...[path, path + '-wal'].map((file) => statSync(file, { throwIfNoEntry: false })?.mtimeMs ?? 0)
+    )
+    return {
+      modified,
+      freshness: {
+        source: 'mtime',
+        project: typeof project === 'string' && project.trim() ? project.trim() : null,
+        state: isExpired(modified, now) ? 'stale' : 'fresh',
+        status: 'mtime',
+        lastSuccessAt: modified > 0 ? modified : null,
+        lastAttemptAt: null,
+        error: null
+      }
+    }
+  }
+  const normalizedProject = typeof project === 'string' && project.trim() ? project.trim() : null
+  const row = normalizedProject
+    ? rows.find((entry) => entry.project === normalizedProject)
+    : rows.length === 1
+      ? rows[0]
+      : null
+  const lastSuccessAt = parseTimestamp(row?.last_success_at)
+  const lastAttemptAt = parseTimestamp(row?.last_attempt_at)
+  const status = row?.last_status ?? (rows.length ? (normalizedProject ? 'wrong-project' : 'ambiguous') : 'never')
+  const error =
+    typeof row?.last_error === 'string' && row.last_error.trim() ? row.last_error.trim().slice(0, 200) : null
+  const modified = lastSuccessAt ?? 0
+  const stale = isExpired(modified, now)
+  const state = stale ? 'stale' : status === 'failed' ? 'degraded' : 'fresh'
+  return {
+    modified,
+    freshness: {
+      source: 'sync_state',
+      project: row?.project ?? normalizedProject,
+      state,
+      status,
+      lastSuccessAt,
+      lastAttemptAt,
+      error
+    }
+  }
+}
+
 function prState(pr) {
   if (pr.state === 'merged') {
     if (pr.live && /^[a-f0-9]{7,64}$/i.test(pr.live)) return 'deployed'
@@ -118,16 +190,15 @@ export function reconcile(path, items, now, window) {
       }
       tasks.push(row)
     }
+    const { modified, freshness } = readFreshness(db, path, now)
     db.exec('COMMIT')
-    const modified = Math.max(
-      ...[path, path + '-wal'].map((file) => statSync(file, { throwIfNoEntry: false })?.mtimeMs ?? 0)
-    )
     return {
       tasks,
       presentIds: new Set(rows.map(row => row.id)),
       releasePlan: releasePlan(tasks, plan),
       missing: [...remaining].sort(),
       modified,
+      freshness,
       readAt: now,
       coverage: 'active'
     }

@@ -189,3 +189,57 @@ test('pressure after initial placement prevents even a reserved launch attempt',
   assert.equal(status().queue[0].attempt,null)
   assert.ok(!existsSync(log))
 })
+
+test('unlabeled launch capacity waits match launcher aliases and name open hosts', () => {
+  const rows = [
+    { host: 'pat-dev-ts', status: 'ok', agents: [], placement: { name: 'pat-dev', active: 4, cap: 4, reasons: ['worker cap'] } },
+    { host: 'pat-dev2-ts', status: 'ok', agents: [], placement: { name: 'pat-dev2', active: 1, cap: 2, reasons: ['RAM below 14'] } },
+    { host: 'pat-dev3-ts', status: 'ok', agents: [], placement: { name: 'pat-dev3', active: 1, cap: 5, reasons: [] } }
+  ]
+  const tasks = [
+    { id: 'W1385', state: 'waiting', lane: 'main', waits: 'launch capacity: worker to run SQL gate on #2920' },
+    { id: 'W1393', state: 'waiting', lane: 'main', waits: 'Pending #2926; capacity on pat-dev3' },
+    { id: 'W1394', state: 'waiting', lane: 'main', waits: 'capacity on pat-dev' },
+    { id: 'W1024', state: 'review', lane: 'pp', waits: 'host capacity or main W1482' },
+    { id: 'W1395', state: 'waiting', lane: 'main', waits: 'launch capacity: a; capacity V8' }
+  ]
+  const waits = capacityWaits(tasks, rows)
+  assert.deepEqual(
+    waits.map(w => [w.id, w.title, w.state, w.hosts ?? []]),
+    [
+      ['capacity/W1385', null, 'capacity available', ['pat-dev3']],
+      ['capacity/W1393', null, 'capacity available', ['pat-dev3']],
+      ['capacity/W1394', null, 'waiting for capacity', []]
+    ]
+  )
+  const checks = placementChecks(waits, rows)
+  assert.deepEqual(checks.map(c => [c.id, c.reason]), [
+    ['capacity/W1385', 'Launch capacity available'],
+    ['capacity/W1393', 'Launch capacity available']
+  ])
+  assert.match(checks[0].action, /Open hosts: pat-dev3\./)
+})
+
+test('a host refused only by admit surfaces in checks only while a matching launch waits', () => {
+  const admitBlocked = {
+    host: 'pat-dev3-ts', status: 'ok', agents: [],
+    placement: { name: 'pat-dev3', active: 1, cap: 5, reasons: ['CI pressure or unknown'] }
+  }
+  const alsoCapped = {
+    host: 'pat-dev-ts', status: 'ok', agents: [],
+    placement: { name: 'pat-dev', active: 4, cap: 4, reasons: ['CI pressure or unknown', 'worker cap'] }
+  }
+  const rows = [admitBlocked, alsoCapped]
+  const wait = { id: 'W1385', state: 'waiting', lane: 'main', waits: 'launch capacity: run SQL gate' }
+  assert.deepEqual(placementChecks(capacityWaits([], rows), rows), [])
+  const checks = placementChecks(capacityWaits([wait], rows), rows)
+  assert.deepEqual(checks.map(c => [c.id, c.reason]), [['capacity/pat-dev3-ts', 'Host blocked only by admit']])
+  assert.match(checks[0].action, /coord-feedback ci pat-dev3-ts and admit pat-dev3/)
+  const otherTarget = { id: 'W1394', state: 'waiting', lane: 'main', waits: 'capacity on pat-dev' }
+  assert.deepEqual(placementChecks(capacityWaits([otherTarget], rows), rows), [])
+  admitBlocked.placement.reasons = []
+  assert.deepEqual(
+    placementChecks(capacityWaits([wait], rows), rows).map(c => [c.id, c.reason]),
+    [['capacity/W1385', 'Launch capacity available']]
+  )
+})

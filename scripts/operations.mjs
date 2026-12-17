@@ -1,6 +1,6 @@
 import { continuityView } from './continuity.mjs'
 import { gateChecks } from '../adapters/merge-train.mjs'
-import { capacityWaits } from './placement.mjs'
+import { capacityWaits, placementChecks } from './placement.mjs'
 import { auditChecks } from './ci-audit.mjs'
 import { ciChecks } from './ci-pressure.mjs'
 import { hostChecks } from './host-health.mjs'
@@ -33,6 +33,7 @@ export function staleTracker(modified, now = Date.now()) {
   const seconds = Number(process.env.COORD_TRACKER_MAX_AGE ?? 1800)
   return (
     !Number.isFinite(modified) ||
+    modified <= 0 ||
     !Number.isSafeInteger(seconds) ||
     seconds < 1 ||
     modified > now + 60000 ||
@@ -72,12 +73,27 @@ export function operations(db, snapshot, briefing, links) {
       ? 'Main was busy at the scheduled time. Confirm coverage before retrying.'
       : 'Check the pass timer and its target before starting another.', heartbeat.state)
   if (briefing?.unavailable || (briefing && staleTracker(briefing.modified))) {
-    add('stale source', 'tracker', 'operator', 'Restore the workboard feed. Treat task rows as historical.')
-  } else if (briefing?.latest?.coordinatorChecks) {
-    for (const check of briefing.latest.coordinatorChecks)
-      add('coordinator check', check.id, 'coordinator', check.action, check.reason)
-  } else if (briefing?.latest) {
-    add('timing unavailable', 'tracker', 'operator', 'Retry the tracker scan before assessing waits.')
+    const syncDetail =
+      briefing?.freshness?.source === 'sync_state'
+        ? briefing.freshness.error || briefing.freshness.status
+        : ''
+    add('stale source', 'tracker', 'operator', 'Restore the workboard feed. Treat task rows as historical.', syncDetail)
+  } else {
+    if (briefing?.freshness?.state === 'degraded') {
+      add(
+        'sync degraded',
+        'tracker',
+        'operator',
+        'Last workboard sync failed; using prior snapshot until expiry.',
+        briefing.freshness.error || 'Sync failed'
+      )
+    }
+    if (briefing?.latest?.coordinatorChecks) {
+      for (const check of briefing.latest.coordinatorChecks)
+        add('coordinator check', check.id, 'coordinator', check.action, check.reason)
+    } else if (briefing?.latest) {
+      add('timing unavailable', 'tracker', 'operator', 'Retry the tracker scan before assessing waits.')
+    }
   }
   for (const check of gateChecks(health.gates, briefing?.tasks))
     add('gate review', check.id, 'coordinator', check.action, check.reason)
@@ -89,8 +105,20 @@ export function operations(db, snapshot, briefing, links) {
   if (health.pickup?.state === 'reconcile')
     add('check session', 'attempt/' + health.pickup.attempt, 'operator', 'Confirm the original session before retrying.')
   if (briefing && !briefing.unavailable && !staleTracker(briefing.modified)) {
-    for (const wait of capacityWaits(briefing.tasks, workers))
-      add(wait.state, wait.id, 'coordinator', 'Confirm pickup through the launcher.', wait.title)
+    const waits = capacityWaits(briefing.tasks, workers)
+    for (const wait of waits)
+      add(
+        wait.state,
+        wait.id,
+        'coordinator',
+        wait.hosts?.length
+          ? 'Open hosts: ' + wait.hosts.join(', ') + '. Confirm pickup through the launcher.'
+          : 'Confirm pickup through the launcher.',
+        wait.title ?? 'launch capacity'
+      )
+    for (const check of placementChecks(waits, workers)) {
+      if (check.reason === 'Host blocked only by admit') add('capacity admit', check.id, 'coordinator', check.action, check.reason)
+    }
   }
   for (const check of hostChecks(workers)) {
     if (!health.observers.failed?.includes(check.id.slice(5))) add('host check',check.id,'coordinator',check.action,check.reason)
