@@ -1,5 +1,3 @@
-use std::fmt;
-
 use serde_json::Value;
 
 #[derive(Debug)]
@@ -24,16 +22,25 @@ impl CommandReply {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
 pub(crate) enum AppError {
-    Io(std::io::Error),
-    Database(sqlx::Error),
-    Migration(sqlx::migrate::MigrateError),
-    Json(serde_json::Error),
+    #[error("{0}")]
+    Io(#[from] std::io::Error),
+    #[error("{0}")]
+    Database(#[from] sqlx::Error),
+    #[error("{0}")]
+    Migration(#[from] sqlx::migrate::MigrateError),
+    #[error("{0}")]
+    Json(#[from] serde_json::Error),
+    #[error("{0}")]
     Invalid(String),
+    #[error("{0}")]
     Denied(String),
+    #[error("{0}")]
     Conflict(String),
+    #[error("{0}")]
     NotFound(String),
+    #[error("{0}")]
     ChangeConflict(String),
 }
 
@@ -53,61 +60,6 @@ impl AppError {
     }
 
     pub(crate) fn message(&self) -> String {
-        match self {
-            Self::Io(error) => error.to_string(),
-            Self::Database(error) => error.to_string(),
-            Self::Migration(error) => error.to_string(),
-            Self::Json(error) => error.to_string(),
-            Self::Invalid(message)
-            | Self::Denied(message)
-            | Self::Conflict(message)
-            | Self::NotFound(message)
-            | Self::ChangeConflict(message) => message.clone(),
-        }
-    }
-}
-
-impl fmt::Display for AppError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.message())
-    }
-}
-impl std::error::Error for AppError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::Io(error) => Some(error),
-            Self::Database(error) => Some(error),
-            Self::Migration(error) => Some(error),
-            Self::Json(error) => Some(error),
-            Self::Invalid(_)
-            | Self::Denied(_)
-            | Self::Conflict(_)
-            | Self::NotFound(_)
-            | Self::ChangeConflict(_) => None,
-        }
-    }
-}
-
-impl From<std::io::Error> for AppError {
-    fn from(error: std::io::Error) -> Self {
-        Self::Io(error)
-    }
-}
-
-impl From<sqlx::Error> for AppError {
-    fn from(error: sqlx::Error) -> Self {
-        Self::Database(error)
-    }
-}
-
-impl From<sqlx::migrate::MigrateError> for AppError {
-    fn from(error: sqlx::migrate::MigrateError) -> Self {
-        Self::Migration(error)
-    }
-}
-
-impl From<serde_json::Error> for AppError {
-    fn from(error: serde_json::Error) -> Self {
-        Self::Json(error)
+        self.to_string()
     }
 }

@@ -6,11 +6,23 @@ fn allowed(package: &str, dependency: &str) -> bool {
     match package {
         "coord" => matches!(
             dependency,
-            "coord-intake" | "tokio" | "rmcp" | "serde" | "serde_json"
+            "coord-intake" | "tokio" | "rmcp" | "serde" | "serde_json" | "axum" | "clap"
         ),
         "coord-intake" => matches!(
             dependency,
-            "coord-domain" | "serde" | "serde_json" | "sqlx" | "sha2" | "tokio"
+            "coord-domain"
+                | "serde"
+                | "serde_json"
+                | "sqlx"
+                | "sha2"
+                | "tokio"
+                | "futures-util"
+                | "hex"
+                | "thiserror"
+        ),
+        "coord-domain" => matches!(
+            dependency,
+            "jiff" | "plist" | "regex" | "serde" | "serde_json" | "subtle" | "thiserror" | "uuid"
         ),
         _ => false,
     }
@@ -41,9 +53,15 @@ fn reject_direct_storage_and_reverse_dependencies() {
     for (caller, dep) in [
         ("coord", "sqlx"),
         ("coord-domain", "coord-intake"),
+        ("coord-domain", "sqlx"),
+        ("coord-domain", "tokio"),
+        ("coord-domain", "axum"),
+        ("coord-domain", "clap"),
+        ("coord-domain", "rmcp"),
         ("coord-intake", "coord"),
         ("coord-intake", "rmcp"),
-        ("coord-domain", "rmcp"),
+        ("coord-intake", "axum"),
+        ("coord-intake", "clap"),
     ] {
         assert!(!allowed(caller, dep));
     }

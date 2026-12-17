@@ -113,16 +113,6 @@ struct ReportUpdatePayload<'a> {
     item_ref: &'a str,
 }
 
-fn sha256_hex(bytes: &[u8]) -> String {
-    let digest = Sha256::digest(bytes);
-    let mut out = String::with_capacity(64);
-    for byte in digest {
-        use std::fmt::Write as _;
-        let _ = write!(&mut out, "{byte:02x}");
-    }
-    out
-}
-
 fn validate_enqueue(input: &EnqueueBatchInput) -> Result<String, AppError> {
     if !is_valid_uuid(&input.id) {
         return Err(AppError::Invalid("Invalid message ID".into()));
@@ -145,7 +135,7 @@ fn validate_enqueue(input: &EnqueueBatchInput) -> Result<String, AppError> {
         }
     }
     let canonical = serde_json::to_vec(input)?;
-    Ok(sha256_hex(&canonical))
+    Ok(hex::encode(Sha256::digest(&canonical)))
 }
 
 /// Enqueue an owner answer batch in O(1) SQL statements with idempotent digest replay check.

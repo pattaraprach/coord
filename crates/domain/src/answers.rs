@@ -1,5 +1,7 @@
 //! Pure answer-batch lifecycle rules, SLA flags, UUID/key validation, and constant-time comparison.
 
+use subtle::ConstantTimeEq as _;
+
 /// Elapsed threshold (15 min) before an unacknowledged sent answer raises `No acknowledgement`.
 pub const NO_ACK_THRESHOLD_MS: i64 = 900_000;
 
@@ -128,29 +130,20 @@ pub enum TransitionAction {
 }
 
 /// Validation failure returned by [`validate_stage_transition`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum AnswerRuleError {
     /// Update text is empty when required or exceeds length limit.
+    #[error("Supply a short update or evidence")]
     InvalidText,
     /// Review was already answered and needs no further verification.
+    #[error("Review already answered. No further verification required.")]
     ReceiptOnlyVerified,
     /// Stage transition violates the allowed lifecycle order.
+    #[error(
+        "Unexpected stage. Acknowledge before progress and submit evidence before verification."
+    )]
     UnexpectedStage,
-}
-
-impl std::fmt::Display for AnswerRuleError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::InvalidText => f.write_str("Supply a short update or evidence"),
-            Self::ReceiptOnlyVerified => {
-                f.write_str("Review already answered. No further verification required.")
-            }
-            Self::UnexpectedStage => f.write_str(
-                "Unexpected stage. Acknowledge before progress and submit evidence before verification.",
-            ),
-        }
-    }
 }
 
 /// Compute the SLA/conflict flag for one answer row at `now_ms`.
@@ -229,20 +222,7 @@ pub fn validate_stage_transition(
 
 /// Check whether `raw` is a canonical 36-character hex UUID (`8-4-4-4-12`).
 pub fn is_valid_uuid(raw: &str) -> bool {
-    let bytes = raw.as_bytes();
-    if bytes.len() != 36 {
-        return false;
-    }
-    for (idx, b) in bytes.iter().enumerate() {
-        if matches!(idx, 8 | 13 | 18 | 23) {
-            if *b != b'-' {
-                return false;
-            }
-        } else if !b.is_ascii_hexdigit() {
-            return false;
-        }
-    }
-    true
+    raw.len() == 36 && uuid::Uuid::parse_str(raw).is_ok()
 }
 
 /// Check whether `raw` is a valid 64-character lowercase hex owner key.
@@ -255,14 +235,7 @@ pub fn is_valid_owner_key(raw: &str) -> bool {
 
 /// Constant-time byte slice equality for bearer token authentication.
 pub fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
-    if left.len() != right.len() {
-        return false;
-    }
-    let mut diff = 0_u8;
-    for (a, b) in left.iter().zip(right.iter()) {
-        diff |= a ^ b;
-    }
-    diff == 0
+    bool::from(left.ct_eq(right))
 }
 
 #[cfg(test)]
@@ -371,6 +344,8 @@ mod tests {
     #[test]
     fn validates_uuids_owner_keys_and_constant_time_eq() {
         assert!(is_valid_uuid("ebc9cd5f-0a78-466a-9c07-6e7caf200936"));
+        assert!(!is_valid_uuid("ebc9cd5f0a78466a9c076e7caf200936"));
+        assert!(!is_valid_uuid("{ebc9cd5f-0a78-466a-9c07-6e7caf200936}"));
         assert!(!is_valid_uuid("not-a-uuid"));
         assert!(is_valid_owner_key(&"a".repeat(64)));
         assert!(!is_valid_owner_key(&"A".repeat(64)));

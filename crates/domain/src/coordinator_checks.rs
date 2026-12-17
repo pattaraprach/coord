@@ -3,8 +3,9 @@
 //! approvals, and coordinator/worker response SLAs.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::LazyLock;
 
-use crate::freshness::parse_iso_utc_millis;
+use regex::Regex;
 
 /// Maximum seconds allowed for a `*->main` ledger line before a `main->` reply is overdue (10 min).
 pub const REPLY_SLA_SECS: i64 = 600;
@@ -455,22 +456,14 @@ fn inspect_verdict_row(row: &LedgerRow) -> Option<CoordinatorFinding> {
 pub fn extract_handoff_paths(brief_text: &str) -> (Vec<String>, Vec<String>) {
     let mut valid = BTreeSet::new();
     let mut invalid = BTreeSet::new();
-    let prefix = "~/handoff/";
-    let mut cursor = brief_text;
 
-    while let Some(idx) = cursor.find(prefix) {
-        let candidate = &cursor[idx..];
-        let raw_end = candidate
-            .find(|c: char| {
-                c.is_whitespace()
-                    || matches!(c, '`' | '"' | '\'' | '(' | ')' | '[' | ']' | '<' | '>')
-            })
-            .unwrap_or(candidate.len());
-        let token = candidate[..raw_end]
+    for matched in HANDOFF_PATH_RE.find_iter(brief_text) {
+        let token = matched
+            .as_str()
             .trim_end_matches(['.', ',', ';', ':', '!', '?'])
             .trim_end_matches('/');
 
-        if let Some(subpath) = token.strip_prefix(prefix)
+        if let Some(subpath) = token.strip_prefix("~/handoff/")
             && !subpath.is_empty()
             && !is_placeholder_handoff(subpath)
         {
@@ -483,9 +476,6 @@ pub fn extract_handoff_paths(brief_text: &str) -> (Vec<String>, Vec<String>) {
                 valid.insert(token.to_owned());
             }
         }
-
-        let advance = idx + prefix.len();
-        cursor = &cursor[advance..];
     }
 
     (valid.into_iter().collect(), invalid.into_iter().collect())
@@ -953,17 +943,58 @@ fn mentions_review_queue(text: &str) -> bool {
         || lower.contains("delta review")
 }
 
+static HANDOFF_PATH_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"~/handoff/[^\s`"'()\[\]<>]+"#).expect("valid handoff path regex")
+});
+
+static PR_NUMBER_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"#([0-9]+)(?:[^A-Za-z0-9]|$)").expect("valid PR number regex"));
+
+static REVIEW_VERDICT_WORD_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?:^|[^A-Za-z0-9])(?:APPROVE|CHANGES)(?:[^A-Za-z0-9]|$)")
+        .expect("valid review verdict word regex")
+});
+
+static VERIFIER_VERDICT_WORD_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?:^|[^A-Za-z0-9])(?:PASS|FAIL|ISSUES)(?:[^A-Za-z0-9]|$)")
+        .expect("valid verifier verdict word regex")
+});
+
+static SHORT_APPROVE_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"#([0-9]+) A(?:[^A-Za-z0-9]|$)").expect("valid short approve regex")
+});
+
+static VERDICT_KW_SHA_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?:(?:^|[^A-Za-z0-9])(?:@|(?:at|APPROVE|CHANGES)\s+[^A-Za-z0-9\s]*))([0-9a-f]{8,40})(?:[^A-Za-z0-9]|$)",
+    )
+    .expect("valid verdict keyword sha regex")
+});
+
+static VERDICT_PR_SHA_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"#([0-9]+)[^A-Za-z0-9\s]*\s+(?:A[^A-Za-z0-9\s]*\s+)?[^A-Za-z0-9\s]*([0-9a-f]{8,40})(?:[^A-Za-z0-9]|$)",
+    )
+    .expect("valid verdict pr sha regex")
+});
+
+static PASS_WORD_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?:^|[^A-Za-z0-9])PASS(?:[^A-Za-z0-9]|$)").expect("valid PASS word regex")
+});
+
+static SLASH_TRIPLE_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"[0-9]+ */ *[0-9]+ */ *[0-9]+").expect("valid slash triple regex")
+});
+
+static ARROW_PAIR_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"[0-9]->[0-9]").expect("valid arrow pair regex"));
+
 fn parse_ledger_timestamp_millis(raw: &str) -> Option<i64> {
-    if let Some(ms) = parse_iso_utc_millis(raw) {
-        return Some(ms);
+    if raw.as_bytes().get(10) != Some(&b'T') || raw.ends_with('z') {
+        return None;
     }
-    if raw.len() == 17 && raw.ends_with('Z') {
-        let mut normalized = String::with_capacity(20);
-        normalized.push_str(&raw[..16]);
-        normalized.push_str(":00Z");
-        return parse_iso_utc_millis(&normalized);
-    }
-    None
+    let ms = raw.parse::<jiff::Timestamp>().ok()?.as_millisecond();
+    (ms > 0).then_some(ms)
 }
 
 fn check_silent_launched_workers(
@@ -1059,22 +1090,9 @@ fn strip_leading_verdict_word(text: &str) -> &str {
 }
 
 fn extract_pr_number(text: &str) -> Option<u64> {
-    let mut cursor = text;
-    while let Some(idx) = cursor.find('#') {
-        let after = &cursor[idx + 1..];
-        let digits_len = after.bytes().take_while(u8::is_ascii_digit).count();
-        if digits_len > 0 {
-            let boundary_ok = after
-                .as_bytes()
-                .get(digits_len)
-                .is_none_or(|b| !b.is_ascii_alphanumeric());
-            if boundary_ok && let Ok(num) = after[..digits_len].parse::<u64>() {
-                return Some(num);
-            }
-        }
-        cursor = after;
-    }
-    None
+    PR_NUMBER_RE
+        .captures_iter(text)
+        .find_map(|caps| caps[1].parse::<u64>().ok())
 }
 
 fn select_pr_segment(head: &str, pr_num: u64) -> &str {
@@ -1090,87 +1108,26 @@ fn select_pr_segment(head: &str, pr_num: u64) -> &str {
 }
 
 fn has_verdict_word(segment: &str, pr_num: u64, role: SenderRole) -> bool {
-    if contains_word(segment, "APPROVE") || contains_word(segment, "CHANGES") {
+    if REVIEW_VERDICT_WORD_RE.is_match(segment) {
         return true;
     }
-    if role == SenderRole::Verifier
-        && (contains_word(segment, "PASS")
-            || contains_word(segment, "FAIL")
-            || contains_word(segment, "ISSUES"))
-    {
+    if role == SenderRole::Verifier && VERIFIER_VERDICT_WORD_RE.is_match(segment) {
         return true;
     }
-    let short_approve = format!("#{pr_num} A");
-    if let Some(idx) = segment.find(&short_approve) {
-        let after_idx = idx + short_approve.len();
-        return segment
-            .as_bytes()
-            .get(after_idx)
-            .is_none_or(|b| !b.is_ascii_alphanumeric());
-    }
-    false
+    SHORT_APPROVE_RE
+        .captures_iter(segment)
+        .any(|caps| caps[1].parse::<u64>().ok() == Some(pr_num))
 }
 
 fn extract_verdict_sha(segment: &str, pr_num: u64) -> Option<&str> {
-    let pr_tag = format!("#{pr_num}");
-    let tokens: Vec<&str> = segment.split_whitespace().collect();
-    for (idx, token) in tokens.iter().enumerate() {
-        let cleaned =
-            token.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '@' && c != '#');
-        if let Some(after_at) = cleaned.strip_prefix('@')
-            && is_hex_sha(after_at)
-        {
-            return Some(after_at);
-        }
-        if matches!(cleaned, "at" | "APPROVE" | "CHANGES")
-            && let Some(next) = tokens.get(idx + 1)
-        {
-            let next_clean = next.trim_matches(|c: char| !c.is_ascii_alphanumeric());
-            if is_hex_sha(next_clean) {
-                return Some(next_clean);
-            }
-        }
-        if cleaned == pr_tag
-            && let Some(next) = tokens.get(idx + 1)
-        {
-            let next_clean = next.trim_matches(|c: char| !c.is_ascii_alphanumeric());
-            if is_hex_sha(next_clean) {
-                return Some(next_clean);
-            }
-            if next_clean == "A"
-                && let Some(third) = tokens.get(idx + 2)
-            {
-                let third_clean = third.trim_matches(|c: char| !c.is_ascii_alphanumeric());
-                if is_hex_sha(third_clean) {
-                    return Some(third_clean);
-                }
-            }
-        }
+    if let Some(caps) = VERDICT_KW_SHA_RE.captures(segment) {
+        return caps.get(1).map(|m| m.as_str());
     }
-    None
-}
-
-fn is_hex_sha(token: &str) -> bool {
-    (8..=40).contains(&token.len())
-        && token
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-}
-
-fn contains_word(haystack: &str, word: &str) -> bool {
-    let bytes = haystack.as_bytes();
-    let mut start = 0;
-    while let Some(pos) = haystack[start..].find(word) {
-        let abs = start + pos;
-        let left_ok = abs == 0 || !bytes[abs - 1].is_ascii_alphanumeric();
-        let right = abs + word.len();
-        let right_ok = right == bytes.len() || !bytes[right].is_ascii_alphanumeric();
-        if left_ok && right_ok {
-            return true;
-        }
-        start = abs + word.len();
-    }
-    false
+    VERDICT_PR_SHA_RE.captures_iter(segment).find_map(|caps| {
+        (caps[1].parse::<u64>().ok() == Some(pr_num))
+            .then(|| caps.get(2).map(|m| m.as_str()))
+            .flatten()
+    })
 }
 
 fn is_placeholder_handoff(subpath: &str) -> bool {
@@ -1186,11 +1143,11 @@ fn has_handoff_entry(files: &BTreeSet<String>, path: &str) -> bool {
 }
 
 fn has_sql_budget_numbers(text: &str) -> bool {
-    if has_slash_triple_numbers(text) {
+    if SLASH_TRIPLE_RE.is_match(text) {
         return true;
     }
     let lower = text.to_ascii_lowercase();
-    let has_arrow_delta = has_arrow_number_pair(&lower);
+    let has_arrow_delta = ARROW_PAIR_RE.is_match(&lower);
     let has_existing_after = (lower.contains("existing") || lower.contains("before"))
         && (lower.contains("after") || lower.contains("now"));
     let has_budget = lower.contains("budget")
@@ -1201,69 +1158,8 @@ fn has_sql_budget_numbers(text: &str) -> bool {
     has_digits && has_budget && (has_arrow_delta || has_existing_after)
 }
 
-fn has_slash_triple_numbers(text: &str) -> bool {
-    let bytes = text.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        if !bytes[i].is_ascii_digit() {
-            i += 1;
-            continue;
-        }
-        let d1_end = scan_digits(bytes, i);
-        let s1 = skip_spaces(bytes, d1_end);
-        if s1 < bytes.len() && bytes[s1] == b'/' {
-            let d2_start = skip_spaces(bytes, s1 + 1);
-            let d2_end = scan_digits(bytes, d2_start);
-            if d2_end > d2_start {
-                let s2 = skip_spaces(bytes, d2_end);
-                if s2 < bytes.len() && bytes[s2] == b'/' {
-                    let d3_start = skip_spaces(bytes, s2 + 1);
-                    let d3_end = scan_digits(bytes, d3_start);
-                    if d3_end > d3_start {
-                        return true;
-                    }
-                }
-            }
-        }
-        i = d1_end;
-    }
-    false
-}
-
-fn has_arrow_number_pair(text: &str) -> bool {
-    let bytes = text.as_bytes();
-    let mut i = 0;
-    while i + 2 < bytes.len() {
-        if bytes[i] == b'-' && bytes[i + 1] == b'>' {
-            let has_left = i > 0 && bytes[i - 1].is_ascii_digit();
-            let has_right = bytes[i + 2].is_ascii_digit();
-            if has_left && has_right {
-                return true;
-            }
-        }
-        i += 1;
-    }
-    false
-}
-
-fn scan_digits(bytes: &[u8], start: usize) -> usize {
-    let mut pos = start;
-    while pos < bytes.len() && bytes[pos].is_ascii_digit() {
-        pos += 1;
-    }
-    pos
-}
-
-fn skip_spaces(bytes: &[u8], start: usize) -> usize {
-    let mut pos = start;
-    while pos < bytes.len() && bytes[pos] == b' ' {
-        pos += 1;
-    }
-    pos
-}
-
 fn is_pass_verdict_text(text: &str) -> bool {
-    contains_word(text, "PASS")
+    PASS_WORD_RE.is_match(text)
 }
 
 fn has_mockup_evidence(lower: &str) -> bool {
@@ -1320,6 +1216,7 @@ fn is_synthetic_pr(text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::freshness::parse_iso_utc_millis;
 
     #[test]
     fn catches_r3003_malformed_verdict_column_and_accepts_valid_verdicts() {
@@ -1335,6 +1232,10 @@ mod tests {
 ";
         let rows = parse_waiting_tsv(tsv);
         assert_eq!(rows.len(), 8);
+        assert_eq!(
+            parse_ledger_timestamp_millis("2026-12-17T03:28Z"),
+            Some(1_797_478_080_000)
+        );
         let findings = check_ledger_verdicts(&rows);
         assert_eq!(findings.len(), 2);
         assert!(findings[0].reason.contains("VERDICT APPROVE"));

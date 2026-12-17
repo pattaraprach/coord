@@ -136,10 +136,11 @@ pub struct FetchedClosedPr {
 }
 
 /// Validation or truncation error preventing workboard sync writes.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum SyncReconcileError {
     /// Open PR fetch hit `open_pr_limit`, indicating potential truncation.
+    #[error("gh pr list reached limit {limit} ({count}); refusing partial sync")]
     OpenPrLimitReached {
         /// Observed open PR count.
         count: usize,
@@ -147,24 +148,11 @@ pub enum SyncReconcileError {
         limit: usize,
     },
     /// Invalid PR number (`<= 0`).
+    #[error("invalid PR number: {0}")]
     InvalidPrNumber(i64),
     /// Invalid `owner/repo` string.
+    #[error("invalid GitHub repository: {0}")]
     InvalidRepository(String),
-}
-
-impl std::fmt::Display for SyncReconcileError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::OpenPrLimitReached { count, limit } => {
-                write!(
-                    f,
-                    "gh pr list reached limit {limit} ({count}); refusing partial sync"
-                )
-            }
-            Self::InvalidPrNumber(n) => write!(f, "invalid PR number: {n}"),
-            Self::InvalidRepository(repo) => write!(f, "invalid GitHub repository: {repo}"),
-        }
-    }
 }
 
 /// Pure reconciliation result ready to persist in one O(1)-statement batch transaction.
@@ -584,14 +572,10 @@ fn promote_completed_tasks(
 
 /// Format positive Unix epoch seconds as an RFC 3339 UTC timestamp (`YYYY-MM-DDTHH:MM:SSZ`).
 pub fn format_unix_iso_utc(unix_secs: i64) -> String {
-    let clamped = unix_secs.max(0);
-    let days = clamped / 86_400;
-    let secs_of_day = clamped % 86_400;
-    let hours = secs_of_day / 3_600;
-    let minutes = (secs_of_day % 3_600) / 60;
-    let seconds = secs_of_day % 60;
-    let (year, month, day) = civil_from_days(days);
-    format!("{year:04}-{month:02}-{day:02}T{hours:02}:{minutes:02}:{seconds:02}Z")
+    let clamped = unix_secs.clamp(0, jiff::Timestamp::MAX.as_second());
+    jiff::Timestamp::from_second(clamped)
+        .unwrap_or(jiff::Timestamp::UNIX_EPOCH)
+        .to_string()
 }
 
 fn is_valid_slug_part(part: &str) -> bool {
@@ -609,20 +593,6 @@ fn next_task_sequence(tasks: &BTreeMap<String, StoredTaskSnapshot>) -> u64 {
         .max()
         .unwrap_or(0);
     max_existing.saturating_add(1)
-}
-
-fn civil_from_days(days_since_epoch: i64) -> (i64, i64, i64) {
-    let z = days_since_epoch + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-    let y = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = if m <= 2 { y + 1 } else { y };
-    (year, m, d)
 }
 
 #[cfg(test)]

@@ -117,7 +117,7 @@ async fn run_feedback(
         }
         "link-owner" => feedback_link_owner(db_path, rest, now_secs).await,
         "migrate-legacy" => feedback_migrate_legacy(db_path, rest, now_secs).await,
-        "send" => workflow_cli::feedback_send(rest, monitor_json_path, now_secs),
+        "send" => workflow_cli::feedback_send(rest, monitor_json_path, now_secs).await,
         "stack-want" => workflow_cli::feedback_stack_want(db_path, rest, now_secs).await,
         "stack-free" => workflow_cli::feedback_stack_free(db_path, rest, now_secs).await,
         "stack-ls" => workflow_cli::feedback_stack_ls(db_path, rest).await,
@@ -435,7 +435,7 @@ async fn feedback_reported_work(
     if summary.is_empty() || summary.len() > 500 {
         return Err(AppError::Invalid("Supply a non-empty short summary".into()));
     }
-    let digest = sha256_hex(message_id.as_bytes());
+    let digest = hex::encode(Sha256::digest(message_id.as_bytes()));
     let mut conn = db::open_writer(db_path).await?;
     db::begin_immediate(&mut conn).await?;
     let res = digest_store::record_topic_report(
@@ -465,16 +465,6 @@ async fn feedback_reported_work(
             Err(err)
         }
     }
-}
-
-fn sha256_hex(bytes: &[u8]) -> String {
-    let digest = Sha256::digest(bytes);
-    let mut out = String::with_capacity(64);
-    for byte in digest {
-        use std::fmt::Write as _;
-        let _ = write!(&mut out, "{byte:02x}");
-    }
-    out
 }
 
 async fn feedback_seen(

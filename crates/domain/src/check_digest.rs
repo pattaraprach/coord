@@ -547,21 +547,50 @@ pub fn build_result_evidence_packet(
     Some(acc.finish(request))
 }
 
+#[derive(serde::Serialize)]
+struct ObservedRow<'a>(&'a str, &'a str, Option<&'a str>, Option<&'a str>);
+
+#[derive(serde::Serialize)]
+struct StableObservedRow<'a>(&'a str, Option<&'a str>, Option<&'a str>);
+
+#[derive(serde::Serialize)]
+struct ChangeRow<'a>(
+    &'a str,
+    i64,
+    Option<&'a str>,
+    Option<&'a str>,
+    Option<&'a str>,
+    Option<&'a str>,
+    Option<&'a str>,
+    Option<&'a str>,
+);
+
+#[derive(serde::Serialize)]
+struct StableChangeRow<'a>(
+    &'a str,
+    i64,
+    Option<&'a str>,
+    Option<&'a str>,
+    Option<&'a str>,
+    Option<&'a str>,
+    Option<&'a str>,
+);
+
 #[derive(Default)]
-struct EvidenceAccumulator {
+struct EvidenceAccumulator<'a> {
     reference: Vec<String>,
     missing: Vec<String>,
-    observed_json: Vec<String>,
-    stable_observed_json: Vec<String>,
-    changes_json: Vec<String>,
-    stable_changes_json: Vec<String>,
+    observed: Vec<ObservedRow<'a>>,
+    stable_observed: Vec<StableObservedRow<'a>>,
+    changes: Vec<ChangeRow<'a>>,
+    stable_changes: Vec<StableChangeRow<'a>>,
     merged_count: usize,
     deployed_count: usize,
 }
 
-impl EvidenceAccumulator {
-    fn push_task(&mut self, task: &ResultTaskInput) -> bool {
-        let mut prs: Vec<&ResultPrInput> = task.prs.iter().collect();
+impl<'a> EvidenceAccumulator<'a> {
+    fn push_task(&mut self, task: &'a ResultTaskInput) -> bool {
+        let mut prs: Vec<&'a ResultPrInput> = task.prs.iter().collect();
         prs.sort_by_key(|pr| pr.number);
         if prs.is_empty() {
             self.missing.push(task.id.clone());
@@ -591,13 +620,24 @@ impl EvidenceAccumulator {
                 labels.push(pr_id.clone());
                 self.missing.push(pr_id);
             }
-            self.changes_json
-                .push(json_change_row(&task.id, pr, commit, ChangeRowMode::Full));
-            self.stable_changes_json.push(json_change_row(
+            self.changes.push(ChangeRow(
                 &task.id,
-                pr,
+                pr.number,
+                pr.raw_state.as_deref(),
+                pr.base.as_deref(),
                 commit,
-                ChangeRowMode::Stable,
+                pr.merged_at.as_deref(),
+                pr.live.as_deref(),
+                pr.pushed.as_deref(),
+            ));
+            self.stable_changes.push(StableChangeRow(
+                &task.id,
+                pr.number,
+                pr.raw_state.as_deref(),
+                pr.base.as_deref(),
+                commit,
+                pr.merged_at.as_deref(),
+                pr.pushed.as_deref(),
             ));
         }
         let mut ref_parts = Vec::with_capacity(1 + labels.len());
@@ -610,19 +650,14 @@ impl EvidenceAccumulator {
         } else {
             None
         };
-        self.observed_json.push(format!(
-            "[{},{},{},{}]",
-            json_str(&task.id),
-            json_str(&task.state),
-            json_opt_str(task.title.as_deref()),
-            json_opt_str(touched),
+        self.observed.push(ObservedRow(
+            &task.id,
+            &task.state,
+            task.title.as_deref(),
+            touched,
         ));
-        self.stable_observed_json.push(format!(
-            "[{},{},{}]",
-            json_str(&task.id),
-            json_opt_str(task.title.as_deref()),
-            json_opt_str(touched),
-        ));
+        self.stable_observed
+            .push(StableObservedRow(&task.id, task.title.as_deref(), touched));
         true
     }
 
@@ -644,24 +679,11 @@ impl EvidenceAccumulator {
             format!("Check all {outcomes} requested outcomes")
         });
 
-        let outstanding_json: Vec<String> = outstanding
-            .iter()
-            .map(String::as_str)
-            .map(json_str)
-            .collect();
-        let fingerprint_payload = format!(
-            "[[{}],[{}]]",
-            self.observed_json.join(","),
-            self.changes_json.join(","),
-        )
-        .into_bytes();
-        let stable_fingerprint_payload = format!(
-            "[[{}],[{}],[{}]]",
-            self.stable_observed_json.join(","),
-            self.stable_changes_json.join(","),
-            outstanding_json.join(","),
-        )
-        .into_bytes();
+        let fingerprint_payload = serde_json::to_vec(&(&self.observed, &self.changes))
+            .expect("serializing fingerprint tuple of strings and integers cannot fail");
+        let stable_fingerprint_payload =
+            serde_json::to_vec(&(&self.stable_observed, &self.stable_changes, &outstanding))
+                .expect("serializing stable fingerprint tuple of strings and integers cannot fail");
 
         let mut summary_parts = Vec::new();
         if self.merged_count > 0 {
@@ -684,65 +706,6 @@ impl EvidenceAccumulator {
             stable_fingerprint_payload,
         }
     }
-}
-
-#[derive(Clone, Copy)]
-enum ChangeRowMode {
-    Full,
-    Stable,
-}
-
-fn json_change_row(
-    task_id: &str,
-    pr: &ResultPrInput,
-    commit: Option<&str>,
-    mode: ChangeRowMode,
-) -> String {
-    let mut out = String::new();
-    let _ = write!(
-        out,
-        "[{},{},{},{},{},{}",
-        json_str(task_id),
-        pr.number,
-        json_opt_str(pr.raw_state.as_deref()),
-        json_opt_str(pr.base.as_deref()),
-        json_opt_str(commit),
-        json_opt_str(pr.merged_at.as_deref()),
-    );
-    if matches!(mode, ChangeRowMode::Full) {
-        let _ = write!(out, ",{}", json_opt_str(pr.live.as_deref()));
-    }
-    let _ = write!(out, ",{}]", json_opt_str(pr.pushed.as_deref()));
-    out
-}
-
-fn json_opt_str(value: Option<&str>) -> String {
-    match value {
-        Some(text) => json_str(text),
-        None => "null".to_owned(),
-    }
-}
-
-fn json_str(input: &str) -> String {
-    let mut out = String::with_capacity(input.len() + 2);
-    out.push('"');
-    for ch in input.chars() {
-        match ch {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\u{08}' => out.push_str("\\b"),
-            '\u{0c}' => out.push_str("\\f"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if u32::from(c) < 0x20 => {
-                let _ = write!(out, "\\u{:04x}", u32::from(c));
-            }
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-    out
 }
 
 fn encode_progress(out: &mut String, progress: &[PrProgress]) {

@@ -1,14 +1,17 @@
 use std::collections::BTreeMap;
-use std::process::Command;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::future::Future;
+use std::pin::Pin;
+use std::process::Output;
 
 use coord_domain::{
     DEFAULT_OPEN_PR_LIMIT, DraftStatus, FetchedClosedPr, FetchedOpenPr, LaunchAgentSpec,
     format_unix_iso_utc, missing_open_prs, reconcile_workboard_sync, render_launchd_plist,
     select_rollup_required_check, validate_github_repo,
 };
+use futures_util::stream::{self, StreamExt as _, TryStreamExt as _};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use tokio::process::Command as AsyncCommand;
 
 use crate::{
     Reply, db,
@@ -63,6 +66,34 @@ pub trait GitHubClient: Send + Sync {
         merged_sha: &str,
         deploy_sha: &str,
     ) -> Result<CommitInclusion, String>;
+
+    /// Async variant of [`Self::list_open_prs`], defaulting to the synchronous method.
+    fn list_open_prs_async<'a>(
+        &'a self,
+        repo: &'a str,
+        limit: usize,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<FetchedOpenPr>, String>> + Send + 'a>> {
+        Box::pin(async move { self.list_open_prs(repo, limit) })
+    }
+
+    /// Async variant of [`Self::view_pr`], defaulting to the synchronous method.
+    fn view_pr_async<'a>(
+        &'a self,
+        repo: &'a str,
+        number: i64,
+    ) -> Pin<Box<dyn Future<Output = Result<FetchedClosedPr, String>> + Send + 'a>> {
+        Box::pin(async move { self.view_pr(repo, number) })
+    }
+
+    /// Async variant of [`Self::compare_commit_included`], defaulting to the synchronous method.
+    fn compare_commit_included_async<'a>(
+        &'a self,
+        repo: &'a str,
+        merged_sha: &'a str,
+        deploy_sha: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<CommitInclusion, String>> + Send + 'a>> {
+        Box::pin(async move { self.compare_commit_included(repo, merged_sha, deploy_sha) })
+    }
 }
 
 /// Production [`GitHubClient`] backed by the locally authenticated `gh` CLI.
@@ -143,11 +174,7 @@ struct LaunchAgentRequest {
 }
 
 impl GhCliClient {
-    fn run_gh(args: &[&str]) -> Result<String, String> {
-        let output = Command::new("gh")
-            .args(args)
-            .output()
-            .map_err(|err| format!("failed to invoke gh: {err}"))?;
+    fn decode_gh_output(args: &[&str], output: Output) -> Result<String, String> {
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
             let compact: String = stderr
@@ -161,22 +188,27 @@ impl GhCliClient {
         }
         String::from_utf8(output.stdout).map_err(|err| format!("gh stdout invalid utf-8: {err}"))
     }
-}
 
-impl GitHubClient for GhCliClient {
-    fn list_open_prs(&self, repo: &str, limit: usize) -> Result<Vec<FetchedOpenPr>, String> {
-        let limit_str = limit.to_string();
-        let stdout = Self::run_gh(&[
-            "pr",
-            "list",
-            "-R",
-            repo,
-            "-L",
-            &limit_str,
-            "--json",
-            OPEN_PR_FIELDS,
-        ])?;
-        let parsed: Vec<GhOpenPrJson> = serde_json::from_str(&stdout)
+    fn run_gh(args: &[&str]) -> Result<String, String> {
+        let output = std::process::Command::new("gh")
+            .args(args)
+            .output()
+            .map_err(|err| format!("failed to invoke gh: {err}"))?;
+        Self::decode_gh_output(args, output)
+    }
+
+    async fn run_gh_async(args: &[&str]) -> Result<String, String> {
+        let output = AsyncCommand::new("gh")
+            .kill_on_drop(true)
+            .args(args)
+            .output()
+            .await
+            .map_err(|err| format!("failed to invoke gh: {err}"))?;
+        Self::decode_gh_output(args, output)
+    }
+
+    fn parse_open_prs(stdout: &str) -> Result<Vec<FetchedOpenPr>, String> {
+        let parsed: Vec<GhOpenPrJson> = serde_json::from_str(stdout)
             .map_err(|err| format!("invalid gh pr list json: {err}"))?;
         Ok(parsed
             .into_iter()
@@ -211,18 +243,8 @@ impl GitHubClient for GhCliClient {
             .collect())
     }
 
-    fn view_pr(&self, repo: &str, number: i64) -> Result<FetchedClosedPr, String> {
-        let num_str = number.to_string();
-        let stdout = Self::run_gh(&[
-            "pr",
-            "view",
-            &num_str,
-            "-R",
-            repo,
-            "--json",
-            CLOSED_PR_FIELDS,
-        ])?;
-        let parsed: GhClosedPrJson = serde_json::from_str(&stdout)
+    fn parse_closed_pr(number: i64, stdout: &str) -> Result<FetchedClosedPr, String> {
+        let parsed: GhClosedPrJson = serde_json::from_str(stdout)
             .map_err(|err| format!("invalid gh pr view {number} json: {err}"))?;
         Ok(FetchedClosedPr {
             number,
@@ -236,6 +258,44 @@ impl GitHubClient for GhCliClient {
         })
     }
 
+    fn parse_compare_inclusion(stdout: &str) -> CommitInclusion {
+        match stdout.trim() {
+            "ahead" | "identical" => CommitInclusion::Included,
+            _ => CommitInclusion::NotIncluded,
+        }
+    }
+}
+
+impl GitHubClient for GhCliClient {
+    fn list_open_prs(&self, repo: &str, limit: usize) -> Result<Vec<FetchedOpenPr>, String> {
+        let limit_str = limit.to_string();
+        let stdout = Self::run_gh(&[
+            "pr",
+            "list",
+            "-R",
+            repo,
+            "-L",
+            &limit_str,
+            "--json",
+            OPEN_PR_FIELDS,
+        ])?;
+        Self::parse_open_prs(&stdout)
+    }
+
+    fn view_pr(&self, repo: &str, number: i64) -> Result<FetchedClosedPr, String> {
+        let num_str = number.to_string();
+        let stdout = Self::run_gh(&[
+            "pr",
+            "view",
+            &num_str,
+            "-R",
+            repo,
+            "--json",
+            CLOSED_PR_FIELDS,
+        ])?;
+        Self::parse_closed_pr(number, &stdout)
+    }
+
     fn compare_commit_included(
         &self,
         repo: &str,
@@ -244,10 +304,63 @@ impl GitHubClient for GhCliClient {
     ) -> Result<CommitInclusion, String> {
         let endpoint = format!("repos/{repo}/compare/{merged_sha}...{deploy_sha}");
         let stdout = Self::run_gh(&["api", &endpoint, "-q", ".status"])?;
-        match stdout.trim() {
-            "ahead" | "identical" => Ok(CommitInclusion::Included),
-            _ => Ok(CommitInclusion::NotIncluded),
-        }
+        Ok(Self::parse_compare_inclusion(&stdout))
+    }
+
+    fn list_open_prs_async<'a>(
+        &'a self,
+        repo: &'a str,
+        limit: usize,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<FetchedOpenPr>, String>> + Send + 'a>> {
+        Box::pin(async move {
+            let limit_str = limit.to_string();
+            let stdout = Self::run_gh_async(&[
+                "pr",
+                "list",
+                "-R",
+                repo,
+                "-L",
+                &limit_str,
+                "--json",
+                OPEN_PR_FIELDS,
+            ])
+            .await?;
+            Self::parse_open_prs(&stdout)
+        })
+    }
+
+    fn view_pr_async<'a>(
+        &'a self,
+        repo: &'a str,
+        number: i64,
+    ) -> Pin<Box<dyn Future<Output = Result<FetchedClosedPr, String>> + Send + 'a>> {
+        Box::pin(async move {
+            let num_str = number.to_string();
+            let stdout = Self::run_gh_async(&[
+                "pr",
+                "view",
+                &num_str,
+                "-R",
+                repo,
+                "--json",
+                CLOSED_PR_FIELDS,
+            ])
+            .await?;
+            Self::parse_closed_pr(number, &stdout)
+        })
+    }
+
+    fn compare_commit_included_async<'a>(
+        &'a self,
+        repo: &'a str,
+        merged_sha: &'a str,
+        deploy_sha: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<CommitInclusion, String>> + Send + 'a>> {
+        Box::pin(async move {
+            let endpoint = format!("repos/{repo}/compare/{merged_sha}...{deploy_sha}");
+            let stdout = Self::run_gh_async(&["api", &endpoint, "-q", ".status"]).await?;
+            Ok(Self::parse_compare_inclusion(&stdout))
+        })
     }
 }
 
@@ -337,7 +450,7 @@ pub(super) async fn sync_github_workboard_inner<C: GitHubClient>(
     };
 
     let (open_prs, closed_prs) =
-        match fetch_github_delta(&repo, open_pr_limit, &existing_prs, client) {
+        match fetch_github_delta(&repo, open_pr_limit, &existing_prs, client).await {
             Ok(fetched) => fetched,
             Err(reason) => {
                 record_sync_failure_tx(path, &repo, attempt_at_ms, &reason).await?;
@@ -384,22 +497,25 @@ pub(super) async fn sync_github_workboard_inner<C: GitHubClient>(
     }
 }
 
-fn fetch_github_delta<C: GitHubClient>(
+async fn fetch_github_delta<C: GitHubClient>(
     repo: &str,
     open_pr_limit: usize,
     existing_prs: &[coord_domain::StoredPrSnapshot],
     client: &C,
 ) -> Result<(Vec<FetchedOpenPr>, Vec<FetchedClosedPr>), String> {
-    let open_prs = client.list_open_prs(repo, open_pr_limit)?;
+    let open_prs = client.list_open_prs_async(repo, open_pr_limit).await?;
     if open_prs.len() >= open_pr_limit {
         return Err(format!(
             "gh pr list reached limit {open_pr_limit}; refusing partial sync"
         ));
     }
     let missing = missing_open_prs(existing_prs, &open_prs);
-    let closed_prs = map_bounded_concurrent(&missing, MAX_CONCURRENT_GH_CALLS, |&pr_num| {
-        client.view_pr(repo, pr_num)
-    })?;
+    let mut closed_prs: Vec<FetchedClosedPr> = stream::iter(missing)
+        .map(|pr_num| client.view_pr_async(repo, pr_num))
+        .buffer_unordered(MAX_CONCURRENT_GH_CALLS)
+        .try_collect()
+        .await?;
+    closed_prs.sort_by_key(|pr| pr.number);
     Ok((open_prs, closed_prs))
 }
 
@@ -494,16 +610,27 @@ async fn mark_github_deployed_inner<C: GitHubClient>(
         workboard_sync::load_unpromoted_merged_prs(&mut conn, &repo).await?
     };
 
-    let matched = map_bounded_concurrent(&candidates, MAX_CONCURRENT_GH_CALLS, |(pr_num, msha)| {
-        let included = client.compare_commit_included(&repo, msha, sha)?;
-        Ok(match included {
-            CommitInclusion::Included => Some(*pr_num),
-            CommitInclusion::NotIncluded => None,
+    let repo_ref = repo.as_str();
+    let matched: Vec<Option<i64>> = stream::iter(&candidates)
+        .map(|(pr_num, msha)| {
+            let pr_num = *pr_num;
+            async move {
+                let included = client
+                    .compare_commit_included_async(repo_ref, msha, sha)
+                    .await?;
+                Ok::<_, String>(match included {
+                    CommitInclusion::Included => Some(pr_num),
+                    CommitInclusion::NotIncluded => None,
+                })
+            }
         })
-    })
-    .map_err(AppError::Invalid)?;
+        .buffer_unordered(MAX_CONCURRENT_GH_CALLS)
+        .try_collect()
+        .await
+        .map_err(AppError::Invalid)?;
 
-    let live_prs: Vec<i64> = matched.into_iter().flatten().collect();
+    let mut live_prs: Vec<i64> = matched.into_iter().flatten().collect();
+    live_prs.sort_unstable();
     if live_prs.is_empty() {
         return Ok(json!({
             "project": repo,
@@ -568,55 +695,4 @@ async fn record_sync_failure_tx(
             Err(err)
         }
     }
-}
-
-fn map_bounded_concurrent<T, U, F>(
-    items: &[T],
-    max_workers: usize,
-    work: F,
-) -> Result<Vec<U>, String>
-where
-    T: Sync,
-    U: Send,
-    F: Fn(&T) -> Result<U, String> + Sync,
-{
-    if items.is_empty() {
-        return Ok(Vec::new());
-    }
-    let worker_count = max_workers.max(1).min(items.len());
-    if worker_count == 1 {
-        return items.iter().map(work).collect();
-    }
-    let next_idx = AtomicUsize::new(0);
-    let mut slots: Vec<std::sync::Mutex<Option<Result<U, String>>>> = (0..items.len())
-        .map(|_| std::sync::Mutex::new(None))
-        .collect();
-
-    std::thread::scope(|scope| {
-        for _ in 0..worker_count {
-            scope.spawn(|| {
-                loop {
-                    let idx = next_idx.fetch_add(1, Ordering::Relaxed);
-                    if idx >= items.len() {
-                        break;
-                    }
-                    let result = work(&items[idx]);
-                    if let Ok(mut guard) = slots[idx].lock() {
-                        *guard = Some(result);
-                    }
-                }
-            });
-        }
-    });
-
-    let mut results = Vec::with_capacity(items.len());
-    for slot in &mut slots {
-        let item = slot
-            .get_mut()
-            .map_err(|_| "concurrent gh worker panicked".to_owned())?
-            .take()
-            .ok_or_else(|| "missing concurrent gh result".to_owned())?;
-        results.push(item?);
-    }
-    Ok(results)
 }

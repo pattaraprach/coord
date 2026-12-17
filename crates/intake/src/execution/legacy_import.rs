@@ -5,12 +5,15 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
-    process::Command,
+    time::Duration,
 };
 
 use coord_domain::{extract_work_ids_from_text, parse_iso_utc_millis};
-use serde::Deserialize;
 use serde_json::{Value, json};
+use sqlx::{
+    Column as _, Connection as _, Row as _, SqliteConnection, TypeInfo as _, ValueRef as _,
+    sqlite::{SqliteConnectOptions, SqliteRow},
+};
 
 use crate::{
     Reply, db,
@@ -88,12 +91,13 @@ pub(super) async fn import_legacy_from_paths(
     let now_ms = now_secs
         .checked_mul(1_000)
         .ok_or_else(|| AppError::Invalid("clock overflow".into()))?;
-    let (tasks, prs, notes) = read_legacy_work_db(&paths.work_db)?;
-    let links = read_legacy_followup_db(&paths.followup_db, now_secs)?;
-    let questions = read_legacy_owner_questions_db(&paths.owner_questions_db, now_secs)?;
-    let sidecar_answers = read_legacy_answers_db(Path::new(&format!("{db_path}.answers.sqlite")))?;
+    let (tasks, prs, notes) = read_legacy_work_db(&paths.work_db).await?;
+    let links = read_legacy_followup_db(&paths.followup_db, now_secs).await?;
+    let questions = read_legacy_owner_questions_db(&paths.owner_questions_db, now_secs).await?;
+    let sidecar_answers =
+        read_legacy_answers_db(Path::new(&format!("{db_path}.answers.sqlite"))).await?;
     let sidecar_briefings =
-        read_legacy_briefings_db(Path::new(&format!("{db_path}.briefings.sqlite")))?;
+        read_legacy_briefings_db(Path::new(&format!("{db_path}.briefings.sqlite"))).await?;
 
     let mut conn = db::open_writer(db_path).await?;
     db::begin_immediate(&mut conn).await?;
@@ -203,102 +207,118 @@ pub(super) fn parse_live_fleet_agents(raw: &str) -> LiveFleetAgents {
     out
 }
 
-#[derive(Deserialize)]
+#[derive(sqlx::FromRow)]
 struct LegacyWorkTask {
     id: String,
-    #[serde(default)]
     title: Option<String>,
-    #[serde(default)]
     lane: Option<String>,
-    #[serde(default)]
     who: Option<String>,
-    #[serde(default)]
     next: Option<String>,
-    #[serde(default)]
     waits: Option<String>,
-    #[serde(default)]
     state: Option<String>,
-    #[serde(default)]
     eta: Option<String>,
-    #[serde(default)]
     created: Option<String>,
-    #[serde(default)]
     touched: Option<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(sqlx::FromRow)]
 struct LegacyWorkPr {
     n: i64,
-    #[serde(default)]
     task: Option<String>,
-    #[serde(default)]
     title: Option<String>,
-    #[serde(default)]
     state: Option<String>,
-    #[serde(default)]
     draft: Option<i64>,
-    #[serde(default)]
     merge: Option<String>,
-    #[serde(default)]
     checks: Option<String>,
-    #[serde(default)]
     branch: Option<String>,
-    #[serde(default)]
     base: Option<String>,
-    #[serde(default)]
     pushed: Option<String>,
-    #[serde(default)]
     merged_sha: Option<String>,
-    #[serde(default)]
     merged_at: Option<String>,
-    #[serde(default)]
     live: Option<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(sqlx::FromRow)]
 struct LegacyWorkNote {
     task: String,
-    #[serde(default)]
     at: Option<String>,
-    #[serde(default)]
     text: Option<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(sqlx::FromRow)]
 struct LegacyFollowupReceipt {
     id: String,
-    #[serde(default)]
     evidence: Option<String>,
-    #[serde(default)]
     at: Option<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(sqlx::FromRow)]
 struct LegacyOqItem {
-    #[serde(rename = "ref")]
+    #[sqlx(rename = "ref")]
     item_ref: String,
-    #[serde(default)]
     prs: Option<String>,
-    #[serde(default)]
     title: Option<String>,
-    #[serde(default)]
     status: Option<String>,
-    #[serde(default)]
     created: Option<String>,
-    #[serde(default)]
     updated: Option<String>,
 }
 
 type LegacyWorkData = (Vec<TaskSyncRow>, Vec<PrSyncRow>, Vec<TaskNoteInput>);
 
-fn read_legacy_work_db(path: &Path) -> Result<LegacyWorkData, AppError> {
+async fn open_legacy_readonly(path: &Path) -> Result<SqliteConnection, AppError> {
+    let options = SqliteConnectOptions::new()
+        .filename(path)
+        .read_only(true)
+        .busy_timeout(Duration::from_secs(5));
+    SqliteConnection::connect_with(&options)
+        .await
+        .map_err(|err| legacy_read_err(path, &err))
+}
+
+fn legacy_read_err(path: &Path, err: &sqlx::Error) -> AppError {
+    AppError::Invalid(format!(
+        "legacy sqlite read failed for {}: {err}",
+        path.display()
+    ))
+}
+
+fn sqlite_rows_to_json(rows: &[SqliteRow]) -> Result<Vec<Value>, AppError> {
+    rows.iter().map(sqlite_row_to_json).collect()
+}
+
+fn sqlite_row_to_json(row: &SqliteRow) -> Result<Value, AppError> {
+    let mut map = serde_json::Map::with_capacity(row.len());
+    for (idx, col) in row.columns().iter().enumerate() {
+        let raw = row.try_get_raw(idx)?;
+        let val = if raw.is_null() {
+            Value::Null
+        } else {
+            match raw.type_info().name() {
+                "INTEGER" => json!(row.try_get::<i64, _>(idx)?),
+                "REAL" => json!(row.try_get::<f64, _>(idx)?),
+                "TEXT" => Value::String(row.try_get::<String, _>(idx)?),
+                "BLOB" => Value::String(hex::encode(row.try_get::<Vec<u8>, _>(idx)?)),
+                _ => row
+                    .try_get::<String, _>(idx)
+                    .map_or(Value::Null, Value::String),
+            }
+        };
+        map.insert(col.name().to_owned(), val);
+    }
+    Ok(Value::Object(map))
+}
+
+async fn read_legacy_work_db(path: &Path) -> Result<LegacyWorkData, AppError> {
     if !path.exists() {
         return Ok((Vec::new(), Vec::new(), Vec::new()));
     }
-    let raw_tasks: Vec<LegacyWorkTask> = query_sqlite_json(
-        path,
+    let mut conn = open_legacy_readonly(path).await?;
+    let raw_tasks: Vec<LegacyWorkTask> = sqlx::query_as(
         "SELECT id, title, lane, who, next, waits, state, eta, created, touched FROM tasks",
-    )?;
+    )
+    .fetch_all(&mut conn)
+    .await
+    .map_err(|err| legacy_read_err(path, &err))?;
     let tasks = raw_tasks
         .into_iter()
         .filter(|row| !row.id.trim().is_empty())
@@ -316,10 +336,12 @@ fn read_legacy_work_db(path: &Path) -> Result<LegacyWorkData, AppError> {
         })
         .collect();
 
-    let raw_prs: Vec<LegacyWorkPr> = query_sqlite_json(
-        path,
+    let raw_prs: Vec<LegacyWorkPr> = sqlx::query_as(
         "SELECT n, task, title, state, draft, merge, checks, branch, base, pushed, merged_sha, merged_at, live FROM prs",
-    )?;
+    )
+    .fetch_all(&mut conn)
+    .await
+    .map_err(|err| legacy_read_err(path, &err))?;
     let prs = raw_prs
         .into_iter()
         .filter(|row| row.n > 0)
@@ -341,8 +363,10 @@ fn read_legacy_work_db(path: &Path) -> Result<LegacyWorkData, AppError> {
         })
         .collect();
 
-    let raw_notes: Vec<LegacyWorkNote> =
-        query_sqlite_json(path, "SELECT task, at, text FROM notes")?;
+    let raw_notes: Vec<LegacyWorkNote> = sqlx::query_as("SELECT task, at, text FROM notes")
+        .fetch_all(&mut conn)
+        .await
+        .map_err(|err| legacy_read_err(path, &err))?;
     let notes = raw_notes
         .into_iter()
         .filter_map(|row| {
@@ -361,17 +385,19 @@ fn read_legacy_work_db(path: &Path) -> Result<LegacyWorkData, AppError> {
     Ok((tasks, prs, notes))
 }
 
-fn read_legacy_followup_db(
+async fn read_legacy_followup_db(
     path: &Path,
     fallback_secs: i64,
 ) -> Result<Vec<OwnerWorkLinkInput>, AppError> {
     if !path.exists() {
         return Ok(Vec::new());
     }
-    let rows: Vec<LegacyFollowupReceipt> = query_sqlite_json(
-        path,
-        "SELECT id, evidence, at FROM receipt WHERE stage = 'linked'",
-    )?;
+    let mut conn = open_legacy_readonly(path).await?;
+    let rows: Vec<LegacyFollowupReceipt> =
+        sqlx::query_as("SELECT id, evidence, at FROM receipt WHERE stage = 'linked'")
+            .fetch_all(&mut conn)
+            .await
+            .map_err(|err| legacy_read_err(path, &err))?;
     let mut links = Vec::new();
     for row in rows {
         let evidence = row.evidence.unwrap_or_default();
@@ -393,17 +419,19 @@ fn read_legacy_followup_db(
     Ok(links)
 }
 
-fn read_legacy_owner_questions_db(
+async fn read_legacy_owner_questions_db(
     path: &Path,
     fallback_secs: i64,
 ) -> Result<Vec<OwnerQuestionInput>, AppError> {
     if !path.exists() {
         return Ok(Vec::new());
     }
-    let rows: Vec<LegacyOqItem> = query_sqlite_json(
-        path,
-        "SELECT ref, prs, title, status, created, updated FROM items",
-    )?;
+    let mut conn = open_legacy_readonly(path).await?;
+    let rows: Vec<LegacyOqItem> =
+        sqlx::query_as("SELECT ref, prs, title, status, created, updated FROM items")
+            .fetch_all(&mut conn)
+            .await
+            .map_err(|err| legacy_read_err(path, &err))?;
     let mut out = Vec::with_capacity(rows.len());
     for row in rows {
         let status = row.status.unwrap_or_else(|| "open".to_owned());
@@ -439,74 +467,81 @@ fn read_legacy_owner_questions_db(
     Ok(out)
 }
 
-fn read_legacy_answers_db(path: &Path) -> Result<Option<LegacyAnswersImport>, AppError> {
+async fn read_legacy_answers_db(path: &Path) -> Result<Option<LegacyAnswersImport>, AppError> {
     if !path.exists() {
         return Ok(None);
     }
+    let mut conn = open_legacy_readonly(path).await?;
+    let batches = sqlx::query("SELECT id, digest, target, state, created FROM batches")
+        .fetch_all(&mut conn)
+        .await
+        .map_err(|err| legacy_read_err(path, &err))?;
+    let answers =
+        sqlx::query("SELECT batch, ref, revision, question, choice, note, stage, at FROM answers")
+            .fetch_all(&mut conn)
+            .await
+            .map_err(|err| legacy_read_err(path, &err))?;
+    let events = sqlx::query("SELECT id, batch, ref, stage, at, detail FROM events")
+        .fetch_all(&mut conn)
+        .await
+        .map_err(|err| legacy_read_err(path, &err))?;
+    let review_outcomes = sqlx::query("SELECT batch, ref, revision, evidence FROM review_outcomes")
+        .fetch_all(&mut conn)
+        .await
+        .map_err(|err| legacy_read_err(path, &err))?;
+    let source_decisions = sqlx::query("SELECT ref, observed FROM source_decisions")
+        .fetch_all(&mut conn)
+        .await
+        .map_err(|err| legacy_read_err(path, &err))?;
+    let source_reopened = sqlx::query("SELECT ref, observed FROM source_reopened")
+        .fetch_all(&mut conn)
+        .await
+        .map_err(|err| legacy_read_err(path, &err))?;
     Ok(Some(LegacyAnswersImport {
-        batches: query_sqlite_json(
-            path,
-            "SELECT id, digest, target, state, created FROM batches",
-        )?,
-        answers: query_sqlite_json(
-            path,
-            "SELECT batch, ref, revision, question, choice, note, stage, at FROM answers",
-        )?,
-        events: query_sqlite_json(path, "SELECT id, batch, ref, stage, at, detail FROM events")?,
-        review_outcomes: query_sqlite_json(
-            path,
-            "SELECT batch, ref, revision, evidence FROM review_outcomes",
-        )?,
-        source_decisions: query_sqlite_json(path, "SELECT ref, observed FROM source_decisions")?,
-        source_reopened: query_sqlite_json(path, "SELECT ref, observed FROM source_reopened")?,
+        batches: sqlite_rows_to_json(&batches)?,
+        answers: sqlite_rows_to_json(&answers)?,
+        events: sqlite_rows_to_json(&events)?,
+        review_outcomes: sqlite_rows_to_json(&review_outcomes)?,
+        source_decisions: sqlite_rows_to_json(&source_decisions)?,
+        source_reopened: sqlite_rows_to_json(&source_reopened)?,
     }))
 }
 
-fn read_legacy_briefings_db(path: &Path) -> Result<Option<LegacyBriefingsImport>, AppError> {
+async fn read_legacy_briefings_db(path: &Path) -> Result<Option<LegacyBriefingsImport>, AppError> {
     if !path.exists() {
         return Ok(None);
     }
+    let mut conn = open_legacy_readonly(path).await?;
+    let status_clocks = sqlx::query("SELECT observed, body FROM status_clocks")
+        .fetch_all(&mut conn)
+        .await
+        .map_err(|err| legacy_read_err(path, &err))?;
+    let check_digest = sqlx::query(
+        "SELECT version, target, observed, body, seen, attempted, delivery FROM check_digest",
+    )
+    .fetch_all(&mut conn)
+    .await
+    .map_err(|err| legacy_read_err(path, &err))?;
+    let check_receipt = sqlx::query("SELECT target, body FROM check_receipt")
+        .fetch_all(&mut conn)
+        .await
+        .map_err(|err| legacy_read_err(path, &err))?;
+    let check_followup =
+        sqlx::query("SELECT id, original, acknowledged, first_seen FROM check_followup")
+            .fetch_all(&mut conn)
+            .await
+            .map_err(|err| legacy_read_err(path, &err))?;
+    let topic_reports = sqlx::query(
+        "SELECT digest, source, topic, revision, actor, reference, summary, at FROM topic_reports",
+    )
+    .fetch_all(&mut conn)
+    .await
+    .map_err(|err| legacy_read_err(path, &err))?;
     Ok(Some(LegacyBriefingsImport {
-        status_clocks: query_sqlite_json(path, "SELECT observed, body FROM status_clocks")?,
-        check_digest: query_sqlite_json(
-            path,
-            "SELECT version, target, observed, body, seen, attempted, delivery FROM check_digest",
-        )?,
-        check_receipt: query_sqlite_json(path, "SELECT target, body FROM check_receipt")?,
-        check_followup: query_sqlite_json(
-            path,
-            "SELECT id, original, acknowledged, first_seen FROM check_followup",
-        )?,
-        topic_reports: query_sqlite_json(
-            path,
-            "SELECT digest, source, topic, revision, actor, reference, summary, at FROM topic_reports",
-        )?,
+        status_clocks: sqlite_rows_to_json(&status_clocks)?,
+        check_digest: sqlite_rows_to_json(&check_digest)?,
+        check_receipt: sqlite_rows_to_json(&check_receipt)?,
+        check_followup: sqlite_rows_to_json(&check_followup)?,
+        topic_reports: sqlite_rows_to_json(&topic_reports)?,
     }))
-}
-
-fn query_sqlite_json<T: for<'de> Deserialize<'de>>(
-    path: &Path,
-    sql: &str,
-) -> Result<Vec<T>, AppError> {
-    let output = Command::new("sqlite3")
-        .arg("-readonly")
-        .arg("-json")
-        .arg(path)
-        .arg(sql)
-        .output()
-        .map_err(|err| AppError::Invalid(format!("failed to invoke sqlite3: {err}")))?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(AppError::Invalid(format!(
-            "sqlite3 read failed for {}: {}",
-            path.display(),
-            stderr.trim()
-        )));
-    }
-    let text = String::from_utf8_lossy(&output.stdout);
-    let trimmed = text.trim();
-    if trimmed.is_empty() {
-        return Ok(Vec::new());
-    }
-    Ok(serde_json::from_str(trimmed)?)
 }

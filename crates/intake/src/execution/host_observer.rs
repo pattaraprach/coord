@@ -6,7 +6,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    process::Command,
     time::Duration,
 };
 
@@ -16,7 +15,7 @@ use coord_domain::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tokio::{task::JoinSet, time::timeout};
+use tokio::{process::Command, task::JoinSet, time::timeout};
 
 use crate::{
     Reply,
@@ -427,31 +426,26 @@ fn build_remote_probe_command(ci_target: &CiTarget, role: HostRole) -> String {
 }
 
 async fn exec_ssh(host: &str, jump: Option<&str>, remote_cmd: &str) -> Result<String, AppError> {
-    let host_owned = host.to_owned();
-    let jump_owned = jump.map(str::to_owned);
-    let cmd_owned = remote_cmd.to_owned();
-    let join_fut = tokio::task::spawn_blocking(move || {
-        let mut cmd = Command::new("ssh");
-        cmd.args([
-            "-T",
-            "-o",
-            "BatchMode=yes",
-            "-o",
-            "StrictHostKeyChecking=yes",
-            "-o",
-            "ConnectTimeout=4",
-        ]);
-        if let Some(jump_host) = jump_owned {
-            cmd.arg("-o").arg(format!(
-                "ProxyCommand=ssh -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=4 -W %h:%p {jump_host}"
-            ));
-        }
-        cmd.arg(&host_owned).arg(&cmd_owned).output()
-    });
-    let output = timeout(Duration::from_secs(SSH_TIMEOUT_SECS), join_fut)
+    let mut cmd = Command::new("ssh");
+    cmd.kill_on_drop(true);
+    cmd.args([
+        "-T",
+        "-o",
+        "BatchMode=yes",
+        "-o",
+        "StrictHostKeyChecking=yes",
+        "-o",
+        "ConnectTimeout=4",
+    ]);
+    if let Some(jump_host) = jump {
+        cmd.arg("-o").arg(format!(
+            "ProxyCommand=ssh -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=4 -W %h:%p {jump_host}"
+        ));
+    }
+    cmd.arg(host).arg(remote_cmd);
+    let output = timeout(Duration::from_secs(SSH_TIMEOUT_SECS), cmd.output())
         .await
         .map_err(|_| AppError::Invalid(format!("ssh timeout on {host}")))?
-        .map_err(|e| AppError::Invalid(format!("ssh task join failed on {host}: {e}")))?
         .map_err(|e| AppError::Invalid(format!("ssh spawn failed on {host}: {e}")))?;
     if !output.status.success() {
         let code = output.status.code().unwrap_or(-1);

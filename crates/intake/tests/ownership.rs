@@ -64,6 +64,20 @@ const OWNERS: &[(&str, &str)] = &[
     ("resolution_conflicts", "requests"),
 ];
 
+const LEGACY_EXTERNAL_TABLES: &[&str] = &[
+    "tasks",
+    "prs",
+    "notes",
+    "receipt",
+    "items",
+    "batches",
+    "answers",
+    "events",
+    "review_outcomes",
+    "source_decisions",
+    "source_reopened",
+];
+
 fn permitted_execution(file: &str, table: &str, stmt: &Statement) -> bool {
     match stmt {
         _ if table == "dispatch_control" => {
@@ -146,6 +160,12 @@ fn permitted_execution(file: &str, table: &str, stmt: &Statement) -> bool {
 }
 
 fn permitted(file: &str, table: &str, stmt: &Statement) -> bool {
+    if file == "execution/legacy_import.rs"
+        && matches!(stmt, Statement::Query(_))
+        && LEGACY_EXTERNAL_TABLES.contains(&table)
+    {
+        return true;
+    }
     let Some((_, owner)) = OWNERS.iter().find(|(name, _)| *name == table) else {
         return false;
     };
@@ -416,4 +436,13 @@ fn only_admission_creates_attempts_and_only_the_attempt_owner_moves_them() {
         .is_err()
     );
     assert!(check_sql("requests/mod.rs", "SELECT * FROM answer_items").is_err());
+    assert!(check_sql("execution/legacy_import.rs", "DELETE FROM tasks").is_err());
+    assert!(
+        check_sql(
+            "execution/legacy_import.rs",
+            "INSERT INTO tracker_tasks(project, id) VALUES('p', 'W1')"
+        )
+        .is_err()
+    );
+    assert!(check_sql("execution/tracker.rs", "SELECT * FROM tasks").is_err());
 }

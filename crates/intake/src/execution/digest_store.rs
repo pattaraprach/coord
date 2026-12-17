@@ -505,7 +505,7 @@ fn resolve_version(explicit: Option<String>, target: &str, observed: i64, body: 
     hasher.update(observed.to_string().as_bytes());
     hasher.update(b":");
     hasher.update(body.as_bytes());
-    format!("{:x}", hasher.finalize())
+    hex::encode(hasher.finalize())
 }
 
 /// Persist the singleton `status_clocks` JSON snapshot with monotonic `observed` checks.

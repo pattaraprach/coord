@@ -1,9 +1,10 @@
 //! Status-age clock evaluation, workboard check policy, and missing-task restoration.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt::{self, Write as _};
+use std::fmt::Write as _;
+use std::sync::LazyLock;
 
-use crate::freshness::parse_iso_utc_millis;
+use regex::Regex;
 
 /// Maximum permitted threshold window in minutes (one non-leap year).
 pub const MAX_THRESHOLD_MINUTES: i64 = 525_600;
@@ -19,12 +20,14 @@ const MISSING_TASK_NEXT: &str =
     "Check the source for a move, deletion or sync error before reassigning.";
 
 /// Error returned when a status threshold override is invalid.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum ThresholdError {
     /// Key does not match any recognized status threshold name.
+    #[error("invalid status threshold key: {0}")]
     UnknownKey(String),
     /// Minute bounds violate `0 <= warn_min < red_min <= 525_600`.
+    #[error("invalid status threshold range for {key}: warn={warn_min}, red={red_min}")]
     InvalidRange {
         /// Threshold key being configured.
         key: String,
@@ -34,24 +37,6 @@ pub enum ThresholdError {
         red_min: i64,
     },
 }
-
-impl fmt::Display for ThresholdError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::UnknownKey(key) => write!(f, "invalid status threshold key: {key}"),
-            Self::InvalidRange {
-                key,
-                warn_min,
-                red_min,
-            } => write!(
-                f,
-                "invalid status threshold range for {key}: warn={warn_min}, red={red_min}"
-            ),
-        }
-    }
-}
-
-impl std::error::Error for ThresholdError {}
 
 /// Warning and due minute thresholds `(warn_min, red_min)` for every status check rule.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1076,48 +1061,18 @@ fn push_tagged_str(out: &mut String, value: Option<&str>) {
     }
 }
 
+static DEADLINE_SHAPE_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:\d{2})$")
+        .expect("valid deadline regex")
+});
+
 fn parse_deadline_millis(raw: &str) -> Option<i64> {
     let eta = raw.trim();
-    if !eta.is_ascii() {
+    if !DEADLINE_SHAPE_RE.is_match(eta) {
         return None;
     }
-    let bytes = eta.as_bytes();
-    if bytes.len() < 17
-        || bytes[4] != b'-'
-        || bytes[7] != b'-'
-        || bytes[10] != b'T'
-        || bytes[13] != b':'
-    {
-        return None;
-    }
-    let (normalized, tz) = if bytes.get(16) == Some(&b':') {
-        if bytes.len() < 20 {
-            return None;
-        }
-        let tz_part = &eta[19..];
-        (eta.to_owned(), tz_part)
-    } else {
-        let tz_part = &eta[16..];
-        (format!("{}:00{tz_part}", &eta[..16]), tz_part)
-    };
-    if !is_explicit_deadline_tz(tz) {
-        return None;
-    }
-    parse_iso_utc_millis(&normalized)
-}
-
-fn is_explicit_deadline_tz(tz: &str) -> bool {
-    if tz == "Z" {
-        return true;
-    }
-    let bytes = tz.as_bytes();
-    bytes.len() == 6
-        && matches!(bytes[0], b'+' | b'-')
-        && bytes[1].is_ascii_digit()
-        && bytes[2].is_ascii_digit()
-        && bytes[3] == b':'
-        && bytes[4].is_ascii_digit()
-        && bytes[5].is_ascii_digit()
+    let ms = eta.parse::<jiff::Timestamp>().ok()?.as_millisecond();
+    (ms > 0).then_some(ms)
 }
 
 fn is_ended_state(state: &str) -> bool {
@@ -1586,6 +1541,11 @@ mod tests {
         assert_eq!(due[0].1.reason, "Recorded deadline");
         assert!(c0["W1"].open.is_some());
         assert!(c0["W2"].open.is_none());
+        let deadline_ms = parse_deadline_millis("2026-12-14T22:30:00+07:00");
+        assert!(deadline_ms.is_some());
+        assert_eq!(parse_deadline_millis("2026-12-14T22:30+07:00"), deadline_ms);
+        assert_eq!(parse_deadline_millis("2026-12-14T15:30Z"), deadline_ms);
+        assert_eq!(parse_deadline_millis("2026-12-14T15:30:00.5Z"), None);
 
         let present = BTreeSet::new();
         let restored = restore_missing_tasks(&c0, &present, START + 5 * HOUR);

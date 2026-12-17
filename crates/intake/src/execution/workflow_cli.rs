@@ -10,7 +10,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    process::Command,
 };
 
 use coord_domain::{
@@ -20,6 +19,7 @@ use coord_domain::{
     replay_stack_slots_from_ledger,
 };
 use serde_json::{Value, json};
+use tokio::process::Command;
 
 use crate::{
     db,
@@ -37,7 +37,7 @@ use super::{
 ///
 /// Refuses to wake an `idle` worker when its host fails unified `admit` (worker cap, heavy slots,
 /// CPU busy, RAM < 14, swap >= 50%, or CI pressure) unless `--force` is passed.
-pub(super) fn feedback_send(
+pub(super) async fn feedback_send(
     rest: &[String],
     monitor_json_path: Option<&str>,
     now_secs: i64,
@@ -113,7 +113,7 @@ pub(super) fn feedback_send(
             "message": message
         }));
     }
-    send_via_ssh(target, &message)
+    send_via_ssh(target, &message).await
 }
 
 fn check_wake_blockers(raw_monitor: &str, ssh_host: &str, now_secs: i64) -> Option<Vec<String>> {
@@ -154,8 +154,9 @@ fn check_wake_blockers(raw_monitor: &str, ssh_host: &str, now_secs: i64) -> Opti
     }
 }
 
-fn send_via_ssh(target: &ResolvedWorker, message: &str) -> Result<CommandReply, AppError> {
+async fn send_via_ssh(target: &ResolvedWorker, message: &str) -> Result<CommandReply, AppError> {
     let output = Command::new("ssh")
+        .kill_on_drop(true)
         .args([
             "-T",
             "-o",
@@ -173,6 +174,7 @@ fn send_via_ssh(target: &ResolvedWorker, message: &str) -> Result<CommandReply, 
             message,
         ])
         .output()
+        .await
         .map_err(|err| AppError::Invalid(format!("failed to invoke ssh paseo send: {err}")))?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
@@ -377,7 +379,11 @@ pub(super) async fn feedback_retry_launches(
         if dry_run {
             args.insert(0, "--show".to_owned());
         }
-        let output = Command::new(&launcher).args(&args).output();
+        let output = Command::new(&launcher)
+            .kill_on_drop(true)
+            .args(&args)
+            .output()
+            .await;
         let (picked_host, err_msg) = match output {
             Ok(out) => {
                 let stdout = String::from_utf8_lossy(&out.stdout);

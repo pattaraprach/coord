@@ -480,15 +480,15 @@ pub fn evaluate_ci_fleet(snapshot: &CiSnapshot, now_secs: i64) -> CiFleetAssessm
     }
 }
 
-/// Format Unix epoch seconds as `HH:MM UTC` without external calendar dependencies.
+/// Format Unix epoch seconds as `HH:MM UTC`.
 pub fn format_utc_hhmm(unix_secs: i64) -> String {
     if unix_secs <= 0 {
         return "unknown time".to_owned();
     }
-    let secs_of_day = unix_secs.rem_euclid(86_400);
-    let hours = secs_of_day / 3_600;
-    let minutes = (secs_of_day % 3_600) / 60;
-    format!("{hours:02}:{minutes:02} UTC")
+    jiff::Timestamp::from_second(unix_secs).map_or_else(
+        |_| "unknown time".to_owned(),
+        |ts| ts.strftime("%H:%M UTC").to_string(),
+    )
 }
 
 fn is_fresh_reading(at: i64, now_secs: i64) -> bool {

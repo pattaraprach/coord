@@ -252,7 +252,7 @@ pub async fn run_watch_loop_with_client<C, Clock, Sleep, Sink>(
     config: &WatchConfig,
     client: &C,
     mut now_clock: Clock,
-    sleeper: Sleep,
+    mut sleeper: Sleep,
     on_cycle: Sink,
 ) -> Result<Value, String>
 where
@@ -265,14 +265,17 @@ where
         config,
         client,
         || now_clock().map_err(AppError::Invalid),
-        sleeper,
+        |duration| {
+            sleeper(duration);
+            std::future::ready(())
+        },
         on_cycle,
     )
     .await
     .map_err(|err| err.message())
 }
 
-async fn run_watch_loop_inner<C, Clock, Sleep, Sink>(
+async fn run_watch_loop_inner<C, Clock, Sleep, SleepFut, Sink>(
     config: &WatchConfig,
     client: &C,
     mut now_clock: Clock,
@@ -282,7 +285,8 @@ async fn run_watch_loop_inner<C, Clock, Sleep, Sink>(
 where
     C: GitHubClient,
     Clock: FnMut() -> Result<i64, AppError>,
-    Sleep: FnMut(Duration),
+    Sleep: FnMut(Duration) -> SleepFut,
+    SleepFut: std::future::Future<Output = ()>,
     Sink: FnMut(&Value),
 {
     let repo = config.validate()?;
@@ -316,7 +320,7 @@ where
         if let Some(remaining) = interval.checked_sub(elapsed)
             && !remaining.is_zero()
         {
-            sleeper(remaining);
+            sleeper(remaining).await;
         }
     }
 
@@ -337,7 +341,7 @@ where
         &config,
         &client,
         crate::unix_seconds,
-        std::thread::sleep,
+        tokio::time::sleep,
         on_cycle,
     )
     .await;

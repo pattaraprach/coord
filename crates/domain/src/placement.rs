@@ -1,5 +1,9 @@
 //! Capacity-wait parsing, host eligibility matching, and admit-block checks.
 
+use std::sync::LazyLock;
+
+use regex::Regex;
+
 /// Reason string emitted when a host is blocked only by CI admission pressure.
 pub const ADMIT_ONLY_REASON: &str = "CI pressure or unknown";
 
@@ -297,105 +301,40 @@ pub fn placement_checks(waits: &[CapacityWait], hosts: &[HostObservation]) -> Ve
     checks
 }
 
+static CAPACITY_START_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^(?i)(?:(?:launch|host)\s+)?capacity(?:[^A-Za-z0-9_]|$)")
+        .expect("valid capacity start regex")
+});
+
+static NAMED_CAPACITY_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^capacity ([A-Z][A-Z0-9_-]{1,31}[a-z]?)(?: on ([A-Za-z0-9_.-]+))?$")
+        .expect("valid named capacity regex")
+});
+
+static OPEN_CAPACITY_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"^(?i)(?:(?:launch|host)\s+)?capacity(?: on ([A-Za-z0-9_.-]+))?(?:\s*:\s*(?s:\S.*))?$",
+    )
+    .expect("valid open capacity regex")
+});
+
 fn starts_capacity_clause(part: &str) -> bool {
-    let rest = strip_ascii_prefix_ci(part, "launch")
-        .or_else(|| strip_ascii_prefix_ci(part, "host"))
-        .and_then(|after| {
-            let trimmed = after.trim_start();
-            (trimmed.len() < after.len()).then_some(trimmed)
-        })
-        .unwrap_or(part);
-    let Some(after_cap) = strip_ascii_prefix_ci(rest, "capacity") else {
-        return false;
-    };
-    after_cap
-        .as_bytes()
-        .first()
-        .is_none_or(|b| !b.is_ascii_alphanumeric() && *b != b'_')
+    CAPACITY_START_RE.is_match(part)
 }
 
 fn parse_named_capacity(clause: &str) -> Option<CapacityClause> {
-    let rest = clause.strip_prefix("capacity ")?;
-    let (label, target) = match rest.split_once(" on ") {
-        Some((label, host)) => {
-            if !is_valid_host(host) {
-                return None;
-            }
-            (label, Some(host.to_owned()))
-        }
-        None => (rest, None),
-    };
-    if !is_valid_worker_label(label) {
-        return None;
-    }
+    let caps = NAMED_CAPACITY_RE.captures(clause)?;
     Some(CapacityClause::Named {
-        worker_label: label.to_owned(),
-        target,
+        worker_label: caps[1].to_owned(),
+        target: caps.get(2).map(|m| m.as_str().to_owned()),
     })
 }
 
 fn parse_open_capacity(clause: &str) -> Option<CapacityClause> {
-    let rest = strip_ascii_prefix_ci(clause, "launch")
-        .or_else(|| strip_ascii_prefix_ci(clause, "host"))
-        .and_then(|after| {
-            let trimmed = after.trim_start();
-            (trimmed.len() < after.len()).then_some(trimmed)
-        })
-        .unwrap_or(clause);
-    let after_cap = strip_ascii_prefix_ci(rest, "capacity")?;
-    let (head, detail) = match after_cap.split_once(':') {
-        Some((left, right)) => {
-            if right.trim().is_empty() {
-                return None;
-            }
-            (left.trim_end(), Some(right))
-        }
-        None => (after_cap, None),
-    };
-    let _ = detail;
-    if head.is_empty() {
-        return Some(CapacityClause::Open { target: None });
-    }
-    let host = head
-        .strip_prefix(" on ")
-        .or_else(|| strip_ascii_prefix_ci(head, " on "))?;
-    if !is_valid_host(host) {
-        return None;
-    }
+    let caps = OPEN_CAPACITY_RE.captures(clause)?;
     Some(CapacityClause::Open {
-        target: Some(host.to_owned()),
+        target: caps.get(1).map(|m| m.as_str().to_owned()),
     })
-}
-
-fn strip_ascii_prefix_ci<'a>(input: &'a str, prefix: &str) -> Option<&'a str> {
-    let head = input.get(..prefix.len())?;
-    head.eq_ignore_ascii_case(prefix)
-        .then_some(&input[prefix.len()..])
-}
-
-fn is_valid_worker_label(label: &str) -> bool {
-    let bytes = label.as_bytes();
-    if bytes.len() < 2 || bytes.len() > 33 || !bytes[0].is_ascii_uppercase() {
-        return false;
-    }
-    let core_end = if bytes[bytes.len() - 1].is_ascii_lowercase() {
-        bytes.len() - 1
-    } else {
-        bytes.len()
-    };
-    if !(2..=32).contains(&core_end) {
-        return false;
-    }
-    bytes[1..core_end]
-        .iter()
-        .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || *b == b'_' || *b == b'-')
-}
-
-fn is_valid_host(host: &str) -> bool {
-    !host.is_empty()
-        && host
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
 }
 
 #[cfg(test)]

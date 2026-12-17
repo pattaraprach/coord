@@ -41,12 +41,14 @@ pub struct LaunchAgentSpec {
 }
 
 /// Validation failure returned by [`validate_launchd_spec`] and [`render_launchd_plist`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum LaunchdError {
     /// Label is empty or contains invalid characters.
+    #[error("invalid LaunchAgent label: {0}")]
     InvalidLabel(String),
     /// A required filesystem path is not absolute or contains control characters.
+    #[error("LaunchAgent {field} must be a safe absolute path: {value}")]
     InvalidPath {
         /// Field name that failed validation.
         field: &'static str,
@@ -54,31 +56,16 @@ pub enum LaunchdError {
         value: String,
     },
     /// Interval is outside `10..=120` seconds.
+    #[error(
+        "watch interval must be {MIN_WATCH_INTERVAL_SECS}..={MAX_WATCH_INTERVAL_SECS} seconds, got {0}"
+    )]
     InvalidInterval(u64),
     /// Repository slug is not a valid `owner/repo`.
+    #[error("invalid GitHub repository: {0}")]
     InvalidRepository(String),
     /// Environment variable key or value is invalid.
+    #[error("invalid environment entry: {0}")]
     InvalidEnvironment(String),
-}
-
-impl std::fmt::Display for LaunchdError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::InvalidLabel(label) => write!(f, "invalid LaunchAgent label: {label}"),
-            Self::InvalidPath { field, value } => {
-                write!(
-                    f,
-                    "LaunchAgent {field} must be a safe absolute path: {value}"
-                )
-            }
-            Self::InvalidInterval(secs) => write!(
-                f,
-                "watch interval must be {MIN_WATCH_INTERVAL_SECS}..={MAX_WATCH_INTERVAL_SECS} seconds, got {secs}"
-            ),
-            Self::InvalidRepository(repo) => write!(f, "invalid GitHub repository: {repo}"),
-            Self::InvalidEnvironment(key) => write!(f, "invalid environment entry: {key}"),
-        }
-    }
 }
 
 /// Validate all fields of a [`LaunchAgentSpec`] before XML generation.
@@ -148,39 +135,57 @@ pub fn render_launchd_plist(spec: &LaunchAgentSpec) -> Result<String, LaunchdErr
         args.push(waiting_tsv.clone());
     }
 
-    let mut xml = String::new();
-    xml.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
-    xml.push_str("<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n");
-    xml.push_str("<plist version=\"1.0\">\n<dict>\n");
-    push_kv_string(&mut xml, "Label", &spec.label);
-    xml.push_str("  <key>ProgramArguments</key>\n  <array>\n");
-    for arg in &args {
-        xml.push_str("    <string>");
-        push_xml_escaped(&mut xml, arg);
-        xml.push_str("</string>\n");
-    }
-    xml.push_str("  </array>\n");
-    push_kv_string(&mut xml, "WorkingDirectory", &spec.working_directory);
-    xml.push_str("  <key>RunAtLoad</key>\n  <true/>\n");
-    xml.push_str("  <key>KeepAlive</key>\n  <dict>\n    <key>SuccessfulExit</key>\n    <false/>\n  </dict>\n");
-    xml.push_str("  <key>ThrottleInterval</key>\n  <integer>10</integer>\n");
-    xml.push_str("  <key>Umask</key>\n  <integer>63</integer>\n");
-    push_kv_string(&mut xml, "ProcessType", "Background");
-    push_kv_string(&mut xml, "StandardOutPath", &spec.stdout_log_path);
-    push_kv_string(&mut xml, "StandardErrorPath", &spec.stderr_log_path);
+    let mut dict = plist::Dictionary::new();
+    dict.insert("Label".to_owned(), plist::Value::String(spec.label.clone()));
+    dict.insert(
+        "ProgramArguments".to_owned(),
+        plist::Value::Array(args.into_iter().map(plist::Value::String).collect()),
+    );
+    dict.insert(
+        "WorkingDirectory".to_owned(),
+        plist::Value::String(spec.working_directory.clone()),
+    );
+    dict.insert("RunAtLoad".to_owned(), plist::Value::Boolean(true));
+    let mut keep_alive = plist::Dictionary::new();
+    keep_alive.insert("SuccessfulExit".to_owned(), plist::Value::Boolean(false));
+    dict.insert("KeepAlive".to_owned(), plist::Value::Dictionary(keep_alive));
+    dict.insert(
+        "ThrottleInterval".to_owned(),
+        plist::Value::Integer(10_i64.into()),
+    );
+    dict.insert("Umask".to_owned(), plist::Value::Integer(63_i64.into()));
+    dict.insert(
+        "ProcessType".to_owned(),
+        plist::Value::String("Background".to_owned()),
+    );
+    dict.insert(
+        "StandardOutPath".to_owned(),
+        plist::Value::String(spec.stdout_log_path.clone()),
+    );
+    dict.insert(
+        "StandardErrorPath".to_owned(),
+        plist::Value::String(spec.stderr_log_path.clone()),
+    );
     if !spec.environment.is_empty() {
-        xml.push_str("  <key>EnvironmentVariables</key>\n  <dict>\n");
-        for (key, value) in &spec.environment {
-            xml.push_str("    <key>");
-            push_xml_escaped(&mut xml, key);
-            xml.push_str("</key>\n    <string>");
-            push_xml_escaped(&mut xml, value);
-            xml.push_str("</string>\n");
-        }
-        xml.push_str("  </dict>\n");
+        let env: plist::Dictionary = spec
+            .environment
+            .iter()
+            .map(|(key, value)| (key.clone(), plist::Value::String(value.clone())))
+            .collect();
+        dict.insert(
+            "EnvironmentVariables".to_owned(),
+            plist::Value::Dictionary(env),
+        );
     }
-    xml.push_str("</dict>\n</plist>\n");
-    Ok(xml)
+    Ok(serialize_plist_xml(&plist::Value::Dictionary(dict)))
+}
+
+fn serialize_plist_xml(value: &plist::Value) -> String {
+    let mut buf = Vec::new();
+    let opts = plist::XmlWriteOptions::default().indent(b' ', 2);
+    plist::to_writer_xml_with_options(&mut buf, value, &opts)
+        .expect("in-memory XML plist serialization is infallible");
+    String::from_utf8(buf).expect("plist XML writer emits valid UTF-8")
 }
 
 fn validate_abs_path(field: &'static str, value: &str) -> Result<(), LaunchdError> {
@@ -195,27 +200,6 @@ fn validate_abs_path(field: &'static str, value: &str) -> Result<(), LaunchdErro
 
 fn has_control_chars(value: &str) -> bool {
     value.bytes().any(|b| b < 0x20 || b == 0x7f)
-}
-
-fn push_kv_string(out: &mut String, key: &str, value: &str) {
-    out.push_str("  <key>");
-    push_xml_escaped(out, key);
-    out.push_str("</key>\n  <string>");
-    push_xml_escaped(out, value);
-    out.push_str("</string>\n");
-}
-
-fn push_xml_escaped(out: &mut String, input: &str) {
-    for ch in input.chars() {
-        match ch {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&apos;"),
-            _ => out.push(ch),
-        }
-    }
 }
 
 #[cfg(test)]
@@ -253,12 +237,23 @@ mod tests {
         spec.environment
             .insert("NOTE".to_owned(), "a & b <c>".to_owned());
         let xml = render_launchd_plist(&spec).expect("valid plist");
+        assert!(xml.contains("<plist version=\"1.0\">"));
         assert!(xml.contains("<string>com.rsh.coord.watch</string>"));
+        assert!(xml.contains("<key>ProgramArguments</key>"));
         assert!(xml.contains("<key>KeepAlive</key>"));
         assert!(xml.contains("<key>SuccessfulExit</key>\n    <false/>"));
+        assert!(xml.contains("<key>ThrottleInterval</key>\n  <integer>10</integer>"));
         assert!(xml.contains("<key>Umask</key>\n  <integer>63</integer>"));
+        assert!(xml.contains("<key>ProcessType</key>\n  <string>Background</string>"));
+        assert!(xml.contains("<key>EnvironmentVariables</key>"));
         assert!(xml.contains("<string>a &amp; b &lt;c&gt;</string>"));
         assert!(xml.contains("<string>--monitor-json</string>"));
+        let parsed = plist::Value::from_reader_xml(xml.as_bytes()).expect("parseable XML plist");
+        let dict = parsed.as_dictionary().expect("root dict");
+        assert_eq!(
+            dict.get("Label").and_then(plist::Value::as_string),
+            Some("com.rsh.coord.watch")
+        );
     }
 
     #[test]

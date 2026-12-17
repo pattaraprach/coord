@@ -268,116 +268,12 @@ pub fn evaluate_mtime(
 
 /// Parse an ISO-8601 / RFC 3339 timestamp with `Z` or numeric offset into positive Unix milliseconds.
 pub fn parse_iso_utc_millis(input: &str) -> Option<i64> {
-    if !input.is_ascii() {
-        return None;
-    }
     let bytes = input.as_bytes();
-    if bytes.len() < 20
-        || bytes[4] != b'-'
-        || bytes[7] != b'-'
-        || bytes[10] != b'T'
-        || bytes[13] != b':'
-        || bytes[16] != b':'
-    {
+    if bytes.len() < 20 || bytes[10] != b'T' || bytes[16] != b':' || bytes.ends_with(b"z") {
         return None;
     }
-    let year = parse_digits(&input[0..4])?;
-    let month = parse_digits(&input[5..7])?;
-    let day = parse_digits(&input[8..10])?;
-    let hour = parse_digits(&input[11..13])?;
-    let minute = parse_digits(&input[14..16])?;
-    let second = parse_digits(&input[17..19])?;
-    if !(1..=12).contains(&month)
-        || !(1..=days_in_month(year, month)).contains(&day)
-        || hour > 23
-        || minute > 59
-        || second > 59
-    {
-        return None;
-    }
-    let rest = &input[19..];
-    let (millis, tz) = parse_fraction(rest)?;
-    let offset_seconds = parse_offset_seconds(tz)?;
-    let days = days_from_civil(year, month, day)?;
-    let total_seconds = days
-        .checked_mul(86_400)?
-        .checked_add(hour * 3_600 + minute * 60 + second)?
-        .checked_sub(offset_seconds)?;
-    let total_ms = total_seconds.checked_mul(1_000)?.checked_add(millis)?;
-    (total_ms > 0).then_some(total_ms)
-}
-
-fn parse_digits(slice: &str) -> Option<i64> {
-    if slice.is_empty() || !slice.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    slice.parse::<i64>().ok()
-}
-
-fn parse_fraction(rest: &str) -> Option<(i64, &str)> {
-    let Some(after_dot) = rest.strip_prefix('.') else {
-        return Some((0, rest));
-    };
-    let digit_count = after_dot.bytes().take_while(u8::is_ascii_digit).count();
-    if digit_count == 0 || digit_count > 9 {
-        return None;
-    }
-    let frac = &after_dot[..digit_count];
-    let millis = match frac.len() {
-        1 => parse_digits(frac)? * 100,
-        2 => parse_digits(frac)? * 10,
-        _ => parse_digits(&frac[..3])?,
-    };
-    Some((millis, &after_dot[digit_count..]))
-}
-
-fn parse_offset_seconds(tz: &str) -> Option<i64> {
-    if tz == "Z" {
-        return Some(0);
-    }
-    let sign = match tz.as_bytes().first()? {
-        b'+' => 1_i64,
-        b'-' => -1_i64,
-        _ => return None,
-    };
-    let rest = &tz[1..];
-    let (h_str, m_str) = match rest.len() {
-        4 => (&rest[0..2], &rest[2..4]),
-        5 if rest.as_bytes()[2] == b':' => (&rest[0..2], &rest[3..5]),
-        _ => return None,
-    };
-    let hours = parse_digits(h_str)?;
-    let minutes = parse_digits(m_str)?;
-    if hours > 23 || minutes > 59 {
-        return None;
-    }
-    Some(sign * (hours * 3_600 + minutes * 60))
-}
-
-const fn is_leap_year(year: i64) -> bool {
-    (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
-}
-
-const fn days_in_month(year: i64, month: i64) -> i64 {
-    match month {
-        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-        4 | 6 | 9 | 11 => 30,
-        2 if is_leap_year(year) => 29,
-        2 => 28,
-        _ => 0,
-    }
-}
-
-fn days_from_civil(year: i64, month: i64, day: i64) -> Option<i64> {
-    let adjusted_year = if month <= 2 { year - 1 } else { year };
-    let era = adjusted_year.div_euclid(400);
-    let yoe = adjusted_year.rem_euclid(400);
-    let shifted_month = if month > 2 { month - 3 } else { month + 9 };
-    let doy = (153 * shifted_month + 2) / 5 + day - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era.checked_mul(146_097)?
-        .checked_add(doe)?
-        .checked_sub(719_468)
+    let ms = input.parse::<jiff::Timestamp>().ok()?.as_millisecond();
+    (ms > 0).then_some(ms)
 }
 
 #[cfg(test)]
