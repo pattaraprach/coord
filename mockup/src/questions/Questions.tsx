@@ -17,6 +17,7 @@ import {
 import { Badge } from "@/components/reui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { time } from "@/components/Briefing";
 import "./questions.css";
 import { type Question, useDesk, options } from "./state";
 import { Visual } from "./Visual";
@@ -25,6 +26,11 @@ import { Timeline } from "./Timeline";
 import { actionable, rowId, triage, type Decision, type Tab } from "./triage";
 import { CoordinatorQueue } from "./CoordinatorQueue";
 import { HistoryGrid } from "./HistoryGrid";
+
+function updatedLabel(value: string) {
+  const at = Date.parse(value);
+  return Number.isFinite(at) ? time(at) : value.replace(/^(\d{2}:\d{2}):\d{2}$/, "$1");
+}
 
 export function Summary() {
   const { questions, history, open, error, data, queue } = useDesk();
@@ -224,7 +230,7 @@ function DecisionList({ items, current, text }: { items: Decision[]; current?: D
                   ? "Ready to send"
                   : drafts[d.q.ref]
                     ? "Draft"
-                    : d.q.updated.slice(0, 5)}
+                    : updatedLabel(d.q.updated)}
             </span>
           </button>
         ))}
@@ -275,7 +281,7 @@ export function Questions() {
         <h1 className="text-base font-semibold">Owner questions · Alpha</h1>
         <Button variant="outline" size="sm" className="tabular-nums" disabled={busy} onClick={() => void submit("refresh")}>
           <RefreshCw />
-          {data.checked ? "Checked " + new Date(data.checked).toLocaleTimeString() : "Checking…"}
+          {data.checked ? "Refresh questions" : "Checking…"}
         </Button>
       </div>
       {error && (

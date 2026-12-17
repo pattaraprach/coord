@@ -1,3 +1,4 @@
+import { freshWorker, hostName, latestWorkers } from "@/lib/worker-activity";
 import { WorkerIcon } from "./WorkerIcon";
 import { DetailDialog } from "./DetailDialog";
 import { Check, ChevronsUpDown, Maximize2, Server } from "lucide-react";
@@ -47,7 +48,7 @@ export function ProjectSwitcher({ workspace, interactive }: { workspace: Workspa
 
 type Roster = NonNullable<NonNullable<Snapshot["operations"]>["workers"]>[number];
 function WorkerList({ row, now }: { row: Roster; now: number }) {
-  const fresh = now >= row.at && now - row.at < 120;
+  const fresh = freshWorker(row.at, now);
   const reading = fresh ? row.health : undefined;
   const disk = reading && (
     <span className={reading.lowDisk ? "font-semibold text-attention-ink" : undefined}>
@@ -55,7 +56,7 @@ function WorkerList({ row, now }: { row: Roster; now: number }) {
       {reading.lowDisk && " · Below " + reading.floorGiB + " GiB"}
     </span>
   );
-  if (!fresh || row.status !== "ok") {
+  if (!fresh || row.status !== "ok" || !row.agents) {
     return (
       <p className="w-full text-xs text-muted-foreground">
         {disk}
@@ -70,7 +71,7 @@ function WorkerList({ row, now }: { row: Roster; now: number }) {
   return (
     <div className="w-full space-y-1.5 pt-1 text-xs">
       <p className="flex flex-wrap items-center gap-1 text-muted-foreground">
-        {idle > 0 && <WorkerIcon state="held" label="Idle" compact />}
+        {idle > 0 && <span className="mr-1.5 shrink-0 overflow-hidden"><WorkerIcon state="held" label="Idle" compact /></span>}
         {disk}
         {disk && " · "}
         {agents.filter((a) => a.status === "running").length} running · {idle} idle
@@ -103,31 +104,41 @@ export function Fleet({
   workers?: Roster[];
   now: number;
 }) {
-  if (!dispatch || dispatch.fleet_unavailable || !dispatch.hosts.length) {
+  if (!workers.length && (!dispatch || dispatch.fleet_unavailable || !dispatch.hosts.length)) {
     return (
       <p className="text-[13px] text-muted-foreground">
         Shared workers · {dispatch?.fleet_unavailable ? "Capacity unavailable" : "No hosts reporting yet"}
       </p>
     );
   }
-  const running = workers
-    .filter((w) => w.status === "ok" && now - w.at < 120)
-    .reduce((n, w) => n + (w.agents?.filter((a) => a.status === "running").length ?? 0), 0);
-  const pressure = workers.filter((w) => now >= w.at && now - w.at < 120 && w.health?.lowDisk).length;
-  const permits = workers.reduce(
-    (sum, w) => sum + (now >= w.at && now - w.at < 120 ? (w.health?.permits ?? 0) : 0),
-    0,
-  );
-  const unknown = workers.some((w) => now - w.at >= 120 || w.status === "unknown");
-  const hosts = dispatch.hosts.map((host) => ({
-    ...host,
-    age: Math.max(0, now - host.observed_at),
-    expired: !host.fresh || now - host.observed_at >= 120,
-  }));
+  const capacity = new Map(dispatch?.hosts.map(h => [hostName(h.host), h]));
+  const roster = latestWorkers(workers);
+  const hosts = Array.from(new Set([...capacity.keys(), ...roster.keys()]), host => {
+    const row = roster.get(host);
+    const record = capacity.get(host);
+    const observed = row?.at ?? record?.observed_at ?? 0;
+    return {
+      cpu_idle: row?.cpu_idle ?? record?.cpu_idle,
+      free_mb: row?.free_mb ?? record?.free_mb,
+      host,
+      row,
+      slots: record?.slots ?? 0,
+      reserved: record?.reserved ?? 0,
+      age: Math.max(0, now - observed),
+      expired: row ? !freshWorker(row.at, now) : !record?.fresh || now - observed >= 120,
+    };
+  });
+  const current = hosts.flatMap(h => h.row && !h.expired ? [h.row] : []);
+  const agents = current.flatMap(w => w.status === "ok" ? w.agents ?? [] : []);
+  const running = agents.filter(a => a.status === "running").length;
+  const idle = agents.filter(a => a.status === "idle").length;
+  const pressure = current.filter(w => w.health?.lowDisk).length;
+  const permits = current.reduce((sum, w) => sum + (w.health?.permits ?? 0), 0);
+  const unknown = current.some(w => w.status !== "no-cli" && (w.status !== "ok" || !w.agents));
   const stale = hosts.filter((host) => host.expired).length;
   const reserved = hosts.reduce((sum, host) => sum + host.reserved, 0);
   const slots = hosts.reduce((sum, host) => sum + host.slots, 0);
-  const monitoring = slots === 0 && hosts.every((host) => host.host.startsWith("observed-"));
+  const monitoring = slots === 0;
   return (
     <DetailDialog
       title={monitoring ? "Worker hosts · monitoring only" : "Shared workers"}
@@ -142,7 +153,7 @@ export function Fleet({
               ? `${stale} stale · capacity unknown`
               : monitoring
                 ? workers.length
-                  ? running + " running" + (unknown ? " · partial" : "")
+                  ? `${running} running · ${idle} idle` + (unknown ? " · partial" : "")
                   : hosts.length + " reporting · monitoring only"
                 : `${reserved} of ${slots} reserved`}
           </span>
@@ -155,22 +166,21 @@ export function Fleet({
       <ul className="divide-y [&>li]:py-2">
         {hosts.map((host) => (
           <li key={host.host} className="flex flex-wrap justify-between gap-x-3">
-            <span className="min-w-0 [overflow-wrap:anywhere]">{host.host.replace(/^observed-/, "")}</span>
+            <span className="min-w-0 [overflow-wrap:anywhere]">{host.host}</span>
             <span className="tabular">
               {host.expired
                 ? "Reading expired"
                 : host.slots
                   ? host.reserved + " reserved"
-                  : host.free_mb != null && host.cpu_idle != null
-                    ? (host.free_mb / 1024).toFixed(1) + " GiB available · " + host.cpu_idle + "% CPU idle"
+                  : host.free_mb != null || host.cpu_idle != null
+                    ? [
+                        host.free_mb != null && (host.free_mb / 1024).toFixed(1) + " GiB available",
+                        host.cpu_idle != null && host.cpu_idle + "% CPU idle",
+                      ].filter(Boolean).join(" · ")
                     : "Monitoring only"}{" "}
               · {host.age >= 60 ? Math.floor(host.age / 60) + "m" : host.age + "s"} ago
             </span>
-            {workers
-              .filter((w) => "observed-" + w.host === host.host)
-              .map((row) => (
-                <WorkerList key={row.host} row={row} now={now} />
-              ))}
+            {host.row && <WorkerList row={host.row} now={now} />}
           </li>
         ))}
       </ul>

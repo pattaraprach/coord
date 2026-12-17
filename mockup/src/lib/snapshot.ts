@@ -61,6 +61,8 @@ export type Snapshot = {
       host: string;
       at: number;
       status: string;
+      cpu_idle?: number;
+      free_mb?: number;
       health?: {
         diskMiB: number | null;
         lowDisk: boolean;

@@ -13,6 +13,7 @@ import {
 import { DataGridScrollArea } from "@/components/reui/data-grid/data-grid-scroll-area";
 import { DataGridTable } from "@/components/reui/data-grid/data-grid-table";
 import { ciLabel, deployLabel, mergeLabel, open, type Release } from "@/lib/releases";
+import { Button } from "./ui/button";
 import { time } from "./Briefing";
 
 function Observations({ pr }: { pr: Release }) {
@@ -216,6 +217,25 @@ const columns: Column[] = [
   },
 ];
 
+const pageSize = 50;
+
+export function useReleasePage(count: number) {
+  const [index, setIndex] = useState(0);
+  const pageIndex = Math.min(index, Math.max(0, Math.ceil(count / pageSize) - 1));
+  const start = pageIndex * pageSize;
+  const end = Math.min(start + pageSize, count);
+  const controls = count > 0 && (
+    <div className="flex flex-wrap items-center gap-2 py-2 text-xs tabular-nums">
+      <span className="mr-auto" aria-live="polite">
+        Showing {(start + 1).toLocaleString()}–{end.toLocaleString()} of {count.toLocaleString()}
+      </span>
+      <Button size="sm" variant="outline" disabled={!start} onClick={() => setIndex(pageIndex - 1)}>Previous</Button>
+      <Button size="sm" variant="outline" disabled={end === count} onClick={() => setIndex(pageIndex + 1)}>Next</Button>
+    </div>
+  );
+  return { start, end, controls, reset: () => setIndex(0), pagination: { pageIndex, pageSize } };
+}
+
 export function ReleaseGrid({ rows }: { rows: Release[] }) {
   const [sorting, setSorting] = useState<SortingState>([]);
   const wrapper = useRef<HTMLDivElement>(null);
@@ -238,17 +258,19 @@ export function ReleaseGrid({ rows }: { rows: Release[] }) {
     const other = fields.slice(1).reduce((sum, c) => sum + (c.size ?? 0), 0);
     return fields.map((c) => (c.id === "change" ? { ...c, size: Math.max(140, width - other - 2) } : c));
   }, [width]);
+  const page = useReleasePage(rows.length);
   const table = useTable({
     features: dataGridFeatures,
     data: rows,
     columns: visible,
     getRowId: (row) => String(row.n),
-    manualPagination: true,
-    state: { sorting },
+    autoResetPageIndex: false,
+    state: { sorting, pagination: page.pagination },
     onSortingChange: setSorting,
   });
   return (
     <div ref={wrapper} className="min-w-0">
+      {page.controls}
       <DataGrid
         table={table}
         recordCount={rows.length}

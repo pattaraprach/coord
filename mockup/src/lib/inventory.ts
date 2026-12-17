@@ -14,6 +14,7 @@ export type Item = {
   missing?: boolean;
 };
 export const types = {
+  Available: (item: Item) => !item.missing,
   All: () => true,
   Approved: (item: Item) => item.approved,
   Images: (item: Item) => item.kind === "image",
