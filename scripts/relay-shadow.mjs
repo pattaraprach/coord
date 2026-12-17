@@ -25,30 +25,51 @@ function initialize(db) {
   ) STRICT;`)
 }
 
-function recordRows(db, { body, host }, target, at, start, baseline, initial) {
-  const remember = db.prepare('INSERT OR IGNORE INTO baseline VALUES(?)')
-  const event = db.prepare('INSERT OR IGNORE INTO events VALUES(?,?,?,?,?,?,?,?)')
-  const seen = db.prepare('INSERT OR IGNORE INTO sightings VALUES(?,?,?)')
+function recordRows(db, samples, target, at, start, initial) {
+  if (!samples.length) return
+  const baseline = new Set(db.prepare('SELECT hash FROM baseline').all().map(row => row.hash))
+  const known = Map.groupBy(db.prepare('SELECT hash,host FROM sightings').all(), r => r.hash)
   const agent = target?.split('/').at(-1)
-  for (const line of body.split(/\r?\n/)) {
-    if (!line || !line.includes('->')) continue
-    const row = ledgerRow(line, agent)
-    if (!row) continue
-    const key = fingerprint(line)
-    if (baseline.has(key)) continue
-    if (initial && (row.time === null || row.time < start)) {
-      remember.run(key)
-      baseline.add(key)
-      continue
+  const remember = []
+  const events = []
+  const seen = []
+  for (const [body, copies] of Map.groupBy(samples, s => s.body)) {
+    for (const line of body.split(/\r?\n/)) {
+      if (!line || !line.includes('->')) continue
+      const key = fingerprint(line)
+      if (baseline.has(key)) continue
+      let hosts = known.get(key)
+      if (!hosts) {
+        const row = ledgerRow(line, agent)
+        if (!row) continue
+        if (initial && (row.time === null || row.time < start)) {
+          remember.push(key)
+          baseline.add(key)
+          continue
+        }
+        if (row.time !== null && row.time >= start + day) continue
+        events.push([key, line, row.time, row.kind, row.action, Number(row.expected)])
+        hosts = []
+        known.set(key, hosts)
+      }
+      for (const {host} of copies) {
+        if (hosts.some(h => h.host === host)) continue
+        hosts.push({host})
+        seen.push([key,host])
+      }
     }
-    if (row.time !== null && row.time >= start + day) continue
-    event.run(key, line, row.time, at, row.kind, row.action, Number(row.expected), target)
-    seen.run(key, host, at)
   }
+  if (remember.length) db.prepare('INSERT OR IGNORE INTO baseline SELECT value FROM json_each(?)')
+    .run(JSON.stringify(remember))
+  if (events.length) db.prepare(`INSERT OR IGNORE INTO events
+    SELECT value->>0,value->>1,value->>2,?,value->>3,value->>4,value->>5,? FROM json_each(?)`)
+    .run(at, target, JSON.stringify(events))
+  if (seen.length) db.prepare(`INSERT OR IGNORE INTO sightings
+    SELECT value->>0,value->>1,? FROM json_each(?)`).run(at, JSON.stringify(seen))
 }
 
 function recordDeliveries(db, messages, target, at, prior, start) {
-  const insert = db.prepare('INSERT OR IGNORE INTO received VALUES(?,?,?,?,?)')
+  const parts = []
   const former = new Map(db.prepare(`
     SELECT target, COALESCE((SELECT MAX(receipt) FROM received WHERE source = target), 0) AS high
     FROM (SELECT DISTINCT target FROM events WHERE target != ?)
@@ -65,9 +86,11 @@ function recordDeliveries(db, messages, target, at, prior, start) {
       const time = Date.parse(preview.split('\t', 1)[0])
       if (time < start || ((source !== target || prior?.target !== target) && !Number.isFinite(time))) continue
       if (time >= start + day) continue
-      insert.run(source, id, part, at, preview)
+      parts.push([source, id, part, preview])
     }
   }
+  if (parts.length) db.prepare(`INSERT OR IGNORE INTO received
+    SELECT value->>0,value->>1,value->>2,?,value->>3 FROM json_each(?)`).run(at, JSON.stringify(parts))
   return high
 }
 
@@ -87,7 +110,7 @@ export function recordTrial(path, { start, at, samples, target, messages, health
     if (prior && (prior.last === at || prior.last >= start + day + grace)) return
     const read = db.prepare('SELECT * FROM monitors WHERE host=?')
     const write = db.prepare('INSERT OR REPLACE INTO monitors VALUES(?,?,?,?,?,?)')
-    let baseline
+    const changedSamples = []
     const initial = !db.prepare('SELECT 1 FROM monitors WHERE hash IS NOT NULL LIMIT 1').get()
     for (const sample of [...samples, { host: 'main-feed', failed: !target || !healthy }]) {
       const previous = read.get(sample.host)
@@ -95,13 +118,11 @@ export function recordTrial(path, { start, at, samples, target, messages, health
       const gap = Math.max(previous?.gap ?? 0, at - last)
       const failed = !!sample.failed
       const changed = !failed && sample.body && (sample.hash !== previous?.hash || target !== prior?.target)
-      if (changed) {
-        baseline ??= new Set(db.prepare('SELECT hash FROM baseline').all().map((row) => row.hash))
-        recordRows(db, sample, target, at, start, baseline, initial)
-      }
+      if (changed) changedSamples.push(sample)
       write.run(sample.host, failed ? previous?.hash ?? null : sample.hash ?? null,
         failed ? last : at, gap, (previous?.errors ?? 0) + Number(failed), Number(failed))
     }
+    recordRows(db, changedSamples, target, at, start, initial)
     const high = target ? recordDeliveries(db, messages, target, at, prior, start) : prior?.high ?? 0
     db.prepare('INSERT OR REPLACE INTO trial VALUES(1,?,?,?,?,?)')
       .run(start, sources, at, high, target ?? prior?.target ?? null)

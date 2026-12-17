@@ -20,7 +20,10 @@ export function comparison(db) {
   for (const { hash, host } of db.prepare('SELECT * FROM sightings').iterate())
     byHash.get(hash).sources.push(host)
   const unmatched = []
+  const received = new Map()
+  const keyFor = (source, receipt, part) => JSON.stringify([source,receipt,part])
   for (const { source, receipt, part, preview, observed } of db.prepare('SELECT * FROM received ORDER BY observed').iterate()) {
+    received.set(keyFor(source,receipt,part), {preview,observed})
     const candidates = byPreview.get(fingerprint(preview.trimEnd())) ?? []
     if (candidates.length === 1) {
       const event = candidates[0]
@@ -29,7 +32,7 @@ export function comparison(db) {
       unmatched.push({ source, receipt, part, issue: candidates.length ? 'ambiguous preview' : 'no source match' })
     }
   }
-  return { events, unmatched }
+  return { events, unmatched, lookup: (source, receipt, part) => received.get(keyFor(source,receipt,part)) }
 }
 
 export function relayReport(path, options = {}) {

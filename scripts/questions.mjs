@@ -27,13 +27,14 @@ export function questionService(path, io) {
   const attempted = new Set()
   function generate() {
     if (!io.generate || inference || stopped) return
+    const generated = store.generatedFor(items.filter(q => !q.external).map(q => q.revision))
     const todo = items
       .filter(
         (q) =>
           q.kind === 'q' &&
           !q.external &&
           q.choices.length > 1 &&
-          !store.generated(q.revision) &&
+          !generated.has(q.revision) &&
           !attempted.has(q.revision)
       )
       .slice(0, 5)
@@ -143,18 +144,21 @@ export function questionService(path, io) {
       job = null
     }))
   const view = () => {
-    const history = store.list().map((a) => {
+    const answers = store.list()
+    const batches = store.deliveryFor([...new Set(answers.map(a => a.batch))])
+    const history = answers.map((a) => {
       const q = a.question
       if (!q.title?.trim() || q.title === a.ref) {
         const selected = q.choices?.find(([key]) => key === a.choice)?.[1]?.trim()
         q.title = selected ? 'Selected · ' + selected : 'Decision ' + a.ref
       }
-      return { ...a, notices: store.notices(a.batch) }
+      return { ...a, notices: batches.get(a.batch).notices }
     })
     const hidden = new Set(history.filter((a) => a.stage !== 'conflict').map((a) => a.ref + '/' + a.revision))
-    const questions = items
+    const visible = items
       .filter((q) => !hidden.has(q.ref + '/' + q.revision))
-      .map((q) => ({ ...q, comparison: q.external ? undefined : store.generated(q.revision) }))
+    const generated = store.generatedFor(visible.filter(q => !q.external).map(q => q.revision))
+    const questions = visible.map(q => ({ ...q, comparison: q.external ? undefined : generated.get(q.revision) }))
     return { target, checked, error, warning, questions, approvals, history }
   }
   return {

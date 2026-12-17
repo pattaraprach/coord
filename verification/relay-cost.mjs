@@ -18,13 +18,12 @@ try {
   const report = comparison(db)
   events = report.events
   unmatched = report.unmatched
-  const previews = db.prepare('SELECT preview FROM received WHERE source=? AND receipt=? AND part=?')
   for (const event of events) {
     if (event.matches.some((match) => match.clipped)) rereads.push(event.line)
     for (const { source, receipt, part } of event.matches) {
       const key = source + '/' + receipt
       if (!legacy.has(key)) legacy.set(key, [])
-      legacy.get(key).push({ part, text: previews.get(source, receipt, part).preview })
+      legacy.get(key).push({ part, text: report.lookup(source, receipt, part).preview })
     }
   }
 } finally {

@@ -81,9 +81,14 @@ export function reconcile(path, items, now, window) {
       if (pr) references.add(pr)
       else if (task.state === 'waiting' && task.waits?.trim()) required.add(task.waits.trim())
     }
-    const droppedNote = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='notes'").get()
-      ? db.prepare('SELECT text FROM notes WHERE task=? ORDER BY at DESC LIMIT 1')
-      : null
+    const dropped = rows.filter(task => task.state === 'dropped').map(task => task.id)
+    const droppedNotes = new Map()
+    if (dropped.length && db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='notes'").get()) {
+      const notes = db.prepare(`SELECT task,text FROM (
+        SELECT task,text,row_number() OVER (PARTITION BY task ORDER BY at DESC) AS latest FROM notes
+        WHERE task IN (SELECT value FROM json_each(?))) WHERE latest=1`)
+      for (const {task,text} of notes.iterate(JSON.stringify(dropped))) droppedNotes.set(task, text)
+    }
     const prs = db.prepare('SELECT * FROM prs ORDER BY n').all()
     recoverBases(prs, process.env.COORD_RELEASE_CHECKOUT, process.env.COORD_TRACKER_REPO)
     const parents = branchParents(prs)
@@ -102,7 +107,7 @@ export function reconcile(path, items, now, window) {
       if (!referenced && !required.has(task.id) && closed && !(Date.parse(task.touched) >= now - 86400000))
         continue
       const id = task.id
-      if (task.state === 'dropped') task.note = droppedNote?.get(id)?.text ?? null
+      if (task.state === 'dropped') task.note = droppedNotes.get(id) ?? null
       const row = readTask(task, perTask.get(id) ?? [], now, parents, plan)
       if (row.state === 'waiting-owner') {
         const sha = /^MERGED ([a-f0-9]{8,64})\. Waits owner release answer\b/i.exec(row.next ?? '')?.[1].toLowerCase()

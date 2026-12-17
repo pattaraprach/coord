@@ -18,8 +18,7 @@ function snapshot(path) {
   try {
     shadow.exec('BEGIN')
     const { start, last } = shadow.prepare('SELECT start,last FROM trial').get()
-    const { events, unmatched } = comparison(shadow)
-    const find = shadow.prepare('SELECT preview,observed FROM received WHERE source=? AND receipt=? AND part=?')
+    const { events, unmatched, lookup } = comparison(shadow)
     const counts = { events: events.length, echo: 0, excludedExceptEcho: 0, unreceived: 0,
       invalidOther: 0, invalidOutsideLegacy: 0, unmatchedPreviews: unmatched.length }
     const rows = []
@@ -32,10 +31,10 @@ function snapshot(path) {
         counts[excluded ? 'invalidOutsideLegacy' : 'invalidOther']++
       for (const m of e.matches) rows.push({
         id: e.id, target: e.target, posted: e.posted, minute: e.posted === null ? minuteBeginning(e.line) : null, ...m, repeated: e.matches.length > 1,
-        preview: find.get(m.source, m.receipt, m.part).preview
+        preview: lookup(m.source, m.receipt, m.part).preview
       })
     }
-    return { start, ...exceptionsFor(events, unmatched, find, start), last, complete: last >= start + day + grace, rows, counts }
+    return { start, ...exceptionsFor(events, unmatched, lookup, start), last, complete: last >= start + day + grace, rows, counts }
   } finally {
     shadow.close()
   }
@@ -46,8 +45,9 @@ function readReceipts(path, rows, historical) {
   try {
     db.exec('BEGIN')
     rows.push(...historicalParts(db, historical))
-    const read = db.prepare('SELECT id,source,position,text FROM receipts WHERE id=?')
-    return new Map([...new Set(rows.map(r => r.receipt))].map(id => [id, read.get(id)]))
+    const ids = [...new Set(rows.map(r => r.receipt))]
+    const saved = db.prepare('SELECT id,source,position,text FROM receipts WHERE id IN (SELECT value FROM json_each(?))')
+    return new Map(saved.all(JSON.stringify(ids)).map(row => [row.id, row]))
   } finally {
     db.close()
   }

@@ -27,11 +27,12 @@ export function refreshEvidence(entries, waits, observe) {
       }
       db = new DatabaseSync(workboard, { readOnly: true, timeout: 500 })
       db.exec('PRAGMA query_only=ON; BEGIN')
-      const read = db.prepare('SELECT state FROM prs WHERE n=? LIMIT 2')
+      const found = new Map(db.prepare(`SELECT n,MIN(state) AS state,COUNT(*) AS matches FROM prs
+        WHERE n IN (SELECT value FROM json_each(?)) GROUP BY n`)
+        .all(JSON.stringify([...links.keys()])).map(row => [row.n, row]))
       for (const [pr, prior] of links) {
-        const found = read.all(pr)
-        const state = found[0]?.state
-        if (found.length !== 1 || !['open', 'closed', 'merged'].includes(state)) {
+        const { state, matches } = found.get(pr) ?? {}
+        if (matches !== 1 || !['open', 'closed', 'merged'].includes(state)) {
           result.failed = true
           continue
         }

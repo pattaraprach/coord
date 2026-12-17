@@ -50,14 +50,17 @@ export function recordReport(path, item, { actor, reference, summary, fingerprin
 
 export function topicReports(db, items, fresh) {
   if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='topic_reports'").get()) return []
-  const read = db.prepare(
-    'SELECT source,topic AS key,revision,actor,reference,summary,at FROM topic_reports WHERE digest=?'
-  )
   const tasks = fresh && new Map(fresh.map(task => [task.id, task]))
-  return items.flatMap((item) => {
+  const keys = items.map(item => {
     const fingerprint = resultEvidence(item, tasks)?.fingerprint
-    const digest = reportKey(item, fingerprint)
-    const report = digest && read.get(digest)
+    return { fingerprint, digest: reportKey(item, fingerprint) }
+  }).filter(k => k.digest)
+  if (!keys.length) return []
+  const reports = new Map(db.prepare(`SELECT digest,source,topic AS key,revision,actor,reference,summary,at
+    FROM topic_reports WHERE digest IN (SELECT value FROM json_each(?))`)
+    .all(JSON.stringify(keys.map(k => k.digest))).map(({digest,...report}) => [digest,report]))
+  return keys.flatMap(({fingerprint,digest}) => {
+    const report = reports.get(digest)
     if (!report) return []
     return fingerprint ? { ...report, fingerprint, digest } : report
   })

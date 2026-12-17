@@ -24,6 +24,7 @@ export function answersAt(path, clock = Date.now) {
  CREATE TABLE IF NOT EXISTS answers(batch TEXT REFERENCES batches,ref TEXT,revision TEXT,question TEXT NOT NULL,choice TEXT NOT NULL,note TEXT NOT NULL,stage TEXT NOT NULL,at INTEGER NOT NULL,PRIMARY KEY(batch,ref));
  CREATE UNIQUE INDEX IF NOT EXISTS answer_once ON answers(ref,revision) WHERE stage<>'conflict';
  CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY,batch TEXT,ref TEXT,stage TEXT,at INTEGER,detail TEXT,FOREIGN KEY(batch,ref) REFERENCES answers);
+ CREATE INDEX IF NOT EXISTS answer_events ON events(batch,ref);
  CREATE TABLE IF NOT EXISTS review_outcomes(
     batch TEXT NOT NULL, ref TEXT NOT NULL, revision TEXT NOT NULL, evidence TEXT NOT NULL,
     PRIMARY KEY(batch,ref), FOREIGN KEY(batch,ref) REFERENCES answers) STRICT;
@@ -67,8 +68,10 @@ export function answersAt(path, clock = Date.now) {
       )
         throw Error('Check recipient or count')
       sql("INSERT INTO batches VALUES(?,?,?,'recording',?)").run(data.id, stable(data), target, clock())
+      const byRef = new Map()
+      for (const q of questions) if (!byRef.has(q.ref)) byRef.set(q.ref, q)
       for (const a of data.answers) {
-        const q = questions.find((x) => x.ref === a.ref)
+        const q = byRef.get(a.ref)
         if (
           !q ||
           !['q', 'look'].includes(q.kind) ||
@@ -109,26 +112,32 @@ export function answersAt(path, clock = Date.now) {
     })
   }
   function list(id) {
-    const rows = id
-      ? sql('SELECT * FROM answers WHERE batch=?').all(id)
-      : sql("SELECT * FROM answers WHERE stage<>'verified' OR at>? ORDER BY at DESC").all(clock() - 7 * 86400000)
-    return rows.map((row) => {
+    const filter = id ? 'a.batch=?' : "a.stage<>'verified' OR a.at>?"
+    const value = id || clock() - 7 * 86400000
+    const rows = sql(`SELECT a.*,o.evidence FROM answers a LEFT JOIN review_outcomes o
+      ON o.batch=a.batch AND o.ref=a.ref AND o.revision=a.revision
+      WHERE ${filter} ${id ? '' : 'ORDER BY a.at DESC'}`).all(value)
+    const histories = new Map()
+    for (const {batch,ref,...event} of sql(`SELECT e.batch,e.ref,e.at,e.stage,e.detail
+      FROM events e JOIN answers a ON a.batch=e.batch AND a.ref=e.ref
+      WHERE ${filter} ORDER BY e.id`).iterate(value)) {
+      if (!histories.has(batch)) histories.set(batch, new Map())
+      const group = histories.get(batch)
+      if (!group.has(ref)) group.set(ref, [])
+      group.get(ref).push(event)
+    }
+    return rows.map(({evidence,...row}) => {
       const question = JSON.parse(row.question)
       if (!question.title && question.external?.prs?.length === 1)
         question.title = 'GitHub review for #' + question.external.prs[0]
-      const outcome = sql('SELECT evidence FROM review_outcomes WHERE batch=? AND ref=? AND revision=?')
-        .get(row.batch, row.ref, row.revision)
-      const reviewOutcome = outcome ? JSON.parse(outcome.evidence) : undefined
+      const reviewOutcome = evidence ? JSON.parse(evidence) : undefined
       return {
         ...row,
         question,
         reviewOutcome,
         receiptOnly: !!reviewOutcome || (row.stage === 'proof' && question.kind === 'look' && !question.external),
         flag: reviewOutcome ? null : flag(row, clock()),
-        history: sql('SELECT at,stage,detail FROM events WHERE batch=? AND ref=? ORDER BY id').all(
-          row.batch,
-          row.ref
-        )
+        history: histories.get(row.batch)?.get(row.ref) ?? []
       }
     })
   }
@@ -168,14 +177,14 @@ export function answersAt(path, clock = Date.now) {
       tx(() => {
         db.exec('DELETE FROM source_decisions; DELETE FROM source_reopened')
         db.exec('DELETE FROM review_outcomes')
-        const save = sql('INSERT INTO review_outcomes VALUES(?,?,?,?)')
-        for (const result of outcomes)
-          if (!reopened.has(result.ref) && !reopened.has(result.reference))
-            save.run(result.batch, result.ref, result.revision, JSON.stringify(result))
-        const record = sql('INSERT INTO source_decisions VALUES(?,?)')
-        const hold = sql('INSERT INTO source_reopened VALUES(?,?)')
-        for (const ref of reopened) hold.run(ref, at)
-        for (const ref of new Set(answered)) if (!reopened.has(ref)) record.run(ref, at)
+        const validOutcomes = outcomes.filter(r => !reopened.has(r.ref) && !reopened.has(r.reference))
+        sql(`INSERT INTO review_outcomes
+          SELECT value->>'batch',value->>'ref',value->>'revision',value FROM json_each(?)`)
+          .run(JSON.stringify(validOutcomes))
+        sql('INSERT INTO source_reopened SELECT value,? FROM json_each(?)')
+          .run(at, JSON.stringify([...reopened]))
+        sql(`INSERT INTO source_decisions SELECT DISTINCT value,? FROM json_each(?)
+          WHERE value NOT IN (SELECT ref FROM source_reopened)`).run(at, JSON.stringify(answered))
       })
     },
     enqueue,
@@ -204,10 +213,21 @@ export function answersAt(path, clock = Date.now) {
       sql("DELETE FROM notices WHERE batch=? AND token=? AND state='sending'").run(id, token),
     notify: (id, token) => sql("UPDATE notices SET state='sent' WHERE batch=? AND token=?").run(id, token),
     notices: (id) => sql('SELECT token,state,at FROM notices WHERE batch=?').all(id),
-    generated: (rev) => {
-      const row = sql('SELECT * FROM comparisons WHERE revision=?').get(rev)
-      return row && { cards: JSON.parse(row.cards), source: row.source }
+    deliveryFor(ids) {
+      const batches = new Map()
+      if (!ids.length) return batches
+      const selected = sql(`SELECT b.id,b.target,n.token,n.state,n.at FROM batches b
+        LEFT JOIN notices n ON b.id=n.batch WHERE b.id IN (SELECT value FROM json_each(?))
+        ORDER BY b.id,n.token`)
+      for (const {id,target,token,state,at} of selected.iterate(JSON.stringify(ids))) {
+        if (!batches.has(id)) batches.set(id, {target,notices:[]})
+        if (token !== null) batches.get(id).notices.push({token,state,at})
+      }
+      return batches
     },
+    generatedFor: (revisions) => new Map(
+      sql('SELECT revision,cards,source FROM comparisons WHERE revision IN (SELECT value FROM json_each(?))')
+        .all(JSON.stringify(revisions)).map(r => [r.revision, { cards: JSON.parse(r.cards), source: r.source }])),
     save: (rev, cards, source) =>
       sql('INSERT OR REPLACE INTO comparisons VALUES(?,?,?)').run(rev, JSON.stringify(cards), source),
     close: () => db.close()

@@ -1,12 +1,12 @@
 import { fingerprint, previewKeys, previews } from '../adapters/ledger.mjs'
 
-export function exceptionsFor(events, unmatched, find, start) {
+export function exceptionsFor(events, unmatched, lookup, start) {
   const pending = events.filter(e => e.expected && !e.matches.length)
   const historical = pending.filter(e => e.posted !== null && e.posted < start)
   const collisions = []
   for (const {source, receipt, part, issue} of unmatched) {
     if (issue !== 'ambiguous preview') continue
-    const { preview, observed } = find.get(source, receipt, part)
+    const { preview, observed } = lookup(source, receipt, part)
     const key = fingerprint(preview.trimEnd())
     const ids = events.filter(e => e.target === source && previewKeys(e.line).includes(key)).map(e => e.id)
     if (ids.length > 1) collisions.push({ ids, source, receipt, part, preview, observed })

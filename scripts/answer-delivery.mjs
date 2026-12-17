@@ -111,10 +111,12 @@ export async function deliver(store, { source, recipient, send, feedback, review
 export async function follow(store, { recipient, send, feedback }, observed) {
   if (!observed || observed !== recipient()) return
   const active = store.list().filter((a) => !a.receiptOnly && ['sent', 'ack', 'progress'].includes(a.stage))
-  for (const [id, rows] of Object.entries(Object.groupBy(active, (a) => a.batch))) {
-    const prior = store.get(id).target
+  const groups = Object.groupBy(active, a => a.batch)
+  const batches = store.deliveryFor(Object.keys(groups))
+  for (const [id, rows] of Object.entries(groups)) {
+    const {target: prior, notices} = batches.get(id)
     const changed = prior !== observed
-    const reminded = new Set(store.notices(id).flatMap(({ token }) =>
+    const reminded = new Set(notices.flatMap(({ token }) =>
       token.startsWith('reminder-') ? token.slice('reminder-'.length).split(',') : []
     ))
     const due = rows.filter((a) => a.flag && !reminded.has(a.ref + '-' + a.at))
