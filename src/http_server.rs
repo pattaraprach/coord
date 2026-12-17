@@ -22,6 +22,7 @@ use crate::owner::artifacts::{ARTIFACT_CSP, ArtifactStore};
 use crate::owner::questions;
 use crate::owner::sse::QuestionEventBus;
 use crate::owner::train::TrainReader;
+use crate::owner::view;
 
 pub(crate) const DEFAULT_PORT: u16 = 7840;
 pub(crate) const DEFAULT_BIND: &str = "127.0.0.1";
@@ -367,7 +368,14 @@ async fn handle_get(
     let reply = match endpoint.as_str() {
         "board" => {
             let board_reply = coord_intake::board(&state.db_path).await;
-            return board_reply_to_http(&board_reply);
+            if !board_reply.succeeded() {
+                return reply_to_http(&board_reply);
+            }
+            let base: Value =
+                serde_json::from_str(board_reply.json()).unwrap_or_else(|_| json!({}));
+            let enriched =
+                view::enrich_board(&state.db_path, state.monitor_json_path.as_deref(), base).await;
+            return json_response(StatusCode::OK, enriched);
         }
         "status" => coord_intake::status(&state.db_path).await,
         "rotation" => coord_intake::rotation(&state.db_path).await,
@@ -675,21 +683,6 @@ fn is_valid_uuid(raw: &str) -> bool {
 
 fn json_response(status: StatusCode, value: Value) -> Response {
     (status, Json(value)).into_response()
-}
-
-fn board_reply_to_http(reply: &coord_intake::Reply) -> Response {
-    let mut body: Value = serde_json::from_str(reply.json()).unwrap_or_else(|_| json!({}));
-    if reply.succeeded()
-        && let Some(obj) = body.as_object_mut()
-    {
-        obj.insert("questionsEnabled".to_owned(), Value::Bool(true));
-    }
-    let status = if reply.succeeded() {
-        StatusCode::OK
-    } else {
-        StatusCode::CONFLICT
-    };
-    json_response(status, body)
 }
 
 fn reply_to_http(reply: &coord_intake::Reply) -> Response {

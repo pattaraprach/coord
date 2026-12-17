@@ -13,6 +13,7 @@ use coord_domain::{
 };
 use serde_json::{Value, json};
 
+use crate::paseo::{PaseoSessionsConfig, PaseoSyncConfig, resolve_sessions, sync_paseo_session};
 use crate::{Reply, db, error::AppError, error::CommandReply};
 
 use super::{
@@ -55,11 +56,18 @@ pub struct WatchConfig {
     pub monitor_output_path: Option<String>,
     /// Optional path to `waiting.tsv` for ledger verdict and SLA checks.
     pub waiting_tsv_path: Option<String>,
+    /// Local Paseo daemon WebSocket port used when `paseo_sessions` is configured (defaults to `6767`).
+    pub paseo_port: u16,
+    /// Optional Paseo session targets synchronized via native WebSocket each cycle.
+    pub paseo_sessions: Option<PaseoSessionsConfig>,
     /// Single-shot or continuous supervision mode.
     pub mode: WatchMode,
 }
 
 impl WatchConfig {
+    /// Default local Paseo daemon WebSocket port (`6767`).
+    pub const DEFAULT_PASEO_PORT: u16 = 6767;
+
     /// Create a default 60-second configuration for `db_path` and `repo`.
     pub fn new(db_path: String, repo: String, mode: WatchMode) -> Self {
         Self {
@@ -70,8 +78,25 @@ impl WatchConfig {
             monitor_json_path: None,
             monitor_output_path: None,
             waiting_tsv_path: None,
+            paseo_port: Self::DEFAULT_PASEO_PORT,
+            paseo_sessions: None,
             mode,
         }
+    }
+
+    /// Create a default 60-second configuration for `db_path` and `repo`, populating optional
+    /// Paseo session sync fields from `COORD_PASEO_PORT`, `COORD_PASEO_AGENTS`,
+    /// `COORD_COORDINATOR_SERVER`, and `COORD_COORDINATOR_FILE` when present in the environment.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error message when any configured Paseo environment variable is malformed.
+    pub fn from_env_for_db(db_path: String, repo: String, mode: WatchMode) -> Result<Self, String> {
+        let (paseo_port, paseo_sessions) = parse_paseo_env_with(|key| std::env::var(key).ok())?;
+        let mut config = Self::new(db_path, repo, mode);
+        config.paseo_port = paseo_port;
+        config.paseo_sessions = paseo_sessions;
+        Ok(config)
     }
 
     fn validate(&self) -> Result<String, AppError> {
@@ -85,8 +110,112 @@ impl WatchConfig {
         if self.open_pr_limit == 0 {
             return Err(AppError::Invalid("open_pr_limit must be positive".into()));
         }
+        if self.paseo_sessions.is_some() && self.paseo_port == 0 {
+            return Err(AppError::Invalid("paseo_port must be positive".into()));
+        }
         Ok(repo)
     }
+}
+
+fn read_non_empty_env<F>(get_env: &F, key: &str) -> Option<String>
+where
+    F: Fn(&str) -> Option<String>,
+{
+    get_env(key)
+        .map(|val| val.trim().to_owned())
+        .filter(|val| !val.is_empty())
+}
+
+fn parse_paseo_env_with<F>(get_env: F) -> Result<(u16, Option<PaseoSessionsConfig>), String>
+where
+    F: Fn(&str) -> Option<String>,
+{
+    let port = match read_non_empty_env(&get_env, "COORD_PASEO_PORT") {
+        Some(raw) => {
+            let parsed = raw
+                .parse::<u16>()
+                .map_err(|err| format!("invalid COORD_PASEO_PORT '{raw}': {err}"))?;
+            if parsed == 0 {
+                return Err("COORD_PASEO_PORT must be positive".to_owned());
+            }
+            parsed
+        }
+        None => WatchConfig::DEFAULT_PASEO_PORT,
+    };
+
+    let coordinator_server = read_non_empty_env(&get_env, "COORD_COORDINATOR_SERVER");
+    let coordinator_file =
+        read_non_empty_env(&get_env, "COORD_COORDINATOR_FILE").map(PathBuf::from);
+    let agents: Vec<String> = get_env("COORD_PASEO_AGENTS")
+        .unwrap_or_default()
+        .split(',')
+        .map(str::trim)
+        .filter(|entry| !entry.is_empty())
+        .map(str::to_owned)
+        .collect();
+
+    if coordinator_server.is_none() && coordinator_file.is_none() && agents.is_empty() {
+        return Ok((port, None));
+    }
+
+    let sessions = PaseoSessionsConfig::from_options(
+        coordinator_server.as_deref(),
+        coordinator_file.as_deref(),
+        &agents,
+    )
+    .map_err(|err| err.to_string())?;
+    Ok((port, Some(sessions)))
+}
+
+enum PaseoSyncOutcome {
+    Synced,
+    Failed,
+}
+
+fn classify_paseo_sync_reply(reply: &Reply) -> PaseoSyncOutcome {
+    if !reply.succeeded() {
+        return PaseoSyncOutcome::Failed;
+    }
+    let Ok(parsed) = serde_json::from_str::<Value>(reply.json()) else {
+        return PaseoSyncOutcome::Failed;
+    };
+    match parsed
+        .get("feed")
+        .and_then(|feed| feed.get("state"))
+        .and_then(Value::as_str)
+    {
+        Some("unavailable" | "gap") | None => PaseoSyncOutcome::Failed,
+        Some(_) => PaseoSyncOutcome::Synced,
+    }
+}
+
+async fn sync_optional_paseo(
+    db_path: &str,
+    port: u16,
+    sessions: Option<&PaseoSessionsConfig>,
+    now_secs: i64,
+) -> Option<Value> {
+    let sessions = sessions?;
+    let resolved = resolve_sessions(sessions);
+    let configured = resolved.targets.len();
+    let mut synced = 0_usize;
+    let mut failed = 0_usize;
+
+    for target in resolved.targets {
+        let sync_cfg = PaseoSyncConfig::for_port(port, target);
+        let reply = sync_paseo_session(db_path, &sync_cfg, now_secs).await;
+        match classify_paseo_sync_reply(&reply) {
+            PaseoSyncOutcome::Synced => synced = synced.saturating_add(1),
+            PaseoSyncOutcome::Failed => failed = failed.saturating_add(1),
+        }
+    }
+
+    Some(json!({
+        "configured": configured,
+        "synced": synced,
+        "failed": failed,
+        "missing": resolved.missing
+    }))
 }
 
 /// Execute one complete monitor cycle (native tick, GitHub batch sync, freshness, CI health,
@@ -119,6 +248,14 @@ async fn run_watch_cycle_inner<C: GitHubClient>(
     let tick_json: Value = serde_json::from_str(tick_reply.json())
         .unwrap_or_else(|_| json!({"error": "invalid tick response"}));
 
+    let paseo = sync_optional_paseo(
+        &config.db_path,
+        config.paseo_port,
+        config.paseo_sessions.as_ref(),
+        now_secs,
+    )
+    .await;
+
     let github_sync = match sync_github_workboard_inner(
         &config.db_path,
         &repo,
@@ -132,15 +269,7 @@ async fn run_watch_cycle_inner<C: GitHubClient>(
         Err(err) => json!({ "ok": false, "error": err.message() }),
     };
 
-    let freshness = match now_secs.checked_mul(1_000) {
-        Some(now_ms) if now_ms > 0 => {
-            let mut conn = db::open_writer(&config.db_path).await?;
-            tracker::freshness(&mut conn, Some(&repo), now_ms, None)
-                .await
-                .unwrap_or_else(|err| json!({ "error": err.message() }))
-        }
-        _ => json!({ "error": "invalid clock" }),
-    };
+    let freshness = read_watch_freshness(&config.db_path, &repo, now_secs).await?;
 
     let output_targets = resolve_monitor_output_targets(config);
     let prior_monitor_path = config
@@ -192,6 +321,7 @@ async fn run_watch_cycle_inner<C: GitHubClient>(
         "repo": repo,
         "duration_ms": elapsed_ms,
         "tick": tick_json,
+        "paseo": paseo,
         "github_sync": github_sync,
         "freshness": freshness,
         "ci_health": ci_health,
@@ -200,6 +330,18 @@ async fn run_watch_cycle_inner<C: GitHubClient>(
         "ledger_checks": ledger_checks,
         "digest": digest
     }))
+}
+
+async fn read_watch_freshness(db_path: &str, repo: &str, now_secs: i64) -> Result<Value, AppError> {
+    match now_secs.checked_mul(1_000) {
+        Some(now_ms) if now_ms > 0 => {
+            let mut conn = db::open_writer(db_path).await?;
+            Ok(tracker::freshness(&mut conn, Some(repo), now_ms, None)
+                .await
+                .unwrap_or_else(|err| json!({ "error": err.message() })))
+        }
+        _ => Ok(json!({ "error": "invalid clock" })),
+    }
 }
 
 async fn evaluate_watch_dropped_work(
@@ -810,5 +952,56 @@ mod tests {
             .map(|e| e.file_name().to_string_lossy().into_owned())
             .collect();
         assert_eq!(entries, vec!["coord.sqlite.monitor.json"]);
+    }
+
+    #[test]
+    fn parse_paseo_env_populates_port_agents_and_coordinator_pair() {
+        let (default_port, none_sessions) = parse_paseo_env_with(|_| None).expect("empty env");
+        assert_eq!(default_port, WatchConfig::DEFAULT_PASEO_PORT);
+        assert!(none_sessions.is_none());
+
+        let (port, sessions) = parse_paseo_env_with(|key| match key {
+            "COORD_PASEO_PORT" => Some("7878".to_owned()),
+            "COORD_PASEO_AGENTS" => Some("srv_alpha/agent-1, srv_beta/agent-2,".to_owned()),
+            "COORD_COORDINATOR_SERVER" => Some("srv_alpha".to_owned()),
+            "COORD_COORDINATOR_FILE" => Some("/tmp/coordinator-id".to_owned()),
+            _ => None,
+        })
+        .expect("valid env");
+        assert_eq!(port, 7878);
+        let sessions = sessions.expect("configured sessions");
+        assert_eq!(sessions.coordinator_server.as_deref(), Some("srv_alpha"));
+        assert_eq!(
+            sessions.coordinator_file.as_deref(),
+            Some(Path::new("/tmp/coordinator-id"))
+        );
+        assert_eq!(
+            sessions.pinned,
+            vec![
+                "srv_alpha/agent-1".to_owned(),
+                "srv_beta/agent-2".to_owned()
+            ]
+        );
+
+        assert!(
+            parse_paseo_env_with(|key| (key == "COORD_PASEO_PORT").then(|| "0".to_owned()))
+                .is_err()
+        );
+        assert!(
+            parse_paseo_env_with(|key| (key == "COORD_PASEO_PORT").then(|| "nope".to_owned()))
+                .is_err()
+        );
+        assert!(
+            parse_paseo_env_with(|key| {
+                (key == "COORD_COORDINATOR_SERVER").then(|| "srv_alpha".to_owned())
+            })
+            .is_err()
+        );
+        assert!(
+            parse_paseo_env_with(|key| {
+                (key == "COORD_PASEO_AGENTS").then(|| "bad-target".to_owned())
+            })
+            .is_err()
+        );
     }
 }

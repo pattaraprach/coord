@@ -2,18 +2,23 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use coord_domain::{DraftStatus, FetchedClosedPr, FetchedOpenPr};
 use coord_intake::{
-    CommitInclusion, GitHubClient, WatchConfig, WatchMode, administer, launchd_plist,
-    mark_github_deployed_with_client, run_watch_loop_with_client,
-    sync_github_workboard_with_client,
+    CommitInclusion, GitHubClient, PaseoSessionsConfig, WatchConfig, WatchMode, administer, board,
+    launchd_plist, mark_github_deployed_with_client, run_watch_cycle_with_client,
+    run_watch_loop_with_client, sync_github_workboard_with_client,
 };
+use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use tempfile::tempdir;
+use tokio::net::TcpListener;
+use tokio::task::JoinHandle;
+use tokio_tungstenite::accept_async;
+use tokio_tungstenite::tungstenite::Message;
 
 struct ScriptedGitHub {
     open_batches: Mutex<Vec<Result<Vec<FetchedOpenPr>, String>>>,
@@ -306,4 +311,251 @@ fn launchd_plist_endpoint_renders_and_validates_spec() {
     })
     .to_string();
     assert!(!launchd_plist(&bad).succeeded());
+}
+
+type PaseoHandler = Arc<dyn Fn(&Value) -> Vec<Value> + Send + Sync>;
+
+struct MockPaseoServer {
+    port: u16,
+    handle: JoinHandle<()>,
+}
+
+impl MockPaseoServer {
+    async fn start(handler: PaseoHandler) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind mock Paseo listener");
+        let port = listener
+            .local_addr()
+            .expect("read mock listener addr")
+            .port();
+        let handle = tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                let handler = Arc::clone(&handler);
+                tokio::spawn(async move {
+                    let Ok(mut ws) = accept_async(stream).await else {
+                        return;
+                    };
+                    while let Some(Ok(msg)) = ws.next().await {
+                        match msg {
+                            Message::Text(text) => {
+                                let Ok(parsed) = serde_json::from_str::<Value>(&text) else {
+                                    break;
+                                };
+                                for reply in handler(&parsed) {
+                                    if ws
+                                        .send(Message::Text(reply.to_string().into()))
+                                        .await
+                                        .is_err()
+                                    {
+                                        return;
+                                    }
+                                }
+                            }
+                            Message::Close(_) => break,
+                            Message::Ping(data) => {
+                                let _ = ws.send(Message::Pong(data)).await;
+                            }
+                            Message::Binary(_) | Message::Pong(_) | Message::Frame(_) => {}
+                        }
+                    }
+                });
+            }
+        });
+        Self { port, handle }
+    }
+}
+
+impl Drop for MockPaseoServer {
+    fn drop(&mut self) {
+        self.handle.abort();
+    }
+}
+
+fn paseo_session_frame(msg_type: &str, payload: &Value) -> Value {
+    json!({
+        "type": "session",
+        "message": {
+            "type": msg_type,
+            "payload": payload
+        }
+    })
+}
+
+fn build_watch_paseo_handler(agent_id: String, message_text: String) -> PaseoHandler {
+    Arc::new(move |frame| {
+        if frame["type"] == "hello" {
+            return vec![paseo_session_frame(
+                "status",
+                &json!({
+                    "status": "server_info",
+                    "serverId": "srv_local",
+                    "protocolVersion": 1
+                }),
+            )];
+        }
+        let msg = &frame["message"];
+        let req_id = msg["requestId"].as_str().unwrap_or_default();
+        match msg["type"].as_str() {
+            Some("hosts.list.request") => vec![paseo_session_frame(
+                "hosts.list.response",
+                &json!({
+                    "requestId": req_id,
+                    "directory": {
+                        "self": { "serverId": "srv_local", "label": "local" },
+                        "hosts": []
+                    }
+                }),
+            )],
+            Some("fetch_agent_request") => vec![paseo_session_frame(
+                "fetch_agent_response",
+                &json!({
+                    "requestId": req_id,
+                    "agent": {
+                        "id": agent_id,
+                        "status": "idle",
+                        "pendingPermissions": []
+                    },
+                    "error": null
+                }),
+            )],
+            Some("fetch_agent_timeline_request") => vec![paseo_session_frame(
+                "fetch_agent_timeline_response",
+                &json!({
+                    "requestId": req_id,
+                    "agentId": agent_id,
+                    "epoch": "ep1",
+                    "reset": false,
+                    "staleCursor": false,
+                    "gap": false,
+                    "startCursor": { "epoch": "ep1", "seq": 1 },
+                    "endCursor": { "epoch": "ep1", "seq": 1 },
+                    "hasNewer": false,
+                    "entries": [{
+                        "seqStart": 1,
+                        "seqEnd": 1,
+                        "item": { "type": "user_message", "text": message_text },
+                        "timestamp": "2026-12-17T03:30:00Z"
+                    }],
+                    "error": null
+                }),
+            )],
+            other => panic!("unexpected mock Paseo RPC: {other:?}"),
+        }
+    })
+}
+
+#[tokio::test]
+async fn watch_cycle_syncs_paseo_ws_messages_into_board() {
+    let coordinator_uuid = "12345678-1234-4123-8123-123456789abc";
+    let server = MockPaseoServer::start(build_watch_paseo_handler(
+        coordinator_uuid.to_owned(),
+        "Please verify VPS Paseo watch sync".to_owned(),
+    ))
+    .await;
+
+    let dir = tempdir().expect("tempdir");
+    let db = dir.path().join("coord.sqlite");
+    let db_str = db.to_str().expect("db utf8");
+    let coord_file = dir.path().join("coordinator-id");
+    fs::write(&coord_file, format!("{coordinator_uuid}\n")).expect("write coordinator pointer");
+
+    let client = ScriptedGitHub::new(vec![Ok(Vec::new())], BTreeMap::new(), Vec::new());
+    let mut config = WatchConfig::new(
+        db_str.to_owned(),
+        "royalsilkholidays/rsh-erp".to_owned(),
+        WatchMode::Once,
+    );
+    config.paseo_port = server.port;
+    config.paseo_sessions = Some(
+        PaseoSessionsConfig::from_options(Some("srv_local"), Some(&coord_file), &[])
+            .expect("valid paseo sessions config"),
+    );
+
+    let report = run_watch_cycle_with_client(&config, 1, 1_797_481_000, &client)
+        .await
+        .expect("watch cycle succeeds with live Paseo server");
+    assert_eq!(report["github_sync"]["ok"], true);
+    assert_eq!(
+        report["paseo"],
+        json!({
+            "configured": 1,
+            "synced": 1,
+            "failed": 0,
+            "missing": false
+        })
+    );
+
+    let board_reply = board(db_str).await;
+    assert!(board_reply.succeeded(), "{}", board_reply.json());
+    let board_json: Value = serde_json::from_str(board_reply.json()).expect("board json");
+    let messages = board_json["messages"].as_array().expect("messages array");
+    assert_eq!(messages.len(), 1);
+    assert_eq!(
+        messages[0]["source"],
+        format!("paseo/srv_local/{coordinator_uuid}")
+    );
+    assert_eq!(messages[0]["text"], "Please verify VPS Paseo watch sync");
+    let feeds = board_json["feeds"].as_array().expect("feeds array");
+    assert_eq!(feeds.len(), 1);
+    assert_eq!(feeds[0]["state"], "idle");
+}
+
+#[tokio::test]
+async fn watch_cycle_degrades_cleanly_when_paseo_port_is_unreachable() {
+    let dead_listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind ephemeral port");
+    let dead_port = dead_listener
+        .local_addr()
+        .expect("read ephemeral port")
+        .port();
+    drop(dead_listener);
+
+    let dir = tempdir().expect("tempdir");
+    let db = dir.path().join("coord.sqlite");
+    let db_str = db.to_str().expect("db utf8");
+    let absent_coord_file = dir.path().join("missing-coordinator-id");
+
+    let client = ScriptedGitHub::new(vec![Ok(Vec::new())], BTreeMap::new(), Vec::new());
+    let mut config = WatchConfig::new(
+        db_str.to_owned(),
+        "royalsilkholidays/rsh-erp".to_owned(),
+        WatchMode::Once,
+    );
+    config.paseo_port = dead_port;
+    config.paseo_sessions = Some(
+        PaseoSessionsConfig::from_options(
+            Some("srv_local"),
+            Some(&absent_coord_file),
+            &["srv_local/agent-dead".to_owned()],
+        )
+        .expect("valid paseo sessions config"),
+    );
+
+    let report = run_watch_cycle_with_client(&config, 1, 1_797_481_100, &client)
+        .await
+        .expect("watch cycle must survive unreachable Paseo");
+    assert_eq!(report["github_sync"]["ok"], true);
+    assert_eq!(
+        report["paseo"],
+        json!({
+            "configured": 1,
+            "synced": 0,
+            "failed": 1,
+            "missing": true
+        })
+    );
+
+    let board_reply = board(db_str).await;
+    assert!(board_reply.succeeded(), "{}", board_reply.json());
+    let board_json: Value = serde_json::from_str(board_reply.json()).expect("board json");
+    assert_eq!(
+        board_json["messages"].as_array().expect("messages").len(),
+        0
+    );
+    let feeds = board_json["feeds"].as_array().expect("feeds");
+    assert_eq!(feeds.len(), 1);
+    assert_eq!(feeds[0]["source"], "paseo/srv_local/agent-dead");
+    assert_eq!(feeds[0]["state"], "unavailable");
 }

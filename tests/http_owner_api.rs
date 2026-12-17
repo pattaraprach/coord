@@ -6,7 +6,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 use tempfile::tempdir;
@@ -695,4 +695,163 @@ fn cli_backup_and_unified_run_work_end_to_end() {
 
     let _ = child.kill();
     let _ = child.wait();
+}
+
+fn seed_workboard_and_monitor(dir: &Path, now_secs: i64) -> i64 {
+    let db = dir.join("coord.sqlite");
+    let now_ms = now_secs * 1_000;
+    run_cli(
+        &db,
+        "admin",
+        &json!({
+            "kind": "sync_workboard",
+            "project": "royalsilkholidays/rsh-erp",
+            "attempt_at": now_ms - 5_000,
+            "completed_at": now_ms,
+            "tasks": [{
+                "id": "W1526",
+                "title": "Bug: Package transfers can set the smallest vehicle",
+                "lane": "booking",
+                "who": "WDBL1",
+                "next": "Verify PR #2837",
+                "waits": "",
+                "state": "building",
+                "eta": "2026-12-18T10:00:00Z",
+                "created": "2026-12-16T03:00:00Z",
+                "touched": "2026-12-17T03:50:00Z"
+            }],
+            "prs": [{
+                "n": 2837,
+                "task": "W1526",
+                "title": "fix(booking): pick smallest valid transfer vehicle",
+                "state": "open",
+                "draft": false,
+                "merge_state": "CLEAN",
+                "checks": "success",
+                "branch": "fix/W1526-smallest-vehicle",
+                "base": "main",
+                "pushed": "2026-12-17T03:45:00Z"
+            }]
+        }),
+    );
+    let monitor_path = dir.join("coord.sqlite.monitor.json");
+    fs::write(
+        &monitor_path,
+        json!({
+            "at": now_secs - 10,
+            "observers": {
+                "configured": 2,
+                "failed": ["pat-dev2-ts"],
+                "workers": [{
+                    "host": "pat-dev-ts",
+                    "at": now_secs - 10,
+                    "status": "ok",
+                    "agents": [{
+                        "id": "11111111-2222-3333-4444-555555555555",
+                        "label": "W1526",
+                        "status": "running",
+                        "provider": "codex"
+                    }]
+                }]
+            },
+            "ci": {
+                "at": now_secs - 10,
+                "hosts": {
+                    "pat-dev-ts": {
+                        "at": now_secs - 10,
+                        "state": "defer-heavy",
+                        "flags": ["High total test memory"]
+                    }
+                },
+                "history": []
+            }
+        })
+        .to_string(),
+    )
+    .expect("write monitor.json");
+    now_ms
+}
+
+#[test]
+fn get_board_enriches_workboard_briefing_workers_and_monitor() {
+    let dir = tempdir().expect("tempdir");
+    let now_secs = i64::try_from(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_secs(),
+    )
+    .expect("i64 secs");
+    let now_ms = seed_workboard_and_monitor(dir.path(), now_secs);
+
+    let (port, key, _guard) = spawn_server(
+        dir.path(),
+        &SpawnOptions {
+            envs: &[],
+            unset_envs: &["COORD_REPO", "COORD_TRACKER_REPO", "COORD_WORKSPACE"],
+            board_html: None,
+        },
+    );
+
+    let (status, board) = get_json(port, "/api/board", &key);
+    assert_eq!(status, 200);
+    assert_eq!(board["questionsEnabled"], Value::Bool(true));
+    assert!(board.get("questionsUntil").is_none());
+
+    assert_eq!(
+        board["monitor"],
+        json!({ "coordinator": null, "missing": false, "watching": [] })
+    );
+    assert_eq!(board["relays"], json!([]));
+    assert_eq!(board["links"], json!([]));
+    assert_eq!(board["related"], json!({}));
+
+    let briefing = &board["briefing"];
+    assert_eq!(briefing["unavailable"], Value::Bool(false));
+    assert_eq!(briefing["hours"], json!([9, 12, 15, 18]));
+    assert_eq!(briefing["freshness"]["status"], "ok");
+    assert_eq!(briefing["freshness"]["stale"], Value::Bool(false));
+    assert_eq!(briefing["freshness"]["synced_at"], now_ms);
+    assert!(briefing["history"].is_array());
+    assert_eq!(briefing["latest"]["modified"], now_ms);
+    assert_eq!(briefing["latest"]["missing"], json!([]));
+    assert_eq!(briefing["latest"]["dropped"], json!([]));
+    assert_eq!(briefing["latest"]["changed"], json!([]));
+
+    let tasks = briefing["tasks"].as_array().expect("briefing.tasks");
+    assert_eq!(tasks.len(), 1);
+    assert_eq!(tasks[0]["id"], "W1526");
+    assert_eq!(tasks[0]["display"]["kind"], "Bug");
+    assert_eq!(
+        tasks[0]["display"]["title"],
+        "Package transfers can set the smallest vehicle"
+    );
+    assert_eq!(tasks[0]["issues"], json!([]));
+    let prs = tasks[0]["prs"].as_array().expect("task prs");
+    assert_eq!(prs.len(), 1);
+    assert_eq!(prs[0]["n"], 2837);
+    assert_eq!(prs[0]["rawState"], "open");
+    assert_eq!(prs[0]["state"], "checks passed");
+
+    let ops = &board["operations"];
+    let workers = ops["workers"].as_array().expect("operations.workers");
+    assert_eq!(workers.len(), 1);
+    assert_eq!(workers[0]["host"], "pat-dev-ts");
+    assert_eq!(workers[0]["status"], "ok");
+    assert_eq!(workers[0]["agents"][0]["label"], "W1526");
+    assert!(ops["handoff"].is_object());
+    assert!(ops["intake"].is_object());
+    assert_eq!(ops["stalled"], json!([]));
+
+    let alerts = ops["alerts"].as_array().expect("operations.alerts");
+    assert!(
+        alerts
+            .iter()
+            .any(|a| a["kind"] == "host unavailable" && a["id"] == "pat-dev2-ts")
+    );
+    assert!(
+        alerts
+            .iter()
+            .any(|a| a["kind"] == "CI pressure" && a["id"] == "ci/pat-dev-ts")
+    );
 }
