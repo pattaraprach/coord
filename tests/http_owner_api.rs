@@ -457,3 +457,242 @@ fn post_link_appends_follow_up_idempotently_and_rejects_stale_or_cross_source() 
     assert_eq!(sug["evidence"][1]["receipt"], 2);
     assert_eq!(board["requests"], json!([]));
 }
+
+fn open_sse_stream(port: u16, key: &str) -> (BufReader<TcpStream>, String) {
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("connect sse");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .expect("set sse timeout");
+    let req = format!(
+        "GET /api/question-events HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {key}\r\n\r\n"
+    );
+    stream.write_all(req.as_bytes()).expect("write sse req");
+    stream.flush().expect("flush sse req");
+    let mut reader = BufReader::new(stream);
+    let mut headers = String::new();
+    loop {
+        let mut line = String::new();
+        let n = reader.read_line(&mut line).expect("read sse header");
+        assert!(n > 0, "unexpected EOF reading SSE headers");
+        if line == "\r\n" {
+            break;
+        }
+        headers.push_str(&line);
+    }
+    (reader, headers.to_ascii_lowercase())
+}
+
+fn read_sse_until(reader: &mut BufReader<TcpStream>, needle: &str) -> String {
+    let mut buf = String::new();
+    while !buf.contains(needle) {
+        let mut line = String::new();
+        let n = reader.read_line(&mut line).expect("read sse line");
+        assert!(n > 0, "SSE stream closed before `{needle}`; got:\n{buf}");
+        buf.push_str(&line);
+    }
+    buf
+}
+
+fn run_cli_args(db: &Path, args: &[&str]) -> Value {
+    let out = Command::new(env!("CARGO_BIN_EXE_coord"))
+        .arg(db.to_str().expect("db"))
+        .args(args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .expect("run coord cli");
+    assert!(
+        out.status.success(),
+        "coord {:?} failed: {}",
+        args,
+        String::from_utf8_lossy(&out.stdout)
+    );
+    serde_json::from_slice(&out.stdout).expect("cli json")
+}
+
+fn advance_answer_to_proof(
+    port: u16,
+    key: &str,
+    batch: &str,
+    item_ref: &str,
+    sse: &mut BufReader<TcpStream>,
+) {
+    for (from, to) in [
+        ("recording", "recorded"),
+        ("recorded", "sending"),
+        ("sending", "sent"),
+    ] {
+        let (st, _) = post_json(
+            port,
+            "/api/answers/move",
+            key,
+            &json!({ "id": batch, "from": from, "to": to, "detail": to }),
+        );
+        assert_eq!(st, 200, "move {from}->{to} must succeed");
+        assert!(
+            read_sse_until(sse, "data: 1").contains("event: refresh"),
+            "SSE must emit refresh after move {from}->{to}"
+        );
+    }
+    for (stage, text) in [("ack", "noted"), ("proof", "PR merged")] {
+        let (st, _) = post_json(
+            port,
+            "/api/answers/report",
+            key,
+            &json!({ "batch": batch, "ref": item_ref, "stage": stage, "text": text }),
+        );
+        assert_eq!(st, 200, "report {stage} must succeed");
+        assert!(
+            read_sse_until(sse, "data: 1").contains("event: refresh"),
+            "SSE must emit refresh after report {stage}"
+        );
+    }
+}
+
+#[test]
+fn questions_roundtrip_and_sse_stream_broadcasts_on_mutations() {
+    let dir = tempdir().expect("tempdir");
+    let db = dir.path().join("coord.sqlite");
+    run_cli_args(
+        &db,
+        &[
+            "oq",
+            "add",
+            "main.1",
+            "Approve VPS phase 1",
+            "--task",
+            "W1526",
+        ],
+    );
+
+    let (port, key, _guard) = spawn_server(
+        dir.path(),
+        &SpawnOptions {
+            envs: &[],
+            unset_envs: &[],
+            board_html: None,
+        },
+    );
+
+    let (unauth, _, _) = raw_http(
+        port,
+        &format!("GET /api/question-events HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n"),
+    );
+    assert_eq!(unauth, 401);
+
+    let (board_status, board) = get_json(port, "/api/board", &key);
+    assert_eq!(board_status, 200);
+    assert_eq!(board["questionsEnabled"], Value::Bool(true));
+    assert!(board.get("questionsUntil").is_none());
+
+    let (q_status, initial) = get_json(port, "/api/questions", &key);
+    assert_eq!(q_status, 200);
+    assert!(initial.get("questionsUntil").is_none());
+    assert!(initial["checked"].as_i64().unwrap_or(0) > 0);
+    assert_eq!(initial["approvals"], json!([]));
+    assert_eq!(initial["history"], json!([]));
+    let open = initial["questions"].as_array().expect("questions");
+    assert_eq!(open.len(), 1);
+    assert_eq!(open[0]["ref"], "main.1");
+    let revision = open[0]["revision"].as_str().expect("revision").to_owned();
+
+    let (mut sse, headers) = open_sse_stream(port, &key);
+    assert!(headers.starts_with("http/1.1 200"));
+    assert!(headers.contains("content-type: text/event-stream"));
+    assert!(!headers.contains("connection: close"));
+    assert!(read_sse_until(&mut sse, ": ready").contains(": ready"));
+
+    let batch = "11111111-2222-3333-4444-555555555555";
+    let target = "ebc9cd5f-0a78-466a-9c07-6e7caf200936";
+    let (send_status, sent) = post_json(
+        port,
+        "/api/questions",
+        &key,
+        &json!({
+            "op": "send",
+            "id": batch,
+            "target": target,
+            "answers": [{ "ref": "main.1", "revision": revision, "key": "A", "note": "Ship it" }]
+        }),
+    );
+    assert_eq!(send_status, 200);
+    assert_eq!(sent["questions"], json!([]));
+    assert_eq!(sent["history"].as_array().expect("history").len(), 1);
+    assert_eq!(
+        sent["history"][0]["notices"]
+            .as_array()
+            .expect("notices")
+            .len(),
+        1
+    );
+    assert!(read_sse_until(&mut sse, "data: 1").contains("event: refresh"));
+
+    advance_answer_to_proof(port, &key, batch, "main.1", &mut sse);
+
+    let (verify_status, verified) = post_json(
+        port,
+        "/api/questions",
+        &key,
+        &json!({ "op": "verify", "id": batch, "ref": "main.1" }),
+    );
+    assert_eq!(verify_status, 200);
+    assert_eq!(verified["history"][0]["stage"], "verified");
+    assert!(read_sse_until(&mut sse, "data: 1").contains("event: refresh"));
+    assert_eq!(
+        post_json(port, "/api/questions", &key, &json!({ "op": "refresh" })).0,
+        200
+    );
+    assert_eq!(
+        post_json(port, "/api/questions", &key, &json!({ "op": "bogus" })).0,
+        400
+    );
+}
+
+#[test]
+fn cli_backup_and_unified_run_work_end_to_end() {
+    let dir = tempdir().expect("tempdir");
+    let db = dir.path().join("coord.sqlite");
+    let backup_dest = dir.path().join("backups").join("coord.bak.sqlite");
+
+    run_cli_args(&db, &["tick", "1700000000"]);
+    let backup = run_cli_args(&db, &["backup", backup_dest.to_str().expect("backup dest")]);
+    assert_eq!(backup["ok"], Value::Bool(true));
+    assert_eq!(backup["integrity"], "ok");
+    assert!(backup_dest.exists());
+
+    let key_file = dir.path().join("run.owner-key");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_coord"))
+        .args([
+            db.to_str().expect("db"),
+            "run",
+            "--port",
+            "0",
+            "--bind",
+            "127.0.0.1",
+            "--owner-key-file",
+            key_file.to_str().expect("key"),
+        ])
+        .env_remove("COORD_REPO")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn coord run");
+    let stdout = child.stdout.take().expect("stdout");
+    let mut line = String::new();
+    BufReader::new(stdout)
+        .read_line(&mut line)
+        .expect("read banner");
+    let banner: Value = serde_json::from_str(line.trim()).expect("banner json");
+    let port = u16::try_from(banner["port"].as_u64().expect("port")).expect("u16");
+
+    let (status, _, body) = raw_http(
+        port,
+        &format!("GET /api/health HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n"),
+    );
+    assert_eq!(status, 200);
+    let health: Value = serde_json::from_str(&body).expect("health json");
+    assert_eq!(health["status"], "ok");
+
+    let _ = child.kill();
+    let _ = child.wait();
+}

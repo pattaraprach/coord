@@ -2,8 +2,10 @@
 mod http_server;
 mod mcp;
 mod owner;
+mod paths;
 mod staff_server;
 
+use std::collections::BTreeSet;
 use std::io::{self, IsTerminal as _, Write};
 use std::process::ExitCode;
 
@@ -20,6 +22,7 @@ async fn main() -> io::Result<ExitCode> {
         "mcp" => run_mcp(db, sub).await,
         "watch" => run_watch(db, sub).await,
         "serve" => run_serve(db, sub).await,
+        "run" => run_unified(db, sub).await,
         "serve-staff" => run_serve_staff(db, sub).await,
         "feedback" => run_feedback(db, sub).await,
         _ => write_reply(&dispatch_command(db, name, sub).await?),
@@ -83,6 +86,8 @@ fn arg_subcommands() -> Vec<ClapCommand> {
         mcp_subcommand(),
         watch_subcommand(),
         serve_subcommand(),
+        run_subcommand(),
+        backup_subcommand(),
         serve_staff_subcommand(),
         staff_copy_subcommand(),
         ClapCommand::new("feedback")
@@ -170,9 +175,50 @@ fn serve_subcommand() -> ClapCommand {
                 .value_parser(value_parser!(u16))
                 .default_value("7840"),
         )
+        .arg(
+            Arg::new("bind")
+                .long("bind")
+                .value_name("ADDR")
+                .default_value(http_server::DEFAULT_BIND),
+        )
         .arg(flag_path("monitor-json"))
         .arg(flag_path("owner-key-file"))
         .arg(flag_path("board-html"))
+}
+
+fn run_subcommand() -> ClapCommand {
+    ClapCommand::new("run")
+        .about("Run both the owner HTTP server and monitor watch loop in one runtime")
+        .arg(
+            Arg::new("port")
+                .long("port")
+                .value_parser(value_parser!(u16))
+                .default_value("7840"),
+        )
+        .arg(
+            Arg::new("bind")
+                .long("bind")
+                .value_name("ADDR")
+                .default_value(http_server::DEFAULT_BIND),
+        )
+        .arg(flag_path("board-html"))
+        .arg(flag_path("owner-key-file"))
+        .arg(
+            Arg::new("interval")
+                .long("interval")
+                .value_name("SECONDS")
+                .value_parser(value_parser!(u64))
+                .default_value("60"),
+        )
+        .arg(flag_path("monitor-json"))
+        .arg(flag_path("waiting-tsv"))
+        .arg(Arg::new("repo").long("repo").value_name("OWNER/REPO"))
+}
+
+fn backup_subcommand() -> ClapCommand {
+    ClapCommand::new("backup")
+        .about("Create a verified online SQLite backup via VACUUM INTO")
+        .arg(Arg::new("dest").value_name("DEST").required(true))
 }
 
 fn serve_staff_subcommand() -> ClapCommand {
@@ -331,6 +377,7 @@ async fn dispatch_command(
         "oq" => coord_intake::oq_cli(path, &var_args(m), now()?).await,
         "followup" => coord_intake::followup_cli(path, &var_args(m), now()?).await,
         "staff-copy" => run_staff_copy(path, m).await?,
+        "backup" => coord_intake::backup_database(path, req_str(m, "dest")?).await,
         "launchd-plist" => coord_intake::launchd_plist(&read_stdin()?),
         "gh-sync" => coord_intake::gh_sync(path, req_str(m, "repo")?, now()?).await,
         "gh-deployed" => {
@@ -380,37 +427,124 @@ async fn run_watch(db_path: &str, m: &ArgMatches) -> io::Result<ExitCode> {
     Ok(exit_code_for(&reply))
 }
 
-async fn run_serve(db_path: &str, m: &ArgMatches) -> io::Result<ExitCode> {
+fn build_serve_config(db_path: &str, m: &ArgMatches) -> http_server::ServeConfig {
     let port = m
         .get_one::<u16>("port")
         .copied()
         .unwrap_or(http_server::DEFAULT_PORT);
+    let bind = m
+        .get_one::<String>("bind")
+        .map_or(http_server::DEFAULT_BIND, String::as_str)
+        .to_owned();
     let owner_key_path = m
         .get_one::<String>("owner-key-file")
         .cloned()
         .unwrap_or_else(|| format!("{db_path}.owner-key"));
-    http_server::serve(http_server::ServeConfig {
+    http_server::ServeConfig {
         db_path: db_path.to_owned(),
+        bind,
         port,
         monitor_json_path: m.get_one::<String>("monitor-json").cloned(),
         owner_key_path,
         board_html_path: m.get_one::<String>("board-html").cloned(),
-    })
-    .await
+    }
+}
+
+async fn run_serve(db_path: &str, m: &ArgMatches) -> io::Result<ExitCode> {
+    http_server::serve(build_serve_config(db_path, m)).await
+}
+
+fn resolve_run_repo(m: &ArgMatches) -> Option<String> {
+    m.get_one::<String>("repo")
+        .cloned()
+        .or_else(|| std::env::var("COORD_REPO").ok())
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+}
+
+async fn run_unified(db_path: &str, m: &ArgMatches) -> io::Result<ExitCode> {
+    let serve_config = build_serve_config(db_path, m);
+    let listener = http_server::bind_listener(&serve_config.bind, serve_config.port).await?;
+    let Some(repo) = resolve_run_repo(m) else {
+        return http_server::serve_with_listener(
+            listener,
+            serve_config,
+            http_server::shutdown_signal(),
+        )
+        .await;
+    };
+
+    let mut watch_config = coord_intake::WatchConfig::new(
+        db_path.to_owned(),
+        repo,
+        coord_intake::WatchMode::Continuous { max_cycles: None },
+    );
+    watch_config.interval_secs = m.get_one::<u64>("interval").copied().unwrap_or(60);
+    watch_config.monitor_json_path = m.get_one::<String>("monitor-json").cloned();
+    watch_config.waiting_tsv_path = m.get_one::<String>("waiting-tsv").cloned();
+
+    run_unified_with_watch(listener, serve_config, watch_config).await
+}
+
+enum UnifiedStop {
+    Signal,
+    WatchExited(coord_intake::Reply),
+    ServerExited(Result<io::Result<ExitCode>, tokio::task::JoinError>),
+}
+
+async fn run_unified_with_watch(
+    listener: tokio::net::TcpListener,
+    serve_config: http_server::ServeConfig,
+    watch_config: coord_intake::WatchConfig,
+) -> io::Result<ExitCode> {
+    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+    let server_task = tokio::spawn(async move {
+        http_server::serve_with_listener(listener, serve_config, async move {
+            let _ = shutdown_rx.await;
+        })
+        .await
+    });
+    let watch_fut = coord_intake::watch(watch_config, |cycle| {
+        let _ = writeln!(io::stdout().lock(), "{cycle}");
+    });
+    tokio::pin!(watch_fut);
+    tokio::pin!(server_task);
+
+    let stop = tokio::select! {
+        () = http_server::shutdown_signal() => UnifiedStop::Signal,
+        reply = &mut watch_fut => UnifiedStop::WatchExited(reply),
+        res = &mut server_task => UnifiedStop::ServerExited(res),
+    };
+
+    match stop {
+        UnifiedStop::Signal => {
+            let _ = shutdown_tx.send(());
+            server_task.await.map_err(io::Error::other)?
+        }
+        UnifiedStop::WatchExited(reply) => {
+            let _ = shutdown_tx.send(());
+            let _ = server_task.await;
+            if !reply.succeeded() {
+                writeln!(io::stdout().lock(), "{}", reply.json())?;
+            }
+            Ok(exit_code_for(&reply))
+        }
+        UnifiedStop::ServerExited(res) => res.map_err(io::Error::other)?,
+    }
 }
 
 async fn run_serve_staff(db_path: &str, m: &ArgMatches) -> io::Result<ExitCode> {
     let port = m.get_one::<u16>("port").copied().unwrap_or(7841);
     let bind = m
         .get_one::<String>("bind")
-        .map_or("127.0.0.1", String::as_str);
+        .map_or(http_server::DEFAULT_BIND, String::as_str);
     let allowed_hosts = m
         .get_many::<String>("allow-host")
         .map(|vals| vals.cloned().collect())
         .unwrap_or_default();
     staff_server::serve_staff(staff_server::StaffServeConfig {
         db_path: db_path.to_owned(),
-        bind_addr: format!("{bind}:{port}"),
+        bind_addr: http_server::format_bind_addr(bind, port),
         allowed_hosts,
     })
     .await
@@ -480,7 +614,7 @@ async fn run_check_rules(db_path: &str, m: &ArgMatches) -> io::Result<coord_inta
         Some(v) => v,
         None => now()?,
     };
-    match read_check_rules_source(explicit_tsv, scope_flag)? {
+    match read_check_rules_source(db_path, explicit_tsv, scope_flag).await? {
         CheckRulesSource::PipedJson(payload) => Ok(coord_intake::check_rules(&payload, ts)),
         CheckRulesSource::DefaultLedger(payload) => {
             let ledger_reply = coord_intake::check_rules(&payload, ts);
@@ -497,7 +631,7 @@ async fn merge_dropped_work_into_rules(
     ledger_reply: coord_intake::Reply,
     ts: i64,
 ) -> io::Result<coord_intake::Reply> {
-    let Some(resolved_db) = resolve_coord_db_for_rules(db_path) else {
+    let Some(resolved_db) = paths::resolve_existing_db_path(db_path) else {
         return Ok(ledger_reply);
     };
     let monitor_path = format!("{resolved_db}.monitor.json");
@@ -537,26 +671,16 @@ async fn merge_dropped_work_into_rules(
     ))
 }
 
-fn resolve_coord_db_for_rules(db_path: &str) -> Option<String> {
-    if db_path != "_" && std::path::Path::new(db_path).exists() {
-        return Some(db_path.to_owned());
-    }
-    let home = std::env::var("HOME").ok()?;
-    let default_db = format!("{home}/Library/Application Support/Coord/coord.sqlite");
-    std::path::Path::new(&default_db)
-        .exists()
-        .then_some(default_db)
-}
-
-fn read_check_rules_source(
+async fn read_check_rules_source(
+    db_path: &str,
     explicit_tsv: Option<&str>,
     scope_flag: RulesScopeFlag,
 ) -> io::Result<CheckRulesSource> {
     if let Some(path) = explicit_tsv {
         let raw = std::fs::read_to_string(path)?;
-        return Ok(CheckRulesSource::DefaultLedger(build_waiting_tsv_payload(
-            &raw, scope_flag,
-        )));
+        return Ok(CheckRulesSource::DefaultLedger(
+            build_waiting_tsv_payload(db_path, &raw, scope_flag).await,
+        ));
     }
     if !io::stdin().is_terminal() {
         let stdin_text = read_stdin()?;
@@ -564,23 +688,23 @@ fn read_check_rules_source(
             return Ok(CheckRulesSource::PipedJson(stdin_text));
         }
     }
-    let home = std::env::var("HOME").map_err(|_| {
+    let default_path = paths::default_waiting_tsv_path().ok_or_else(|| {
         io::Error::other(
             "usage: coord _ check-rules [--all] [--waiting-tsv PATH] [unix-seconds] (or pipe JSON on stdin)",
         )
     })?;
-    let default_path = format!("{home}/coord/waiting.tsv");
     let raw = std::fs::read_to_string(&default_path).map_err(|_| {
         io::Error::other(format!(
-            "no stdin JSON and default ledger missing at {default_path}; usage: coord _ check-rules [--all] [--waiting-tsv PATH]"
+            "no stdin JSON and default ledger missing at {}; usage: coord _ check-rules [--all] [--waiting-tsv PATH]",
+            default_path.display()
         ))
     })?;
-    Ok(CheckRulesSource::DefaultLedger(build_waiting_tsv_payload(
-        &raw, scope_flag,
-    )))
+    Ok(CheckRulesSource::DefaultLedger(
+        build_waiting_tsv_payload(db_path, &raw, scope_flag).await,
+    ))
 }
 
-fn build_waiting_tsv_payload(raw: &str, scope_flag: RulesScopeFlag) -> String {
+async fn build_waiting_tsv_payload(db_path: &str, raw: &str, scope_flag: RulesScopeFlag) -> String {
     let mut obj = serde_json::json!({ "waiting_tsv": raw });
     match scope_flag {
         RulesScopeFlag::Full => {
@@ -588,7 +712,7 @@ fn build_waiting_tsv_payload(raw: &str, scope_flag: RulesScopeFlag) -> String {
         }
         RulesScopeFlag::Active => {
             obj["scope"] = serde_json::json!("active");
-            if let Some(open_prs) = load_local_open_prs() {
+            if let Some(open_prs) = load_local_open_prs(db_path).await {
                 obj["open_prs"] = serde_json::json!(open_prs);
             }
         }
@@ -596,29 +720,31 @@ fn build_waiting_tsv_payload(raw: &str, scope_flag: RulesScopeFlag) -> String {
     obj.to_string()
 }
 
-fn load_local_open_prs() -> Option<Vec<u64>> {
-    let home = std::env::var("HOME").ok()?;
-    let db_path = format!("{home}/.rsh-coord/work.db");
-    if !std::path::Path::new(&db_path).exists() {
+async fn load_local_open_prs(db_path: &str) -> Option<Vec<u64>> {
+    let resolved_db = paths::resolve_existing_db_path(db_path)?;
+    let cmd = serde_json::json!({
+        "kind": "load_workboard",
+        "project": coord_intake::DEFAULT_PROJECT
+    });
+    let reply = coord_intake::administer(&resolved_db, &cmd.to_string()).await;
+    if !reply.succeeded() {
         return None;
     }
-    let output = std::process::Command::new("sqlite3")
-        .args([
-            "-readonly",
-            &db_path,
-            "SELECT n FROM prs WHERE state='open'",
-        ])
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
+    let doc: serde_json::Value = serde_json::from_str(reply.json()).ok()?;
+    let tasks = doc.get("tasks").and_then(serde_json::Value::as_array)?;
+    let mut prs = BTreeSet::new();
+    for task in tasks {
+        if let Some(task_prs) = task.get("prs").and_then(serde_json::Value::as_array) {
+            for pr in task_prs {
+                if pr.get("state").and_then(serde_json::Value::as_str) == Some("open")
+                    && let Some(num) = pr.get("n").and_then(serde_json::Value::as_u64)
+                {
+                    prs.insert(num);
+                }
+            }
+        }
     }
-    let text = String::from_utf8(output.stdout).ok()?;
-    let prs: Vec<u64> = text
-        .lines()
-        .filter_map(|line| line.trim().parse::<u64>().ok())
-        .collect();
-    Some(prs)
+    (!prs.is_empty()).then(|| prs.into_iter().collect())
 }
 
 fn req_str<'a>(m: &'a ArgMatches, id: &str) -> io::Result<&'a str> {
@@ -710,6 +836,8 @@ mod tests {
             "mcp",
             "watch",
             "serve",
+            "run",
+            "backup",
             "serve-staff",
             "staff-copy",
             "feedback",
@@ -953,5 +1081,73 @@ mod tests {
         let (cmd, sub) = m.subcommand().unwrap();
         assert_eq!(cmd, "serve");
         assert_eq!(sub.get_one::<u16>("port").copied(), Some(7840));
+        assert_eq!(
+            sub.get_one::<String>("bind").map(String::as_str),
+            Some("127.0.0.1")
+        );
+    }
+
+    #[test]
+    fn backup_and_run_subcommands_parse_cleanly() {
+        let backup = build_cli()
+            .try_get_matches_from(["coord", "a.db", "backup", "/tmp/a.bak.sqlite"])
+            .unwrap();
+        let (cmd, sub) = backup.subcommand().unwrap();
+        assert_eq!(cmd, "backup");
+        assert_eq!(req_str(sub, "dest").unwrap(), "/tmp/a.bak.sqlite");
+
+        let run = build_cli()
+            .try_get_matches_from([
+                "coord",
+                "/var/lib/coord/coord.sqlite",
+                "run",
+                "--port",
+                "7840",
+                "--bind",
+                "127.0.0.1",
+                "--board-html",
+                "/opt/coord/board.html",
+                "--interval",
+                "45",
+                "--monitor-json",
+                "/var/lib/coord/coord.sqlite.monitor.json",
+                "--repo",
+                "org/repo",
+            ])
+            .unwrap();
+        let (run_cmd, run_sub) = run.subcommand().unwrap();
+        assert_eq!(run_cmd, "run");
+        assert_eq!(run_sub.get_one::<u16>("port").copied(), Some(7840));
+        assert_eq!(
+            run_sub.get_one::<String>("bind").map(String::as_str),
+            Some("127.0.0.1")
+        );
+        assert_eq!(run_sub.get_one::<u64>("interval").copied(), Some(45));
+        assert_eq!(
+            run_sub.get_one::<String>("board-html").map(String::as_str),
+            Some("/opt/coord/board.html")
+        );
+        assert_eq!(
+            run_sub
+                .get_one::<String>("monitor-json")
+                .map(String::as_str),
+            Some("/var/lib/coord/coord.sqlite.monitor.json")
+        );
+        assert_eq!(
+            run_sub.get_one::<String>("repo").map(String::as_str),
+            Some("org/repo")
+        );
+    }
+
+    #[test]
+    fn format_bind_addr_preserves_explicit_port_or_appends_default() {
+        use super::http_server::format_bind_addr;
+        assert_eq!(format_bind_addr("127.0.0.1", 7841), "127.0.0.1:7841");
+        assert_eq!(format_bind_addr("127.0.0.1:9999", 7841), "127.0.0.1:9999");
+        assert_eq!(format_bind_addr("[::1]:9999", 7841), "[::1]:9999");
+        assert_eq!(format_bind_addr("::1", 7841), "[::1]:7841");
+        assert_eq!(format_bind_addr("localhost:8080", 7841), "localhost:8080");
+        assert_eq!(format_bind_addr("localhost", 7841), "localhost:7841");
+        assert_eq!(format_bind_addr("", 7841), "127.0.0.1:7841");
     }
 }

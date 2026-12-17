@@ -25,6 +25,17 @@ pub use execution::{
 };
 mod fault;
 mod messaging;
+mod paseo;
+pub use paseo::{
+    ActiveTurnBehavior, AgentSnapshot, HANDSHAKE_TIMEOUT, HostDirectory, HostSelf, HostSummary,
+    MAX_REPLAY_PAGES, NormalizedMessage, PageNormalizeError, PaseoClient, PaseoClientError,
+    PaseoRoute, PaseoSessionTarget, PaseoSessionsConfig, PaseoSyncConfig, PriorCheckpoint,
+    RPC_TIMEOUT, RawTimelineEntry, RawTimelineItem, RawTimelinePage, ReadPageError, ReplayProof,
+    ResolvedSessions, SendAgentMessageParams, SendAgentMessageResponse, ServerInfo,
+    SessionConfigError, SyncPagePayload, TIMELINE_PAGE_LIMIT, TimelineCursor,
+    TimelineDiscontinuityFlags, TimelineReader, normalize_page, read_page, resolve_sessions,
+    sync_paseo_session,
+};
 mod project;
 mod requests;
 mod work;

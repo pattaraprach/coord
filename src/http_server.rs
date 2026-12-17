@@ -3,7 +3,7 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read as _, Write};
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -19,10 +19,12 @@ use serde_json::{Value, json};
 use tokio::net::TcpListener;
 
 use crate::owner::artifacts::{ARTIFACT_CSP, ArtifactStore};
+use crate::owner::questions;
+use crate::owner::sse::QuestionEventBus;
 use crate::owner::train::TrainReader;
 
 pub(crate) const DEFAULT_PORT: u16 = 7840;
-const DEFAULT_BIND_ADDR: &str = "127.0.0.1:7840";
+pub(crate) const DEFAULT_BIND: &str = "127.0.0.1";
 const MAX_BODY_BYTES: usize = 128 * 1024;
 const SNAPSHOT_PLACEHOLDER: &str =
     "<script id=\"snapshot\" type=\"application/json\">\"COORD_BOARD_DATA\"</script>";
@@ -31,6 +33,7 @@ const SNAPSHOT_NULL: &str = "<script id=\"snapshot\" type=\"application/json\">n
 #[derive(Debug, Clone)]
 pub(crate) struct ServeConfig {
     pub(crate) db_path: String,
+    pub(crate) bind: String,
     pub(crate) port: u16,
     pub(crate) monitor_json_path: Option<String>,
     pub(crate) owner_key_path: String,
@@ -46,6 +49,7 @@ struct AppState {
     expected_origin: String,
     train: TrainReader,
     artifacts: ArtifactStore,
+    question_events: QuestionEventBus,
 }
 
 struct JsonBody(Value);
@@ -69,12 +73,35 @@ impl<S: Send + Sync> FromRequest<S> for JsonBody {
     }
 }
 
+/// Format a `--bind` value and `--port` fallback into a `host:port` bind string,
+/// preserving any explicit port already present in `bind` (for example `127.0.0.1:7841`).
+pub(crate) fn format_bind_addr(bind: &str, port: u16) -> String {
+    let trimmed = bind.trim();
+    if trimmed.is_empty() {
+        return format!("{DEFAULT_BIND}:{port}");
+    }
+    if trimmed.parse::<SocketAddr>().is_ok() {
+        return trimmed.to_owned();
+    }
+    if let Ok(ip) = trimmed.parse::<IpAddr>() {
+        return SocketAddr::new(ip, port).to_string();
+    }
+    if let Some((host, raw_port)) = trimmed.rsplit_once(':')
+        && !host.is_empty()
+        && !host.contains(':')
+        && raw_port.parse::<u16>().is_ok()
+    {
+        return trimmed.to_owned();
+    }
+    format!("{trimmed}:{port}")
+}
+
+pub(crate) async fn bind_listener(bind: &str, port: u16) -> io::Result<TcpListener> {
+    TcpListener::bind(format_bind_addr(bind, port)).await
+}
+
 pub(crate) async fn serve(config: ServeConfig) -> io::Result<ExitCode> {
-    let listener = if config.port == DEFAULT_PORT {
-        TcpListener::bind(DEFAULT_BIND_ADDR).await?
-    } else {
-        TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], config.port))).await?
-    };
+    let listener = bind_listener(&config.bind, config.port).await?;
     serve_with_listener(listener, config, shutdown_signal()).await
 }
 
@@ -95,8 +122,9 @@ where
         .as_deref()
         .map(load_board_shell)
         .transpose()?;
-    let port = listener.local_addr()?.port();
-    let expected_host = format!("127.0.0.1:{port}");
+    let local_addr = listener.local_addr()?;
+    let port = local_addr.port();
+    let expected_host = local_addr.to_string();
     let expected_origin = format!("http://{expected_host}");
     writeln!(
         io::stdout().lock(),
@@ -116,6 +144,7 @@ where
         expected_origin,
         train: TrainReader::from_env(),
         artifacts: ArtifactStore::from_env(),
+        question_events: QuestionEventBus::new(),
     });
     axum::serve(listener, build_router(state))
         .with_graceful_shutdown(shutdown)
@@ -130,6 +159,11 @@ fn build_router(state: Arc<AppState>) -> Router {
             get(|State(s): State<Arc<AppState>>| std::future::ready(board_shell(&s))),
         )
         .route("/api/health", get(|| std::future::ready(health())))
+        .route("/api/question-events", get(handle_question_events))
+        .route(
+            "/api/questions",
+            get(handle_questions_get).post(handle_questions_post),
+        )
         .route("/api/train", get(handle_train))
         .route("/api/files", get(handle_files_list))
         .route("/api/files/{id}", get(handle_file_read))
@@ -263,6 +297,27 @@ fn board_shell(state: &AppState) -> Response {
     }
 }
 
+async fn handle_question_events(State(state): State<Arc<AppState>>) -> Response {
+    state.question_events.subscribe_sse().into_response()
+}
+
+async fn handle_questions_get(State(state): State<Arc<AppState>>) -> Response {
+    questions::handle_get(&state.db_path, now_unix_secs()).await
+}
+
+async fn handle_questions_post(
+    State(state): State<Arc<AppState>>,
+    JsonBody(data): JsonBody,
+) -> Response {
+    questions::handle_post(
+        &state.db_path,
+        &data,
+        now_unix_secs(),
+        &state.question_events,
+    )
+    .await
+}
+
 async fn handle_train(State(state): State<Arc<AppState>>) -> Response {
     json_response(StatusCode::OK, state.train.read().await)
 }
@@ -310,7 +365,10 @@ async fn handle_get(
 ) -> Response {
     let now_secs = now_unix_secs();
     let reply = match endpoint.as_str() {
-        "board" => coord_intake::board(&state.db_path).await,
+        "board" => {
+            let board_reply = coord_intake::board(&state.db_path).await;
+            return board_reply_to_http(&board_reply);
+        }
         "status" => coord_intake::status(&state.db_path).await,
         "rotation" => coord_intake::rotation(&state.db_path).await,
         "answers" => {
@@ -349,13 +407,13 @@ async fn handle_post(
         "resolve" => handle_resolve(&state, &mut data).await,
         "review" => handle_review(&state, &mut data).await,
         "answers/enqueue" => {
-            reply_to_http(&administer_answers(&state, &mut data, "enqueue_answers", now_secs).await)
+            handle_answers_mutation(&state, &mut data, "enqueue_answers", now_secs).await
         }
         "answers/move" => {
-            reply_to_http(&administer_answers(&state, &mut data, "move_answers", now_secs).await)
+            handle_answers_mutation(&state, &mut data, "move_answers", now_secs).await
         }
         "answers/report" => {
-            reply_to_http(&administer_answers(&state, &mut data, "report_answer", now_secs).await)
+            handle_answers_mutation(&state, &mut data, "report_answer", now_secs).await
         }
         _ => json_response(StatusCode::NOT_FOUND, json!({})),
     }
@@ -568,6 +626,19 @@ async fn handle_link(state: &AppState, data: &Value) -> Response {
     reply_to_http(&coord_intake::suggest(&state.db_path, &payload.to_string()).await)
 }
 
+async fn handle_answers_mutation(
+    state: &AppState,
+    data: &mut Value,
+    kind: &str,
+    now_secs: i64,
+) -> Response {
+    let reply = administer_answers(state, data, kind, now_secs).await;
+    if reply.succeeded() {
+        state.question_events.notify_refresh();
+    }
+    reply_to_http(&reply)
+}
+
 async fn administer_answers(
     state: &AppState,
     data: &mut Value,
@@ -606,6 +677,21 @@ fn json_response(status: StatusCode, value: Value) -> Response {
     (status, Json(value)).into_response()
 }
 
+fn board_reply_to_http(reply: &coord_intake::Reply) -> Response {
+    let mut body: Value = serde_json::from_str(reply.json()).unwrap_or_else(|_| json!({}));
+    if reply.succeeded()
+        && let Some(obj) = body.as_object_mut()
+    {
+        obj.insert("questionsEnabled".to_owned(), Value::Bool(true));
+    }
+    let status = if reply.succeeded() {
+        StatusCode::OK
+    } else {
+        StatusCode::CONFLICT
+    };
+    json_response(status, body)
+}
+
 fn reply_to_http(reply: &coord_intake::Reply) -> Response {
     let body: Value = serde_json::from_str(reply.json()).unwrap_or_else(|_| json!({}));
     let status = if reply.succeeded() {
@@ -616,7 +702,7 @@ fn reply_to_http(reply: &coord_intake::Reply) -> Response {
     json_response(status, body)
 }
 
-async fn shutdown_signal() {
+pub(crate) async fn shutdown_signal() {
     let ctrl_c = async {
         let _ = tokio::signal::ctrl_c().await;
     };
@@ -687,7 +773,7 @@ fn generate_random_owner_key() -> io::Result<String> {
     let mut random = [0_u8; 32];
     let mut urandom = File::open("/dev/urandom")?;
     urandom.read_exact(&mut random)?;
-    Ok(encode_hex_lower(&random))
+    Ok(hex::encode(random))
 }
 
 #[cfg(not(unix))]
@@ -695,16 +781,6 @@ fn generate_random_owner_key() -> io::Result<String> {
     Err(io::Error::other(
         "automatic owner key creation requires unix /dev/urandom",
     ))
-}
-
-fn encode_hex_lower(bytes: &[u8]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for &byte in bytes {
-        out.push(char::from(HEX[usize::from(byte >> 4)]));
-        out.push(char::from(HEX[usize::from(byte & 0x0f)]));
-    }
-    out
 }
 
 fn load_board_shell(path: &str) -> io::Result<String> {

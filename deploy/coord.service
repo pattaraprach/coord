@@ -1,7 +1,7 @@
 [Unit]
-Description=Coord private Owner Board (native Rust, loopback-only)
-# Run the companion monitor loop in a separate unit (coord-watch.service) using:
-#   ExecStart=/opt/coord/coord /var/lib/coord/coord.sqlite watch --repo $COORD_REPO --interval 60 --monitor-json /var/lib/coord/coord.sqlite.monitor.json
+Description=Coord private Owner Board and monitor loop (native Rust, loopback-only)
+# Unified `coord run` hosts both the loopback Owner HTTP server and the native watch loop
+# (enabled when COORD_REPO is configured in /etc/coord.env) with unified SIGINT/SIGTERM shutdown.
 # See deploy/README.md for the complete VPS cutover setup.
 After=network-online.target
 Wants=network-online.target
@@ -14,7 +14,7 @@ StateDirectory=coord
 StateDirectoryMode=0750
 WorkingDirectory=/opt/coord
 EnvironmentFile=-/etc/coord.env
-ExecStart=/opt/coord/coord /var/lib/coord/coord.sqlite serve --port 7840 --monitor-json /var/lib/coord/coord.sqlite.monitor.json
+ExecStart=/opt/coord/coord /var/lib/coord/coord.sqlite run --port 7840 --monitor-json /var/lib/coord/coord.sqlite.monitor.json
 Restart=on-failure
 RestartSec=5
 # Group-readable SQLite files (0640) allow read-only coord-staff access;
