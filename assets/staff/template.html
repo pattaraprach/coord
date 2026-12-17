@@ -1,0 +1,4165 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="sky-guild">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The Sky Guild — Coord Staff Status</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='0' y2='1'%3E%3Cstop offset='0' stop-color='%2323839b'/%3E%3Cstop offset='1' stop-color='%230e485c'/%3E%3C/linearGradient%3E%3C/defs%3E%3Cpath d='M32 6L54 15v18c0 13-9.5 22-22 26C19.5 55 10 46 10 33V15z' fill='url(%23g)' stroke='%23e8be66' stroke-width='4'/%3E%3Cpath d='M22 42l19-19M42 42L23 23' stroke='%23fae39e' stroke-width='5' stroke-linecap='round'/%3E%3C/svg%3E">
+<style>
+  /* ==========================================================================
+     1. Design Tokens — Sky Guild (default) & Simple Minimal Mode
+     ========================================================================== */
+  :root {
+    --font-display: "Iowan Old Style", "Palatino Linotype", "Book Antiqua", Georgia, serif;
+    --font-sans: ui-rounded, "SF Pro Rounded", "Avenir Next", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+
+    --ink: #17273d;
+    --ink-soft: #435770;
+    --ink-muted: #657992;
+
+    --parchment-top: #fffdf8;
+    --parchment-mid: #fbf4e4;
+    --parchment-bot: #f3e6cc;
+    --parchment-border: #cfa668;
+    --parchment-border-strong: #b6833c;
+
+    --gold-light: #fff1c2;
+    --gold-mid: #e6ba60;
+    --gold-deep: #b87e26;
+    --gold-ink: #5a380c;
+
+    --teal-top: #1d7085;
+    --teal-mid: #115368;
+    --teal-deep: #0b3c4d;
+    --cyan-gem: #4ee3ff;
+
+    --bug-bg: #c8322a;
+    --bug-fg: #ffffff;
+    --imp-bg: #1e6f9e;
+    --imp-fg: #ffffff;
+
+    --stage-received: #c78b2e;
+    --stage-working: #13687f;
+    --stage-checking: #2d66a8;
+    --stage-ready: #1f8a52;
+
+    --shadow-card: 0 4px 12px rgba(17, 57, 88, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.88);
+    --shadow-card-hover: 0 8px 20px rgba(17, 57, 88, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.96);
+    --shadow-bar: 0 6px 20px rgba(14, 52, 84, 0.18), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+    --shadow-modal: 0 26px 64px rgba(8, 30, 52, 0.45);
+  }
+
+  html[data-theme="simple"] {
+    --font-display: ui-rounded, "SF Pro Rounded", "Avenir Next", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+    --ink: #1e1d1a;
+    --ink-soft: #57534e;
+    --ink-muted: #78716c;
+
+    --parchment-top: #ffffff;
+    --parchment-mid: #ffffff;
+    --parchment-bot: #ffffff;
+    --parchment-border: #e7e5e0;
+    --parchment-border-strong: #d6d3cb;
+
+    --teal-top: #1f2937;
+    --teal-mid: #111827;
+    --teal-deep: #111827;
+
+    --bug-bg: #fee2e2;
+    --bug-fg: #b91c1c;
+    --imp-bg: #e0f2fe;
+    --imp-fg: #0369a1;
+
+    --shadow-card: 0 1px 3px rgba(24, 24, 27, 0.05);
+    --shadow-card-hover: 0 6px 16px rgba(24, 24, 27, 0.08);
+    --shadow-bar: 0 1px 3px rgba(24, 24, 27, 0.05);
+    --shadow-modal: 0 22px 54px rgba(15, 23, 42, 0.24);
+  }
+
+  *, *::before, *::after {
+    box-sizing: border-box;
+  }
+
+  html, body {
+    margin: 0;
+    padding: 0;
+    min-height: 100%;
+  }
+
+  body {
+    font-family: var(--font-sans);
+    color: var(--ink);
+    line-height: 1.45;
+    -webkit-font-smoothing: antialiased;
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+    background: linear-gradient(180deg, #3ba4db 0%, #5cb9e8 30%, #87cff2 64%, #c5e8fa 90%, #e5f5fd 100%);
+    background-attachment: fixed;
+    overflow-x: hidden;
+  }
+
+  html[data-theme="simple"] body {
+    background: #f8f7f4;
+    background-attachment: scroll;
+  }
+
+  button, input, select {
+    font: inherit;
+    color: inherit;
+  }
+
+  button:focus-visible,
+  input:focus-visible,
+  select:focus-visible {
+    outline: 3px solid rgba(78, 227, 255, 0.85);
+    outline-offset: 2px;
+  }
+
+  html[data-theme="simple"] button:focus-visible,
+  html[data-theme="simple"] input:focus-visible,
+  html[data-theme="simple"] select:focus-visible {
+    outline: 2.5px solid #2563eb;
+    outline-offset: 2px;
+  }
+
+  /* ==========================================================================
+     2. Sky Guild Scenic Backdrop Layer
+     ========================================================================== */
+  .sky-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 0;
+    pointer-events: none;
+    overflow: hidden;
+  }
+
+  .sky-panorama {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: min(52vh, 470px);
+    background-image:
+      linear-gradient(180deg, rgba(12, 62, 108, 0.26) 0%, rgba(12, 62, 108, 0) 28%),
+      url("{{ASSET:sky-islands}}");
+    background-size: cover;
+    background-position: center 20%;
+    background-repeat: no-repeat;
+    -webkit-mask-image: linear-gradient(180deg, rgba(0, 0, 0, 1) 0%, rgba(0, 0, 0, 0.96) 56%, rgba(0, 0, 0, 0) 100%);
+    mask-image: linear-gradient(180deg, rgba(0, 0, 0, 1) 0%, rgba(0, 0, 0, 0.96) 56%, rgba(0, 0, 0, 0) 100%);
+  }
+
+  .sky-cloud {
+    position: absolute;
+    border-radius: 999px;
+    background: radial-gradient(ellipse at center, rgba(255, 255, 255, 0.62) 0%, rgba(255, 255, 255, 0) 72%);
+    filter: blur(6px);
+    opacity: 0.55;
+  }
+
+  .sky-cloud-1 {
+    top: 58px;
+    left: -180px;
+    width: 340px;
+    height: 76px;
+    animation: cloudDriftA 56s linear infinite;
+  }
+
+  .sky-cloud-2 {
+    top: 168px;
+    left: -260px;
+    width: 440px;
+    height: 92px;
+    opacity: 0.4;
+    animation: cloudDriftB 74s linear infinite;
+  }
+
+  .sky-bottom-mist {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: 180px;
+    background: linear-gradient(180deg, rgba(235, 247, 255, 0) 0%, rgba(238, 248, 255, 0.72) 55%, rgba(246, 251, 255, 0.95) 100%);
+  }
+
+  html[data-theme="simple"] .sky-backdrop {
+    display: none;
+  }
+
+  /* ==========================================================================
+     3. Main App Shell (Sidebar + Content Column)
+     ========================================================================== */
+  .app-shell {
+    position: relative;
+    z-index: 1;
+    width: 100%;
+    max-width: 1480px;
+    flex: 1 0 auto;
+    margin: 0 auto;
+    padding: 12px 22px 0 16px;
+    display: grid;
+    grid-template-columns: 228px minmax(0, 1fr);
+    gap: 18px;
+    align-items: start;
+  }
+
+  html[data-theme="simple"] .app-shell {
+    max-width: 1380px;
+    padding: 0;
+    gap: 0;
+    grid-template-columns: 232px minmax(0, 1fr);
+    align-items: stretch;
+  }
+
+  /* ==========================================================================
+     4. Ornate Sky Guild Sidebar (and Simple Minimal Sidebar)
+     ========================================================================== */
+  .sidebar {
+    position: sticky;
+    top: 14px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding: 10px 12px 14px;
+    border-radius: 26px;
+    background: linear-gradient(180deg, #fffdf7 0%, #f9f0de 52%, #f1e3c7 100%);
+    border: 2.5px solid #d5a95d;
+    box-shadow:
+      0 10px 28px rgba(13, 50, 82, 0.24),
+      inset 0 0 0 3px rgba(255, 250, 236, 0.85),
+      inset 0 0 0 4.5px rgba(202, 152, 72, 0.45);
+  }
+
+  html[data-theme="simple"] .sidebar {
+    position: sticky;
+    top: 0;
+    height: 100vh;
+    align-items: stretch;
+    padding: 24px 16px 20px;
+    border-radius: 0;
+    background: #ffffff;
+    border: none;
+    border-right: 1px solid #e7e5e0;
+    box-shadow: none;
+  }
+
+  /* Coord Winged Crest */
+  .brand-crest {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    width: 100%;
+    margin-bottom: 10px;
+  }
+
+  .brand-wings-svg {
+    width: 186px;
+    height: 62px;
+    margin-top: -18px;
+    filter: drop-shadow(0 3px 6px rgba(15, 48, 76, 0.25));
+  }
+
+  .brand-plaque {
+    width: 100%;
+    margin-top: -10px;
+    padding: 7px 14px;
+    border-radius: 14px;
+    background: linear-gradient(180deg, var(--teal-top) 0%, var(--teal-mid) 58%, var(--teal-deep) 100%);
+    border: 2px solid #e2b963;
+    box-shadow: 0 4px 10px rgba(9, 44, 62, 0.3), inset 0 1px 0 rgba(162, 232, 248, 0.35);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+  }
+
+  .brand-rings {
+    width: 26px;
+    height: 18px;
+    flex-shrink: 0;
+  }
+
+  .brand-name {
+    font-family: var(--font-display);
+    font-size: 22px;
+    font-weight: 700;
+    letter-spacing: 0.01em;
+    color: #fffaf0;
+    text-shadow: 0 1px 3px rgba(6, 28, 42, 0.55);
+  }
+
+  html[data-theme="simple"] .brand-crest {
+    align-items: flex-start;
+    margin-bottom: 20px;
+  }
+
+  html[data-theme="simple"] .brand-wings-svg {
+    display: none;
+  }
+
+  html[data-theme="simple"] .brand-plaque {
+    margin-top: 0;
+    padding: 6px 8px;
+    border-radius: 10px;
+    background: transparent;
+    border: none;
+    box-shadow: none;
+    justify-content: flex-start;
+    gap: 10px;
+  }
+
+  html[data-theme="simple"] .brand-name {
+    color: #18181b;
+    font-size: 19px;
+    font-weight: 800;
+    letter-spacing: -0.02em;
+    text-shadow: none;
+  }
+
+  /* Sidebar Navigation */
+  .side-nav {
+    width: 100%;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin-bottom: 12px;
+  }
+
+  .nav-btn {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 13px;
+    border-radius: 13px;
+    border: 1.5px solid #d7b77d;
+    background: linear-gradient(180deg, #fffdf8 0%, #f5ebd5 100%);
+    color: var(--ink);
+    font-size: 14.5px;
+    font-weight: 700;
+    cursor: pointer;
+    box-shadow: 0 2px 5px rgba(48, 34, 12, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+    transition: transform 0.16s ease, box-shadow 0.16s ease, border-color 0.16s ease;
+    text-align: left;
+  }
+
+  .nav-btn:hover {
+    transform: translateY(-1px);
+    border-color: #c28e3d;
+    box-shadow: 0 4px 10px rgba(48, 34, 12, 0.13);
+  }
+
+  .nav-btn.is-active {
+    background: linear-gradient(180deg, #fce29a 0%, #ebb956 54%, #d69d37 100%);
+    border-color: #a46e1c;
+    color: #2c1b05;
+    box-shadow: 0 3px 10px rgba(132, 84, 14, 0.25), inset 0 1px 0 rgba(255, 249, 224, 0.9);
+  }
+
+  .nav-btn svg {
+    width: 18px;
+    height: 18px;
+    flex-shrink: 0;
+  }
+
+  .nav-count {
+    margin-left: auto;
+    font-size: 12px;
+    font-weight: 800;
+    padding: 1px 7px;
+    border-radius: 999px;
+    background: rgba(23, 39, 61, 0.1);
+    color: var(--ink);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .nav-btn.is-active .nav-count {
+    background: rgba(66, 38, 6, 0.16);
+    color: #2c1b05;
+  }
+
+  html[data-theme="simple"] .nav-btn {
+    border: 1px solid transparent;
+    background: transparent;
+    box-shadow: none;
+    border-radius: 10px;
+    padding: 9px 11px;
+    color: #57534e;
+    font-size: 14px;
+    font-weight: 600;
+  }
+
+  html[data-theme="simple"] .nav-btn:hover {
+    transform: none;
+    background: #f5f4f0;
+    border-color: transparent;
+    color: #18181b;
+    box-shadow: none;
+  }
+
+  html[data-theme="simple"] .nav-btn.is-active {
+    background: #f0eee9;
+    border-color: #e4e1d9;
+    color: #18181b;
+    font-weight: 700;
+    box-shadow: none;
+  }
+
+  /* Theme Segmented Toggle */
+  .theme-switch-box {
+    width: 100%;
+    padding: 4px;
+    border-radius: 13px;
+    background: rgba(20, 64, 90, 0.08);
+    border: 1px solid rgba(182, 131, 60, 0.35);
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 4px;
+    margin-bottom: 10px;
+  }
+
+  html[data-theme="simple"] .theme-switch-box {
+    background: #f3f2ee;
+    border: 1px solid #e7e5e0;
+    border-radius: 10px;
+    margin-top: auto;
+    margin-bottom: 0;
+  }
+
+  .theme-opt {
+    border: none;
+    border-radius: 9px;
+    padding: 6px 8px;
+    font-size: 12px;
+    font-weight: 700;
+    background: transparent;
+    color: var(--ink-soft);
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    transition: background-color 0.16s ease, color 0.16s ease, box-shadow 0.16s ease;
+  }
+
+  .theme-opt:hover {
+    color: var(--ink);
+  }
+
+  .theme-opt.is-active {
+    background: linear-gradient(180deg, #1b6f84 0%, #0f4d60 100%);
+    color: #fffaf0;
+    box-shadow: 0 2px 6px rgba(10, 48, 66, 0.26);
+  }
+
+  html[data-theme="simple"] .theme-opt.is-active {
+    background: #ffffff;
+    color: #18181b;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.09);
+  }
+
+  /* Hanging Banner + Glowing Lantern Ornament */
+  .sidebar-ornaments {
+    position: relative;
+    width: 100%;
+    height: 76px;
+    display: flex;
+    align-items: flex-start;
+    justify-content: center;
+    margin: 2px 0 -22px;
+    pointer-events: none;
+  }
+
+  .feather-tapestry-svg {
+    width: 58px;
+    height: 72px;
+    filter: drop-shadow(0 3px 5px rgba(17, 47, 74, 0.22));
+  }
+
+  .lantern-wrap {
+    position: absolute;
+    right: 6px;
+    top: -4px;
+    width: 44px;
+    height: 66px;
+    transform-origin: 50% 4px;
+    animation: lanternSway 5.4s ease-in-out infinite;
+  }
+
+  .lantern-halo {
+    position: absolute;
+    left: 50%;
+    top: 38px;
+    width: 46px;
+    height: 46px;
+    transform: translate(-50%, -50%);
+    border-radius: 50%;
+    background: radial-gradient(circle, rgba(255, 211, 98, 0.62) 0%, rgba(255, 185, 58, 0.18) 52%, rgba(255, 185, 58, 0) 75%);
+    animation: lanternFlicker 3.2s ease-in-out infinite;
+  }
+
+  .lantern-svg {
+    position: relative;
+    width: 44px;
+    height: 66px;
+  }
+
+  html[data-theme="simple"] .sidebar-ornaments,
+  html[data-theme="simple"] .artisan-stage,
+  html[data-theme="simple"] .sidebar-plaque {
+    display: none;
+  }
+
+  /* Animated Bluebird Artisan at Anvil */
+  .artisan-stage {
+    position: relative;
+    width: 204px;
+    aspect-ratio: 590 / 838;
+    margin: 2px auto 4px;
+    user-select: none;
+    pointer-events: none;
+  }
+
+  .artisan-body-wrap {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    transform-origin: 48% 62%;
+    animation: artisanBreathe 1.8s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
+  }
+
+  .artisan-img {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    display: block;
+  }
+
+  .artisan-body {
+    filter: drop-shadow(0 6px 10px rgba(17, 49, 76, 0.22));
+  }
+
+  .artisan-hammer {
+    transform-origin: 59.5% 32.5%;
+    animation: artisanHammerSwing 1.8s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+    filter: drop-shadow(0 3px 4px rgba(17, 49, 76, 0.2));
+  }
+
+  /* Blinking eyelids aligned to bluebird eyes */
+  .artisan-blink-svg {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+  }
+
+  .bird-eyelid {
+    opacity: 0;
+    animation: birdBlink 4.2s ease-in-out infinite;
+  }
+
+  /* Forge Impact Glow + Flying Sparks */
+  .artisan-forge-glow {
+    position: absolute;
+    left: 71%;
+    top: 39.2%;
+    width: 56px;
+    height: 36px;
+    transform: translate(-50%, -50%);
+    border-radius: 50%;
+    background: radial-gradient(ellipse at center, rgba(255, 250, 210, 0.95) 0%, rgba(255, 198, 66, 0.72) 42%, rgba(255, 146, 36, 0) 76%);
+    mix-blend-mode: screen;
+    animation: anvilGlowPulse 1.8s ease-out infinite;
+  }
+
+  .artisan-sparks {
+    position: absolute;
+    left: 71%;
+    top: 39.2%;
+    width: 1px;
+    height: 1px;
+    pointer-events: none;
+  }
+
+  .artisan-spark {
+    position: absolute;
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    background: radial-gradient(circle, #fffdf0 0%, #ffd557 55%, #ff8c1a 100%);
+    box-shadow: 0 0 6px rgba(255, 206, 72, 0.9);
+    opacity: 0;
+    animation: sparkBurst 1.8s cubic-bezier(0.16, 0.88, 0.34, 1) infinite;
+  }
+
+  .artisan-spark:nth-child(1) { --sx: -24px; --sy: -32px; --sc: 1.0; animation-delay: 0s; }
+  .artisan-spark:nth-child(2) { --sx: 22px;  --sy: -38px; --sc: 1.1; animation-delay: 0.02s; }
+  .artisan-spark:nth-child(3) { --sx: -34px; --sy: -16px; --sc: 0.8; animation-delay: 0.03s; }
+  .artisan-spark:nth-child(4) { --sx: 32px;  --sy: -20px; --sc: 0.85; animation-delay: 0.01s; }
+  .artisan-spark:nth-child(5) { --sx: 6px;   --sy: -44px; --sc: 0.95; animation-delay: 0.04s; }
+  .artisan-spark:nth-child(6) { --sx: -12px; --sy: -40px; --sc: 0.75; animation-delay: 0.02s; }
+  .artisan-spark:nth-child(7) { --sx: 15px;  --sy: -26px; --sc: 0.7; animation-delay: 0.05s; }
+  .artisan-spark:nth-child(8) { --sx: -28px; --sy: -26px; --sc: 0.65; animation-delay: 0.04s; }
+
+  .sidebar-plaque {
+    width: 100%;
+    padding: 8px 12px;
+    border-radius: 13px;
+    text-align: center;
+    font-family: var(--font-display);
+    font-size: 16px;
+    font-weight: 700;
+    color: var(--ink);
+    background: linear-gradient(180deg, #fffdf8 0%, #f1e3c7 100%);
+    border: 2px solid #cfa564;
+    box-shadow: 0 3px 8px rgba(17, 49, 76, 0.16), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  }
+
+  .simple-sidebar-note {
+    display: none;
+  }
+
+  html[data-theme="simple"] .simple-sidebar-note {
+    display: block;
+    font-size: 12px;
+    color: #78716c;
+    margin-top: 12px;
+    padding: 0 6px;
+    line-height: 1.4;
+  }
+
+  /* ==========================================================================
+     5. Main Content Area & Top Banner Header
+     ========================================================================== */
+  .main-col {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding-bottom: 18px;
+  }
+
+  html[data-theme="simple"] .main-col {
+    padding: 26px 32px 44px;
+    gap: 16px;
+  }
+
+  .top-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    min-height: 54px;
+    padding: 4px 4px 2px;
+  }
+
+  .guild-heading {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin: 0;
+    font-family: var(--font-display);
+    font-size: clamp(24px, 3vw, 34px);
+    font-weight: 700;
+    letter-spacing: 0.005em;
+    color: #ffffff;
+    text-shadow: 0 2px 12px rgba(8, 36, 68, 0.72), 0 1px 3px rgba(8, 32, 56, 0.85);
+  }
+
+  .guild-quill {
+    width: 30px;
+    height: 30px;
+    flex-shrink: 0;
+    filter: drop-shadow(0 2px 4px rgba(10, 44, 78, 0.45));
+  }
+
+  html[data-theme="simple"] .guild-heading {
+    color: #18181b;
+    font-size: 24px;
+    font-weight: 800;
+    letter-spacing: -0.025em;
+    text-shadow: none;
+  }
+
+  html[data-theme="simple"] .guild-quill {
+    display: none;
+  }
+
+  .top-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+
+  .live-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    padding: 7px 13px;
+    border-radius: 999px;
+    background: rgba(255, 252, 244, 0.92);
+    border: 1.5px solid #d9b574;
+    box-shadow: 0 3px 10px rgba(12, 48, 78, 0.16);
+    font-size: 12.5px;
+    font-weight: 700;
+    color: var(--ink-soft);
+  }
+
+  .live-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: #1ca661;
+    position: relative;
+    flex-shrink: 0;
+  }
+
+  .live-dot::after {
+    content: "";
+    position: absolute;
+    inset: -4px;
+    border-radius: 50%;
+    background: #1ca661;
+    opacity: 0.35;
+    animation: livePulse 2.2s ease-out infinite;
+  }
+
+  .live-pill.is-soft .live-dot,
+  .live-pill.is-soft .live-dot::after {
+    background: #d97706;
+  }
+
+  html[data-theme="simple"] .live-pill {
+    background: #ffffff;
+    border: 1px solid #e7e5e0;
+    box-shadow: none;
+    color: #57534e;
+  }
+
+  .icon-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    height: 34px;
+    padding: 0 12px;
+    border-radius: 999px;
+    border: 1.5px solid #d9b574;
+    background: linear-gradient(180deg, #fffdf8 0%, #f5ebd5 100%);
+    color: var(--ink);
+    font-size: 12.5px;
+    font-weight: 700;
+    cursor: pointer;
+    box-shadow: 0 3px 10px rgba(12, 48, 78, 0.14);
+    transition: transform 0.16s ease, border-color 0.16s ease;
+  }
+
+  .icon-btn:hover {
+    transform: translateY(-1px);
+    border-color: #b88130;
+  }
+
+  .icon-btn svg {
+    width: 14px;
+    height: 14px;
+  }
+
+  .icon-btn.is-spinning svg {
+    animation: spinOnce 0.8s linear infinite;
+  }
+
+  html[data-theme="simple"] .icon-btn {
+    background: #ffffff;
+    border: 1px solid #e7e5e0;
+    box-shadow: none;
+    color: #44403c;
+  }
+
+  html[data-theme="simple"] .icon-btn:hover {
+    transform: none;
+    background: #f5f4f0;
+    border-color: #d6d3cb;
+  }
+
+  /* Mobile Theme Button (shown only when sidebar collapses) */
+  .mobile-theme-btn {
+    display: none;
+  }
+
+  /* ==========================================================================
+     6. Ornate 5-Pill Status Filter Bar
+     ========================================================================== */
+  .status-bar {
+    position: relative;
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 6px;
+    padding: 8px 10px;
+    border-radius: 26px;
+    background: linear-gradient(180deg, #fffdf9 0%, #f8eed8 100%);
+    border: 2.5px solid #d4a65a;
+    box-shadow: var(--shadow-bar), inset 0 0 0 2px rgba(255, 250, 236, 0.85);
+  }
+
+  html[data-theme="simple"] .status-bar {
+    padding: 5px;
+    border-radius: 14px;
+    background: #f1efe9;
+    border: 1px solid #e7e5e0;
+    box-shadow: none;
+    gap: 4px;
+  }
+
+  .status-pill {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 7px;
+    padding: 9px 10px;
+    border-radius: 18px;
+    border: 1.5px solid transparent;
+    background: transparent;
+    color: var(--ink);
+    font-size: 14px;
+    font-weight: 700;
+    cursor: pointer;
+    transition: transform 0.16s ease, background-color 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease;
+    white-space: nowrap;
+    min-width: 0;
+  }
+
+  .status-pill:hover {
+    background: rgba(217, 174, 96, 0.16);
+    transform: translateY(-1px);
+  }
+
+  .status-pill.is-active {
+    background: linear-gradient(180deg, var(--teal-top) 0%, var(--teal-mid) 56%, var(--teal-deep) 100%);
+    border-color: #ebc46c;
+    color: #ffffff;
+    box-shadow: 0 4px 12px rgba(10, 48, 66, 0.34), inset 0 1px 0 rgba(162, 235, 252, 0.36);
+    transform: translateY(-1px);
+  }
+
+  /* Glowing Cyan Top Diamond on Active Pill in Sky Guild */
+  .status-pill.is-active::before {
+    content: "";
+    position: absolute;
+    top: -7px;
+    left: 50%;
+    width: 11px;
+    height: 11px;
+    transform: translateX(-50%) rotate(45deg);
+    background: linear-gradient(135deg, #aef6ff 0%, #27c7f0 55%, #0a82b5 100%);
+    border: 1.5px solid #f7d683;
+    box-shadow: 0 0 8px rgba(78, 227, 255, 0.75);
+    animation: gemShimmer 2.8s ease-in-out infinite;
+  }
+
+  .status-pill-icon {
+    width: 34px;
+    height: 22px;
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .status-pill-icon svg {
+    width: 34px;
+    height: 22px;
+    overflow: visible;
+  }
+
+  .status-pill-label {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .status-pill-count {
+    font-size: 13px;
+    font-weight: 800;
+    min-width: 24px;
+    padding: 1px 7px;
+    border-radius: 999px;
+    background: rgba(154, 114, 52, 0.14);
+    color: var(--ink);
+    font-variant-numeric: tabular-nums;
+    flex-shrink: 0;
+  }
+
+  .status-pill.is-active .status-pill-count {
+    background: rgba(255, 255, 255, 0.92);
+    color: var(--teal-deep);
+  }
+
+  html[data-theme="simple"] .status-pill {
+    border-radius: 10px;
+    padding: 8px 10px;
+    font-size: 13.5px;
+    font-weight: 600;
+    color: #57534e;
+    border-color: transparent;
+  }
+
+  html[data-theme="simple"] .status-pill:hover {
+    transform: none;
+    background: rgba(255, 255, 255, 0.65);
+    color: #18181b;
+  }
+
+  html[data-theme="simple"] .status-pill.is-active {
+    background: #ffffff;
+    border-color: #e4e1d9;
+    color: #18181b;
+    font-weight: 700;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+    transform: none;
+  }
+
+  html[data-theme="simple"] .status-pill.is-active::before {
+    display: none;
+  }
+
+  html[data-theme="simple"] .status-pill-icon {
+    width: 16px;
+    height: 16px;
+  }
+
+  html[data-theme="simple"] .status-pill-icon svg {
+    width: 16px;
+    height: 16px;
+  }
+
+  html[data-theme="simple"] .status-pill-count {
+    background: #e7e5e0;
+    color: #44403c;
+    font-size: 12px;
+  }
+
+  html[data-theme="simple"] .status-pill.is-active .status-pill-count {
+    background: #18181b;
+    color: #ffffff;
+  }
+
+  /* ==========================================================================
+     7. Secondary Search & Filter Toolbar
+     ========================================================================== */
+  .toolbar {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    flex-wrap: wrap;
+    padding: 9px 14px;
+    border-radius: 18px;
+    background: rgba(25, 118, 166, 0.28);
+    border: 1.5px solid rgba(255, 255, 255, 0.42);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+    box-shadow: 0 4px 14px rgba(12, 56, 92, 0.12);
+  }
+
+  html[data-theme="simple"] .toolbar {
+    padding: 0;
+    border-radius: 0;
+    background: transparent;
+    border: none;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    box-shadow: none;
+  }
+
+  .search-wrap {
+    position: relative;
+    flex: 1 1 260px;
+    max-width: 440px;
+    display: flex;
+    align-items: center;
+  }
+
+  .search-icon {
+    position: absolute;
+    left: 13px;
+    width: 16px;
+    height: 16px;
+    color: #2f5b78;
+    pointer-events: none;
+  }
+
+  html[data-theme="simple"] .search-icon {
+    color: #78716c;
+  }
+
+  .search-input {
+    width: 100%;
+    height: 38px;
+    padding: 0 34px 0 38px;
+    border-radius: 999px;
+    border: 1.5px solid rgba(255, 255, 255, 0.72);
+    background: rgba(242, 250, 255, 0.88);
+    color: var(--ink);
+    font-size: 14px;
+    font-weight: 500;
+    box-shadow: inset 0 1px 3px rgba(17, 57, 88, 0.12);
+    transition: background-color 0.15s ease, border-color 0.15s ease;
+  }
+
+  .search-input::placeholder {
+    color: #466c86;
+  }
+
+  .search-input:focus {
+    background: #ffffff;
+    border-color: #f4d382;
+  }
+
+  html[data-theme="simple"] .search-input {
+    border-radius: 10px;
+    border: 1px solid #e2dfd8;
+    background: #ffffff;
+    box-shadow: none;
+  }
+
+  html[data-theme="simple"] .search-input::placeholder {
+    color: #8c867e;
+  }
+
+  .search-clear {
+    position: absolute;
+    right: 8px;
+    width: 22px;
+    height: 22px;
+    border-radius: 50%;
+    border: none;
+    background: rgba(23, 39, 61, 0.12);
+    color: var(--ink);
+    font-size: 14px;
+    line-height: 1;
+    cursor: pointer;
+    display: none;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .search-clear.is-visible {
+    display: inline-flex;
+  }
+
+  .filter-select {
+    height: 38px;
+    padding: 0 34px 0 14px;
+    border-radius: 999px;
+    border: 1.5px solid rgba(255, 255, 255, 0.72);
+    background-color: rgba(242, 250, 255, 0.9);
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20' fill='none' stroke='%2317273d' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 7.5L10 12.5L15 7.5'/%3E%3C/svg%3E");
+    background-repeat: no-repeat;
+    background-position: right 11px center;
+    background-size: 15px 15px;
+    -webkit-appearance: none;
+    appearance: none;
+    color: var(--ink);
+    font-size: 14px;
+    font-weight: 700;
+    cursor: pointer;
+    min-width: 156px;
+  }
+
+  html[data-theme="simple"] .filter-select {
+    border-radius: 10px;
+    border: 1px solid #e2dfd8;
+    background-color: #ffffff;
+    font-weight: 600;
+  }
+
+  .toolbar-count {
+    margin-left: auto;
+    font-size: 14.5px;
+    font-weight: 800;
+    color: #ffffff;
+    text-shadow: 0 1px 4px rgba(12, 46, 78, 0.45);
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+  }
+
+  html[data-theme="simple"] .toolbar-count {
+    color: #57534e;
+    text-shadow: none;
+    font-size: 13.5px;
+    font-weight: 600;
+  }
+
+  /* ==========================================================================
+     8. Guild Workshop Strip (Animated Live Workers)
+     ========================================================================== */
+  .workshop-strip {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 9px 14px;
+    border-radius: 18px;
+    background: linear-gradient(180deg, rgba(255, 253, 246, 0.95) 0%, rgba(247, 237, 214, 0.94) 100%);
+    border: 2px solid #d5ab66;
+    box-shadow: 0 5px 14px rgba(16, 54, 86, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.92);
+    overflow-x: auto;
+  }
+
+  html[data-theme="simple"] .workshop-strip {
+    background: #ffffff;
+    border: 1px solid #e7e5e0;
+    border-radius: 14px;
+    box-shadow: var(--shadow-card);
+    padding: 10px 14px;
+  }
+
+  .workshop-head {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding-right: 12px;
+    border-right: 1.5px solid rgba(190, 148, 82, 0.35);
+    flex-shrink: 0;
+  }
+
+  html[data-theme="simple"] .workshop-head {
+    border-right: 1px solid #ece9e2;
+  }
+
+  .workshop-title-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-family: var(--font-display);
+    font-size: 14.5px;
+    font-weight: 700;
+    color: var(--ink);
+    white-space: nowrap;
+  }
+
+  html[data-theme="simple"] .workshop-title-row {
+    font-size: 13.5px;
+    font-weight: 700;
+  }
+
+  .workshop-sub {
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--teal-mid);
+    white-space: nowrap;
+  }
+
+  html[data-theme="simple"] .workshop-sub {
+    color: #6b7280;
+    font-weight: 600;
+  }
+
+  .workshop-workers {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(192px, 1fr));
+    gap: 8px;
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+
+  .worker-chip {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 5px 10px 5px 6px;
+    border-radius: 14px;
+    background: linear-gradient(180deg, #ffffff 0%, #f9f2e3 100%);
+    border: 1.5px solid #dec18d;
+    box-shadow: 0 2px 6px rgba(34, 52, 74, 0.08);
+    min-width: 0;
+  }
+
+  html[data-theme="simple"] .worker-chip {
+    background: #faf9f6;
+    border: 1px solid #e7e5e0;
+    box-shadow: none;
+    border-radius: 10px;
+    padding: 6px 11px;
+  }
+
+  .worker-avatar-box {
+    position: relative;
+    width: 44px;
+    height: 44px;
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .worker-sprite {
+    width: 44px;
+    height: 44px;
+    object-fit: contain;
+    display: block;
+    filter: drop-shadow(0 2px 3px rgba(17, 47, 74, 0.18));
+  }
+
+  .worker-chip--fixer .worker-sprite {
+    transform-origin: 50% 85%;
+    animation: workerHammerBob 1.35s ease-in-out infinite;
+  }
+
+  .worker-chip--checker .worker-sprite {
+    transform-origin: 50% 82%;
+    animation: workerInspectSway 2.4s ease-in-out infinite;
+  }
+
+  .worker-chip--idle .worker-sprite {
+    transform-origin: 50% 85%;
+    animation: workerRestFloat 3.4s ease-in-out infinite;
+  }
+
+  /* Tiny looping animated effects on guild workers */
+  .worker-fx-spark {
+    position: absolute;
+    right: 2px;
+    top: 6px;
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    background: #ffcf48;
+    box-shadow: 0 0 5px #ff9e1b;
+    opacity: 0;
+    animation: miniSparkPop 1.35s ease-out infinite;
+  }
+
+  .worker-fx-spark.is-s2 {
+    right: 9px;
+    top: 3px;
+    width: 4px;
+    height: 4px;
+    animation-delay: 0.14s;
+  }
+
+  .worker-fx-glint {
+    position: absolute;
+    left: 16px;
+    top: 13px;
+    width: 10px;
+    height: 10px;
+    pointer-events: none;
+    animation: spectacleGlint 2.4s ease-in-out infinite;
+  }
+
+  .worker-fx-steam {
+    position: absolute;
+    left: 11px;
+    top: 14px;
+    width: 5px;
+    height: 9px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.85);
+    filter: blur(1px);
+    opacity: 0;
+    animation: steamRise 2.8s ease-in-out infinite;
+  }
+
+  .worker-fx-steam.is-s2 {
+    left: 16px;
+    animation-delay: 1.2s;
+  }
+
+  /* Simple mode minimal worker dot */
+  .worker-simple-dot {
+    display: none;
+  }
+
+  html[data-theme="simple"] .worker-avatar-box {
+    display: none;
+  }
+
+  html[data-theme="simple"] .worker-simple-dot {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 24px;
+    border-radius: 8px;
+    flex-shrink: 0;
+    position: relative;
+  }
+
+  html[data-theme="simple"] .worker-chip--fixer .worker-simple-dot {
+    background: #fef3c7;
+    color: #b45309;
+  }
+
+  html[data-theme="simple"] .worker-chip--checker .worker-simple-dot {
+    background: #dbeafe;
+    color: #1d4ed8;
+  }
+
+  html[data-theme="simple"] .worker-chip--idle .worker-simple-dot {
+    background: #d1fae5;
+    color: #047857;
+  }
+
+  .worker-simple-pulse {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: currentColor;
+    animation: simpleWorkerPulse 1.9s ease-in-out infinite;
+  }
+
+  .worker-meta {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+  }
+
+  .worker-activity {
+    font-size: 13px;
+    font-weight: 750;
+    color: var(--ink);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .worker-role {
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--ink-soft);
+    white-space: nowrap;
+  }
+
+  /* What's New Banner */
+  .whats-new-banner {
+    display: none;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 13px 18px;
+    border-radius: 18px;
+    background: linear-gradient(180deg, #f3fff8 0%, #e1f8ec 100%);
+    border: 2px solid #59b984;
+    box-shadow: 0 5px 14px rgba(14, 72, 48, 0.14);
+  }
+
+  .whats-new-banner.is-visible {
+    display: flex;
+  }
+
+  html[data-theme="simple"] .whats-new-banner {
+    background: #ecfdf5;
+    border: 1px solid #a7f3d0;
+    border-radius: 14px;
+    box-shadow: none;
+  }
+
+  .whats-new-title {
+    margin: 0;
+    font-family: var(--font-display);
+    font-size: 18px;
+    font-weight: 700;
+    color: #115434;
+  }
+
+  .whats-new-sub {
+    margin: 2px 0 0;
+    font-size: 13.5px;
+    font-weight: 600;
+    color: #216e49;
+  }
+
+  /* ==========================================================================
+     9. 4-Column Responsive Parchment Report Card Grid
+     ========================================================================== */
+  .report-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 12px;
+    align-items: stretch;
+  }
+
+  .report-card {
+    position: relative;
+    display: flex;
+    align-items: flex-start;
+    gap: 11px;
+    width: 100%;
+    padding: 14px 14px 13px;
+    border-radius: 16px;
+    border: 1.8px solid var(--parchment-border);
+    background: linear-gradient(180deg, var(--parchment-top) 0%, var(--parchment-mid) 58%, var(--parchment-bot) 100%);
+    box-shadow: var(--shadow-card);
+    text-align: left;
+    cursor: pointer;
+    transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.18s ease, border-color 0.18s ease;
+    animation: cardFadeIn 0.28s ease both;
+  }
+
+  .report-card:hover {
+    transform: translateY(-3px);
+    border-color: var(--parchment-border-strong);
+    box-shadow: var(--shadow-card-hover);
+  }
+
+  .report-card:active {
+    transform: translateY(-1px);
+  }
+
+  html[data-theme="simple"] .report-card {
+    border: 1px solid #e7e5e0;
+    border-radius: 14px;
+    padding: 15px 16px;
+    background: #ffffff;
+  }
+
+  html[data-theme="simple"] .report-card:hover {
+    transform: translateY(-1px);
+    border-color: #c7c3ba;
+  }
+
+  .card-icon {
+    width: 34px;
+    height: 34px;
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    margin-top: 1px;
+  }
+
+  .card-icon svg {
+    width: 32px;
+    height: 32px;
+    filter: drop-shadow(0 2px 3px rgba(24, 38, 56, 0.16));
+  }
+
+  html[data-theme="simple"] .card-icon {
+    width: 30px;
+    height: 30px;
+    border-radius: 9px;
+  }
+
+  html[data-theme="simple"] .report-card.is-bug .card-icon {
+    background: #fef2f2;
+  }
+
+  html[data-theme="simple"] .report-card.is-improvement .card-icon {
+    background: #fefce8;
+  }
+
+  html[data-theme="simple"] .card-icon svg {
+    width: 20px;
+    height: 20px;
+    filter: none;
+  }
+
+  .card-body {
+    min-width: 0;
+    flex: 1 1 auto;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+
+  .card-title {
+    margin: 0;
+    font-size: 14.5px;
+    font-weight: 800;
+    line-height: 1.28;
+    color: var(--ink);
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    word-break: break-word;
+  }
+
+  html[data-theme="simple"] .card-title {
+    font-size: 14.5px;
+    font-weight: 700;
+  }
+
+  .card-meta {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--ink-soft);
+  }
+
+  .card-stage-dot {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 1px 7px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 750;
+  }
+
+  .card-stage-dot.stage-received {
+    background: rgba(199, 139, 46, 0.15);
+    color: #8a5a10;
+  }
+
+  .card-stage-dot.stage-working {
+    background: rgba(19, 104, 127, 0.14);
+    color: #0e5266;
+  }
+
+  .card-stage-dot.stage-checking {
+    background: rgba(45, 102, 168, 0.14);
+    color: #1d4e89;
+  }
+
+  .card-stage-dot.stage-ready {
+    background: rgba(31, 138, 82, 0.15);
+    color: #146c3e;
+  }
+
+  /* Empty & Loading States */
+  .empty-state {
+    grid-column: 1 / -1;
+    padding: 42px 24px;
+    border-radius: 22px;
+    border: 2px dashed #d3aa66;
+    background: linear-gradient(180deg, rgba(255, 253, 246, 0.94) 0%, rgba(247, 237, 215, 0.92) 100%);
+    text-align: center;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 10px;
+    box-shadow: var(--shadow-card);
+  }
+
+  html[data-theme="simple"] .empty-state {
+    background: #ffffff;
+    border: 1.5px dashed #d6d3cb;
+    box-shadow: none;
+  }
+
+  .empty-state-title {
+    margin: 0;
+    font-family: var(--font-display);
+    font-size: 20px;
+    font-weight: 700;
+    color: var(--ink);
+  }
+
+  .empty-state-sub {
+    margin: 0;
+    max-width: 440px;
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--ink-soft);
+  }
+
+  .empty-reset-btn {
+    margin-top: 6px;
+    padding: 9px 18px;
+    border-radius: 999px;
+    border: 1.5px solid #e6bf67;
+    background: linear-gradient(180deg, var(--teal-top) 0%, var(--teal-deep) 100%);
+    color: #ffffff;
+    font-size: 13.5px;
+    font-weight: 700;
+    cursor: pointer;
+    box-shadow: 0 3px 10px rgba(10, 48, 66, 0.25);
+  }
+
+  html[data-theme="simple"] .empty-reset-btn {
+    background: #18181b;
+    border-color: #18181b;
+    box-shadow: none;
+  }
+
+  .skeleton-card {
+    padding: 15px 14px;
+    border-radius: 16px;
+    border: 1.8px solid rgba(207, 166, 104, 0.55);
+    background: rgba(255, 252, 245, 0.85);
+    display: flex;
+    align-items: center;
+    gap: 11px;
+  }
+
+  .skel-circle {
+    width: 30px;
+    height: 30px;
+    border-radius: 50%;
+    background: linear-gradient(90deg, #efe4ce 25%, #faf4e7 50%, #efe4ce 75%);
+    background-size: 200% 100%;
+    animation: skelShimmer 1.5s ease-in-out infinite;
+    flex-shrink: 0;
+  }
+
+  .skel-lines {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+  }
+
+  .skel-bar {
+    height: 12px;
+    border-radius: 999px;
+    background: linear-gradient(90deg, #efe4ce 25%, #faf4e7 50%, #efe4ce 75%);
+    background-size: 200% 100%;
+    animation: skelShimmer 1.5s ease-in-out infinite;
+  }
+
+  .skel-bar.is-short { width: 55%; height: 10px; }
+
+  /* ==========================================================================
+     10. Golden Marble Balustrade Footer
+     ========================================================================== */
+  .guild-footer {
+    position: relative;
+    z-index: 1;
+    width: 100%;
+    max-width: 1480px;
+    margin: 4px auto 0;
+    padding: 0 8px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    max-height: 162px;
+    overflow: hidden;
+  }
+
+  .balustrade-art {
+    width: 100%;
+    max-width: 1460px;
+    height: auto;
+    display: block;
+    filter: drop-shadow(0 -3px 10px rgba(17, 57, 88, 0.14));
+    user-select: none;
+    pointer-events: none;
+  }
+
+  .footer-caption {
+    position: absolute;
+    bottom: 8px;
+    left: 50%;
+    transform: translateX(-50%);
+    margin: 0;
+    padding: 3px 13px;
+    border-radius: 999px;
+    background: rgba(255, 252, 245, 0.92);
+    border: 1px solid rgba(207, 166, 104, 0.72);
+    font-size: 11.5px;
+    font-weight: 700;
+    color: var(--ink-soft);
+    white-space: nowrap;
+    z-index: 2;
+  }
+
+  html[data-theme="simple"] .balustrade-art {
+    display: none;
+  }
+
+  html[data-theme="simple"] .guild-footer {
+    max-width: 1380px;
+    max-height: none;
+    overflow: visible;
+    margin-top: 0;
+    padding: 0 32px 28px 264px;
+    align-items: flex-start;
+  }
+
+  html[data-theme="simple"] .footer-caption {
+    position: static;
+    transform: none;
+    margin: 0;
+    padding: 0;
+    background: transparent;
+    border: none;
+    color: #8c867e;
+    font-weight: 500;
+  }
+
+  /* ==========================================================================
+     11. Report Details Modal (Ornate Sky Guild + Clean Simple)
+     ========================================================================== */
+  .modal-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 50;
+    background: rgba(9, 32, 54, 0.56);
+    backdrop-filter: blur(4px);
+    -webkit-backdrop-filter: blur(4px);
+    display: none;
+    align-items: center;
+    justify-content: center;
+    padding: 20px;
+  }
+
+  .modal-backdrop.is-open {
+    display: flex;
+    animation: backdropIn 0.2s ease both;
+  }
+
+  html[data-theme="simple"] .modal-backdrop {
+    background: rgba(15, 23, 42, 0.42);
+  }
+
+  .modal-frame {
+    position: relative;
+    width: min(740px, 100%);
+    max-height: calc(100vh - 40px);
+    overflow-y: auto;
+    border-radius: 26px;
+    padding: 18px 22px 24px;
+    background: linear-gradient(180deg, #fffdf8 0%, #faf1de 58%, #f4e6c9 100%);
+    border: 3.5px solid #d9ab5b;
+    box-shadow:
+      var(--shadow-modal),
+      inset 0 0 0 3px rgba(255, 250, 236, 0.88),
+      inset 0 0 0 5px rgba(201, 151, 70, 0.45);
+    animation: modalPopIn 0.24s cubic-bezier(0.22, 1.15, 0.36, 1) both;
+  }
+
+  html[data-theme="simple"] .modal-frame {
+    width: min(640px, 100%);
+    border-radius: 18px;
+    padding: 24px 26px 26px;
+    background: #ffffff;
+    border: 1px solid #e7e5e0;
+    box-shadow: var(--shadow-modal);
+  }
+
+  .modal-gem {
+    position: absolute;
+    left: 50%;
+    width: 14px;
+    height: 14px;
+    transform: translateX(-50%) rotate(45deg);
+    background: linear-gradient(135deg, #c2f8ff 0%, #27c7f0 55%, #0c7fb0 100%);
+    border: 2px solid #f7d98b;
+    box-shadow: 0 0 10px rgba(78, 227, 255, 0.8);
+    pointer-events: none;
+  }
+
+  .modal-gem.is-top { top: 4px; }
+  .modal-gem.is-bottom { bottom: 4px; }
+
+  html[data-theme="simple"] .modal-gem {
+    display: none;
+  }
+
+  .modal-close {
+    position: absolute;
+    top: 14px;
+    right: 14px;
+    z-index: 4;
+    width: 34px;
+    height: 34px;
+    border-radius: 10px;
+    border: 2px solid #ad7623;
+    background: linear-gradient(180deg, #fce39d 0%, #e7b552 100%);
+    color: #2b1a04;
+    font-size: 20px;
+    font-weight: 800;
+    line-height: 1;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    box-shadow: 0 3px 8px rgba(42, 26, 6, 0.26);
+    transition: transform 0.14s ease;
+  }
+
+  .modal-close:hover {
+    transform: scale(1.06);
+  }
+
+  html[data-theme="simple"] .modal-close {
+    top: 18px;
+    right: 18px;
+    border-radius: 9px;
+    border: 1px solid #e7e5e0;
+    background: #f8f7f4;
+    color: #57534e;
+    box-shadow: none;
+  }
+
+  html[data-theme="simple"] .modal-close:hover {
+    background: #efede8;
+    color: #18181b;
+    transform: none;
+  }
+
+  .modal-header-banner {
+    margin: 6px 38px 14px 12px;
+    padding: 12px 22px;
+    border-radius: 16px;
+    background: linear-gradient(180deg, var(--teal-top) 0%, var(--teal-mid) 56%, var(--teal-deep) 100%);
+    border: 2px solid #e5bd67;
+    box-shadow: 0 4px 12px rgba(10, 44, 62, 0.26), inset 0 1px 0 rgba(162, 232, 248, 0.35);
+    text-align: center;
+  }
+
+  .modal-title {
+    margin: 0;
+    font-family: var(--font-display);
+    font-size: clamp(19px, 2.5vw, 24px);
+    font-weight: 700;
+    line-height: 1.25;
+    color: #ffffff;
+    text-shadow: 0 1px 3px rgba(6, 28, 42, 0.5);
+  }
+
+  html[data-theme="simple"] .modal-header-banner {
+    margin: 0 42px 12px 0;
+    padding: 0;
+    border-radius: 0;
+    background: transparent;
+    border: none;
+    box-shadow: none;
+    text-align: left;
+  }
+
+  html[data-theme="simple"] .modal-title {
+    color: #18181b;
+    font-size: 21px;
+    font-weight: 800;
+    text-shadow: none;
+  }
+
+  .modal-meta-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px;
+    margin: 0 12px 14px;
+    font-size: 13.5px;
+    font-weight: 700;
+    color: var(--ink-soft);
+  }
+
+  html[data-theme="simple"] .modal-meta-row {
+    margin: 0 0 16px;
+  }
+
+  .kind-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 12px 4px 9px;
+    border-radius: 999px;
+    font-size: 13px;
+    font-weight: 800;
+    box-shadow: 0 2px 6px rgba(17, 38, 56, 0.16);
+  }
+
+  .kind-pill.is-bug {
+    background: linear-gradient(180deg, #dd463c 0%, #b12721 100%);
+    color: #ffffff;
+  }
+
+  .kind-pill.is-improvement {
+    background: linear-gradient(180deg, #2780b4 0%, #175982 100%);
+    color: #ffffff;
+  }
+
+  html[data-theme="simple"] .kind-pill {
+    box-shadow: none;
+    font-weight: 700;
+  }
+
+  html[data-theme="simple"] .kind-pill.is-bug {
+    background: #fee2e2;
+    color: #b91c1c;
+  }
+
+  html[data-theme="simple"] .kind-pill.is-improvement {
+    background: #e0f2fe;
+    color: #0369a1;
+  }
+
+  .kind-pill svg {
+    width: 17px;
+    height: 17px;
+  }
+
+  .area-pill {
+    padding: 3px 10px;
+    border-radius: 999px;
+    background: rgba(196, 152, 82, 0.18);
+    border: 1px solid rgba(196, 152, 82, 0.45);
+    color: var(--ink);
+    font-size: 12.5px;
+    font-weight: 700;
+  }
+
+  html[data-theme="simple"] .area-pill {
+    background: #f5f4f0;
+    border: 1px solid #e7e5e0;
+    color: #57534e;
+  }
+
+  /* Current Stage Banner + Peeking Animated Bluebird */
+  .modal-stage-area {
+    position: relative;
+    margin: 10px 12px 18px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 76px;
+  }
+
+  .stage-ribbon {
+    display: inline-flex;
+    align-items: center;
+    gap: 12px;
+    padding: 10px 30px 10px 22px;
+    border-radius: 18px;
+    background: linear-gradient(180deg, #fffdf7 0%, #f7e9cc 100%);
+    border: 2.5px solid #d5a553;
+    box-shadow: 0 5px 14px rgba(56, 38, 12, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.95);
+    font-family: var(--font-display);
+    font-size: 22px;
+    font-weight: 700;
+    color: var(--ink);
+  }
+
+  .stage-ribbon-icon {
+    width: 56px;
+    height: 36px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .stage-ribbon-icon svg {
+    width: 56px;
+    height: 36px;
+    overflow: visible;
+  }
+
+  .peeker-stage {
+    position: absolute;
+    right: 6px;
+    top: -54px;
+    width: 112px;
+    aspect-ratio: 847 / 864;
+    pointer-events: none;
+    user-select: none;
+    transform-origin: 50% 85%;
+    animation: peekerBob 3.2s ease-in-out infinite;
+  }
+
+  .peeker-img {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    display: block;
+    filter: drop-shadow(0 5px 10px rgba(17, 47, 74, 0.24));
+  }
+
+  .peeker-blink-svg {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+  }
+
+  .peeker-eyelid {
+    opacity: 0;
+    animation: birdBlink 3.8s ease-in-out infinite;
+  }
+
+  .peeker-sparkle {
+    position: absolute;
+    left: 2px;
+    top: 14px;
+    width: 16px;
+    height: 16px;
+    animation: twinkleStar 2.6s ease-in-out infinite;
+  }
+
+  html[data-theme="simple"] .modal-stage-area {
+    margin: 0 0 16px;
+    justify-content: flex-start;
+    min-height: auto;
+  }
+
+  html[data-theme="simple"] .peeker-stage {
+    display: none;
+  }
+
+  html[data-theme="simple"] .stage-ribbon {
+    padding: 8px 14px;
+    border-radius: 12px;
+    background: #f5f4f0;
+    border: 1px solid #e7e5e0;
+    box-shadow: none;
+    font-size: 15px;
+    font-weight: 700;
+    gap: 8px;
+  }
+
+  html[data-theme="simple"] .stage-ribbon-icon {
+    width: 22px;
+    height: 22px;
+  }
+
+  html[data-theme="simple"] .stage-ribbon-icon svg {
+    width: 22px;
+    height: 22px;
+  }
+
+  /* Latest Update Box */
+  .modal-update-box {
+    margin: 0 12px 18px;
+    padding: 15px 18px;
+    border-radius: 16px;
+    background: rgba(255, 253, 248, 0.82);
+    border: 1.5px solid rgba(208, 167, 102, 0.65);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  }
+
+  html[data-theme="simple"] .modal-update-box {
+    margin: 0 0 18px;
+    background: #faf9f6;
+    border: 1px solid #e7e5e0;
+    box-shadow: none;
+    border-radius: 14px;
+  }
+
+  .modal-update-head {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    margin-bottom: 7px;
+    font-size: 14.5px;
+    font-weight: 800;
+    color: var(--ink);
+  }
+
+  .modal-update-icon {
+    width: 24px;
+    height: 24px;
+    border-radius: 7px;
+    background: linear-gradient(180deg, #fce29a 0%, #e5b351 100%);
+    border: 1px solid #bd872b;
+    color: #4b2d07;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+
+  html[data-theme="simple"] .modal-update-icon {
+    background: #efede8;
+    border-color: #dfdcd4;
+    color: #44403c;
+  }
+
+  .modal-update-text {
+    margin: 0;
+    font-size: 15px;
+    font-weight: 500;
+    line-height: 1.55;
+    color: var(--ink);
+  }
+
+  /* 4-Step Winged Progress Timeline */
+  .timeline-box {
+    margin: 0 12px 4px;
+    padding: 16px 12px 8px;
+    border-top: 1.5px solid rgba(208, 167, 102, 0.5);
+  }
+
+  html[data-theme="simple"] .timeline-box {
+    margin: 0;
+    padding: 16px 0 0;
+    border-top: 1px solid #ece9e2;
+  }
+
+  .timeline-track {
+    position: relative;
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 8px;
+  }
+
+  .timeline-track::before {
+    content: "";
+    position: absolute;
+    left: 12%;
+    right: 12%;
+    top: 24px;
+    height: 3px;
+    background: linear-gradient(90deg, #d7b16d 0%, #e7c888 50%, #d7b16d 100%);
+    border-radius: 999px;
+    z-index: 0;
+  }
+
+  html[data-theme="simple"] .timeline-track::before {
+    top: 17px;
+    height: 2px;
+    background: #e5e2da;
+  }
+
+  .timeline-step {
+    position: relative;
+    z-index: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+    gap: 9px;
+  }
+
+  .timeline-badge {
+    width: 62px;
+    height: 46px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 999px;
+    transition: transform 0.2s ease;
+  }
+
+  .timeline-badge svg {
+    width: 62px;
+    height: 42px;
+    overflow: visible;
+  }
+
+  .timeline-step.is-active .timeline-badge {
+    filter: drop-shadow(0 0 10px rgba(42, 189, 224, 0.58));
+    transform: scale(1.08);
+  }
+
+  .timeline-step.is-pending .timeline-badge {
+    opacity: 0.56;
+    filter: saturate(0.65);
+  }
+
+  html[data-theme="simple"] .timeline-badge {
+    width: 34px;
+    height: 34px;
+    background: #ffffff;
+    border: 2px solid #dcd8cf;
+    border-radius: 50%;
+  }
+
+  html[data-theme="simple"] .timeline-badge svg {
+    width: 18px;
+    height: 18px;
+  }
+
+  html[data-theme="simple"] .timeline-step.is-done .timeline-badge {
+    border-color: #16a34a;
+    background: #dcfce7;
+  }
+
+  html[data-theme="simple"] .timeline-step.is-active .timeline-badge {
+    border-color: #0284c7;
+    background: #e0f2fe;
+    filter: none;
+    transform: none;
+  }
+
+  .timeline-pill {
+    display: inline-flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 1px;
+    padding: 6px 11px;
+    border-radius: 14px;
+    font-size: 11.5px;
+    font-weight: 750;
+    line-height: 1.25;
+    background: rgba(255, 253, 248, 0.94);
+    border: 1.5px solid #d5b884;
+    color: var(--ink-soft);
+    max-width: 100%;
+  }
+
+  .timeline-step-label {
+    color: var(--ink);
+    font-weight: 800;
+    white-space: nowrap;
+  }
+
+  .timeline-step-date {
+    font-size: 11px;
+    font-weight: 700;
+    color: var(--ink-soft);
+    white-space: nowrap;
+  }
+
+  .timeline-step.is-active .timeline-step-date {
+    color: #0b5169;
+  }
+
+  .timeline-step.is-done .timeline-step-date {
+    color: #166c3e;
+  }
+
+  .timeline-step.is-done .timeline-pill {
+    color: var(--ink);
+    border-color: #9dc79f;
+    background: #f3fbf4;
+  }
+
+  .timeline-step.is-active .timeline-pill {
+    background: linear-gradient(180deg, #e7fbff 0%, #c6f0fa 100%);
+    border-color: #269ec2;
+    color: #0b3c4d;
+    box-shadow: 0 2px 8px rgba(38, 158, 194, 0.24);
+  }
+
+  html[data-theme="simple"] .timeline-pill {
+    background: transparent;
+    border: none;
+    padding: 0;
+    font-size: 12px;
+    color: #78716c;
+    flex-direction: column;
+    gap: 1px;
+  }
+
+  html[data-theme="simple"] .timeline-step.is-done .timeline-pill {
+    color: #166534;
+    background: transparent;
+  }
+
+  html[data-theme="simple"] .timeline-step.is-active .timeline-pill {
+    background: transparent;
+    color: #0369a1;
+    box-shadow: none;
+  }
+
+  /* ==========================================================================
+     12. Keyframes (All GPU-Composited & Reduced-Motion Safe)
+     ========================================================================== */
+  @keyframes artisanHammerSwing {
+    0%   { transform: rotate(0deg); }
+    24%  { transform: rotate(-16deg); }
+    43%  { transform: rotate(34deg); }
+    51%  { transform: rotate(23deg); }
+    64%  { transform: rotate(6deg); }
+    100% { transform: rotate(0deg); }
+  }
+
+  @keyframes artisanBreathe {
+    0%, 100% { transform: translateY(0) scaleY(1); }
+    24%      { transform: translateY(-2.5px) scaleY(1.014); }
+    44%      { transform: translateY(1.5px) scaleY(0.986); }
+    62%      { transform: translateY(0) scaleY(1); }
+  }
+
+  @keyframes anvilGlowPulse {
+    0%, 38%  { opacity: 0.26; transform: translate(-50%, -50%) scale(0.82); }
+    45%      { opacity: 1;    transform: translate(-50%, -50%) scale(1.26); }
+    64%      { opacity: 0.42; transform: translate(-50%, -50%) scale(0.95); }
+    100%     { opacity: 0.26; transform: translate(-50%, -50%) scale(0.82); }
+  }
+
+  @keyframes sparkBurst {
+    0%, 42% {
+      opacity: 0;
+      transform: translate(0, 0) scale(0.3);
+    }
+    46% {
+      opacity: 1;
+      transform: translate(calc(var(--sx) * 0.25), calc(var(--sy) * 0.28)) scale(var(--sc));
+    }
+    76% {
+      opacity: 0.9;
+      transform: translate(calc(var(--sx) * 0.92), calc(var(--sy) * 0.96)) scale(calc(var(--sc) * 0.72));
+    }
+    92%, 100% {
+      opacity: 0;
+      transform: translate(var(--sx), calc(var(--sy) + 12px)) scale(0.15);
+    }
+  }
+
+  @keyframes birdBlink {
+    0%, 91%, 100% { opacity: 0; }
+    93.5%, 96.5%  { opacity: 1; }
+  }
+
+  @keyframes lanternSway {
+    0%, 100% { transform: rotate(-2.8deg); }
+    50%      { transform: rotate(2.8deg); }
+  }
+
+  @keyframes lanternFlicker {
+    0%, 100% { opacity: 0.72; transform: translate(-50%, -50%) scale(0.96); }
+    50%      { opacity: 1;    transform: translate(-50%, -50%) scale(1.08); }
+  }
+
+  @keyframes peekerBob {
+    0%, 100% { transform: translateY(0) rotate(-1.5deg); }
+    50%      { transform: translateY(-5px) rotate(1.8deg); }
+  }
+
+  @keyframes twinkleStar {
+    0%, 100% { opacity: 0.35; transform: scale(0.78) rotate(0deg); }
+    50%      { opacity: 1;    transform: scale(1.15) rotate(18deg); }
+  }
+
+  @keyframes workerHammerBob {
+    0%, 100% { transform: translateY(0) rotate(0deg); }
+    30%      { transform: translateY(-3px) rotate(-6deg); }
+    52%      { transform: translateY(1px) rotate(8deg); }
+    72%      { transform: translateY(0) rotate(1deg); }
+  }
+
+  @keyframes workerInspectSway {
+    0%, 100% { transform: translateY(0) rotate(-3deg); }
+    50%      { transform: translateY(-2.5px) rotate(3.5deg); }
+  }
+
+  @keyframes workerRestFloat {
+    0%, 100% { transform: translateY(0); }
+    50%      { transform: translateY(-3px); }
+  }
+
+  @keyframes miniSparkPop {
+    0%, 44% { opacity: 0; transform: translate(0, 0) scale(0.4); }
+    54%     { opacity: 1; transform: translate(4px, -7px) scale(1); }
+    85%, 100% { opacity: 0; transform: translate(9px, -13px) scale(0.2); }
+  }
+
+  @keyframes spectacleGlint {
+    0%, 35%, 100% { opacity: 0; transform: scale(0.5) rotate(0deg); }
+    55%           { opacity: 1; transform: scale(1.15) rotate(24deg); }
+  }
+
+  @keyframes steamRise {
+    0%   { opacity: 0; transform: translateY(4px) scale(0.7); }
+    40%  { opacity: 0.72; transform: translateY(-3px) scale(1); }
+    100% { opacity: 0; transform: translateY(-12px) scale(1.25); }
+  }
+
+  @keyframes simpleWorkerPulse {
+    0%, 100% { opacity: 1; transform: scale(1); }
+    50%      { opacity: 0.45; transform: scale(0.8); }
+  }
+
+  @keyframes cloudDriftA {
+    from { transform: translateX(0); }
+    to   { transform: translateX(calc(100vw + 520px)); }
+  }
+
+  @keyframes cloudDriftB {
+    from { transform: translateX(0); }
+    to   { transform: translateX(calc(100vw + 680px)); }
+  }
+
+  @keyframes gemShimmer {
+    0%, 100% { box-shadow: 0 0 6px rgba(78, 227, 255, 0.65); }
+    50%      { box-shadow: 0 0 14px rgba(145, 245, 255, 0.98); }
+  }
+
+  @keyframes livePulse {
+    0%        { transform: scale(0.8); opacity: 0.55; }
+    80%, 100% { transform: scale(2.1); opacity: 0; }
+  }
+
+  @keyframes spinOnce {
+    from { transform: rotate(0deg); }
+    to   { transform: rotate(360deg); }
+  }
+
+  @keyframes cardFadeIn {
+    from { opacity: 0; transform: translateY(6px); }
+    to   { opacity: 1; transform: translateY(0); }
+  }
+
+  @keyframes skelShimmer {
+    0%   { background-position: 200% 0; }
+    100% { background-position: -200% 0; }
+  }
+
+  @keyframes backdropIn {
+    from { opacity: 0; }
+    to   { opacity: 1; }
+  }
+
+  @keyframes modalPopIn {
+    from { opacity: 0; transform: translateY(12px) scale(0.97); }
+    to   { opacity: 1; transform: translateY(0) scale(1); }
+  }
+
+  /* ==========================================================================
+     13. Responsive Breakpoints (Tablet + Mobile 390x844)
+     ========================================================================== */
+  @media (max-width: 1240px) {
+    .report-grid {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+
+    .status-pill {
+      font-size: 13px;
+      gap: 5px;
+      padding: 8px 6px;
+    }
+
+    .status-pill-icon {
+      width: 28px;
+      height: 19px;
+    }
+
+    .status-pill-icon svg {
+      width: 28px;
+      height: 19px;
+    }
+  }
+
+  @media (max-width: 980px) {
+    .app-shell,
+    html[data-theme="simple"] .app-shell {
+      grid-template-columns: 1fr;
+      gap: 12px;
+      padding: 12px 14px 0;
+    }
+
+    html[data-theme="simple"] .main-col {
+      padding: 6px 2px 32px;
+    }
+
+    .sidebar,
+    html[data-theme="simple"] .sidebar {
+      position: static;
+      height: auto;
+      min-height: auto;
+      padding: 10px 12px;
+      border-radius: 18px;
+      flex-direction: row;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    html[data-theme="simple"] .sidebar {
+      border: 1px solid #e7e5e0;
+      border-radius: 14px;
+    }
+
+    .brand-crest {
+      order: 1;
+      width: auto;
+      margin-bottom: 0;
+    }
+
+    .brand-wings-svg,
+    .sidebar-ornaments,
+    .artisan-stage,
+    .sidebar-plaque,
+    .simple-sidebar-note {
+      display: none !important;
+    }
+
+    .brand-plaque {
+      margin-top: 0;
+      padding: 5px 12px;
+    }
+
+    .brand-name {
+      font-size: 18px;
+    }
+
+    .theme-switch-box,
+    html[data-theme="simple"] .theme-switch-box {
+      order: 2;
+      width: auto;
+      margin: 0;
+    }
+
+    .side-nav {
+      order: 3;
+      width: 100%;
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      margin-bottom: 0;
+      gap: 6px;
+    }
+
+    .nav-btn {
+      width: 100%;
+      padding: 7px 11px;
+      font-size: 13px;
+    }
+
+    .status-bar {
+      display: flex;
+      overflow-x: auto;
+      -webkit-overflow-scrolling: touch;
+      scrollbar-width: none;
+      gap: 6px;
+      padding: 7px 8px;
+    }
+
+    .status-bar::-webkit-scrollbar {
+      display: none;
+    }
+
+    .status-pill {
+      flex: 0 0 auto;
+      padding: 8px 12px;
+    }
+
+    .report-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    html[data-theme="simple"] .guild-footer {
+      padding: 0 16px 24px;
+    }
+  }
+
+  @media (max-width: 600px) {
+    .app-shell,
+    html[data-theme="simple"] .app-shell {
+      padding: 10px 10px 0;
+      gap: 10px;
+    }
+
+    .top-banner {
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 8px;
+      min-height: auto;
+    }
+
+    .guild-heading {
+      font-size: 24px;
+    }
+
+    .top-actions {
+      width: 100%;
+      justify-content: space-between;
+    }
+
+    .toolbar {
+      padding: 9px 10px;
+      gap: 8px;
+    }
+
+    .search-wrap {
+      flex: 1 1 100%;
+      max-width: none;
+    }
+
+    .filter-select {
+      flex: 1 1 auto;
+      min-width: 0;
+    }
+
+    .report-grid {
+      grid-template-columns: 1fr;
+      gap: 9px;
+    }
+
+    .workshop-strip {
+      flex-direction: column;
+      align-items: stretch;
+      gap: 8px;
+      padding: 10px 11px;
+    }
+
+    .workshop-head {
+      border-right: none;
+      border-bottom: 1px solid rgba(190, 148, 82, 0.3);
+      padding-right: 0;
+      padding-bottom: 6px;
+      flex-direction: row;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .workshop-workers {
+      display: flex;
+      overflow-x: auto;
+      padding-bottom: 2px;
+    }
+
+    .worker-chip {
+      flex: 0 0 228px;
+    }
+
+    .modal-backdrop {
+      padding: 10px;
+      align-items: flex-end;
+    }
+
+    .modal-frame {
+      padding: 14px 14px 20px;
+      border-radius: 22px;
+      max-height: 90vh;
+    }
+
+    .modal-header-banner {
+      margin: 4px 36px 10px 4px;
+      padding: 10px 12px;
+    }
+
+    .modal-meta-row,
+    .modal-update-box,
+    .timeline-box {
+      margin-left: 2px;
+      margin-right: 2px;
+    }
+
+    .modal-stage-area {
+      margin: 8px 2px 14px;
+      justify-content: flex-start;
+    }
+
+    .stage-ribbon {
+      font-size: 17px;
+      padding: 8px 14px;
+      gap: 8px;
+    }
+
+    .stage-ribbon-icon {
+      width: 38px;
+      height: 26px;
+    }
+
+    .stage-ribbon-icon svg {
+      width: 38px;
+      height: 26px;
+    }
+
+    .peeker-stage {
+      width: 76px;
+      top: -26px;
+      right: 2px;
+    }
+
+    .timeline-track {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 12px 8px;
+    }
+
+    .timeline-track::before {
+      display: none;
+    }
+
+    .footer-caption {
+      margin-top: -6px;
+      font-size: 11px;
+    }
+  }
+
+  /* ==========================================================================
+     14. Reduced Motion — Properly Pause All Looping Animations
+     ========================================================================== */
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+      animation-play-state: paused !important;
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+      scroll-behavior: auto !important;
+    }
+  }
+</style>
+</head>
+<body>
+  <!-- Scenic Floating Sky Islands Backdrop (Sky Guild Mode) -->
+  <div class="sky-backdrop" aria-hidden="true">
+    <div class="sky-panorama"></div>
+    <div class="sky-cloud sky-cloud-1"></div>
+    <div class="sky-cloud sky-cloud-2"></div>
+    <div class="sky-bottom-mist"></div>
+  </div>
+
+  <div class="app-shell">
+    <!-- Left Sidebar -->
+    <aside class="sidebar" aria-label="Navigation">
+      <div class="brand-crest">
+        <svg class="brand-wings-svg" viewBox="0 0 220 74" fill="none" aria-hidden="true">
+          <defs>
+            <linearGradient id="crestWingL" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0%" stop-color="#fffef9"/>
+              <stop offset="65%" stop-color="#f5dfb2"/>
+              <stop offset="100%" stop-color="#d69f48"/>
+            </linearGradient>
+            <linearGradient id="crestShield" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stop-color="#22869e"/>
+              <stop offset="100%" stop-color="#0d485d"/>
+            </linearGradient>
+          </defs>
+          <!-- Left Wing -->
+          <path d="M90 36C66 20 34 10 8 14c12 10 26 16 40 20-16 2-28 6-36 12 16 2 34 0 50-4-10 6-18 11-22 16 18-1 36-8 50-18z" fill="url(#crestWingL)" stroke="#9a6822" stroke-width="1.8" stroke-linejoin="round"/>
+          <!-- Right Wing -->
+          <path d="M130 36c24-16 56-26 82-22-12 10-26 16-40 20 16 2 28 6 36 12-16 2-34 0-50-4 10 6 18 11 22 16-18-1-36-8-50-18z" fill="url(#crestWingL)" stroke="#9a6822" stroke-width="1.8" stroke-linejoin="round"/>
+          <!-- Center Shield -->
+          <path d="M110 8l24 9v19c0 14-10 24-24 29-14-5-24-15-24-29V17z" fill="url(#crestShield)" stroke="#ecc26b" stroke-width="3"/>
+          <!-- Crossed Hammers -->
+          <g stroke="#fff3cf" stroke-width="3.2" stroke-linecap="round">
+            <path d="M100 45l19-19"/>
+            <path d="M120 45l-19-19"/>
+          </g>
+          <rect x="114" y="21" width="10" height="6" rx="1.5" transform="rotate(45 119 24)" fill="#f8d888" stroke="#805116" stroke-width="1.2"/>
+          <rect x="96" y="21" width="10" height="6" rx="1.5" transform="rotate(-45 101 24)" fill="#f8d888" stroke="#805116" stroke-width="1.2"/>
+        </svg>
+
+        <div class="brand-plaque">
+          <svg class="brand-rings" viewBox="0 0 32 20" fill="none" aria-hidden="true">
+            <circle cx="11.5" cy="10" r="6.8" stroke="#f0c766" stroke-width="2.4"/>
+            <circle cx="20.5" cy="10" r="6.8" stroke="#f0c766" stroke-width="2.4"/>
+          </svg>
+          <span class="brand-name">Coord</span>
+        </div>
+      </div>
+
+      <nav class="side-nav" aria-label="Views">
+        <button type="button" class="nav-btn is-active" id="nav-progress" data-view="progress" aria-current="page">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 3L3 8l9 5 9-5-9-5z"/>
+            <path d="M3 13l9 5 9-5"/>
+            <path d="M3 18l9 5 9-5"/>
+          </svg>
+          <span>Progress</span>
+          <span class="nav-count" id="nav-progress-count">0</span>
+        </button>
+
+        <button type="button" class="nav-btn" id="nav-whats-new" data-view="whats-new">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 3l2.6 5.4 6 .9-4.3 4.2 1 6-5.3-2.8-5.3 2.8 1-6-4.3-4.2 6-.9z"/>
+          </svg>
+          <span>What's new</span>
+          <span class="nav-count" id="nav-ready-count">0</span>
+        </button>
+      </nav>
+
+      <!-- 1-Click Theme Toggle (Sky Guild / Simple) -->
+      <div class="theme-switch-box" role="group" aria-label="Display theme">
+        <button type="button" class="theme-opt is-active" id="theme-sky-guild" data-set-theme="sky-guild" aria-pressed="true">
+          <span>Sky Guild</span>
+        </button>
+        <button type="button" class="theme-opt" id="theme-simple" data-set-theme="simple" aria-pressed="false">
+          <span>Simple</span>
+        </button>
+      </div>
+
+      <p class="simple-sidebar-note">Read-only live view of reported bugs and improvements.</p>
+
+      <!-- Hanging Tapestry & Swaying Lantern -->
+      <div class="sidebar-ornaments" aria-hidden="true">
+        <svg class="feather-tapestry-svg" viewBox="0 0 64 80" fill="none">
+          <path d="M8 6h48v48L32 74 8 54z" fill="#136a7f" stroke="#e4ba60" stroke-width="3.5" stroke-linejoin="round"/>
+          <path d="M14 11h36v39L32 65 14 50z" fill="none" stroke="#f7dc92" stroke-width="1.2" opacity="0.7"/>
+          <path d="M40 20c-8 4-14 14-16 26 8-2 15-9 18-19 1-3 0-6-2-7z" fill="#fff6df" stroke="#85581a" stroke-width="1.3"/>
+          <path d="M39 22L23 48" stroke="#b98739" stroke-width="1.4" stroke-linecap="round"/>
+        </svg>
+
+        <div class="lantern-wrap">
+          <div class="lantern-halo"></div>
+          <svg class="lantern-svg" viewBox="0 0 48 72" fill="none">
+            <path d="M24 2v14" stroke="#9e6d24" stroke-width="2.2" stroke-linecap="round"/>
+            <path d="M15 20h18l3 6H12z" fill="#d9a44b" stroke="#7c4f13" stroke-width="1.6"/>
+            <path d="M13 26h22l-2 22H15z" fill="#ffdf82" stroke="#8d5d1a" stroke-width="1.8"/>
+            <ellipse cx="24" cy="37" rx="5.5" ry="7.5" fill="#fff9e2"/>
+            <path d="M13 48h22l-4 5H17z" fill="#c9933b" stroke="#7c4f13" stroke-width="1.6"/>
+            <circle cx="24" cy="56" r="2.5" fill="#d9a44b" stroke="#7c4f13" stroke-width="1.2"/>
+          </svg>
+        </div>
+      </div>
+
+      <!-- Looping Animated Sky Guild Bluebird Artisan at Golden Anvil -->
+      <div class="artisan-stage" aria-hidden="true">
+        <div class="artisan-body-wrap">
+          <img class="artisan-img artisan-body" src="{{ASSET:bluebird-body}}" alt="">
+          <img class="artisan-img artisan-hammer" src="{{ASSET:bluebird-hammer}}" alt="">
+          <svg class="artisan-blink-svg" viewBox="0 0 100 142" fill="none">
+            <g class="bird-eyelid">
+              <ellipse cx="41.4" cy="20.6" rx="4.4" ry="4.4" fill="#f2f7fb"/>
+              <path d="M37.5 21.1c2.4 2 5.4 2 7.8-.2" stroke="#1b2b42" stroke-width="1.25" stroke-linecap="round"/>
+              <ellipse cx="53.1" cy="18.0" rx="2.9" ry="3.4" fill="#f2f7fb"/>
+              <path d="M50.6 18.4c1.6 1.5 3.6 1.5 5.1-.2" stroke="#1b2b42" stroke-width="1.1" stroke-linecap="round"/>
+            </g>
+          </svg>
+        </div>
+        <div class="artisan-forge-glow"></div>
+        <div class="artisan-sparks">
+          <span class="artisan-spark"></span>
+          <span class="artisan-spark"></span>
+          <span class="artisan-spark"></span>
+          <span class="artisan-spark"></span>
+          <span class="artisan-spark"></span>
+          <span class="artisan-spark"></span>
+          <span class="artisan-spark"></span>
+          <span class="artisan-spark"></span>
+        </div>
+      </div>
+
+      <div class="sidebar-plaque">The Sky Guild</div>
+    </aside>
+
+    <!-- Main Content Column -->
+    <main class="main-col">
+      <!-- Top Header -->
+      <header class="top-banner">
+        <h1 class="guild-heading">
+          <svg class="guild-quill" viewBox="0 0 36 36" fill="none" aria-hidden="true">
+            <path d="M30 4C18 6 10 14 7 28l-2 4 4-2c11-3 19-11 21-26z" fill="#fde39b" stroke="#8f5c18" stroke-width="1.8" stroke-linejoin="round"/>
+            <path d="M27 7L7 29" stroke="#a66c1f" stroke-width="1.6" stroke-linecap="round"/>
+          </svg>
+          <span id="page-heading-text">The Sky Guild</span>
+        </h1>
+
+        <div class="top-actions">
+          <div class="live-pill" id="live-pill" aria-live="polite">
+            <span class="live-dot" aria-hidden="true"></span>
+            <span id="live-status-text">Live updates</span>
+            <span aria-hidden="true">·</span>
+            <span id="updated-text">Checking…</span>
+          </div>
+
+          <button type="button" class="icon-btn" id="refresh-btn" aria-label="Refresh status">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M21 12a9 9 0 1 1-2.64-6.36"/>
+              <path d="M21 3v6h-6"/>
+            </svg>
+            <span>Refresh</span>
+          </button>
+        </div>
+      </header>
+
+      <!-- 5 Status Filter Pills -->
+      <section class="status-bar" id="status-bar" aria-label="Filter by status">
+        <button type="button" class="status-pill is-active" data-stage="all" aria-pressed="true">
+          <span class="status-pill-icon" data-stage-icon="all" aria-hidden="true"></span>
+          <span class="status-pill-label">All reports</span>
+          <span class="status-pill-count" id="count-all">0</span>
+        </button>
+
+        <button type="button" class="status-pill" data-stage="received" aria-pressed="false">
+          <span class="status-pill-icon" data-stage-icon="received" aria-hidden="true"></span>
+          <span class="status-pill-label">Received</span>
+          <span class="status-pill-count" id="count-received">0</span>
+        </button>
+
+        <button type="button" class="status-pill" data-stage="working" aria-pressed="false">
+          <span class="status-pill-icon" data-stage-icon="working" aria-hidden="true"></span>
+          <span class="status-pill-label">Being worked on</span>
+          <span class="status-pill-count" id="count-working">0</span>
+        </button>
+
+        <button type="button" class="status-pill" data-stage="checking" aria-pressed="false">
+          <span class="status-pill-icon" data-stage-icon="checking" aria-hidden="true"></span>
+          <span class="status-pill-label">Being checked</span>
+          <span class="status-pill-count" id="count-checking">0</span>
+        </button>
+
+        <button type="button" class="status-pill" data-stage="ready" aria-pressed="false">
+          <span class="status-pill-icon" data-stage-icon="ready" aria-hidden="true"></span>
+          <span class="status-pill-label">Ready to use</span>
+          <span class="status-pill-count" id="count-ready">0</span>
+        </button>
+      </section>
+
+      <!-- What's New Celebratory Sub-Banner -->
+      <section class="whats-new-banner" id="whats-new-banner" aria-live="polite">
+        <div>
+          <h2 class="whats-new-title">Recently ready to use</h2>
+          <p class="whats-new-sub">Fixes and improvements that have finished checking and are live for your team.</p>
+        </div>
+      </section>
+
+      <!-- Search + Type/Area Filter Toolbar -->
+      <section class="toolbar" aria-label="Search and filter reports">
+        <div class="search-wrap">
+          <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="11" cy="11" r="7"/>
+            <path d="m20 20-3.5-3.5"/>
+          </svg>
+          <input type="search" class="search-input" id="search-input" placeholder="Find a report…" autocomplete="off" aria-label="Find a report">
+          <button type="button" class="search-clear" id="search-clear" aria-label="Clear search">×</button>
+        </div>
+
+        <select class="filter-select" id="type-filter" aria-label="Filter by type or area">
+          <option value="all">All types</option>
+          <option value="bug">Bug fixes</option>
+          <option value="improvement">Improvements</option>
+        </select>
+
+        <div class="toolbar-count" id="toolbar-count" aria-live="polite">0 reports</div>
+      </section>
+
+      <!-- Compact Cheerful Guild Workshop Strip (Animated Workers) -->
+      <section class="workshop-strip" id="workshop-strip" aria-label="Guild workshop activity">
+        <div class="workshop-head">
+          <div class="workshop-title-row">
+            <span>Guild workshop</span>
+          </div>
+          <div class="workshop-sub" id="workshop-active-label">Checking workshop…</div>
+        </div>
+        <div class="workshop-workers" id="workshop-workers"></div>
+      </section>
+
+      <!-- 4-Column Parchment Report Grid -->
+      <section class="report-grid" id="report-grid" aria-live="polite">
+        <div class="skeleton-card" aria-hidden="true">
+          <div class="skel-circle"></div>
+          <div class="skel-lines">
+            <div class="skel-bar"></div>
+            <div class="skel-bar is-short"></div>
+          </div>
+        </div>
+        <div class="skeleton-card" aria-hidden="true">
+          <div class="skel-circle"></div>
+          <div class="skel-lines">
+            <div class="skel-bar"></div>
+            <div class="skel-bar is-short"></div>
+          </div>
+        </div>
+        <div class="skeleton-card" aria-hidden="true">
+          <div class="skel-circle"></div>
+          <div class="skel-lines">
+            <div class="skel-bar"></div>
+            <div class="skel-bar is-short"></div>
+          </div>
+        </div>
+        <div class="skeleton-card" aria-hidden="true">
+          <div class="skel-circle"></div>
+          <div class="skel-lines">
+            <div class="skel-bar"></div>
+            <div class="skel-bar is-short"></div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Golden Marble Balustrade Footer -->
+  <footer class="guild-footer">
+    <img class="balustrade-art" src="{{ASSET:balustrade}}" alt="" aria-hidden="true">
+    <div class="footer-caption">Updates automatically every 30 seconds · Read-only staff status</div>
+  </footer>
+
+  <!-- Report Details Modal (Read-Only) -->
+  <div class="modal-backdrop" id="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="modal-title" aria-hidden="true">
+    <div class="modal-frame" id="modal-frame">
+      <span class="modal-gem is-top" aria-hidden="true"></span>
+      <span class="modal-gem is-bottom" aria-hidden="true"></span>
+
+      <button type="button" class="modal-close" id="modal-close" aria-label="Close report details">×</button>
+
+      <div class="modal-header-banner">
+        <h2 class="modal-title" id="modal-title"></h2>
+      </div>
+
+      <div class="modal-meta-row" id="modal-meta-row"></div>
+
+      <div class="modal-stage-area">
+        <div class="stage-ribbon" id="modal-stage-ribbon">
+          <span class="stage-ribbon-icon" id="modal-stage-icon" aria-hidden="true"></span>
+          <span id="modal-stage-label"></span>
+        </div>
+
+        <!-- Animated Peeking Bluebird holding a Scroll -->
+        <div class="peeker-stage" aria-hidden="true">
+          <img class="peeker-img" src="{{ASSET:bluebird-peeker}}" alt="">
+          <svg class="peeker-blink-svg" viewBox="0 0 100 102" fill="none">
+            <g class="peeker-eyelid">
+              <ellipse cx="36.0" cy="23.2" rx="4.4" ry="5.4" fill="#f3f7fa"/>
+              <path d="M32.4 23.6c2.2 2.2 5.0 2.2 7.2 0" stroke="#1b2b42" stroke-width="1.3" stroke-linecap="round"/>
+              <ellipse cx="52.0" cy="26.8" rx="6.0" ry="6.2" fill="#f3f7fa"/>
+              <path d="M47.0 27.4c3.0 2.6 6.8 2.6 9.8 0" stroke="#1b2b42" stroke-width="1.45" stroke-linecap="round"/>
+            </g>
+          </svg>
+          <svg class="peeker-sparkle" viewBox="0 0 20 20" fill="none">
+            <path d="M10 1l2 6.5L18.5 10 12 12l-2 7-2-7L1.5 10 8 7.5z" fill="#ffe68a" stroke="#c88c22" stroke-width="0.9"/>
+          </svg>
+        </div>
+      </div>
+
+      <div class="modal-update-box">
+        <div class="modal-update-head">
+          <span class="modal-update-icon" aria-hidden="true">
+            <svg viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3" y="4" width="14" height="13" rx="2"/>
+              <path d="M7 2.5v3M13 2.5v3M3 8.5h14"/>
+            </svg>
+          </span>
+          <span id="modal-update-heading">Latest update</span>
+        </div>
+        <p class="modal-update-text" id="modal-update-text"></p>
+      </div>
+
+      <div class="timeline-box">
+        <div class="timeline-track" id="modal-timeline"></div>
+      </div>
+    </div>
+  </div>
+
+<script>
+(function () {
+  "use strict";
+
+  var POLL_MS = 30000;
+  var CLOCK_MS = 15000;
+  var THEME_STORAGE_KEY = "coord.staff.theme";
+
+  var WORKER_SPRITES = {
+    fixer: "{{ASSET:worker-fixer}}",
+    checker: "{{ASSET:worker-checker}}",
+    idle: "{{ASSET:worker-idle}}"
+  };
+
+  var STAGE_ORDER = [
+    { key: "received", label: "Received" },
+    { key: "working",  label: "Being worked on" },
+    { key: "checking", label: "Being checked" },
+    { key: "ready",    label: "Ready to use" }
+  ];
+
+  var DEFAULT_UPDATE_COPY = {
+    received: "We've received this report and placed it in the queue for the guild team to look into.",
+    working:  "Our team is actively working on this update and preparing the fix.",
+    checking: "The update is built and going through careful final checks before it goes live.",
+    ready:    "This update has finished checking and is ready for everyone to use."
+  };
+
+  var state = {
+    theme: "sky-guild",
+    view: "progress",       // "progress" | "whats-new"
+    stageFilter: "all",     // "all" | "received" | "working" | "checking" | "ready"
+    typeFilter: "all",      // "all" | "bug" | "improvement" | "area:<Name>"
+    searchQuery: "",
+    items: [],
+    summary: null,
+    workers: [],
+    workersActive: null,
+    lastFetchedAtMs: 0,
+    serverUpdatedAtMs: 0,
+    hasLoadedOnce: false,
+    isFetching: false,
+    openItemId: null,
+    lastFocusedEl: null
+  };
+
+  var el = {
+    pageHeading: document.getElementById("page-heading-text"),
+    livePill: document.getElementById("live-pill"),
+    liveStatus: document.getElementById("live-status-text"),
+    updatedText: document.getElementById("updated-text"),
+    refreshBtn: document.getElementById("refresh-btn"),
+    navProgress: document.getElementById("nav-progress"),
+    navWhatsNew: document.getElementById("nav-whats-new"),
+    navProgressCount: document.getElementById("nav-progress-count"),
+    navReadyCount: document.getElementById("nav-ready-count"),
+    themeSkyBtn: document.getElementById("theme-sky-guild"),
+    themeSimpleBtn: document.getElementById("theme-simple"),
+    statusBar: document.getElementById("status-bar"),
+    whatsNewBanner: document.getElementById("whats-new-banner"),
+    searchInput: document.getElementById("search-input"),
+    searchClear: document.getElementById("search-clear"),
+    typeFilter: document.getElementById("type-filter"),
+    toolbarCount: document.getElementById("toolbar-count"),
+    workshopActiveLabel: document.getElementById("workshop-active-label"),
+    workshopWorkers: document.getElementById("workshop-workers"),
+    reportGrid: document.getElementById("report-grid"),
+    modalBackdrop: document.getElementById("modal-backdrop"),
+    modalClose: document.getElementById("modal-close"),
+    modalTitle: document.getElementById("modal-title"),
+    modalMetaRow: document.getElementById("modal-meta-row"),
+    modalStageIcon: document.getElementById("modal-stage-icon"),
+    modalStageLabel: document.getElementById("modal-stage-label"),
+    modalUpdateHeading: document.getElementById("modal-update-heading"),
+    modalUpdateText: document.getElementById("modal-update-text"),
+    modalTimeline: document.getElementById("modal-timeline")
+  };
+
+  /* ==========================================================================
+     Safe SVG Builders (Zero innerHTML!)
+     ========================================================================== */
+  function svgEl(tag, attrs) {
+    var node = document.createElementNS("http://www.w3.org/2000/svg", tag);
+    var keys = Object.keys(attrs || {});
+    for (var i = 0; i < keys.length; i++) {
+      node.setAttribute(keys[i], String(attrs[keys[i]]));
+    }
+    return node;
+  }
+
+  function appendShapes(parent, specs) {
+    for (var i = 0; i < specs.length; i++) {
+      parent.appendChild(svgEl(specs[i][0], specs[i][1]));
+    }
+    return parent;
+  }
+
+  function buildLadybugIcon() {
+    var svg = svgEl("svg", { viewBox: "0 0 36 36", fill: "none", "aria-hidden": "true" });
+    appendShapes(svg, [
+      // Legs & antennae
+      ["path", { d: "M13 9L10 5M23 9L26 5", stroke: "#231a18", "stroke-width": "1.8", "stroke-linecap": "round" }],
+      ["path", { d: "M9 15L5 13M8 21L4 21M9 27L6 30M27 15L31 13M28 21L32 21M27 27L30 30", stroke: "#231a18", "stroke-width": "1.8", "stroke-linecap": "round" }],
+      // Head
+      ["ellipse", { cx: "18", cy: "11", rx: "5.2", ry: "4.2", fill: "#282224" }],
+      // Shell
+      ["ellipse", { cx: "18", cy: "21.5", rx: "10", ry: "10.6", fill: "#e43b30", stroke: "#5c1410", "stroke-width": "1.7" }],
+      // Highlight on shell
+      ["ellipse", { cx: "14.5", cy: "17.2", rx: "2.4", ry: "4.2", fill: "#ff8c7a", opacity: "0.45", transform: "rotate(-16 14.5 17.2)" }],
+      // Center seam
+      ["path", { d: "M18 11.2v20.6", stroke: "#3a100e", "stroke-width": "1.7" }],
+      // Spots
+      ["circle", { cx: "13.2", cy: "17.5", r: "1.9", fill: "#251c1c" }],
+      ["circle", { cx: "22.8", cy: "17.5", r: "1.9", fill: "#251c1c" }],
+      ["circle", { cx: "12.5", cy: "24.2", r: "2.1", fill: "#251c1c" }],
+      ["circle", { cx: "23.5", cy: "24.2", r: "2.1", fill: "#251c1c" }],
+      ["circle", { cx: "15.2", cy: "28.4", r: "1.3", fill: "#251c1c" }],
+      ["circle", { cx: "20.8", cy: "28.4", r: "1.3", fill: "#251c1c" }]
+    ]);
+    return svg;
+  }
+
+  function buildLightbulbIcon() {
+    var svg = svgEl("svg", { viewBox: "0 0 36 36", fill: "none", "aria-hidden": "true" });
+    appendShapes(svg, [
+      // Soft warm glow behind bulb
+      ["circle", { cx: "18", cy: "14.5", r: "12", fill: "#ffe26a", opacity: "0.35" }],
+      // Bulb glass
+      ["path", { d: "M18 4.5c-5.6 0-10 4.3-10 9.8 0 3.7 2 6.5 4.3 8.4.8.7 1.3 1.7 1.5 2.8h8.4c.2-1.1.7-2.1 1.5-2.8 2.3-1.9 4.3-4.7 4.3-8.4 0-5.5-4.4-9.8-10-9.8z", fill: "#ffdf48", stroke: "#8d580b", "stroke-width": "1.7", "stroke-linejoin": "round" }],
+      // Specular shine
+      ["ellipse", { cx: "14.5", cy: "11.5", rx: "2.4", ry: "4.2", fill: "#fffbe0", opacity: "0.85", transform: "rotate(-20 14.5 11.5)" }],
+      // Filament
+      ["path", { d: "M15.4 20.5c.8-2.4 1.6-4.2 2.6-4.2s1.8 1.8 2.6 4.2", stroke: "#b76e0d", "stroke-width": "1.5", "stroke-linecap": "round" }],
+      // Screw base
+      ["rect", { x: "13.6", y: "25.4", width: "8.8", height: "4.8", rx: "2", fill: "#b6bec8", stroke: "#4c5766", "stroke-width": "1.5" }],
+      ["path", { d: "M14.6 28h6.8M15.6 31.6h4.8", stroke: "#4c5766", "stroke-width": "1.6", "stroke-linecap": "round" }]
+    ]);
+    return svg;
+  }
+
+  function buildWingedStageIcon(stageKey, opts) {
+    var simpleMode = state.theme === "simple";
+    var showDoneCheck = opts && opts.doneCheck;
+    var isActiveMedal = opts && opts.activeMedal;
+
+    if (simpleMode) {
+      var s = svgEl("svg", { viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", "stroke-width": "2.1", "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true" });
+      if (stageKey === "all") {
+        appendShapes(s, [
+          ["rect", { x: "3", y: "5", width: "18", height: "14", rx: "2.5" }],
+          ["path", { d: "M3 7.5l9 6 9-6" }]
+        ]);
+      } else if (stageKey === "received") {
+        appendShapes(s, [
+          ["rect", { x: "3", y: "5", width: "18", height: "14", rx: "2.5" }],
+          ["path", { d: "M3 8l9 5.5L21 8" }]
+        ]);
+      } else if (stageKey === "working") {
+        appendShapes(s, [
+          ["path", { d: "M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.2-3.2a5.5 5.5 0 0 1-7.4 7.4l-6.6 6.6a2.1 2.1 0 0 1-3-3l6.6-6.6a5.5 5.5 0 0 1 7.4-7.4l-3.2 3.2z" }]
+        ]);
+      } else if (stageKey === "checking") {
+        appendShapes(s, [
+          ["circle", { cx: "7.5", cy: "13", r: "4" }],
+          ["circle", { cx: "16.5", cy: "13", r: "4" }],
+          ["path", { d: "M11.5 13h1" }]
+        ]);
+      } else {
+        appendShapes(s, [
+          ["circle", { cx: "12", cy: "12", r: "9" }],
+          ["path", { d: "M8.5 12.2l2.4 2.5 4.8-5.2" }]
+        ]);
+      }
+      return s;
+    }
+
+    // Ornate Sky Guild Winged Icon (viewBox 0 0 68 42)
+    var svg = svgEl("svg", { viewBox: "0 0 68 42", fill: "none", "aria-hidden": "true" });
+
+    // Subtle golden-cream symmetrical wings behind emblem
+    appendShapes(svg, [
+      ["path", { d: "M24 23C14 19 6 12 2 8c2 8 6 14 12 17-4 1-7 3-8 6 7 1 13-1 18-4z", fill: "#fbe7b5", stroke: "#9e6d23", "stroke-width": "1.6", "stroke-linejoin": "round" }],
+      ["path", { d: "M44 23c10-4 18-11 22-15-2 8-6 14-12 17 4 1 7 3 8 6-7 1-13-1-18-4z", fill: "#fbe7b5", stroke: "#9e6d23", "stroke-width": "1.6", "stroke-linejoin": "round" }]
+    ]);
+
+    if (isActiveMedal) {
+      appendShapes(svg, [
+        ["circle", { cx: "34", cy: "22", r: "14.5", fill: "#14728a", stroke: "#f0c96f", "stroke-width": "2.4" }],
+        ["circle", { cx: "34", cy: "22", r: "11", fill: "#28a6bf", opacity: "0.45" }]
+      ]);
+    }
+
+    if (stageKey === "all" || stageKey === "received") {
+      appendShapes(svg, [
+        ["rect", { x: "20", y: "12", width: "28", height: "19", rx: "3", fill: "#fff8e6", stroke: "#7a4e18", "stroke-width": "1.8" }],
+        ["path", { d: "M21 13l13 10 13-10", fill: "none", stroke: "#9c6a24", "stroke-width": "1.7", "stroke-linejoin": "round" }]
+      ]);
+      if (stageKey === "all") {
+        appendShapes(svg, [
+          ["circle", { cx: "34", cy: "22", r: "3.4", fill: "#d73e34", stroke: "#7d1c16", "stroke-width": "1.2" }]
+        ]);
+      }
+    } else if (stageKey === "working") {
+      appendShapes(svg, [
+        ["path", { d: "M25 32L37 16", stroke: "#9f5c23", "stroke-width": "4.6", "stroke-linecap": "round" }],
+        ["path", { d: "M25 32L37 16", stroke: "#d99248", "stroke-width": "2", "stroke-linecap": "round" }],
+        ["rect", { x: "28", y: "8.5", width: "17", height: "8.5", rx: "2.2", transform: "rotate(34 36.5 12.8)", fill: "#cbd5e1", stroke: "#334155", "stroke-width": "1.8" }],
+        ["path", { d: "M34 9.5l9 6", stroke: "#ffffff", "stroke-width": "1.4", "stroke-linecap": "round", opacity: "0.8" }]
+      ]);
+    } else if (stageKey === "checking") {
+      appendShapes(svg, [
+        ["circle", { cx: "26.5", cy: "23", r: "7.2", fill: "#d9f3ff", stroke: "#b8822a", "stroke-width": "2.4" }],
+        ["circle", { cx: "41.5", cy: "21", r: "7.2", fill: "#d9f3ff", stroke: "#b8822a", "stroke-width": "2.4" }],
+        ["path", { d: "M33.6 22c.6-.7 1.3-.8 2-.3", stroke: "#9b6b1f", "stroke-width": "2.2", "stroke-linecap": "round" }],
+        ["path", { d: "M23.8 20.5c1-1.2 2.4-1.6 3.8-1.2M38.8 18.5c1-1.2 2.4-1.6 3.8-1.2", stroke: "#ffffff", "stroke-width": "1.5", "stroke-linecap": "round" }]
+      ]);
+    } else if (stageKey === "ready") {
+      appendShapes(svg, [
+        ["path", { d: "M34 7l12 4.5v10.5c0 7.5-5.2 12.4-12 15-6.8-2.6-12-7.5-12-15V11.5z", fill: "#27a55b", stroke: "#f0c96d", "stroke-width": "2.2", "stroke-linejoin": "round" }],
+        ["path", { d: "M28.5 21.5l3.8 4 7.5-8", fill: "none", stroke: "#ffffff", "stroke-width": "2.8", "stroke-linecap": "round", "stroke-linejoin": "round" }]
+      ]);
+    }
+
+    if (showDoneCheck) {
+      appendShapes(svg, [
+        ["circle", { cx: "46", cy: "31", r: "6.2", fill: "#23a358", stroke: "#ffffff", "stroke-width": "1.8" }],
+        ["path", { d: "M43.2 31l2 2.1 3.8-4.2", fill: "none", stroke: "#ffffff", "stroke-width": "2", "stroke-linecap": "round", "stroke-linejoin": "round" }]
+      ]);
+    }
+
+    return svg;
+  }
+
+  function buildGlintSvg() {
+    var svg = svgEl("svg", { viewBox: "0 0 16 16", fill: "none", "aria-hidden": "true" });
+    svg.appendChild(svgEl("path", { d: "M8 1l1.5 5.2L15 8l-5.5 1.8L8 15l-1.5-5.2L1 8l5.5-1.8z", fill: "#fff7c8", stroke: "#d99d2b", "stroke-width": "0.8" }));
+    return svg;
+  }
+
+  /* ==========================================================================
+     Data Normalization (Supports BOTH v1 & v2 /api/staff-status JSON!)
+     ========================================================================== */
+  function sanitizePlainText(raw) {
+    var text = String(raw || "").trim();
+    if (!text) {
+      return "";
+    }
+    // Strip any accidental internal IDs / hashes defensively
+    text = text
+      .replace(/\bW\d{3,6}\b/g, "")
+      .replace(/(^|\s)#\d{2,6}\b/g, "$1")
+      .replace(/\b[0-9a-f]{7,40}\b/g, "")
+      .replace(/\s{2,}/g, " ")
+      .trim();
+    return text;
+  }
+
+  function normalizeStageKey(raw) {
+    var v = String(raw || "").trim().toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "");
+    if (v === "ready" || v === "live" || v === "live_recently" || v === "fixed" || v === "fixed_live" || v === "fixed_and_live" || v === "done" || v === "deployed" || v === "shipped" || v === "merged") {
+      return "ready";
+    }
+    if (v === "checking" || v === "double_checking" || v === "almost_ready" || v === "review" || v === "reviewing" || v === "verifying" || v === "testing" || v === "shipping" || v === "merging" || v === "deploying") {
+      return "checking";
+    }
+    if (v === "received" || v === "queued" || v === "new" || v === "triage" || v === "pending" || v === "open") {
+      return "received";
+    }
+    return "working";
+  }
+
+  function stageLabelFor(stageKey, rawStageKey, rawStageLabel) {
+    var rawLower = String(rawStageKey || "").trim().toLowerCase();
+    if (rawLower === "almost_ready") {
+      return "Being checked";
+    }
+    if (stageKey === "received") return "Received";
+    if (stageKey === "working")  return "Being worked on";
+    if (stageKey === "checking") return "Being checked";
+    if (stageKey === "ready")    return "Ready to use";
+    return sanitizePlainText(rawStageLabel) || "Being worked on";
+  }
+
+  function stageIndexOf(stageKey) {
+    for (var i = 0; i < STAGE_ORDER.length; i++) {
+      if (STAGE_ORDER[i].key === stageKey) {
+        return i;
+      }
+    }
+    return 1;
+  }
+
+  function normalizeKind(raw, isBugFlag) {
+    if (isBugFlag === true) {
+      return "bug";
+    }
+    var v = String(raw || "").trim().toLowerCase().replace(/[\s-]+/g, "_");
+    if (v === "bug" || v === "bug_fix" || v === "bugfix" || v === "bug_report" || v === "fix") {
+      return "bug";
+    }
+    return "improvement";
+  }
+
+  function normalizeArea(raw) {
+    var s = sanitizePlainText(raw);
+    if (!s) {
+      return "";
+    }
+    if (s.toLowerCase() === "general") {
+      return "";
+    }
+    return s.charAt(0).toUpperCase() + s.slice(1);
+  }
+
+  function parseTimestampMs(raw) {
+    if (raw === null || raw === undefined || raw === "") {
+      return 0;
+    }
+    if (typeof raw === "number" && isFinite(raw)) {
+      return raw > 1e11 ? raw : raw * 1000;
+    }
+    var str = String(raw).trim();
+    if (/^\d+$/.test(str)) {
+      var n = Number(str);
+      return n > 1e11 ? n : n * 1000;
+    }
+    var parsed = Date.parse(str);
+    return isNaN(parsed) ? 0 : parsed;
+  }
+
+  function formatRelativeTime(ms, prefix) {
+    if (!ms) {
+      return "";
+    }
+    var diffSec = Math.max(0, Math.floor((Date.now() - ms) / 1000));
+    var body;
+    if (diffSec < 45) {
+      body = "just now";
+    } else if (diffSec < 3600) {
+      body = Math.floor(diffSec / 60) + "m ago";
+    } else if (diffSec < 86400) {
+      body = Math.floor(diffSec / 3600) + "h ago";
+    } else if (diffSec < 172800) {
+      body = "1d ago";
+    } else {
+      body = Math.floor(diffSec / 86400) + "d ago";
+    }
+    return prefix ? prefix + " " + body : body;
+  }
+
+  function formatUpdatedLabel(rawText, tsMs) {
+    if (tsMs) {
+      return formatRelativeTime(tsMs, "Updated");
+    }
+    var trimmed = String(rawText || "").trim();
+    if (!trimmed) {
+      return "Updated recently";
+    }
+    if (trimmed.toLowerCase().indexOf("updated ") === 0) {
+      return trimmed;
+    }
+    return "Updated " + trimmed.charAt(0).toLowerCase() + trimmed.slice(1);
+  }
+
+  function buildFallbackTimeline(stageKey, receivedLabel, updatedLabel) {
+    var idx = stageIndexOf(stageKey);
+    var recText = receivedLabel || "Received";
+    var curText = updatedLabel || "Today";
+    return {
+      received: idx >= 0 ? recText : null,
+      working:  idx > 1 ? "Done" : (idx === 1 ? curText : null),
+      checking: idx > 2 ? "Done" : (idx === 2 ? curText : null),
+      ready:    idx >= 3 ? curText : null
+    };
+  }
+
+  function parseItem(raw, index) {
+    if (!raw || typeof raw !== "object") {
+      return null;
+    }
+    var title = sanitizePlainText(raw.title || raw.summary || raw.label || "");
+    if (!title) {
+      return null;
+    }
+    var rawStageKey = raw.stage_key || raw.stage || raw.status || raw.state;
+    var stageKey = normalizeStageKey(rawStageKey);
+    var isAlmostReady = String(rawStageKey || "").trim().toLowerCase() === "almost_ready";
+    var stageLabel = stageLabelFor(stageKey, rawStageKey, raw.stage);
+    var kind = normalizeKind(raw.kind || raw.type || raw.category, raw.is_bug);
+    var area = normalizeArea(raw.area || raw.module || raw.group);
+    var tsMs = parseTimestampMs(raw.updated_at || raw.updated_at_secs || raw.updated_secs || raw.last_updated_at || raw.last_activity_secs);
+    var rawRel = String(raw.updated_label || raw.updated_ago || raw.relative_time || raw.age_text || "").trim();
+    var receivedLabel = String(raw.received_label || raw.created_label || "").trim();
+    var latestUpdate = sanitizePlainText(raw.latest_update || raw.update_note || "");
+    if (!latestUpdate) {
+      latestUpdate = isAlmostReady
+        ? "This update has passed its main checks and is almost ready to go live for your team."
+        : DEFAULT_UPDATE_COPY[stageKey];
+    }
+
+    var timeline;
+    if (raw.timeline && typeof raw.timeline === "object") {
+      timeline = {
+        received: raw.timeline.received || receivedLabel || null,
+        working:  raw.timeline.working || null,
+        checking: raw.timeline.checking || null,
+        ready:    raw.timeline.ready || raw.timeline.live || null
+      };
+    } else {
+      timeline = buildFallbackTimeline(stageKey, receivedLabel, rawRel);
+    }
+
+    var id = String(raw.id || ("report-" + index + "-" + title.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 24)));
+
+    return {
+      id: id,
+      title: title,
+      latestUpdate: latestUpdate,
+      kind: kind,
+      area: area,
+      stageKey: stageKey,
+      stageLabel: stageLabel,
+      isAlmostReady: isAlmostReady,
+      receivedLabel: receivedLabel || (timeline.received && timeline.received !== "Received" ? timeline.received : ""),
+      updatedAtMs: tsMs,
+      rawUpdatedLabel: rawRel,
+      timeline: timeline
+    };
+  }
+
+  function normalizeWorkerRole(rawRole, rawState) {
+    var r = String(rawRole || "").trim().toLowerCase();
+    var st = String(rawState || "").trim().toLowerCase();
+    if (st === "idle" || st === "resting" || st === "ready" || r === "idle" || r === "resting") {
+      return "idle";
+    }
+    if (r === "checker" || r === "reviewer" || r === "verifier" || st === "checking") {
+      return "checker";
+    }
+    return "fixer";
+  }
+
+  function parseWorkers(data, items) {
+    var out = [];
+    if (data && Array.isArray(data.workers) && data.workers.length > 0) {
+      for (var i = 0; i < data.workers.length && out.length < 6; i++) {
+        var w = data.workers[i];
+        if (!w || typeof w !== "object") continue;
+        var role = normalizeWorkerRole(w.role, w.state);
+        var activity = sanitizePlainText(w.activity || w.label || w.title || "");
+        if (!activity) {
+          activity = role === "checker"
+            ? "Double-checking an update"
+            : (role === "idle" ? "Ready for the next report" : "Working on an update");
+        }
+        out.push({ role: role, activity: activity });
+      }
+      return out;
+    }
+
+    // Graceful fallback when v1 API does not provide data.workers yet
+    for (var j = 0; j < items.length && out.length < 4; j++) {
+      if (items[j].stageKey === "working") {
+        out.push({ role: "fixer", activity: items[j].title });
+      } else if (items[j].stageKey === "checking") {
+        out.push({ role: "checker", activity: items[j].title });
+      }
+    }
+    return out;
+  }
+
+  function computeStageCounts(items, summary) {
+    var counts = { all: items.length, received: 0, working: 0, checking: 0, ready: 0 };
+    if (items.length > 0) {
+      for (var i = 0; i < items.length; i++) {
+        counts[items[i].stageKey] = (counts[items[i].stageKey] || 0) + 1;
+      }
+      return counts;
+    }
+    if (summary && typeof summary === "object") {
+      var rec = Number(summary.received || 0);
+      var wrk = Number(summary.working || 0);
+      var chk = Number(summary.checking || 0) + (typeof summary.received === "undefined" ? Number(summary.almost_ready || 0) : 0);
+      var rdy = Number(summary.ready !== undefined ? summary.ready : (summary.live_recently || summary.live || 0));
+      var total = typeof summary.all === "number" ? summary.all : (rec + wrk + chk + rdy);
+      return { all: total, received: rec, working: wrk, checking: chk, ready: rdy };
+    }
+    return counts;
+  }
+
+  /* ==========================================================================
+     Theme Management (Sky Guild / Simple, saved in localStorage)
+     ========================================================================== */
+  function readSavedTheme() {
+    try {
+      var saved = window.localStorage.getItem(THEME_STORAGE_KEY);
+      if (saved === "simple" || saved === "sky-guild") {
+        return saved;
+      }
+    } catch (_e) {
+      // ignore private-mode storage errors
+    }
+    return "sky-guild";
+  }
+
+  function applyTheme(theme) {
+    state.theme = theme === "simple" ? "simple" : "sky-guild";
+    document.documentElement.setAttribute("data-theme", state.theme);
+    try {
+      window.localStorage.setItem(THEME_STORAGE_KEY, state.theme);
+    } catch (_e) {
+      // ignore storage errors
+    }
+
+    var isSky = state.theme === "sky-guild";
+    el.themeSkyBtn.classList.toggle("is-active", isSky);
+    el.themeSkyBtn.setAttribute("aria-pressed", isSky ? "true" : "false");
+    el.themeSimpleBtn.classList.toggle("is-active", !isSky);
+    el.themeSimpleBtn.setAttribute("aria-pressed", !isSky ? "true" : "false");
+
+    el.pageHeading.textContent = state.view === "whats-new"
+      ? (isSky ? "What's new in the Sky Guild" : "What's new")
+      : (isSky ? "The Sky Guild" : "Staff status");
+
+    renderStatusBarIcons();
+    renderWorkshop();
+    if (state.openItemId) {
+      var openItem = findItemById(state.openItemId);
+      if (openItem) {
+        renderModalContent(openItem);
+      }
+    }
+  }
+
+  /* ==========================================================================
+     Rendering Functions (100% createElement + textContent, Zero innerHTML)
+     ========================================================================== */
+  function renderStatusBarIcons() {
+    var iconSlots = el.statusBar.querySelectorAll("[data-stage-icon]");
+    for (var i = 0; i < iconSlots.length; i++) {
+      var key = iconSlots[i].getAttribute("data-stage-icon");
+      iconSlots[i].textContent = "";
+      iconSlots[i].appendChild(buildWingedStageIcon(key));
+    }
+  }
+
+  function renderStatusBarCounts(counts) {
+    document.getElementById("count-all").textContent = String(counts.all);
+    document.getElementById("count-received").textContent = String(counts.received);
+    document.getElementById("count-working").textContent = String(counts.working);
+    document.getElementById("count-checking").textContent = String(counts.checking);
+    document.getElementById("count-ready").textContent = String(counts.ready);
+
+    el.navProgressCount.textContent = String(counts.all);
+    el.navReadyCount.textContent = String(counts.ready);
+
+    var effectiveStage = state.view === "whats-new" ? "ready" : state.stageFilter;
+    var pills = el.statusBar.querySelectorAll(".status-pill");
+    for (var i = 0; i < pills.length; i++) {
+      var st = pills[i].getAttribute("data-stage");
+      var active = effectiveStage === st;
+      pills[i].classList.toggle("is-active", active);
+      pills[i].setAttribute("aria-pressed", active ? "true" : "false");
+    }
+  }
+
+  function syncTypeFilterOptions() {
+    var prevVal = state.typeFilter;
+    var areas = [];
+    var seen = {};
+    for (var i = 0; i < state.items.length; i++) {
+      var a = state.items[i].area;
+      if (a && !seen[a.toLowerCase()]) {
+        seen[a.toLowerCase()] = true;
+        areas.push(a);
+      }
+    }
+    areas.sort();
+
+    el.typeFilter.textContent = "";
+    var baseOpts = [
+      ["all", "All types"],
+      ["bug", "Bug fixes"],
+      ["improvement", "Improvements"]
+    ];
+    for (var b = 0; b < baseOpts.length; b++) {
+      var opt = document.createElement("option");
+      opt.value = baseOpts[b][0];
+      opt.textContent = baseOpts[b][1];
+      el.typeFilter.appendChild(opt);
+    }
+
+    if (areas.length > 0) {
+      var grp = document.createElement("optgroup");
+      grp.label = "Areas";
+      for (var k = 0; k < areas.length; k++) {
+        var aOpt = document.createElement("option");
+        aOpt.value = "area:" + areas[k];
+        aOpt.textContent = areas[k];
+        grp.appendChild(aOpt);
+      }
+      el.typeFilter.appendChild(grp);
+    }
+
+    var stillExists = false;
+    for (var m = 0; m < el.typeFilter.options.length; m++) {
+      if (el.typeFilter.options[m].value === prevVal) {
+        stillExists = true;
+        break;
+      }
+    }
+    state.typeFilter = stillExists ? prevVal : "all";
+    el.typeFilter.value = state.typeFilter;
+  }
+
+  function renderWorkshop() {
+    el.workshopWorkers.textContent = "";
+    var workers = state.workers;
+    var activeCount = 0;
+    for (var i = 0; i < workers.length; i++) {
+      if (workers[i].role !== "idle") {
+        activeCount++;
+      }
+    }
+    var reportedActive = typeof state.workersActive === "number" ? state.workersActive : activeCount;
+
+    var isSky = state.theme === "sky-guild";
+    if (workers.length === 0) {
+      el.workshopActiveLabel.textContent = "All quiet · Ready";
+      el.workshopWorkers.appendChild(buildWorkerChip({
+        role: "idle",
+        activity: "All caught up for now"
+      }));
+      return;
+    }
+
+    if (reportedActive > 0) {
+      el.workshopActiveLabel.textContent = isSky
+        ? (reportedActive === 1 ? "1 artisan active" : reportedActive + " artisans active")
+        : (reportedActive === 1 ? "1 active" : reportedActive + " active");
+    } else {
+      el.workshopActiveLabel.textContent = isSky ? "Workshop resting" : "Idle";
+    }
+
+    for (var j = 0; j < workers.length; j++) {
+      el.workshopWorkers.appendChild(buildWorkerChip(workers[j]));
+    }
+  }
+
+  function buildWorkerChip(worker) {
+    var role = worker.role;
+    var chip = document.createElement("div");
+    chip.className = "worker-chip worker-chip--" + role;
+
+    // Illustrated animated worker sprite (Sky Guild)
+    var avatarBox = document.createElement("div");
+    avatarBox.className = "worker-avatar-box";
+    avatarBox.setAttribute("aria-hidden", "true");
+
+    var img = document.createElement("img");
+    img.className = "worker-sprite";
+    img.src = WORKER_SPRITES[role] || WORKER_SPRITES.fixer;
+    img.alt = "";
+    avatarBox.appendChild(img);
+
+    if (role === "fixer") {
+      var sp1 = document.createElement("span");
+      sp1.className = "worker-fx-spark";
+      var sp2 = document.createElement("span");
+      sp2.className = "worker-fx-spark is-s2";
+      avatarBox.appendChild(sp1);
+      avatarBox.appendChild(sp2);
+    } else if (role === "checker") {
+      var glint = document.createElement("span");
+      glint.className = "worker-fx-glint";
+      glint.appendChild(buildGlintSvg());
+      avatarBox.appendChild(glint);
+    } else {
+      var st1 = document.createElement("span");
+      st1.className = "worker-fx-steam";
+      var st2 = document.createElement("span");
+      st2.className = "worker-fx-steam is-s2";
+      avatarBox.appendChild(st1);
+      avatarBox.appendChild(st2);
+    }
+    chip.appendChild(avatarBox);
+
+    // Simple minimal animated worker indicator
+    var simpleDot = document.createElement("span");
+    simpleDot.className = "worker-simple-dot";
+    simpleDot.setAttribute("aria-hidden", "true");
+    var pulse = document.createElement("span");
+    pulse.className = "worker-simple-pulse";
+    simpleDot.appendChild(pulse);
+    chip.appendChild(simpleDot);
+
+    var meta = document.createElement("div");
+    meta.className = "worker-meta";
+
+    var act = document.createElement("span");
+    act.className = "worker-activity";
+    act.textContent = worker.activity;
+    meta.appendChild(act);
+
+    var roleTxt = document.createElement("span");
+    roleTxt.className = "worker-role";
+    roleTxt.textContent = role === "checker"
+      ? "Double-checking"
+      : (role === "idle" ? "Resting by the hearth" : "Working on a fix");
+    meta.appendChild(roleTxt);
+
+    chip.appendChild(meta);
+    return chip;
+  }
+
+  function getFilteredItems() {
+    var effectiveStage = state.view === "whats-new" ? "ready" : state.stageFilter;
+    var q = state.searchQuery.trim().toLowerCase();
+    var out = [];
+
+    for (var i = 0; i < state.items.length; i++) {
+      var item = state.items[i];
+      if (effectiveStage !== "all" && item.stageKey !== effectiveStage) {
+        continue;
+      }
+      if (state.typeFilter === "bug" && item.kind !== "bug") {
+        continue;
+      }
+      if (state.typeFilter === "improvement" && item.kind !== "improvement") {
+        continue;
+      }
+      if (state.typeFilter.indexOf("area:") === 0) {
+        var targetArea = state.typeFilter.slice(5).toLowerCase();
+        if (item.area.toLowerCase() !== targetArea) {
+          continue;
+        }
+      }
+      if (q) {
+        var haystack = (item.title + " " + item.area + " " + item.latestUpdate + " " + item.stageLabel).toLowerCase();
+        if (haystack.indexOf(q) === -1) {
+          continue;
+        }
+      }
+      out.push(item);
+    }
+    return out;
+  }
+
+  function createReportCard(item, idx) {
+    var btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "report-card " + (item.kind === "bug" ? "is-bug" : "is-improvement");
+    btn.style.animationDelay = Math.min(idx * 24, 220) + "ms";
+    btn.setAttribute("data-item-id", item.id);
+
+    var iconWrap = document.createElement("span");
+    iconWrap.className = "card-icon";
+    iconWrap.setAttribute("aria-hidden", "true");
+    iconWrap.appendChild(item.kind === "bug" ? buildLadybugIcon() : buildLightbulbIcon());
+    btn.appendChild(iconWrap);
+
+    var body = document.createElement("span");
+    body.className = "card-body";
+
+    var title = document.createElement("span");
+    title.className = "card-title";
+    title.textContent = item.title;
+    body.appendChild(title);
+
+    var meta = document.createElement("span");
+    meta.className = "card-meta";
+
+    var updated = document.createElement("span");
+    updated.textContent = formatUpdatedLabel(item.rawUpdatedLabel, item.updatedAtMs);
+    meta.appendChild(updated);
+
+    var effectiveStage = state.view === "whats-new" ? "ready" : state.stageFilter;
+    if (effectiveStage === "all") {
+      var stChip = document.createElement("span");
+      stChip.className = "card-stage-dot stage-" + item.stageKey;
+      stChip.textContent = item.stageLabel;
+      meta.appendChild(stChip);
+    }
+
+    body.appendChild(meta);
+    btn.appendChild(body);
+
+    btn.addEventListener("click", function () {
+      openModal(item.id, btn);
+    });
+
+    return btn;
+  }
+
+  function renderGrid() {
+    var visible = getFilteredItems();
+    el.toolbarCount.textContent = visible.length === 1 ? "1 report" : visible.length + " reports";
+    el.reportGrid.textContent = "";
+
+    if (visible.length === 0) {
+      var hasActiveFilter = state.view === "whats-new" ||
+        state.stageFilter !== "all" ||
+        state.typeFilter !== "all" ||
+        state.searchQuery.trim().length > 0;
+
+      var empty = document.createElement("div");
+      empty.className = "empty-state";
+
+      var h = document.createElement("h2");
+      h.className = "empty-state-title";
+      h.textContent = state.items.length === 0
+        ? "Everything is calm and clear right now"
+        : "No reports match this view";
+      empty.appendChild(h);
+
+      var p = document.createElement("p");
+      p.className = "empty-state-sub";
+      p.textContent = state.items.length === 0
+        ? "New bug fixes and improvements will appear here as soon as the guild starts working on them."
+        : "Try another status tab, clear your search, or show all reports.";
+      empty.appendChild(p);
+
+      if (hasActiveFilter && state.items.length > 0) {
+        var reset = document.createElement("button");
+        reset.type = "button";
+        reset.className = "empty-reset-btn";
+        reset.textContent = "Show all reports";
+        reset.addEventListener("click", function () {
+          state.view = "progress";
+          state.stageFilter = "all";
+          state.typeFilter = "all";
+          state.searchQuery = "";
+          el.searchInput.value = "";
+          el.searchClear.classList.remove("is-visible");
+          renderAll();
+        });
+        empty.appendChild(reset);
+      }
+
+      el.reportGrid.appendChild(empty);
+      return;
+    }
+
+    for (var i = 0; i < visible.length; i++) {
+      el.reportGrid.appendChild(createReportCard(visible[i], i));
+    }
+  }
+
+  function renderNavView() {
+    var isProgress = state.view === "progress";
+    el.navProgress.classList.toggle("is-active", isProgress);
+    el.navWhatsNew.classList.toggle("is-active", !isProgress);
+    if (isProgress) {
+      el.navProgress.setAttribute("aria-current", "page");
+      el.navWhatsNew.removeAttribute("aria-current");
+    } else {
+      el.navWhatsNew.setAttribute("aria-current", "page");
+      el.navProgress.removeAttribute("aria-current");
+    }
+
+    el.whatsNewBanner.classList.toggle("is-visible", !isProgress);
+    el.pageHeading.textContent = isProgress
+      ? (state.theme === "sky-guild" ? "The Sky Guild" : "Staff status")
+      : (state.theme === "sky-guild" ? "What's new in the Sky Guild" : "What's new");
+  }
+
+  function updateClockText() {
+    var refMs = state.lastFetchedAtMs || state.serverUpdatedAtMs;
+    if (!refMs) {
+      el.updatedText.textContent = state.hasLoadedOnce ? "Updated just now" : "Checking…";
+      return;
+    }
+    el.updatedText.textContent = formatRelativeTime(refMs, "Updated");
+  }
+
+  function renderAll() {
+    renderNavView();
+    var counts = computeStageCounts(state.items, state.summary);
+    renderStatusBarCounts(counts);
+    syncTypeFilterOptions();
+    renderWorkshop();
+    renderGrid();
+    updateClockText();
+  }
+
+  /* ==========================================================================
+     Report Details Modal (Read-Only)
+     ========================================================================== */
+  function findItemById(id) {
+    for (var i = 0; i < state.items.length; i++) {
+      if (state.items[i].id === id) {
+        return state.items[i];
+      }
+    }
+    return null;
+  }
+
+  function renderModalContent(item) {
+    el.modalTitle.textContent = item.title;
+
+    // Kind pill + Received date + Area tag
+    el.modalMetaRow.textContent = "";
+    var kindPill = document.createElement("span");
+    kindPill.className = "kind-pill " + (item.kind === "bug" ? "is-bug" : "is-improvement");
+    kindPill.appendChild(item.kind === "bug" ? buildLadybugIcon() : buildLightbulbIcon());
+    var kindTxt = document.createElement("span");
+    kindTxt.textContent = item.kind === "bug" ? "Bug fix" : "Improvement";
+    kindPill.appendChild(kindTxt);
+    el.modalMetaRow.appendChild(kindPill);
+
+    if (item.area) {
+      var areaPill = document.createElement("span");
+      areaPill.className = "area-pill";
+      areaPill.textContent = item.area;
+      el.modalMetaRow.appendChild(areaPill);
+    }
+
+    if (item.receivedLabel) {
+      var sep = document.createElement("span");
+      sep.textContent = "·";
+      sep.setAttribute("aria-hidden", "true");
+      var recSpan = document.createElement("span");
+      recSpan.textContent = "Received " + item.receivedLabel;
+      el.modalMetaRow.appendChild(sep);
+      el.modalMetaRow.appendChild(recSpan);
+    }
+
+    // Current stage winged banner
+    el.modalStageIcon.textContent = "";
+    el.modalStageIcon.appendChild(buildWingedStageIcon(item.stageKey));
+    el.modalStageLabel.textContent = item.isAlmostReady ? "Being checked · Almost ready" : item.stageLabel;
+
+    // Latest update section
+    var relText = formatUpdatedLabel(item.rawUpdatedLabel, item.updatedAtMs);
+    el.modalUpdateHeading.textContent = "Latest update · " + relText;
+    el.modalUpdateText.textContent = item.latestUpdate;
+
+    // 4-Step Winged Progress Timeline
+    el.modalTimeline.textContent = "";
+    var activeIdx = stageIndexOf(item.stageKey);
+
+    for (var s = 0; s < STAGE_ORDER.length; s++) {
+      var st = STAGE_ORDER[s];
+      var isDone = s < activeIdx || (s === 3 && activeIdx === 3);
+      var isCurrent = s === activeIdx && activeIdx < 3;
+      var isPending = s > activeIdx;
+
+      var step = document.createElement("div");
+      step.className = "timeline-step" +
+        (isDone ? " is-done" : "") +
+        (isCurrent ? " is-active" : "") +
+        (isPending ? " is-pending" : "");
+
+      var badge = document.createElement("div");
+      badge.className = "timeline-badge";
+      badge.setAttribute("aria-hidden", "true");
+      badge.appendChild(buildWingedStageIcon(st.key, {
+        doneCheck: isDone && st.key !== "ready",
+        activeMedal: isCurrent
+      }));
+      step.appendChild(badge);
+
+      var dateVal = item.timeline && item.timeline[st.key];
+      var displayDate = dateVal
+        ? String(dateVal)
+        : (isPending ? "Not yet" : (isCurrent ? "In progress" : "Done"));
+
+      var pill = document.createElement("div");
+      pill.className = "timeline-pill";
+      var labelSpan = document.createElement("span");
+      labelSpan.className = "timeline-step-label";
+      labelSpan.textContent = st.label;
+      var dateSpan = document.createElement("span");
+      dateSpan.className = "timeline-step-date";
+      dateSpan.textContent = displayDate;
+      pill.appendChild(labelSpan);
+      pill.appendChild(dateSpan);
+      step.appendChild(pill);
+
+      el.modalTimeline.appendChild(step);
+    }
+  }
+
+  function openModal(itemId, triggerEl) {
+    var item = findItemById(itemId);
+    if (!item) {
+      return;
+    }
+    state.openItemId = itemId;
+    state.lastFocusedEl = triggerEl || document.activeElement;
+    renderModalContent(item);
+    el.modalBackdrop.classList.add("is-open");
+    el.modalBackdrop.setAttribute("aria-hidden", "false");
+    document.body.style.overflow = "hidden";
+    el.modalClose.focus();
+  }
+
+  function closeModal() {
+    if (!state.openItemId) {
+      return;
+    }
+    state.openItemId = null;
+    el.modalBackdrop.classList.remove("is-open");
+    el.modalBackdrop.setAttribute("aria-hidden", "true");
+    document.body.style.overflow = "";
+    if (state.lastFocusedEl && typeof state.lastFocusedEl.focus === "function") {
+      state.lastFocusedEl.focus();
+    }
+    state.lastFocusedEl = null;
+  }
+
+  /* ==========================================================================
+     Live Data Polling (/api/staff-status)
+     ========================================================================== */
+  function fetchStatus() {
+    if (state.isFetching) {
+      return;
+    }
+    state.isFetching = true;
+    el.refreshBtn.classList.add("is-spinning");
+
+    fetch("/api/staff-status", {
+      method: "GET",
+      headers: { Accept: "application/json" },
+      cache: "no-store"
+    })
+      .then(function (res) {
+        if (!res.ok) {
+          throw new Error("HTTP " + res.status);
+        }
+        return res.json();
+      })
+      .then(function (data) {
+        var rawItems = Array.isArray(data && data.items)
+          ? data.items
+          : (Array.isArray(data && data.work) ? data.work : (Array.isArray(data && data.entries) ? data.entries : []));
+
+        var parsed = [];
+        for (var i = 0; i < rawItems.length; i++) {
+          var item = parseItem(rawItems[i], i);
+          if (item) {
+            parsed.push(item);
+          }
+        }
+
+        state.items = parsed;
+        state.summary = (data && (data.summary || data.counts)) || null;
+        state.workers = parseWorkers(data, parsed);
+        state.workersActive = (data && typeof data.workers_active === "number") ? data.workers_active : null;
+        state.serverUpdatedAtMs = parseTimestampMs(data && (data.generated_at || data.updated_at || data.as_of || data.now_secs));
+        state.lastFetchedAtMs = Date.now();
+        state.hasLoadedOnce = true;
+
+        el.livePill.classList.remove("is-soft");
+        el.liveStatus.textContent = "Live updates";
+        renderAll();
+
+        if (state.openItemId) {
+          var refreshed = findItemById(state.openItemId);
+          if (refreshed) {
+            renderModalContent(refreshed);
+          }
+        }
+      })
+      .catch(function () {
+        el.livePill.classList.add("is-soft");
+        el.liveStatus.textContent = "Reconnecting soon";
+        if (!state.hasLoadedOnce) {
+          state.hasLoadedOnce = true;
+          renderAll();
+        } else {
+          updateClockText();
+        }
+      })
+      .finally(function () {
+        state.isFetching = false;
+        el.refreshBtn.classList.remove("is-spinning");
+      });
+  }
+
+  /* ==========================================================================
+     Event Listeners
+     ========================================================================== */
+  el.themeSkyBtn.addEventListener("click", function () { applyTheme("sky-guild"); });
+  el.themeSimpleBtn.addEventListener("click", function () { applyTheme("simple"); });
+
+  el.navProgress.addEventListener("click", function () {
+    state.view = "progress";
+    renderAll();
+  });
+
+  el.navWhatsNew.addEventListener("click", function () {
+    state.view = "whats-new";
+    renderAll();
+  });
+
+  var statusButtons = el.statusBar.querySelectorAll(".status-pill");
+  for (var sb = 0; sb < statusButtons.length; sb++) {
+    statusButtons[sb].addEventListener("click", function () {
+      var st = this.getAttribute("data-stage");
+      state.view = "progress";
+      state.stageFilter = st || "all";
+      renderAll();
+    });
+  }
+
+  el.searchInput.addEventListener("input", function () {
+    state.searchQuery = this.value;
+    el.searchClear.classList.toggle("is-visible", this.value.length > 0);
+    renderGrid();
+  });
+
+  el.searchClear.addEventListener("click", function () {
+    state.searchQuery = "";
+    el.searchInput.value = "";
+    el.searchClear.classList.remove("is-visible");
+    el.searchInput.focus();
+    renderGrid();
+  });
+
+  el.typeFilter.addEventListener("change", function () {
+    state.typeFilter = this.value || "all";
+    renderGrid();
+  });
+
+  el.refreshBtn.addEventListener("click", fetchStatus);
+  el.modalClose.addEventListener("click", closeModal);
+
+  el.modalBackdrop.addEventListener("click", function (ev) {
+    if (ev.target === el.modalBackdrop) {
+      closeModal();
+    }
+  });
+
+  document.addEventListener("keydown", function (ev) {
+    if (ev.key === "Escape" && state.openItemId) {
+      ev.preventDefault();
+      closeModal();
+    }
+  });
+
+  document.addEventListener("visibilitychange", function () {
+    if (document.visibilityState === "visible" && Date.now() - state.lastFetchedAtMs > 15000) {
+      fetchStatus();
+    }
+  });
+
+  // Boot
+  applyTheme(readSavedTheme());
+  fetchStatus();
+  window.setInterval(fetchStatus, POLL_MS);
+  window.setInterval(updateClockText, CLOCK_MS);
+})();
+</script>
+</body>
+</html>
