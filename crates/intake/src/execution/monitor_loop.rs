@@ -362,6 +362,15 @@ async fn run_watch_cycle_inner<C: GitHubClient>(
     )
     .await;
 
+    let delivery_cfg = digest_store::delivery::DigestDeliveryConfig::new(
+        config.paseo_port,
+        config.paseo_sessions.clone(),
+    );
+    let digest_delivery =
+        digest_store::delivery::deliver_pending_digest(&config.db_path, &delivery_cfg, now_secs)
+            .await
+            .map_or_else(|e| json!({ "error": e.message() }), |o| o.to_json());
+
     let staff_snapshot = publish_optional_staff_snapshot(
         &config.db_path,
         config.staff_snapshot_path.as_deref(),
@@ -384,6 +393,7 @@ async fn run_watch_cycle_inner<C: GitHubClient>(
         "dropped_work": dropped_work,
         "ledger_checks": ledger_checks,
         "digest": digest,
+        "digest_delivery": digest_delivery,
         "staff_snapshot": staff_snapshot
     }))
 }
