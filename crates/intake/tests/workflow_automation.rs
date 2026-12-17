@@ -599,7 +599,18 @@ async fn stack_seed_avoids_predecessor_pr_and_dedups_multi_host_waiter_and_clear
         )
         .await,
     );
-    assert_eq!(dw["count"], 0, "unexpected dropped-work findings: {dw}");
+    // W1530 is unlinked but claims `building` with no live worker, so it is real dropped work.
+    let dw_ids: Vec<&str> = dw["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|f| f["id"].as_str())
+        .collect();
+    assert_eq!(
+        dw_ids,
+        ["dropped-owner-work/W1530"],
+        "unexpected dropped-work findings: {dw}"
+    );
 
     // Stack seed: WSUP1 must NOT grab `#2989` from "after pp #2989"; pp must merge into ONE `pat-dev2|pat-dev3` row.
     let tsv = dir.path().join("stack.tsv");
