@@ -1,4 +1,4 @@
-html:has(#themes[open]) {
+html:has(dialog[open]) {
   overflow: hidden;
 }
 #themes {
@@ -8,7 +8,8 @@ html:has(#themes[open]) {
   background: var(--paper);
   box-shadow: 0 14px 45px #08182d4d;
 }
-#themes::backdrop {
+#themes::backdrop,
+#roster::backdrop {
   background: #0c1b33a8;
   backdrop-filter: blur(4px);
 }
@@ -51,7 +52,8 @@ html:has(#themes[open]) {
 .worker-activity,
 .worker-role {
   white-space: normal;
-  overflow-wrap: anywhere;
+  overflow-wrap: normal;
+  word-break: normal;
 }
 .status-bar {
   flex-wrap: wrap;
@@ -81,10 +83,6 @@ html:has(#themes[open]) {
 }
 .report-card[data-stage] {
   border-top: 3px solid var(--stage);
-}
-.card-meta {
-  margin-top: auto;
-  gap: 9px;
 }
 .card-stage-dot {
   display: inline-flex;
@@ -260,5 +258,185 @@ html:not([data-theme="simple"]) .timeline-step.is-active .timeline-step-date {
   }
   .modal-header-banner {
     margin-top: 12px;
+  }
+}
+.workshop-strip {
+  container-type: inline-size;
+}
+.workshop-workers .worker-activity {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-height: 1.35;
+}
+.workshop-workers canvas {
+  width: clamp(68px, 8cqw, 94px);
+}
+.worker-meta {
+  gap: 5px;
+}
+#open-roster:not([hidden]) {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 3px;
+  width: 122px;
+  align-self: stretch;
+  padding: 8px 5px;
+  border: 3px double #894d19;
+  border-radius: 14px;
+  color: #592e09;
+  background: linear-gradient(#fff4bd, #f2c76b 56%, #d69236);
+  box-shadow:
+    inset 0 2px #fffadd,
+    inset 0 -3px #b46b22,
+    0 2px 4px #743a1638;
+  font: 700 14px var(--font-display);
+  text-shadow: 0 1px #fff8d3;
+  cursor: pointer;
+}
+#open-roster svg {
+  width: 100%;
+  filter: drop-shadow(0 2px 1px #87420d66);
+}
+#open-roster:hover {
+  filter: brightness(1.08);
+}
+#open-roster:active {
+  box-shadow: inset 0 3px 6px #813e1955;
+}
+#open-roster span:last-child {
+  font-size: 21px;
+  line-height: 1;
+}
+#roster {
+  width: min(940px, 96vw);
+  max-width: none;
+  max-height: 94dvh;
+  padding: 55px 58px 72px;
+  border: 0;
+  text-align: center;
+  color: var(--ink);
+  background: transparent var(--guild-frame) center/100% 100% no-repeat;
+  filter: drop-shadow(0 18px 25px #07183280);
+  overflow: hidden;
+}
+#roster[open] {
+  display: flex;
+  flex-direction: column;
+}
+#roster-title {
+  font: 700 clamp(24px, 3vw, 35px) var(--font-display);
+  margin: 0;
+  line-height: 1.1;
+}
+#roster-summary {
+  font-weight: 650;
+  font-size: 14px;
+  margin: 9px 0 16px;
+  color: var(--brand);
+}
+#roster-list {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 11px;
+  padding: 5px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  text-align: left;
+}
+#roster-list .worker-chip {
+  padding: 6px 14px 6px 9px;
+  gap: 14px;
+}
+#roster-list canvas {
+  width: clamp(78px, 10vh, 104px);
+}
+#roster-list .worker-activity {
+  font-size: 15px;
+  line-height: 1.35;
+  overflow: visible;
+  text-overflow: clip;
+}
+#roster-list .worker-role {
+  font-size: 13px;
+}
+#roster-list .is-working .worker-role {
+  color: #116453;
+}
+html[data-theme="starlight"] #roster {
+  --ink: #18283f;
+  --brand: #634318;
+}
+html[data-theme="starlight"] #roster-list .worker-chip {
+  --ink: #fff2dc;
+}
+html[data-theme="starlight"] #roster-list .is-working .worker-role {
+  color: #96eada;
+}
+html:is([data-theme="paper"], [data-theme="simple"]) #roster {
+  background: var(--panel);
+  padding: 40px 26px 26px;
+  border-radius: 16px;
+  border: 1px solid var(--edge);
+}
+html:is([data-theme="paper"], [data-theme="simple"])
+  #open-roster:not([hidden]) {
+  background: var(--panel);
+  border: 1px solid var(--edge);
+  box-shadow: none;
+  color: var(--brand);
+  text-shadow: none;
+  font-size: 13px;
+}
+html[data-theme="simple"]
+  :is(#coordinator, #open-roster svg, .worker-chip canvas) {
+  display: none;
+}
+html[data-theme="simple"] #roster-list .worker-chip {
+  padding: 18px;
+}
+@container (max-width:760px) {
+  .workshop-head:has(+ .workshop-workers:not(:empty)) {
+    display: none;
+  }
+}
+@container (max-width:375px) {
+  #open-roster:not([hidden]) {
+    width: 76px;
+    font-size: 13px;
+  }
+  #open-roster span:last-child {
+    display: none;
+  }
+  #open-roster svg {
+    height: 25px;
+  }
+  .workshop-workers canvas {
+    width: 54px;
+  }
+  .workshop-workers .worker-chip {
+    gap: 4px;
+    padding: 5px;
+  }
+}
+@media (max-width: 740px) {
+  #roster {
+    padding: 56px 7vw 66px;
+  }
+  #roster-list {
+    grid-template-columns: 1fr;
+  }
+  #roster-list .worker-chip {
+    gap: 7px;
+    padding: 6px;
+  }
+  #roster-list canvas {
+    width: 64px;
+  }
+  #roster-title {
+    font-size: 23px;
   }
 }

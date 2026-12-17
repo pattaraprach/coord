@@ -13,6 +13,7 @@
     --font-display: "Iowan Old Style", "Palatino Linotype", "Book Antiqua", Georgia, serif;
     --font-sans: ui-rounded, "SF Pro Rounded", "Avenir Next", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
 
+    --guild-frame: url("{{ASSET:dialog-frame}}");
     --ink: #17273d;
     --ink-soft: #435770;
     --ink-muted: #657992;
@@ -1127,7 +1128,8 @@
 
   .workshop-workers {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(192px, 1fr));
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(0, 1fr);
     gap: 8px;
     flex: 1 1 auto;
     min-width: 0;
@@ -1245,8 +1247,9 @@
   .report-card {
     position: relative;
     display: flex;
-    align-items: flex-start;
-    gap: 11px;
+    flex-direction: column;
+    height: 100%;
+    align-items: stretch;
     width: 100%;
     padding: 13px 14px 12px;
     border-radius: 15px;
@@ -1267,7 +1270,6 @@
   }
 
   .report-card:hover {
-    transform: translateY(-3px);
     border-color: #a97324;
     box-shadow:
       0 9px 22px rgba(14, 52, 84, 0.28),
@@ -1277,7 +1279,7 @@
   }
 
   .report-card:active {
-    transform: translateY(-1px);
+    filter: brightness(.96);
   }
 
   html[data-theme="simple"] .report-card {
@@ -1289,12 +1291,12 @@
   }
 
   html[data-theme="simple"] .report-card:hover {
-    transform: translateY(-1px);
     border-color: #c7c3ba;
     box-shadow: var(--shadow-card-hover);
   }
 
   .card-icon {
+    position: absolute;
     width: 36px;
     height: 36px;
     flex-shrink: 0;
@@ -1339,6 +1341,7 @@
   }
 
   .card-body {
+    padding-left: 45px;
     min-width: 0;
     flex: 1 1 auto;
     display: flex;
@@ -1364,9 +1367,11 @@
 
   .card-meta {
     display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 6px;
+    flex-direction: column;
+    align-items: flex-start;
+    margin-top: auto;
+    padding-top: 10px;
+    gap: 9px;
     font-size: 12.5px;
     font-weight: 600;
     color: var(--ink-soft);
@@ -1567,7 +1572,7 @@
     overflow-y: auto;
     overscroll-behavior: contain;
     padding: 40px 56px 56px;
-    background: url("{{ASSET:dialog-frame}}") center / 100% 100% no-repeat;
+    background: var(--guild-frame) center / 100% 100% no-repeat;
     border: none;
     border-radius: 0;
     filter: drop-shadow(0 24px 48px rgba(6, 24, 44, 0.56));
@@ -2305,30 +2310,8 @@
     }
 
     .workshop-strip {
-      flex-direction: column;
-      align-items: stretch;
       gap: 8px;
       padding: 10px 11px;
-    }
-
-    .workshop-head {
-      border-right: none;
-      border-bottom: 1px solid rgba(190, 148, 82, 0.3);
-      padding-right: 0;
-      padding-bottom: 6px;
-      flex-direction: row;
-      align-items: center;
-      justify-content: space-between;
-    }
-
-    .workshop-workers {
-      display: flex;
-      overflow-x: auto;
-      padding-bottom: 2px;
-    }
-
-    .worker-chip {
-      flex: 0 0 228px;
     }
 
     .modal-backdrop {
@@ -2670,6 +2653,13 @@
           <div class="workshop-sub" id="workshop-active-label">Checking workshop…</div>
         </div>
         <div class="workshop-workers" id="workshop-workers"></div>
+        <button type="button" id="open-roster" aria-haspopup="dialog" aria-controls="roster" hidden>
+          <svg viewBox="0 0 40 42" width="34" height="36" aria-hidden="true">
+            <path d="M3 5L20 1L37 5V24Q34 33 20 40Q6 33 3 24Z" fill="#106377" stroke="#ffe4a3" stroke-width="2"/>
+            <path d="M10 31L23 14M13 26Q12 12 31 7L28 16L24 17L26 19Q21 26 13 26" fill="#fff0b9" stroke="#eeae44" stroke-width="2" stroke-linejoin="round"/>
+          </svg>
+          <span id="roster-count"></span><span aria-hidden="true">›</span>
+        </button>
       </section>
 
       <!-- 4-Column Parchment Report Grid -->
@@ -2768,6 +2758,13 @@
       </div>
     </div>
   </div>
+
+  <dialog id="roster" aria-labelledby="roster-title">
+    <button class="guild-close" aria-label="Close workshop roster">×</button>
+    <h2 id="roster-title">Workshop Roster</h2>
+    <p id="roster-summary"></p>
+    <div id="roster-list"></div>
+  </dialog>
 
   <dialog id="themes" aria-labelledby="title">
     <button class="close guild-close" aria-label="Close appearance">×</button>
@@ -3292,6 +3289,24 @@
   const QUIET_MS = 5 * 60 * 1000;
   let coordinator, quietSince, quietTimer;
   const crew = new Map();
+  const rosterCrew = new Map();
+  const roster = $("#roster");
+  const rosterButton = $("#open-roster");
+  const rosterList = $("#roster-list");
+
+  function renderRoster() {
+    const total = state.workers.length;
+    const active = state.workers.filter(worker => worker.working).length;
+    $("#roster-summary").textContent = total + (total === 1 ? " artisan · " : " artisans · ") + active + " working · " + (total - active) + " idle";
+    renderArtisans(rosterList, rosterCrew, state.workers);
+  }
+
+  rosterButton.onclick = () => {
+    renderRoster();
+    roster.showModal();
+  };
+  $("#roster .guild-close").onclick = () => roster.close();
+  roster.addEventListener("close", () => renderArtisans(rosterList, rosterCrew, []));
 
   function mountBird(canvas, role, initial) {
     const bird = player(canvas,role,initial);
@@ -3314,15 +3329,41 @@
     const remaining = active ? 0 : QUIET_MS - (Date.now() - quietSince);
     coordinator.set(active ? "Working" : remaining > 0 ? "Idling" : "Slacking");
     if (!active && remaining > 0) quietTimer = setTimeout(renderWorkshop, remaining);
+    const workers = state.workers;
+    $("#roster-count").textContent = "All " + workers.length + " artisans";
+    renderPreview();
+    if (roster.open) {
+      if (workers.length) renderRoster();
+      else roster.close();
+    }
+  }
+
+  let previewLimit = 3;
+  function renderPreview() {
+    rosterButton.hidden = state.workers.length <= previewLimit;
+    renderArtisans(el.workshopWorkers, crew, state.workers.slice(0, previewLimit));
+  }
+
+  // Reserve room for the heading and the roster button before fitting the chips.
+  new ResizeObserver(([entry]) => {
+    const width = entry.contentRect.width;
+    const limit = width >= 930 ? 3 : width >= 625 ? 2 : 1;
+    if (limit !== previewLimit) {
+      previewLimit = limit;
+      if (coordinator && state.hasLoadedOnce) renderPreview();
+    }
+  }).observe($("#workshop-strip"));
+
+  function renderArtisans(container, entries, workers) {
     const seen = new Set(), counts = {};
-    for (const worker of state.workers) {
+    for (const worker of workers) {
       const role = worker.role;
       counts[role] = (counts[role] || 0) + 1;
       const key = role + counts[role];
       seen.add(key);
       const mode = worker.working ? "Working" : "Idling";
-      if (!crew.has(key)) {
-        const chip = add(el.workshopWorkers,"div","","worker-chip");
+      if (!entries.has(key)) {
+        const chip = add(container,"div","","worker-chip");
         const canvas = add(chip,"canvas");
         canvas.tabIndex = 0;
         canvas.setAttribute("role","button");
@@ -3330,20 +3371,21 @@
         const meta = add(chip,"div","","worker-meta");
         const activity = add(meta,"span","","worker-activity");
         const label = add(meta,"span","","worker-role");
-        crew.set(key,{chip,activity,label,bird:mountBird(canvas,role,mode)});
+        entries.set(key,{chip,activity,label,bird:mountBird(canvas,role,mode)});
       }
-      const entry = crew.get(key);
+      const entry = entries.get(key);
       entry.chip.style.order = seen.size;
       entry.chip.classList.toggle("is-working", Boolean(worker.working));
       entry.bird.set(mode);
       entry.activity.textContent = worker.activity;
+      entry.activity.title = worker.activity;
       entry.label.textContent = role[0].toUpperCase()+role.slice(1)+" · "+(worker.working?"Working":"Idle");
     }
-    for (const [key,entry] of crew) {
+    for (const [key,entry] of entries) {
       if (!seen.has(key)) {
         entry.bird.destroy();
         entry.chip.remove();
-        crew.delete(key);
+        entries.delete(key);
       }
     }
   }
