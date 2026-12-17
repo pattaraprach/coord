@@ -358,8 +358,10 @@ export function WorkItem({
             <span className="min-w-0 flex-1 space-y-1.5 [overflow-wrap:anywhere]">
               <span className={(decision ? "line-clamp-2 " : "block ") + "font-medium leading-5 group-hover:underline"}>{label(task)}</span>
               {decision && (
-                <span className="line-clamp-2 w-fit rounded-2xl rounded-tl-sm bg-muted px-3 py-2 text-[13px] leading-5">
-                  {recent && "Earlier update · "}{task.next || task.waits || "No decision recorded. Check the task with its owner."}
+                <span className="block w-fit rounded-2xl rounded-tl-sm bg-muted px-3 py-2 text-[13px] leading-5">
+                  <span className="line-clamp-2">
+                    {recent && "Earlier update · "}{task.next || task.waits || "No decision recorded. Check the task with its owner."}
+                  </span>
                 </span>
               )}
               <span className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">

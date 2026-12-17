@@ -173,7 +173,7 @@ function GalleryGroup({
                 {approved} approved
               </span>
             )}
-            {latest > 0 ? time(latest) : "File missing"}
+            {latest > 0 && time(latest)}
           </span>
         </button>
       }
@@ -218,7 +218,7 @@ export function FeatureFiles({ token, filter, tasks = [] }: { token: string; fil
   const [version, setVersion] = useState(0);
   const [term, setTerm] = useState("");
   const [scope, setScope] = useState(filter);
-  const [type, setType] = useState<keyof typeof types>("All");
+  const [type, setType] = useState<keyof typeof types>("Available");
   const [limit, setLimit] = useState(20);
   useEffect(() => {
     if (!token) return;

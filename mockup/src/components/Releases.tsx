@@ -20,7 +20,7 @@ import { Button } from "@/components/ui/button";
 import { TrainRow } from "./TrainRow";
 import { Input } from "@/components/ui/input";
 import type { Briefings, Navigate } from "./Briefing";
-import { ReleaseGrid } from "./ReleaseGrid";
+import { ReleaseGrid, useReleasePage } from "./ReleaseGrid";
 import { ReleaseWorkTypes } from "./ReleaseWorkTypes";
 import {
   blocked,
@@ -65,7 +65,7 @@ export function Releases({
   const trains = data?.releasePlan?.trains ?? [];
   const first = (Object.keys(filters) as Filter[]).find((key) => key === initial);
   const releaseView = data && !data.unavailable ? landing(data, Date.now()) : null;
-  const hasDraft = !!(releaseView && !releaseView.delivered && releaseView.plan?.notes);
+  const page = useReleasePage(trains.length);
   const [view, setView] = useState(
     data && !data.unavailable ? (initial === "trains" ? "Trains" : first || initial ? "PRs" : "Next release") : "CI journey",
   );
@@ -107,7 +107,7 @@ export function Releases({
     <div className="flex flex-wrap items-center justify-between gap-3">
       <h1 className="text-2xl font-semibold tracking-tight">Releases</h1>
       <div className="flex flex-wrap gap-1 rounded-lg bg-muted p-1" role="group" aria-label="Release view">
-        {(["Next release", "Scope", "Trains", "Work type", "PRs", "CI journey"] as const).filter(label => label !== "Scope" || hasDraft || view === "Scope").map((label) => {
+        {(["Next release", "Scope", "Trains", "Work type", "PRs", "CI journey"] as const).map((label) => {
           const active = view === label;
           const Icon = { "Next release": Rocket, Scope: PackageOpen, Trains: Layers3, "Work type": Shapes, PRs: GitPullRequest, "CI journey": Workflow }[label];
           return (
@@ -117,7 +117,7 @@ export function Releases({
               size="sm"
               className="max-sm:px-2 max-sm:text-xs"
               aria-pressed={active}
-              onClick={() => setView(label)}
+              onClick={() => { page.reset(); setView(label); }}
             >
               <Icon className="hidden sm:block" aria-hidden />
               {label}
@@ -170,14 +170,22 @@ export function Releases({
   const pinned = trains.filter((t) => t.source === "plan");
   const related = trains.filter((t) => t.source !== "plan");
   const independent = rows.filter((r) => !r.train);
-  function trainRows(list: Train[]) {
+  const membersByTrain = new Map<Train, typeof rows>();
+  for (const row of rows) {
+    if (!row.train) continue;
+    const members = membersByTrain.get(row.train);
+    if (members) members.push(row);
+    else membersByTrain.set(row.train, [row]);
+  }
+  function trainRows(list: Train[], offset: number) {
     return list
-      .map((train) => ({ train, members: rows.filter((r) => r.train === train) }))
+      .map((train) => ({ train, members: membersByTrain.get(train) ?? [] }))
       .sort(
         (a, b) =>
           Number(b.members.some(blocked)) - Number(a.members.some(blocked)) ||
           Number(b.members.some(open)) - Number(a.members.some(open)),
       )
+      .slice(Math.max(0, page.start - offset), Math.max(0, page.end - offset))
       .map(({ train, members }) => (
         <TrainRow
           key={train.id}
@@ -191,7 +199,6 @@ export function Releases({
   return (
     <section className="space-y-6">
       {header}
-      {view==="Trains" && !hasDraft && <Landing data={data} now={Date.now()} go={go} full/>}
       {data.releasePlan?.invalid && (
         <p role="alert" className="text-attention-ink">
           Could not read work-features.json. Only branch and task groups are available.
@@ -298,10 +305,10 @@ export function Releases({
             )}
           </div>
           <p role="status" className="text-xs text-muted-foreground">
-            {shown.length} of {rows.length} PRs · Open a change to see its recorded history.
+            Open a change to see its recorded history.
           </p>
           {shown.length ? (
-            <ReleaseGrid rows={shown} />
+            <ReleaseGrid key={JSON.stringify([status, kind, scope, query])} rows={shown} />
           ) : (
             <p className="py-6 text-sm text-muted-foreground">No matching pull requests.</p>
           )}
@@ -309,20 +316,21 @@ export function Releases({
       ) : (
         <>
           {token && <MergeQueue token={token} rows={rows} />}
-          {pinned.length > 0 && (
+          {page.controls}
+          {pinned.length > page.start && (
             <section>
               <h2 className="mb-2 text-sm font-semibold">
                 Feature trains <span className="ml-1 font-normal text-muted-foreground tabular">{pinned.length}</span>
               </h2>
-              <div className="divide-y border-y">{trainRows(pinned)}</div>
+              <div className="divide-y border-y">{trainRows(pinned, 0)}</div>
             </section>
           )}
-          {!!related.length && (
+          {related.length > 0 && page.end > pinned.length && (
             <section>
               <h2 className="mb-2 text-sm font-semibold">
                 Linked changes <span className="ml-1 font-normal text-muted-foreground tabular">{related.length}</span>
               </h2>
-              <div className="divide-y border-y">{trainRows(related)}</div>
+              <div className="divide-y border-y">{trainRows(related, pinned.length)}</div>
             </section>
           )}
           {!trains.length && (

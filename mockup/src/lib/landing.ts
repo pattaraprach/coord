@@ -1,3 +1,4 @@
+import { cockpit } from "./release-cockpit";
 import { z } from "zod";
 import type { Pull } from "@/lib/releases";
 import type { Briefings, Task } from "@/components/Briefing";
@@ -247,7 +248,9 @@ export function landing(data: Briefings, now: number) {
 
   const candidates = items.filter((i) => i.item?.scope === "candidate");
   const planSemver = parseExactSemver(plan?.version);
-  const latestShipped = stale ? null : latestShippedVersion(data, plan?.notes?.previous);
+  const releases = stale ? null : cockpit(data);
+  const latestShipped = stale ? null : parseExactSemver(releases?.liveVersion ?? undefined)
+    ?? latestShippedVersion(data, plan?.notes?.previous);
   const versionAlreadyShipped =
     !!planSemver && !!latestShipped && compareSemver(planSemver.parsed, latestShipped.parsed) <= 0;
   const candidatesDelivered = candidates.length > 0 && candidates.every((i) => i.scope === "live");
@@ -260,13 +263,15 @@ export function landing(data: Briefings, now: number) {
       return !!pr && live(pr);
     });
   const delivered = !stale && !!plan && (candidatesDelivered || versionAlreadyShipped || gatePrsLive);
-  const liveVersion =
+  const liveVersion = releases?.liveVersion ?? (
     latestShipped && (!delivered || !planSemver || compareSemver(latestShipped.parsed, planSemver.parsed) >= 0)
       ? latestShipped.version
       : delivered
         ? planSemver?.version
-        : latestShipped?.version;
-  const mergedWaiting = items.filter((i) => i.status === "Merged");
+        : latestShipped?.version);
+  const mergedWaiting = releases?.next.map(({ pr, task, title }) => ({
+    id: "#" + pr.n, title, task, prs: [pr.n],
+  })) ?? [];
   const gates = (plan?.gates ?? []).map((gate) => {
     const pr = gate.pr ? owners.get(gate.pr)?.prs.find((p) => p.n === gate.pr) : undefined;
     return {
@@ -302,6 +307,7 @@ export function landing(data: Briefings, now: number) {
     items,
     delivered,
     liveVersion,
+    nextVersion: releases?.nextVersion,
     mergedWaiting,
     atRisk,
     production: delivered || (!candidates.length && !plan?.reported) ? "Not scheduled"

@@ -95,7 +95,7 @@ export function cockpit(data: Briefings, openGates: string[] = []) {
   }
   const current: Deploy | undefined = deploys[0];
   const liveVersion = version ?? newest(deploys.map((d) => d.semver));
-  const cutoff = current?.at ?? 0;
+  const cutoff = Math.max(current?.at ?? 0, at(production?.at ?? undefined));
   const merged = all
     .filter(({ pr }) => pr.state === "merged on main")
     .map(({ pr, task }) => shipment(pr, task))

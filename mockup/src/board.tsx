@@ -334,7 +334,7 @@ function Board() {
         {watching.map((source) => {
           const feed = feeds.find((f) => f.source === source);
           return feed ? (
-            <Session key={source} feed={feed} now={now} main={feed === coordinator} />
+            <Session key={source} feed={feed} now={now} main={feed === coordinator && !data.rotation?.active} />
           ) : (
             <li key={source} className="py-2 text-xs text-attention-ink">
               {sourceName(source)} · Awaiting first check
@@ -422,7 +422,7 @@ function Board() {
             </DetailDialog>
           </nav>
           <div className="mt-auto hidden px-4 pb-5 md:block">
-            {coordinatorSignal && (
+            {page !== "operations" && coordinatorSignal && (
               <button onClick={() => go("operations")} className="flex w-full items-center gap-2 border-b py-3 text-left">
                 {coordinatorSignal === "running" || coordinatorSignal === "idle"
                   ? <CoordinatorIcon signal={coordinatorSignal} />
@@ -501,13 +501,13 @@ function Board() {
             )}
             {page === "operations" && (
               <>
-                <div className="flex flex-wrap gap-2">
+                <div className="flex flex-wrap gap-2 empty:hidden">
                   {!!overdue && <Button variant="outline" onClick={() => go("requests")}>{overdue} checks due</Button>}
                   {!!links.length && <Button variant="outline" onClick={() => go("requests", "follow")}>{links.length} possible follow-ups</Button>}
                   {!!briefing?.latest?.unmatched && <Button variant="outline" onClick={() => go("requests", "unmatched")}>{briefing.latest.unmatched} unmatched requests</Button>}
                   {!!pending && <Button variant="outline" onClick={() => go("messages", "unlinked")}>{pending} messages to sort</Button>}
                 </div>
-                {(workspace || !!data.dispatch?.hosts.length) && <Fleet dispatch={data.dispatch} workers={data.operations?.workers} now={now} />}
+                {(workspace || !!data.dispatch?.hosts.length || !!data.operations?.workers?.length) && <Fleet dispatch={data.dispatch} workers={data.operations?.workers} now={now} />}
                 {data.operations && (
                   <Operations data={data.operations} rotation={data.rotation} go={go} />
                 )}

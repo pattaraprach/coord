@@ -1,6 +1,6 @@
 import { ChevronRight, Radio } from "lucide-react";
 import type { Snapshot } from "@/lib/snapshot";
-import { describeWorkers, type RosterAgent } from "@/lib/worker-activity";
+import { describeWorkers, freshWorker, latestWorkers, type RosterAgent } from "@/lib/worker-activity";
 import { DetailDialog } from "./DetailDialog";
 import { WorkerIcon } from "./WorkerIcon";
 import { Badge } from "./reui/badge";
@@ -8,7 +8,7 @@ import { Badge } from "./reui/badge";
 type Host = NonNullable<NonNullable<Snapshot["operations"]>["workers"]>[number];
 
 function activeRoster(hosts: Host[], now: number, data: Snapshot) {
-  const fresh = hosts.filter((host) => host.status === "ok" && host.agents && host.at - now <= 30 && now - host.at <= 240);
+  const fresh = hosts.filter((host) => host.status === "ok" && host.agents && freshWorker(host.at, now));
   const rawAgents: RosterAgent[] = fresh.flatMap(({ host, agents }) =>
     (agents ?? []).map((agent) => ({ ...agent, host })),
   );
@@ -21,8 +21,8 @@ function activeRoster(hosts: Host[], now: number, data: Snapshot) {
 }
 
 export function WorkerStrip({ data, now }: { data: Snapshot; now: number }) {
-  const hosts = data.operations?.workers?.filter((host) => host.status !== "no-cli");
-  if (!hosts?.length) return null;
+  const hosts = [...latestWorkers(data.operations?.workers ?? []).values()].filter((host) => host.status !== "no-cli");
+  if (!hosts.length) return null;
   const { running, idle, other, unknown } = activeRoster(hosts, now, data);
   const unavailable = unknown.length === hosts.length;
   const visible = running.length ? running.slice(0, 4) : idle.slice(0, 2);

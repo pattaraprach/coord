@@ -44,7 +44,7 @@ export function ReleaseRail({ data, now, go }: { data: Briefings; now: number; g
       {details}
     </div>
   );
-  const { plan, stale, outdated, items, gates, delivered, liveVersion, mergedWaiting, production, atRisk, invalid } =
+  const { plan, stale, outdated, items, gates, delivered, liveVersion, nextVersion, mergedWaiting, production, atRisk, invalid } =
     landing(data, now);
   const expected = useReportedTiming(data, delivered ? null : plan, now);
   if (!data.latest || data.unavailable)
@@ -84,7 +84,7 @@ export function ReleaseRail({ data, now, go }: { data: Briefings; now: number; g
               {liveVersion ?? "All planned changes live"}
             </p>
           </div>
-          <p className="text-xs font-medium text-muted-foreground">Next release · Not planned yet</p>
+          <p className="text-xs font-medium text-muted-foreground">Next release · {nextVersion ? nextVersion.version + (nextVersion.inferred ? " proposed" : "") : "Not planned yet"}</p>
           <p className="text-xs text-muted-foreground tabular">
             {mergedWaiting.length > 0
               ? `${mergedWaiting.length} merged ${mergedWaiting.length === 1 ? "item" : "items"} waiting for next cut`

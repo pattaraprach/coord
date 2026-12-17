@@ -1,5 +1,18 @@
 import type { Task } from "@/components/Briefing";
 
+export const hostName = (host: string) => host.replace(/^observed-/, "");
+
+export function latestWorkers<T extends { host: string; at: number }>(workers: T[]) {
+  const roster = new Map<string, T>();
+  for (const worker of workers) {
+    const key = hostName(worker.host);
+    if ((roster.get(key)?.at ?? -1) < worker.at) roster.set(key, worker);
+  }
+  return roster;
+}
+
+export const freshWorker = (at: number, now: number) => at - now <= 30 && now - at <= 240;
+
 export type RosterAgent = {
   id: string;
   label: string | null;
@@ -222,7 +235,7 @@ export function describeWorkers(agents: RosterAgent[], tasks: Task[]): WorkerSum
 
     return {
       ...agent,
-      code: agent.label?.trim() || "",
+      code: !labelUpper || GENERIC_LABELS.has(labelUpper) ? agent.id.slice(0, 6) + " · " + agent.host : agent.label?.trim() ?? "",
       headline,
       detail: detailParts.join(" · "),
       phase,
