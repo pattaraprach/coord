@@ -1,7 +1,7 @@
 //! Native Rust CLI commands replacing legacy `work.py`, `oq.py`, and `followup.py`
 //! directly against the single `coord.sqlite` database.
 
-use coord_domain::{format_unix_iso_utc, validate_owner_approval_paths};
+use coord_domain::format_unix_iso_utc;
 use serde_json::{Value, json};
 use sqlx::Row as _;
 
@@ -13,7 +13,7 @@ use crate::{
 use super::{
     digest_store, github_transport,
     legacy_import::DEFAULT_PROJECT,
-    owner_work_store::{self, OqListFilter, OwnerQuestionInput, OwnerWorkLinkInput},
+    owner_work_store::{self, OwnerWorkLinkInput},
     workboard_sync::{self, TaskListFilter, TaskPatch, TaskSyncRow},
 };
 
@@ -24,10 +24,10 @@ pub async fn work_cli(db_path: &str, args: &[String], now_secs: i64) -> Reply {
     run_work_cli(db_path, args, now_secs).await.into()
 }
 
-/// Native Rust replacement for `oq.py` (`add`, `answer`, `close`, `ls`) with fixed
-/// CODEOWNERS approval-gate validation (allowing `.github/workflows/` + `scripts/ci/`).
+/// Native Rust replacement for `oq.py` (`add`, `update`, `answer`, `close`, `ls`) with rich
+/// choices, recommendation, rationale, and CODEOWNERS approval-gate validation.
 pub async fn oq_cli(db_path: &str, args: &[String], now_secs: i64) -> Reply {
-    run_oq_cli(db_path, args, now_secs).await.into()
+    super::oq_rich::oq_cli_rich(db_path, args, now_secs).await
 }
 
 /// Native Rust replacement for `followup.py` (`link`, `ls`).
@@ -320,109 +320,6 @@ async fn work_ls(db_path: &str, rest: &[String]) -> Result<CommandReply, AppErro
     let mut conn = db::open_reader(db_path).await?;
     let val = workboard_sync::list_tasks(&mut conn, &project, filter).await?;
     CommandReply::ok(&val)
-}
-
-async fn run_oq_cli(
-    db_path: &str,
-    args: &[String],
-    now_secs: i64,
-) -> Result<CommandReply, AppError> {
-    let Some(cmd) = args.first().map(String::as_str) else {
-        return CommandReply::ok(&json!({
-            "commands": [
-                "oq add REF TITLE [--task W####] [--prs N,...] [--rec R --why TEXT] [--owned-path PATH...]",
-                "oq answer REF",
-                "oq close REF",
-                "oq ls [--all]"
-            ]
-        }));
-    };
-    let rest = &args[1..];
-    match cmd {
-        "add" => oq_add(db_path, rest, now_secs).await,
-        "answer" => oq_set_status(db_path, rest, "answered", now_secs).await,
-        "close" => oq_set_status(db_path, rest, "closed", now_secs).await,
-        "ls" => {
-            let filter = if rest.first().map(String::as_str) == Some("--all") {
-                OqListFilter::All
-            } else {
-                OqListFilter::OpenOnly
-            };
-            let mut conn = db::open_reader(db_path).await?;
-            let val = owner_work_store::list_owner_questions(&mut conn, filter).await?;
-            CommandReply::ok(&val)
-        }
-        other => Err(AppError::Invalid(format!("unknown oq subcommand: {other}"))),
-    }
-}
-
-async fn oq_add(db_path: &str, rest: &[String], now_secs: i64) -> Result<CommandReply, AppError> {
-    if rest.len() < 2 {
-        return Err(AppError::Invalid(
-            "Use oq add REF TITLE [--task W####] [--prs N,...] [--rec R --why TEXT] [--owned-path PATH...]"
-                .into(),
-        ));
-    }
-    let item_ref = rest[0].clone();
-    let title = rest[1].clone();
-    let mut task_id = String::new();
-    let mut prs = String::new();
-    let mut rec: Option<String> = None;
-    let mut why: Option<String> = None;
-    let mut owned_paths = Vec::new();
-    let mut i = 2_usize;
-    while i < rest.len() {
-        match rest[i].as_str() {
-            "--task" => task_id = take_opt(rest, &mut i, "--task")?,
-            "--prs" | "--pr" => prs = take_opt(rest, &mut i, "--prs")?,
-            "--rec" => rec = Some(take_opt(rest, &mut i, "--rec")?),
-            "--why" => why = Some(take_opt(rest, &mut i, "--why")?),
-            "--owned-path" => owned_paths.push(take_opt(rest, &mut i, "--owned-path")?),
-            other => return Err(AppError::Invalid(format!("unknown oq add option: {other}"))),
-        }
-        i += 1;
-    }
-    if rec.is_some() && why.as_deref().is_none_or(|w| w.trim().is_empty()) {
-        return Err(AppError::Invalid(
-            "--rec needs --why: state in one sentence why you recommend it".into(),
-        ));
-    }
-    if !owned_paths.is_empty() {
-        let first_pr = prs
-            .split([',', ' ', '#'])
-            .find_map(|tok| tok.trim().parse::<u64>().ok())
-            .unwrap_or(0);
-        validate_owner_approval_paths(first_pr, &owned_paths).map_err(AppError::Invalid)?;
-    }
-    let input = OwnerQuestionInput {
-        item_ref,
-        task_id,
-        prs,
-        title,
-        status: "open".to_owned(),
-        created_at: now_secs,
-        updated_at: now_secs,
-    };
-    let mut conn = db::open_writer(db_path).await?;
-    db::begin_immediate(&mut conn).await?;
-    let res = owner_work_store::upsert_owner_question(&mut conn, &input).await;
-    finish_tx(&mut conn, res).await
-}
-
-async fn oq_set_status(
-    db_path: &str,
-    rest: &[String],
-    status: &str,
-    now_secs: i64,
-) -> Result<CommandReply, AppError> {
-    let Some(item_ref) = rest.first() else {
-        return Err(AppError::Invalid("Supply oq item REF".into()));
-    };
-    let mut conn = db::open_writer(db_path).await?;
-    db::begin_immediate(&mut conn).await?;
-    let res =
-        owner_work_store::update_owner_question_status(&mut conn, item_ref, status, now_secs).await;
-    finish_tx(&mut conn, res).await
 }
 
 async fn run_followup_cli(
