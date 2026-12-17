@@ -4,7 +4,7 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read as _, Write};
 use std::net::{IpAddr, SocketAddr};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 
@@ -39,6 +39,7 @@ pub(crate) struct ServeConfig {
     pub(crate) monitor_json_path: Option<String>,
     pub(crate) owner_key_path: String,
     pub(crate) board_html_path: Option<String>,
+    pub(crate) allowed_hosts: Vec<String>,
 }
 
 struct AppState {
@@ -46,8 +47,7 @@ struct AppState {
     monitor_json_path: Option<String>,
     owner_key: String,
     board_html: Option<String>,
-    expected_host: String,
-    expected_origin: String,
+    allowed_hosts: Vec<String>,
     train: TrainReader,
     artifacts: ArtifactStore,
     question_events: QuestionEventBus,
@@ -102,6 +102,9 @@ pub(crate) async fn bind_listener(bind: &str, port: u16) -> io::Result<TcpListen
 }
 
 pub(crate) async fn serve(config: ServeConfig) -> io::Result<ExitCode> {
+    if let Some(path) = config.board_html_path.as_deref() {
+        let _ = load_board_shell(path)?;
+    }
     let listener = bind_listener(&config.bind, config.port).await?;
     serve_with_listener(listener, config, shutdown_signal()).await
 }
@@ -114,41 +117,55 @@ pub(crate) async fn serve_with_listener<F>(
 where
     F: Future<Output = ()> + Send + 'static,
 {
-    let owner_key = load_or_create_owner_key(&config.owner_key_path)?;
-    if !Path::new(&config.db_path).exists() {
-        let _ = coord_intake::tick(&config.db_path, now_unix_secs()).await;
-    }
+    serve_with_listener_and_bus(listener, config, QuestionEventBus::new(), shutdown).await
+}
+
+pub(crate) async fn serve_with_listener_and_bus<F>(
+    listener: TcpListener,
+    config: ServeConfig,
+    question_events: QuestionEventBus,
+    shutdown: F,
+) -> io::Result<ExitCode>
+where
+    F: Future<Output = ()> + Send + 'static,
+{
     let board_html = config
         .board_html_path
         .as_deref()
         .map(load_board_shell)
         .transpose()?;
+    let owner_key = load_or_create_owner_key(&config.owner_key_path)?;
+    if !Path::new(&config.db_path).exists() {
+        let _ = coord_intake::tick(&config.db_path, now_unix_secs()).await;
+    }
     let local_addr = listener.local_addr()?;
     let port = local_addr.port();
-    let expected_host = local_addr.to_string();
-    let expected_origin = format!("http://{expected_host}");
+    let allowed_hosts = build_allowed_hosts(local_addr, &config.allowed_hosts);
     writeln!(
         io::stdout().lock(),
         "{}",
         json!({
-            "listening": expected_origin,
+            "listening": format!("http://{local_addr}"),
             "port": port,
             "db": config.db_path
         })
     )?;
+    let shutdown_bus = question_events.clone();
     let state = Arc::new(AppState {
         db_path: config.db_path,
         monitor_json_path: config.monitor_json_path,
         owner_key,
         board_html,
-        expected_host,
-        expected_origin,
+        allowed_hosts,
         train: TrainReader::from_env(),
         artifacts: ArtifactStore::from_env(),
-        question_events: QuestionEventBus::new(),
+        question_events,
     });
     axum::serve(listener, build_router(state))
-        .with_graceful_shutdown(shutdown)
+        .with_graceful_shutdown(async move {
+            shutdown.await;
+            shutdown_bus.shutdown();
+        })
         .await?;
     Ok(ExitCode::SUCCESS)
 }
@@ -211,12 +228,22 @@ fn check_request_security(state: &AppState, req: &Request) -> Option<Response> {
     let host_ok = hosts
         .next()
         .and_then(|v| v.to_str().ok())
-        .is_some_and(|h| h.eq_ignore_ascii_case(&state.expected_host))
+        .is_some_and(|h| is_allowed_host(&state.allowed_hosts, h))
         && hosts.next().is_none();
-    let origin_ok = headers
-        .get_all(header::ORIGIN)
-        .iter()
-        .all(|v| v.to_str().ok() == Some(state.expected_origin.as_str()));
+    let mut origin_count = 0usize;
+    let mut origin_ok = true;
+    for val in headers.get_all(header::ORIGIN) {
+        origin_count += 1;
+        if origin_count > 1
+            || !val
+                .to_str()
+                .ok()
+                .is_some_and(|o| is_allowed_origin(&state.allowed_hosts, o))
+        {
+            origin_ok = false;
+            break;
+        }
+    }
     if !host_ok || !origin_ok {
         return Some(json_response(StatusCode::FORBIDDEN, json!({})));
     }
@@ -242,12 +269,89 @@ fn check_request_security(state: &AppState, req: &Request) -> Option<Response> {
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .is_some_and(|ct| ct.eq_ignore_ascii_case("application/json"));
-    let has_origin = headers.contains_key(header::ORIGIN);
+    let has_origin = origin_count == 1;
     if *req.method() != Method::POST || !content_type_ok || !has_origin {
         return Some(json_response(StatusCode::FORBIDDEN, json!({})));
     }
 
     None
+}
+
+fn build_allowed_hosts(local_addr: SocketAddr, configured: &[String]) -> Vec<String> {
+    let port = local_addr.port();
+    let mut allowed = Vec::new();
+    if !local_addr.ip().is_unspecified() {
+        push_unique(&mut allowed, local_addr.to_string().to_ascii_lowercase());
+    }
+    for loopback in [
+        format!("127.0.0.1:{port}"),
+        format!("localhost:{port}"),
+        format!("[::1]:{port}"),
+    ] {
+        push_unique(&mut allowed, loopback);
+    }
+    if port == 80 {
+        for bare in ["127.0.0.1", "localhost", "[::1]"] {
+            push_unique(&mut allowed, bare.to_owned());
+        }
+    }
+    for raw in configured {
+        let normalized = raw.trim().to_ascii_lowercase();
+        if normalized.is_empty() {
+            continue;
+        }
+        if !has_explicit_port(&normalized) {
+            push_unique(&mut allowed, format!("{normalized}:443"));
+            push_unique(&mut allowed, format!("{normalized}:80"));
+            push_unique(&mut allowed, format!("{normalized}:{port}"));
+        }
+        push_unique(&mut allowed, normalized);
+    }
+    allowed
+}
+
+fn push_unique(list: &mut Vec<String>, value: String) {
+    if !list.contains(&value) {
+        list.push(value);
+    }
+}
+
+fn has_explicit_port(host: &str) -> bool {
+    if let Some(rest) = host.strip_prefix('[') {
+        rest.contains("]:")
+    } else {
+        host.contains(':')
+    }
+}
+
+fn is_allowed_host(allowed_hosts: &[String], candidate: &str) -> bool {
+    let trimmed = candidate.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    allowed_hosts
+        .iter()
+        .any(|allowed| allowed.eq_ignore_ascii_case(trimmed))
+}
+
+fn is_allowed_origin(allowed_hosts: &[String], origin: &str) -> bool {
+    let trimmed = origin.trim();
+    let Some(authority) = trimmed
+        .strip_prefix("http://")
+        .or_else(|| trimmed.strip_prefix("https://"))
+    else {
+        return false;
+    };
+    if authority.is_empty()
+        || authority.contains('/')
+        || authority.contains('?')
+        || authority.contains('#')
+        || authority.contains('@')
+        || authority.chars().any(char::is_whitespace)
+    {
+        return false;
+    }
+    is_allowed_host(allowed_hosts, authority)
 }
 
 fn with_security_headers(mut res: Response) -> Response {
@@ -656,7 +760,7 @@ async fn administer_answers(
     if let Some(obj) = data.as_object_mut() {
         let now_ms = now_secs.saturating_mul(1_000);
         obj.insert("kind".to_owned(), json!(kind));
-        obj.entry("now_ms").or_insert_with(|| json!(now_ms));
+        obj.insert("now_ms".to_owned(), json!(now_ms));
     }
     coord_intake::administer(&state.db_path, &data.to_string()).await
 }
@@ -716,28 +820,88 @@ pub(crate) async fn shutdown_signal() {
     }
 }
 
+struct TempFileCleanup(PathBuf);
+
+impl Drop for TempFileCleanup {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
 fn load_or_create_owner_key(path: &str) -> io::Result<String> {
     let key_path = Path::new(path);
     if fs::symlink_metadata(key_path).is_err() {
         create_owner_key_file(key_path)?;
     }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        let meta = fs::symlink_metadata(key_path)?;
-        if !meta.file_type().is_file() || (meta.permissions().mode() & 0o077) != 0 {
-            return Err(io::Error::other("unsafe owner key file permissions"));
-        }
-    }
-    let key = fs::read_to_string(key_path)?.trim().to_owned();
+    let key = read_verified_owner_key(key_path)?.trim().to_owned();
     if !coord_intake::is_valid_owner_key(&key) {
         return Err(io::Error::other("invalid 64-hex owner key"));
     }
     Ok(key)
 }
 
+#[cfg(unix)]
+fn read_verified_owner_key(key_path: &Path) -> io::Result<String> {
+    use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+    let sym_meta = fs::symlink_metadata(key_path)?;
+    if !sym_meta.file_type().is_file() || (sym_meta.permissions().mode() & 0o077) != 0 {
+        return Err(io::Error::other("unsafe owner key file permissions"));
+    }
+    let euid = current_euid()?;
+    if sym_meta.uid() != euid {
+        return Err(io::Error::other("unsafe owner key file ownership"));
+    }
+    let mut file = File::open(key_path)?;
+    let fd_meta = file.metadata()?;
+    if !fd_meta.file_type().is_file()
+        || (fd_meta.permissions().mode() & 0o077) != 0
+        || fd_meta.uid() != euid
+        || fd_meta.dev() != sym_meta.dev()
+        || fd_meta.ino() != sym_meta.ino()
+    {
+        return Err(io::Error::other("unsafe owner key file metadata"));
+    }
+    let mut raw = String::new();
+    file.read_to_string(&mut raw)?;
+    Ok(raw)
+}
+
+#[cfg(not(unix))]
+fn read_verified_owner_key(key_path: &Path) -> io::Result<String> {
+    fs::read_to_string(key_path)
+}
+
+#[cfg(unix)]
+fn current_euid() -> io::Result<u32> {
+    use std::os::unix::fs::MetadataExt as _;
+    if let Ok(meta) = fs::metadata("/proc/self") {
+        return Ok(meta.uid());
+    }
+    let out = std::process::Command::new("id").arg("-u").output()?;
+    if !out.status.success() {
+        return Err(io::Error::other(
+            "failed to determine current effective uid",
+        ));
+    }
+    let raw = String::from_utf8_lossy(&out.stdout);
+    raw.trim()
+        .parse::<u32>()
+        .map_err(|_| io::Error::other("invalid uid from id -u"))
+}
+
 fn create_owner_key_file(key_path: &Path) -> io::Result<()> {
     let key = generate_random_owner_key()?;
+    let parent = key_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let base_name = key_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("owner-key");
+    let tmp_path = parent.join(format!(".{base_name}.tmp.{}", uuid::Uuid::new_v4()));
+    let _cleanup = TempFileCleanup(tmp_path.clone());
+
     let mut opts = OpenOptions::new();
     opts.write(true).create_new(true);
     #[cfg(unix)]
@@ -745,17 +909,18 @@ fn create_owner_key_file(key_path: &Path) -> io::Result<()> {
         use std::os::unix::fs::OpenOptionsExt as _;
         opts.mode(0o600);
     }
-    match opts.open(key_path) {
-        Ok(mut file) => {
-            file.write_all(key.as_bytes())?;
-            file.sync_all()?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt as _;
-                fs::set_permissions(key_path, fs::Permissions::from_mode(0o600))?;
-            }
-            Ok(())
-        }
+    {
+        let mut file = opts.open(&tmp_path)?;
+        file.write_all(key.as_bytes())?;
+        file.sync_all()?;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o600))?;
+    }
+    match fs::hard_link(&tmp_path, key_path) {
+        Ok(()) => Ok(()),
         Err(err) if err.kind() == io::ErrorKind::AlreadyExists => Ok(()),
         Err(err) => Err(err),
     }
@@ -776,11 +941,22 @@ fn generate_random_owner_key() -> io::Result<String> {
     ))
 }
 
-fn load_board_shell(path: &str) -> io::Result<String> {
-    let raw = fs::read_to_string(path)?;
+pub(crate) fn load_board_shell(path: &str) -> io::Result<String> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return Err(io::Error::other(
+            "explicit --board-html path is empty; provide a built board.html file",
+        ));
+    }
+    let raw = fs::read_to_string(trimmed).map_err(|err| {
+        io::Error::new(
+            err.kind(),
+            format!("failed to load --board-html at {trimmed}: {err}"),
+        )
+    })?;
     if !raw.contains(SNAPSHOT_PLACEHOLDER) {
         return Err(io::Error::other(format!(
-            "board shell at {path} is missing snapshot placeholder; build the owner UI first"
+            "board shell at {trimmed} is missing snapshot placeholder; build the owner UI first"
         )));
     }
     let shell = raw
@@ -792,7 +968,7 @@ fn load_board_shell(path: &str) -> io::Result<String> {
         .replace(SNAPSHOT_PLACEHOLDER, SNAPSHOT_NULL);
     if !shell.contains("application/json\">null</script>") {
         return Err(io::Error::other(format!(
-            "board shell at {path} failed snapshot placeholder replacement"
+            "board shell at {trimmed} failed snapshot placeholder replacement"
         )));
     }
     Ok(shell)
@@ -882,5 +1058,46 @@ mod tests {
         }
         let reloaded = load_or_create_owner_key(key_path.to_str().expect("path")).expect("reload");
         assert_eq!(reloaded, created);
+    }
+
+    #[test]
+    fn allowed_hosts_and_origins_cover_loopback_and_tailscale() {
+        let local_addr: SocketAddr = "127.0.0.1:7840".parse().expect("addr");
+        let allowed = build_allowed_hosts(
+            local_addr,
+            &[
+                " Coord.Tailnet.ts.net ".to_owned(),
+                "custom.ts.net:8443".to_owned(),
+                String::new(),
+            ],
+        );
+        assert!(is_allowed_host(&allowed, "127.0.0.1:7840"));
+        assert!(is_allowed_host(&allowed, "localhost:7840"));
+        assert!(is_allowed_host(&allowed, "[::1]:7840"));
+        assert!(is_allowed_host(&allowed, "coord.tailnet.ts.net"));
+        assert!(is_allowed_host(&allowed, "coord.tailnet.ts.net:443"));
+        assert!(is_allowed_host(&allowed, "coord.tailnet.ts.net:7840"));
+        assert!(is_allowed_host(&allowed, "custom.ts.net:8443"));
+        assert!(!is_allowed_host(&allowed, "custom.ts.net"));
+        assert!(!is_allowed_host(&allowed, "evil.example.com"));
+
+        assert!(is_allowed_origin(&allowed, "http://127.0.0.1:7840"));
+        assert!(is_allowed_origin(&allowed, "http://localhost:7840"));
+        assert!(is_allowed_origin(&allowed, "https://coord.tailnet.ts.net"));
+        assert!(!is_allowed_origin(&allowed, "https://evil.example.com"));
+        assert!(!is_allowed_origin(
+            &allowed,
+            "https://coord.tailnet.ts.net/path"
+        ));
+        assert!(!is_allowed_origin(&allowed, "null"));
+    }
+
+    #[test]
+    fn board_shell_reports_clear_error_for_missing_file() {
+        let dir = tempdir().expect("tempdir");
+        let missing = dir.path().join("does-not-exist.html");
+        let err = load_board_shell(missing.to_str().expect("path")).unwrap_err();
+        assert!(err.to_string().contains("failed to load --board-html"));
+        assert!(load_board_shell("   ").is_err());
     }
 }

@@ -48,7 +48,7 @@ export const open = (pr: Pull) => pr.rawState === "open";
 export const failed = (pr: Pull) =>
   open(pr) && ["failure", "timed_out", "action_required", "startup_failure"].includes(pr.checks ?? "");
 export const conflict = (pr: Pull) => open(pr) && pr.merge === "DIRTY";
-export const blocked = (pr: Pull) => failed(pr) || conflict(pr) || (open(pr) && pr.merge === "BLOCKED" && !pr.draft);
+export const blocked = (pr: Pull) => failed(pr) || conflict(pr);
 export const onMain = (pr: Pull) => pr.state === "merged on main";
 export const deployed = (pr: Pull) => pr.state === "deployed";
 

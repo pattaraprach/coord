@@ -393,10 +393,10 @@ async fn save_answer_notice(
         "INSERT INTO answer_notices (batch, token, at, state) \
          VALUES (?, ?, ?, ?) \
          ON CONFLICT(batch, token) DO UPDATE SET \
-             at = excluded.at, \
-             state = excluded.state \
-         WHERE answer_notices.state <> excluded.state \
-            OR answer_notices.at <> excluded.at",
+             state = CASE WHEN answer_notices.state = 'sent' THEN 'sent' ELSE excluded.state END, \
+             at = CASE WHEN answer_notices.state = 'sent' THEN answer_notices.at ELSE excluded.at END \
+         WHERE answer_notices.state <> 'sent' \
+           AND (answer_notices.state <> excluded.state OR answer_notices.at <> excluded.at)",
     )
     .bind(clean_batch)
     .bind(clean_token)
@@ -406,14 +406,33 @@ async fn save_answer_notice(
     .await;
     match result {
         Ok(outcome) => {
+            let changed = outcome.rows_affected() > 0;
+            let (final_state, final_at) = if changed {
+                (clean_state.to_owned(), now_secs)
+            } else {
+                let stored: Result<(String, i64), sqlx::Error> = sqlx::query_as(
+                    "SELECT state, at FROM answer_notices WHERE batch = ? AND token = ?",
+                )
+                .bind(clean_batch)
+                .bind(clean_token)
+                .fetch_one(&mut conn)
+                .await;
+                match stored {
+                    Ok(pair) => pair,
+                    Err(error) => {
+                        db::rollback(&mut conn).await?;
+                        return Err(error.into());
+                    }
+                }
+            };
             db::commit(&mut conn).await?;
             CommandReply::ok(&json!({
                 "saved": true,
-                "changed": outcome.rows_affected() > 0,
+                "changed": changed,
                 "batch": clean_batch,
                 "token": clean_token,
-                "state": clean_state,
-                "at": now_secs
+                "state": final_state,
+                "at": final_at
             }))
         }
         Err(error) => {

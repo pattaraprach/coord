@@ -5,15 +5,17 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-# Dedicated unprivileged user with read-only group access to /var/lib/coord.
-# coord.sqlite.owner-key stays 0600 coord:coord and is unreadable by coord-staff.
+# Dedicated unprivileged user with read-only access to /var/lib/coord/staff only.
+# Serves the published JSON snapshot and never opens coord.sqlite, -wal, -shm,
+# coord.sqlite.owner-key, or 0600 monitor.json.
 User=coord-staff
 Group=coord-staff
 SupplementaryGroups=coord
 WorkingDirectory=/opt/coord
 EnvironmentFile=-/etc/coord-staff.env
 # Replace status.example.com with your public Staff Status hostname.
-ExecStart=/opt/coord/coord /var/lib/coord/coord.sqlite serve-staff --bind 127.0.0.1 --port 7841 --allow-host status.example.com
+ExecStart=/opt/coord/coord _ serve-staff --bind 127.0.0.1 --port 7841 --allow-host status.example.com --staff-snapshot /var/lib/coord/staff/staff-status.json
+TimeoutStopSec=10
 Restart=on-failure
 RestartSec=5
 UMask=0077
@@ -25,7 +27,7 @@ ProtectHome=yes
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectControlGroups=yes
-ReadOnlyPaths=/var/lib/coord
+ReadOnlyPaths=/var/lib/coord/staff
 RestrictAddressFamilies=AF_INET AF_INET6
 RestrictNamespaces=yes
 LockPersonality=yes

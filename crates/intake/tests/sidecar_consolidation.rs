@@ -58,6 +58,13 @@ async fn answer_notices_lifecycle_idempotency_and_host_neutral_wording() {
     assert!(sent.succeeded(), "{}", sent.json());
     assert_eq!(parse(&sent)["changed"], true);
 
+    let regress_queued = record_answer_notice(db, batch_id, "tok-a", "queued", now_secs + 30).await;
+    assert!(regress_queued.succeeded(), "{}", regress_queued.json());
+    let regress_body = parse(&regress_queued);
+    assert_eq!(regress_body["changed"], false);
+    assert_eq!(regress_body["state"], "sent");
+    assert_eq!(regress_body["at"], now_secs + 12);
+
     let second = record_answer_notice(db, batch_id, "tok-b", "sending", now_secs + 5).await;
     assert!(second.succeeded(), "{}", second.json());
 
@@ -233,6 +240,21 @@ async fn release_history_batch_upsert_and_fourteen_day_window() {
     assert_eq!(top_rows[0]["body"]["live"], "36bc962a");
     assert_eq!(top_rows[1]["pr"], 3099);
 
+    let all_in_window = parse(&list_release_history(db, window_start, 50).await);
+    let pr3001_events: Vec<&Value> = all_in_window["entries"]
+        .as_array()
+        .expect("entries")
+        .iter()
+        .filter(|row| row["pr"] == 3001)
+        .collect();
+    assert_eq!(
+        pr3001_events.len(),
+        2,
+        "distinct (pr, at) events for the same PR must both be retained"
+    );
+    assert_eq!(pr3001_events[0]["at"], now_secs);
+    assert_eq!(pr3001_events[1]["at"], window_start + 3_600);
+
     let invalid = upsert_release_history_batch(
         db,
         &[ReleaseHistoryEntry {
@@ -243,4 +265,47 @@ async fn release_history_batch_upsert_and_fourteen_day_window() {
     )
     .await;
     assert!(!invalid.succeeded(), "non-positive PR number must fail");
+}
+
+#[tokio::test]
+async fn release_history_keeps_multi_events_upserts_same_key_and_prunes_to_newest_12() {
+    let dir = tempdir().expect("tempdir");
+    let path = dir.path().join("coord.sqlite");
+    let db = path.to_str().expect("db path");
+    let base_secs = 1_797_480_000_i64;
+
+    let entries: Vec<ReleaseHistoryEntry> = (1..=15_i64)
+        .map(|idx| ReleaseHistoryEntry {
+            pr: 4001,
+            at: base_secs + idx * 60,
+            body: json!({ "state": "open", "seq": idx }).to_string(),
+        })
+        .collect();
+    let res = upsert_release_history_batch(db, &entries).await;
+    assert!(res.succeeded(), "{}", res.json());
+
+    let listed = parse(&list_release_history(db, 0, 50).await);
+    let rows = listed["entries"].as_array().expect("entries");
+    assert_eq!(rows.len(), 12, "must retain only the newest 12 per PR");
+    assert_eq!(rows[0]["body"]["seq"], 15);
+    assert_eq!(rows[11]["body"]["seq"], 4);
+
+    let overwrite_same_key = upsert_release_history_batch(
+        db,
+        &[ReleaseHistoryEntry {
+            pr: 4001,
+            at: base_secs + 15 * 60,
+            body: json!({ "state": "merged", "seq": 15 }).to_string(),
+        }],
+    )
+    .await;
+    assert!(
+        overwrite_same_key.succeeded(),
+        "{}",
+        overwrite_same_key.json()
+    );
+    let after = parse(&list_release_history(db, 0, 50).await);
+    let after_rows = after["entries"].as_array().expect("entries after");
+    assert_eq!(after_rows.len(), 12);
+    assert_eq!(after_rows[0]["body"]["state"], "merged");
 }

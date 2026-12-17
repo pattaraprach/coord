@@ -10,15 +10,18 @@ Wants=network-online.target
 Type=simple
 User=coord
 Group=coord
-StateDirectory=coord
+StateDirectory=coord coord/staff
 StateDirectoryMode=0750
 WorkingDirectory=/opt/coord
 EnvironmentFile=-/etc/coord.env
-ExecStart=/opt/coord/coord /var/lib/coord/coord.sqlite run --port 7840 --monitor-json /var/lib/coord/coord.sqlite.monitor.json
+# Optional: for Tailscale Serve proxying to 127.0.0.1:7840, append:
+#   --allow-host <tailscale-fqdn>
+ExecStart=/opt/coord/coord /var/lib/coord/coord.sqlite run --port 7840 --board-html /opt/coord/board.html --monitor-json /var/lib/coord/coord.sqlite.monitor.json --staff-snapshot /var/lib/coord/staff/staff-status.json
+TimeoutStopSec=15
 Restart=on-failure
 RestartSec=5
-# Group-readable SQLite files (0640) allow read-only coord-staff access;
-# coord enforces 0600 on coord.sqlite.owner-key automatically.
+# Group-readable snapshot files (0640) in /var/lib/coord/staff allow read-only
+# coord-staff access; coord enforces 0600 on coord.sqlite.owner-key and monitor.json.
 UMask=0027
 NoNewPrivileges=yes
 PrivateTmp=yes

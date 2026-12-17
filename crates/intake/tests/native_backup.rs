@@ -177,3 +177,34 @@ async fn backup_database_refuses_overwrite_missing_source_and_cleans_staging_on_
     );
     assert!(!coord_intake::backup_database(src, "   ").await.succeeded());
 }
+
+#[tokio::test]
+async fn backup_database_parallel_same_destination_refuses_overwrite_and_leaves_no_staging() {
+    let dir = tempdir().unwrap();
+    let src_path = dir.path().join("coord.sqlite");
+    let src = src_path.to_str().unwrap();
+    seed_live_coord_db(src, 1_797_495_100).await;
+
+    let out_dir = dir.path().join("race-out");
+    let dest_path = out_dir.join("coord-backup.sqlite");
+    let dest = dest_path.to_str().unwrap();
+
+    let (first, second) = tokio::join!(
+        coord_intake::backup_database(src, dest),
+        coord_intake::backup_database(src, dest)
+    );
+    let successes = usize::from(first.succeeded()) + usize::from(second.succeeded());
+    assert_eq!(
+        successes,
+        1,
+        "exactly one concurrent backup must win: first={} second={}",
+        first.json(),
+        second.json()
+    );
+    assert_eq!(list_dir_names(&out_dir), vec!["coord-backup.sqlite"]);
+    #[cfg(unix)]
+    {
+        let mode = fs::metadata(&dest_path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+}

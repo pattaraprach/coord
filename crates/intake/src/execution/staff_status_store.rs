@@ -5,8 +5,13 @@
 //! state in memory before delegating projection to [`coord_domain::build_staff_status`].
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
-use std::path::Path;
+use std::fs::{self, OpenOptions};
+use std::io::{self, Write as _};
+#[cfg(unix)]
+use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use coord_domain::{
     BugHint, LiveStatus, PrChecksState, PrPresence, RawStaffTaskInput, RawStaffWorkerInput,
@@ -30,6 +35,7 @@ const MIN_PLAYBOOK_SCHEMA_VERSION: i64 = 13;
 const MIN_STAFF_COPY_SCHEMA_VERSION: i64 = 15;
 const MONITOR_STALE_LIMIT_SECS: i64 = 300;
 const MILLIS_CUTOFF: i64 = 10_000_000_000;
+static SNAPSHOT_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 #[derive(sqlx::FromRow)]
 struct StaffTaskRow {
@@ -108,6 +114,13 @@ pub async fn staff_status(db_path: &str, now_secs: i64) -> Reply {
     load_staff_status(db_path, now_secs).await.into()
 }
 
+/// Build a sanitized staff status snapshot and atomically write it with `0640` permissions.
+pub async fn publish_staff_snapshot(db_path: &str, snapshot_path: &str, now_secs: i64) -> Reply {
+    write_staff_snapshot(db_path, snapshot_path, now_secs)
+        .await
+        .into()
+}
+
 /// Validate and store a curated plain-English title and latest update blurb in `staff_copy`.
 pub async fn staff_copy_set(
     db_path: &str,
@@ -158,7 +171,7 @@ async fn load_staff_status(db_path: &str, now_secs: i64) -> Result<CommandReply,
     let pr_lookup = summarize_prs(prs);
     let playbook_lookup = index_playbooks(playbooks, &pr_lookup.pr_to_task);
     let copy_map = index_staff_copy(copies);
-    let live_agents = load_fresh_live_agents(db_path, now_secs);
+    let live_agents = load_fresh_live_agents(db_path, now_secs).await;
     let (worker_inputs, live_assigned_tasks) = join_workers(
         &live_agents,
         &tasks,
@@ -175,6 +188,73 @@ async fn load_staff_status(db_path: &str, now_secs: i64) -> Result<CommandReply,
     );
     let snapshot = build_staff_status(&inputs, &worker_inputs, now_secs);
     serialize_snapshot(&snapshot)
+}
+
+async fn write_staff_snapshot(
+    db_path: &str,
+    snapshot_path: &str,
+    now_secs: i64,
+) -> Result<CommandReply, AppError> {
+    let clean_path = snapshot_path.trim();
+    if clean_path.is_empty() {
+        return Err(AppError::Invalid("snapshot_path must not be empty".into()));
+    }
+    let reply = load_staff_status(db_path, now_secs).await?;
+    let bytes = reply.json.into_bytes();
+    let byte_len = bytes.len();
+    let target = PathBuf::from(clean_path);
+    tokio::task::spawn_blocking(move || write_atomic_staff_snapshot(&target, &bytes))
+        .await
+        .map_err(|err| AppError::Io(io::Error::other(err.to_string())))??;
+    CommandReply::ok(&json!({
+        "ok": true,
+        "path": clean_path,
+        "bytes": byte_len,
+        "generated_at": now_secs
+    }))
+}
+
+fn write_atomic_staff_snapshot(target: &Path, content: &[u8]) -> io::Result<()> {
+    let file_name = target
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidInput, "invalid staff snapshot path")
+        })?;
+    if let Some(parent) = target.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent)?;
+    }
+    let seq = SNAPSHOT_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let pid = std::process::id();
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0_u128, |d| d.as_nanos());
+    let temp_name = format!(".{file_name}.{pid}.{nanos}.{seq}.tmp");
+    let temp_path = match target.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir.join(temp_name),
+        _ => PathBuf::from(temp_name),
+    };
+
+    let write_result = (|| -> io::Result<()> {
+        let mut opts = OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        opts.mode(0o640);
+        let mut file = opts.open(&temp_path)?;
+        file.write_all(content)?;
+        file.sync_all()?;
+        drop(file);
+        #[cfg(unix)]
+        fs::set_permissions(&temp_path, fs::Permissions::from_mode(0o640))?;
+        fs::rename(&temp_path, target)?;
+        Ok(())
+    })();
+    if write_result.is_err() {
+        let _ = fs::remove_file(&temp_path);
+    }
+    write_result
 }
 
 async fn save_staff_copy(
@@ -304,7 +384,9 @@ async fn fetch_prs(conn: &mut SqliteConnection) -> Result<Vec<StaffPrRow>, AppEr
         "SELECT n, task, state, checks, live \
          FROM tracker_prs \
          WHERE project = 'royalsilkholidays/rsh-erp' \
-           AND task != ''",
+           AND task != '' \
+         ORDER BY n DESC \
+         LIMIT 500",
     )
     .fetch_all(&mut *conn)
     .await?;
@@ -435,13 +517,22 @@ fn task_title_hash(raw_title: &str) -> String {
     hex::encode(hasher.finalize())
 }
 
-fn load_fresh_live_agents(db_path: &str, now_secs: i64) -> Vec<ObservedAgent> {
+async fn load_fresh_live_agents(db_path: &str, now_secs: i64) -> Vec<ObservedAgent> {
     let primary = format!("{db_path}.monitor.json");
     let sibling = format!("{db_path}.rust-monitor.json");
     let mut dedup: BTreeMap<String, ObservedAgent> = BTreeMap::new();
     for path in [primary, sibling] {
-        let Ok(raw) = fs::read_to_string(&path) else {
-            continue;
+        let raw = match tokio::fs::read_to_string(&path).await {
+            Ok(raw) => raw,
+            Err(err) => {
+                if err.kind() == io::ErrorKind::PermissionDenied {
+                    let _ = writeln!(
+                        io::stderr().lock(),
+                        "coord-intake: permission denied reading monitor snapshot {path}: {err}"
+                    );
+                }
+                continue;
+            }
         };
         let Ok(doc) = serde_json::from_str::<Value>(&raw) else {
             continue;

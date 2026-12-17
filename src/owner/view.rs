@@ -76,7 +76,7 @@ async fn enrich_board_at(
 ) -> Value {
     let briefing = load_briefing(db_path, now_secs).await;
     let monitor_state = load_monitor_state(db_path, monitor_json_path);
-    let monitor = build_monitor(&base_board);
+    let monitor = build_monitor(&base_board, &monitor_state, now_secs);
     let operations = build_operations(&base_board, &monitor_state, &briefing, now_secs);
 
     if let Some(obj) = base_board.as_object_mut() {
@@ -341,7 +341,7 @@ fn classify_pr_state(
     if merge == "DIRTY" {
         return "conflict".to_owned();
     }
-    if checks == "failure" {
+    if is_failed_ci(checks) {
         return "failed checks".to_owned();
     }
     if draft == DraftStatus::Draft {
@@ -355,6 +355,13 @@ fn classify_pr_state(
     } else {
         "checks unconfirmed".to_owned()
     }
+}
+
+fn is_failed_ci(checks: &str) -> bool {
+    matches!(
+        checks,
+        "failure" | "timed_out" | "action_required" | "startup_failure"
+    )
 }
 
 fn classify_pr_kind(title: &str, branch: &str) -> (&'static str, &'static str) {
@@ -915,7 +922,7 @@ fn build_intake(base_board: &Value, briefing: &LoadedBriefing) -> Value {
     })
 }
 
-fn build_monitor(base_board: &Value) -> Value {
+fn build_monitor(base_board: &Value, monitor: &MonitorState, now_secs: i64) -> Value {
     let coordinator = base_board
         .get("rotation")
         .and_then(|rot| rot.get("active"))
@@ -937,9 +944,19 @@ fn build_monitor(base_board: &Value) -> Value {
         .unwrap_or_default();
     json!({
         "coordinator": coordinator,
-        "missing": false,
+        "missing": is_monitor_missing(monitor, now_secs),
         "watching": watching
     })
+}
+
+fn is_monitor_missing(monitor: &MonitorState, now_secs: i64) -> bool {
+    match monitor {
+        MonitorState::Absent | MonitorState::Corrupt => true,
+        MonitorState::Loaded(doc) => doc
+            .get("at")
+            .and_then(Value::as_i64)
+            .is_none_or(|at| now_secs.saturating_sub(at).abs() > MONITOR_STALE_SECS),
+    }
 }
 
 fn resolve_project() -> String {
@@ -1099,5 +1116,73 @@ mod tests {
         let at_1030_bkk = base_day_utc + 3 * HOUR_MS + 1_800_000;
         let expected_1200_bkk = base_day_utc + 5 * HOUR_MS;
         assert_eq!(next_briefing_slot_ms(at_1030_bkk), expected_1200_bkk);
+    }
+
+    #[test]
+    fn monitor_missing_reflects_absence_corruption_and_staleness() {
+        let now = 1_797_480_000_i64;
+        let board = json!({});
+
+        assert_eq!(
+            build_monitor(&board, &MonitorState::Absent, now)["missing"],
+            Value::Bool(true)
+        );
+        assert_eq!(
+            build_monitor(&board, &MonitorState::Corrupt, now)["missing"],
+            Value::Bool(true)
+        );
+        assert_eq!(
+            build_monitor(&board, &MonitorState::Loaded(json!({})), now)["missing"],
+            Value::Bool(true)
+        );
+        assert_eq!(
+            build_monitor(
+                &board,
+                &MonitorState::Loaded(json!({ "at": now - MONITOR_STALE_SECS - 1 })),
+                now,
+            )["missing"],
+            Value::Bool(true)
+        );
+        assert_eq!(
+            build_monitor(
+                &board,
+                &MonitorState::Loaded(json!({ "at": now - MONITOR_STALE_SECS })),
+                now,
+            )["missing"],
+            Value::Bool(false)
+        );
+    }
+
+    #[test]
+    fn failed_ci_conclusions_classify_as_failed_checks_and_blockers() {
+        for conclusion in ["failure", "timed_out", "action_required", "startup_failure"] {
+            let state =
+                classify_pr_state("open", DraftStatus::Ready, "CLEAN", conclusion, "main", "");
+            assert_eq!(
+                state, "failed checks",
+                "conclusion `{conclusion}` must fail CI"
+            );
+        }
+        assert_eq!(
+            classify_pr_state("open", DraftStatus::Ready, "CLEAN", "success", "main", ""),
+            "checks passed"
+        );
+        let task = normalize_task(&json!({
+            "id": "W99",
+            "title": "fix: handle timeout",
+            "state": "building",
+            "prs": [{
+                "n": 77,
+                "title": "fix: handle timeout",
+                "state": "open",
+                "draft": false,
+                "merge_state": "CLEAN",
+                "checks": "timed_out",
+                "base": "main"
+            }]
+        }));
+        let latest = summarize_latest(&[task], 1_000, 1_000);
+        assert_eq!(latest["blockers"], json!([77]));
+        assert_eq!(latest["needsAttention"], json!(["W99"]));
     }
 }

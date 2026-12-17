@@ -7,6 +7,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     path::Path,
+    process::Stdio,
     time::Duration,
 };
 
@@ -17,7 +18,7 @@ use coord_domain::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tokio::{process::Command, task::JoinSet, time::timeout};
+use tokio::{io::AsyncReadExt as _, process::Command, task::JoinSet, time::timeout};
 
 use crate::{
     Reply,
@@ -177,8 +178,14 @@ impl FleetObserverConfig {
     /// # Errors
     /// Returns an error message when any `COORD_*` JSON environment variable is malformed.
     pub fn from_env() -> Result<Self, String> {
-        let observe_hosts: Vec<String> = std::env::var("COORD_OBSERVE_HOSTS")
-            .unwrap_or_default()
+        let observe_hosts_raw = match std::env::var("COORD_OBSERVE_HOSTS") {
+            Ok(val) => val,
+            Err(std::env::VarError::NotPresent) => String::new(),
+            Err(std::env::VarError::NotUnicode(_)) => {
+                return Err("COORD_OBSERVE_HOSTS contains invalid UTF-8".to_owned());
+            }
+        };
+        let observe_hosts: Vec<String> = observe_hosts_raw
             .split(',')
             .map(str::trim)
             .filter(|s| !s.is_empty())
@@ -491,18 +498,42 @@ async fn probe_placement_capacity(config: &FleetObserverConfig) -> PlacementProb
     let timeout_secs = config
         .placement_timeout_secs
         .unwrap_or(PLACEMENT_TIMEOUT_SECS);
-    let mut cmd = Command::new(cmd_path);
-    cmd.kill_on_drop(true).arg("--capacity-json");
-    let Ok(Ok(output)) = timeout(Duration::from_secs(timeout_secs), cmd.output()).await else {
+    let Some(stdout) = run_placement_command(cmd_path, timeout_secs).await else {
         return PlacementProbeOutcome::Failed;
     };
-    if !output.status.success() || output.stdout.len() > MAX_PLACEMENT_STDOUT_BYTES {
-        return PlacementProbeOutcome::Failed;
-    }
-    parse_placement_capacity_json(&output.stdout).map_or(
+    parse_placement_capacity_json(&stdout).map_or(
         PlacementProbeOutcome::Failed,
         PlacementProbeOutcome::Succeeded,
     )
+}
+
+async fn run_placement_command(cmd_path: &str, timeout_secs: u64) -> Option<Vec<u8>> {
+    let mut cmd = Command::new(cmd_path);
+    cmd.kill_on_drop(true)
+        .arg("--capacity-json")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let mut child = cmd.spawn().ok()?;
+    let stdout = child.stdout.take()?;
+    let limit = u64::try_from(MAX_PLACEMENT_STDOUT_BYTES)
+        .unwrap_or(u64::MAX)
+        .saturating_add(1);
+    let read_and_wait = async move {
+        let mut buf = Vec::new();
+        let mut reader = stdout.take(limit);
+        reader.read_to_end(&mut buf).await.ok()?;
+        if buf.len() > MAX_PLACEMENT_STDOUT_BYTES {
+            let _ = child.kill().await;
+            return None;
+        }
+        let status = child.wait().await.ok()?;
+        status.success().then_some(buf)
+    };
+    timeout(Duration::from_secs(timeout_secs), read_and_wait)
+        .await
+        .ok()
+        .flatten()
 }
 
 fn parse_placement_capacity_json(bytes: &[u8]) -> Option<BTreeMap<String, RawPlacementEntry>> {
@@ -729,8 +760,12 @@ fn apply_stale_ci_flags_fallback(
         return;
     }
     let mut merged: BTreeSet<CiFlag> = summary.flags.iter().copied().collect();
+    let initial_len = merged.len();
     merged.extend(prev.flags.iter().copied());
-    summary.flags = merged.into_iter().collect();
+    if merged.len() > initial_len {
+        summary.flags = merged.into_iter().collect();
+        summary.at = prev.at;
+    }
 }
 
 #[derive(Default)]
@@ -1545,7 +1580,14 @@ fn collect_prior_worker_agents(
 }
 
 fn parse_env_json_map<T: for<'de> Deserialize<'de>>(key: &str) -> Result<T, String> {
-    let raw = std::env::var(key).unwrap_or_else(|_| "{}".to_owned());
+    let raw = match std::env::var(key) {
+        Ok(val) if val.trim().is_empty() => "{}".to_owned(),
+        Ok(val) => val,
+        Err(std::env::VarError::NotPresent) => "{}".to_owned(),
+        Err(std::env::VarError::NotUnicode(_)) => {
+            return Err(format!("{key} contains invalid UTF-8"));
+        }
+    };
     serde_json::from_str(&raw).map_err(|e| format!("invalid JSON in {key}: {e}"))
 }
 
@@ -1680,6 +1722,7 @@ mod tests {
             base_at + 60,
         );
         let fallback = acc.ci_readings.get("pat-dev3-ts").expect("fallback ci");
+        assert_eq!(fallback.at, base_at);
         assert_eq!(fallback.state, CiHostState::Unknown);
         assert!(fallback.flags.contains(&CiFlag::CiReadingsUnavailable));
         assert!(fallback.flags.contains(&CiFlag::LowAvailableMemory));

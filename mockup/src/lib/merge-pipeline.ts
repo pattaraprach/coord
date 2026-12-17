@@ -67,7 +67,6 @@ export function buildMergePipeline(rows: Release[], known: TrainSnapshot | null)
   }
 
   const seen = new Set<number>();
-  const migrationNums = new Set((known?.migrations ?? []).map((entry) => entry.n));
 
   const queued: PipelineItem[] = [];
   for (const [index, entry] of (known?.queue ?? []).entries()) {
@@ -102,10 +101,9 @@ export function buildMergePipeline(rows: Release[], known: TrainSnapshot | null)
   }
 
   const migrations: PipelineItem[] = [];
-  const seenMigrations = new Set<number>();
   for (const entry of known?.migrations ?? []) {
-    if (seenMigrations.has(entry.n)) continue;
-    seenMigrations.add(entry.n);
+    if (seen.has(entry.n)) continue;
+    seen.add(entry.n);
     const row = byN.get(entry.n);
     const detail = entry.after
       ? `After #${entry.after}`
@@ -127,7 +125,7 @@ export function buildMergePipeline(rows: Release[], known: TrainSnapshot | null)
   const review: PipelineItem[] = [];
 
   for (const row of byN.values()) {
-    if (seen.has(row.n) || migrationNums.has(row.n)) continue;
+    if (seen.has(row.n)) continue;
     if (!open(row) || row.draft) continue;
 
     const isWaitingWithReason = row.task.state === "waiting" && !!row.task.waits?.trim();

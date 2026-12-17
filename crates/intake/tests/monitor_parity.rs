@@ -514,3 +514,145 @@ fn monitor_stopped_action_uses_runtime_neutral_watch_service_wording() {
     assert!(action.contains("restart the coord watch service"));
     assert!(!action.contains("scripts/watch"));
 }
+
+#[tokio::test]
+async fn observe_fleet_preserves_prior_at_for_carried_ci_flags_so_they_expire_after_180s() {
+    let dir = tempdir().expect("tempdir");
+    let bin_dir = dir.path().join("bin");
+    fs::create_dir(&bin_dir).expect("mkdir bin");
+    let origin_at = 1_797_486_000_i64;
+
+    install_fake_ssh(&bin_dir, "exit 255");
+    let prior_path = dir.path().join("coord.sqlite.monitor.json");
+    fs::write(
+        &prior_path,
+        json!({
+            "at": origin_at,
+            "ci": {
+                "at": origin_at,
+                "hosts": {
+                    "pat-dev3-ts": {
+                        "at": origin_at,
+                        "state": "defer-heavy",
+                        "flags": ["Low available memory"]
+                    }
+                },
+                "history": []
+            }
+        })
+        .to_string(),
+    )
+    .expect("write prior monitor");
+
+    let config = FleetObserverConfig {
+        observe_hosts: vec!["pat-dev3-ts".to_owned()],
+        jumps: BTreeMap::new(),
+        ci_hosts: BTreeMap::from([("pat-dev3-ts".to_owned(), None)]),
+        disk_min_gib: BTreeMap::new(),
+        placement_routes: BTreeMap::new(),
+        placement_cmd: None,
+        placement_timeout_secs: None,
+    };
+
+    let (cycle1, cycle2, cycle3) = {
+        let mut env = EnvScope::acquire().await;
+        env.prepend_path(&bin_dir);
+        let r1 = observe_fleet(config.clone(), prior_path.to_str(), origin_at + 60).await;
+        assert!(r1.succeeded(), "{}", r1.json());
+        fs::write(&prior_path, r1.json()).expect("persist cycle 1");
+
+        let r2 = observe_fleet(config.clone(), prior_path.to_str(), origin_at + 120).await;
+        assert!(r2.succeeded(), "{}", r2.json());
+        fs::write(&prior_path, r2.json()).expect("persist cycle 2");
+
+        let r3 = observe_fleet(config, prior_path.to_str(), origin_at + 181).await;
+        assert!(r3.succeeded(), "{}", r3.json());
+        (
+            serde_json::from_str::<Value>(r1.json()).expect("c1"),
+            serde_json::from_str::<Value>(r2.json()).expect("c2"),
+            serde_json::from_str::<Value>(r3.json()).expect("c3"),
+        )
+    };
+
+    assert_eq!(cycle1["ci"]["hosts"]["pat-dev3-ts"]["at"], origin_at);
+    assert!(
+        cycle1["ci"]["hosts"]["pat-dev3-ts"]["flags"]
+            .as_array()
+            .expect("c1 flags")
+            .contains(&json!("Low available memory"))
+    );
+    assert_eq!(cycle2["ci"]["hosts"]["pat-dev3-ts"]["at"], origin_at);
+    assert!(
+        cycle2["ci"]["hosts"]["pat-dev3-ts"]["flags"]
+            .as_array()
+            .expect("c2 flags")
+            .contains(&json!("Low available memory"))
+    );
+    assert_eq!(cycle3["ci"]["hosts"]["pat-dev3-ts"]["at"], origin_at + 181);
+    assert_eq!(
+        cycle3["ci"]["hosts"]["pat-dev3-ts"]["flags"],
+        json!(["CI readings unavailable"])
+    );
+}
+
+#[tokio::test]
+async fn observe_fleet_caps_placement_stdout_stream_and_watch_reports_bad_observer_config() {
+    let dir = tempdir().expect("tempdir");
+    let bin_dir = dir.path().join("bin");
+    fs::create_dir(&bin_dir).expect("mkdir bin");
+    let now_secs = 1_797_486_500_i64;
+
+    let clear_ci = r#"{"total":64000,"unreadable":0,"tests":[]}"#;
+    install_fake_ssh(
+        &bin_dir,
+        &format!(
+            "printf '{}\\n'",
+            probe_lines(48_000 * 1024, 90_000, Some(clear_ci))
+        ),
+    );
+    let noisy_launcher = dir.path().join("noisy-launcher");
+    write_executable(
+        &noisy_launcher,
+        "#!/bin/sh\ndd if=/dev/zero bs=65536 count=16 2>/dev/null | tr '\\0' 'a'\n",
+    );
+    let config = FleetObserverConfig {
+        observe_hosts: vec!["pat-dev-ts".to_owned()],
+        jumps: BTreeMap::new(),
+        ci_hosts: BTreeMap::from([("pat-dev-ts".to_owned(), None)]),
+        disk_min_gib: BTreeMap::from([("pat-dev-ts".to_owned(), 40)]),
+        placement_routes: BTreeMap::from([("pat-dev-ts".to_owned(), "pat-dev".to_owned())]),
+        placement_cmd: Some(noisy_launcher.to_string_lossy().into_owned()),
+        placement_timeout_secs: Some(5),
+    };
+
+    let db_path = dir.path().join("coord.sqlite");
+    let watch_cfg = WatchConfig::new(
+        db_path.to_string_lossy().into_owned(),
+        "royalsilkholidays/rsh-erp".to_owned(),
+        WatchMode::Once,
+    );
+
+    let (placement_doc, bad_env_cycle) = {
+        let mut env = EnvScope::acquire().await;
+        env.prepend_path(&bin_dir);
+        let reply = observe_fleet(config, None, now_secs).await;
+        assert!(reply.succeeded(), "{}", reply.json());
+        let doc = serde_json::from_str::<Value>(reply.json()).expect("valid json");
+
+        env.set("COORD_OBSERVE_HOSTS", "pat-dev-ts");
+        env.set("COORD_OBSERVER_JUMPS", "{not-valid-json");
+        let cycle = run_watch_cycle_with_client(&watch_cfg, 1, now_secs, &EmptyGitHub)
+            .await
+            .expect("watch cycle reports bad observer env");
+        (doc, cycle)
+    };
+
+    assert_eq!(placement_doc["placementFailed"], true);
+    assert_eq!(bad_env_cycle["rust_fleet"]["ok"], false);
+    assert!(
+        bad_env_cycle["rust_fleet"]["error"]
+            .as_str()
+            .expect("observer error")
+            .contains("COORD_OBSERVER_JUMPS")
+    );
+}

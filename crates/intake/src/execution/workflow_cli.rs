@@ -10,9 +10,9 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    io::Write as _,
     path::PathBuf,
     process::Stdio,
+    time::Duration,
 };
 
 use coord_domain::{
@@ -22,7 +22,7 @@ use coord_domain::{
     replay_stack_slots_from_ledger,
 };
 use serde_json::{Value, json};
-use tokio::process::Command;
+use tokio::{io::AsyncWriteExt as _, process::Command};
 
 use crate::{
     db,
@@ -165,17 +165,22 @@ fn check_wake_blockers(raw_monitor: &str, ssh_host: &str, now_secs: i64) -> Opti
 
 const DEFAULT_REMOTE_PATH: &str =
     "/home/pat/.local/bin:/home/limitrack/.local/bin:/usr/local/bin:/usr/bin:$PATH";
+const SSH_SEND_TIMEOUT: Duration = Duration::from_secs(30);
 
 const REMOTE_PASEO_SEND_CMD: &str = concat!(
     "python3 -c '",
-    "import json,os,subprocess,sys;",
-    "d=json.load(sys.stdin);",
-    "cur=os.environ.get(\"PATH\",\"\");",
-    "raw=d.get(\"path\",\"\");",
-    "merged=raw.replace(\"$PATH\",cur) if \"$PATH\" in raw else (f\"{raw}:{cur}\" if raw and cur else (raw or cur));",
-    "parts=[p for p in merged.split(\":\") if p];",
-    "env=dict(os.environ,PATH=\":\".join(parts)) if parts else dict(os.environ);",
-    "sys.exit(subprocess.run([\"paseo\",\"send\",d[\"id\"],d[\"message\"]],env=env).returncode)",
+    "import json,os,subprocess,sys,tempfile\n",
+    "d=json.load(sys.stdin)\n",
+    "cur=os.environ.get(\"PATH\",\"\")\n",
+    "raw=d.get(\"path\",\"\")\n",
+    "merged=raw.replace(\"$PATH\",cur) if \"$PATH\" in raw else (f\"{raw}:{cur}\" if raw and cur else (raw or cur))\n",
+    "parts=[p for p in merged.split(\":\") if p]\n",
+    "env=dict(os.environ,PATH=\":\".join(parts)) if parts else dict(os.environ)\n",
+    "with tempfile.NamedTemporaryFile(\"w\",encoding=\"utf-8\") as f:\n",
+    " f.write(d[\"message\"])\n",
+    " f.flush()\n",
+    " rc=subprocess.run([\"paseo\",\"send\",d[\"id\"],\"--prompt-file\",f.name],env=env).returncode\n",
+    "sys.exit(rc)",
     "'"
 );
 
@@ -285,6 +290,10 @@ fn build_ssh_send_args(host: &str, jump: Option<&str>) -> Result<Vec<String>, Ap
         "StrictHostKeyChecking=yes".to_owned(),
         "-o".to_owned(),
         "ConnectTimeout=5".to_owned(),
+        "-o".to_owned(),
+        "ServerAliveInterval=5".to_owned(),
+        "-o".to_owned(),
+        "ServerAliveCountMax=2".to_owned(),
     ];
     if let Some(jump_host) = jump {
         if !is_valid_ssh_host_alias(jump_host) {
@@ -339,23 +348,56 @@ async fn run_ssh_send_with_bin(
     remote_path: &str,
     message: &str,
 ) -> Result<CommandReply, AppError> {
+    run_ssh_send_with_timeout(
+        ssh_bin,
+        target,
+        jump,
+        remote_path,
+        message,
+        SSH_SEND_TIMEOUT,
+    )
+    .await
+}
+
+async fn run_ssh_send_with_timeout(
+    ssh_bin: &str,
+    target: &ResolvedWorker,
+    jump: Option<&str>,
+    remote_path: &str,
+    message: &str,
+    deadline: Duration,
+) -> Result<CommandReply, AppError> {
     let payload = encode_send_payload(&target.id, message, remote_path)?;
     let args = build_ssh_send_args(&target.host, jump)?;
-    let (reader, mut writer) = std::io::pipe()
-        .map_err(|err| AppError::Invalid(format!("failed to create stdin pipe: {err}")))?;
-    let child = Command::new(ssh_bin)
+    let mut child = Command::new(ssh_bin)
         .kill_on_drop(true)
         .args(&args)
-        .stdin(Stdio::from(reader))
+        .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|err| AppError::Invalid(format!("failed to invoke ssh paseo send: {err}")))?;
-    let write_task = tokio::task::spawn_blocking(move || {
-        writer.write_all(&payload)?;
-        writer.flush()
-    });
-    let (write_res, output_res) = tokio::join!(write_task, child.wait_with_output());
+    let mut stdin = child
+        .stdin
+        .take()
+        .ok_or_else(|| AppError::Invalid("failed to open ssh paseo send stdin".into()))?;
+    let run = async move {
+        let write_fut = async move {
+            stdin.write_all(&payload).await?;
+            stdin.shutdown().await?;
+            drop(stdin);
+            Ok::<(), std::io::Error>(())
+        };
+        tokio::join!(write_fut, child.wait_with_output())
+    };
+    let (write_res, output_res) = tokio::time::timeout(deadline, run).await.map_err(|_| {
+        AppError::Invalid(format!(
+            "paseo send timed out after {}s on {} for {}",
+            deadline.as_secs(),
+            target.host,
+            target.id
+        ))
+    })?;
     let output = output_res
         .map_err(|err| AppError::Invalid(format!("failed waiting on ssh paseo send: {err}")))?;
     if !output.status.success() {
@@ -367,19 +409,9 @@ async fn run_ssh_send_with_bin(
             stderr.trim()
         )));
     }
-    match write_res {
-        Ok(Ok(())) => {}
-        Ok(Err(err)) => {
-            return Err(AppError::Invalid(format!(
-                "failed writing ssh paseo send payload: {err}"
-            )));
-        }
-        Err(err) => {
-            return Err(AppError::Invalid(format!(
-                "ssh paseo send writer task failed: {err}"
-            )));
-        }
-    }
+    write_res.map_err(|err| {
+        AppError::Invalid(format!("failed writing ssh paseo send payload: {err}"))
+    })?;
     CommandReply::ok(&json!({
         "sent": true,
         "host": target.host,
@@ -1114,6 +1146,7 @@ async fn finish_tx(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Write as _;
     use std::os::unix::fs::PermissionsExt as _;
     use tempfile::tempdir;
 
@@ -1125,6 +1158,8 @@ mod tests {
         let direct = build_ssh_send_args("pat-dev-ts", None).unwrap();
         assert_eq!(direct.last().unwrap(), REMOTE_PASEO_SEND_CMD);
         assert!(direct.contains(&"pat-dev-ts".to_owned()));
+        assert!(direct.contains(&"ServerAliveInterval=5".to_owned()));
+        assert!(direct.contains(&"ServerAliveCountMax=2".to_owned()));
         assert!(!direct.iter().any(|arg| arg.contains("ProxyCommand=")));
         assert!(!direct.iter().any(|arg| arg.contains(agent_id)));
         assert!(!direct.iter().any(|arg| arg.contains("FINDING")));
@@ -1274,7 +1309,10 @@ mod tests {
             format!(
                 "#!/usr/bin/env python3\n\
                  import json, os, sys\n\
-                 open({out:?}, 'w').write(json.dumps({{'argv': sys.argv[1:], 'path': os.environ.get('PATH', '')}}))\n",
+                 argv = sys.argv[1:]\n\
+                 prompt_idx = argv.index('--prompt-file') + 1\n\
+                 prompt_body = open(argv[prompt_idx], encoding='utf-8').read()\n\
+                 open({out:?}, 'w').write(json.dumps({{'argv': argv, 'prompt': prompt_body, 'path': os.environ.get('PATH', '')}}))\n",
                 out = capture_file.to_str().unwrap(),
             ),
         )
@@ -1288,7 +1326,7 @@ mod tests {
             status: "running".to_owned(),
         };
         let remote_path = format!("{}:$PATH", bin_dir.to_str().unwrap());
-        let hostile = "hello $(id) 'quoted' \"dq\" ; | &";
+        let hostile = "--host evil $(id) 'quoted' \"dq\" ; | &";
         let payload = encode_send_payload(&target.id, hostile, &remote_path).unwrap();
 
         let (reader, mut writer) = std::io::pipe().unwrap();
@@ -1310,10 +1348,50 @@ mod tests {
         );
         let captured: Value =
             serde_json::from_str(&fs::read_to_string(&capture_file).unwrap()).unwrap();
-        assert_eq!(captured["argv"], json!(["send", target.id, hostile]));
+        assert_eq!(captured["argv"][0], "send");
+        assert_eq!(captured["argv"][1], target.id);
+        assert_eq!(captured["argv"][2], "--prompt-file");
+        let temp_prompt_path = captured["argv"][3].as_str().unwrap();
+        assert!(!std::path::Path::new(temp_prompt_path).exists());
+        assert_eq!(captured["prompt"], hostile);
         assert_eq!(
             captured["path"].as_str().unwrap(),
             format!("{}:/usr/bin:/bin", bin_dir.to_str().unwrap())
+        );
+    }
+
+    #[tokio::test]
+    async fn run_ssh_send_enforces_deadline_and_kills_hung_process() {
+        let dir = tempdir().unwrap();
+        let fake_ssh = dir.path().join("hang-ssh");
+        fs::write(&fake_ssh, "#!/bin/sh\nsleep 30\n").unwrap();
+        fs::set_permissions(&fake_ssh, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let target = ResolvedWorker {
+            host: "pat-dev3-ts".to_owned(),
+            id: "1e072669-aaaa-4444-bbbb-111111111111".to_owned(),
+            label: "WREP1".to_owned(),
+            status: "running".to_owned(),
+        };
+        let started = std::time::Instant::now();
+        let err = run_ssh_send_with_timeout(
+            fake_ssh.to_str().unwrap(),
+            &target,
+            None,
+            DEFAULT_REMOTE_PATH,
+            "hello",
+            Duration::from_millis(150),
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "timed-out ssh must be killed promptly"
+        );
+        assert!(
+            err.message().contains("timed out"),
+            "unexpected error: {}",
+            err.message()
         );
     }
 

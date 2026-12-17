@@ -19,9 +19,10 @@ pub use execution::{
     backup_database, check_brief, check_rules, ci_health, dispatch, dropped_work_check, feedback,
     followup_cli, gh_deployed, gh_sync, launchd_plist, list_answer_notices, list_recent_briefings,
     list_release_history, mark_github_deployed_with_client, migrate_legacy_dbs, observe_fleet,
-    oq_cli, placement, record_answer_notice, rotation, run_watch_cycle_with_client,
-    run_watch_loop_with_client, save_briefing_snapshot, staff_copy_list, staff_copy_set,
-    staff_status, sync_github_workboard_with_client, upsert_release_history_batch, watch, work_cli,
+    oq_cli, placement, publish_staff_snapshot, record_answer_notice, rotation,
+    run_watch_cycle_with_client, run_watch_loop_with_client, save_briefing_snapshot,
+    staff_copy_list, staff_copy_set, staff_status, sync_github_workboard_with_client,
+    upsert_release_history_batch, watch, work_cli,
 };
 mod fault;
 mod messaging;

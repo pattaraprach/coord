@@ -34,7 +34,6 @@ export function MergeQueue({ token, rows }: { token: string; rows: Release[] }) 
     };
   }, [token]);
 
-  if (train === null) return null;
   if (train === undefined) {
     return (
       <p className="text-sm text-muted-foreground" role="status">
@@ -43,7 +42,7 @@ export function MergeQueue({ token, rows }: { token: string; rows: Release[] }) 
     );
   }
 
-  const known = !("unavailable" in train) ? train : null;
+  const known = train && !("unavailable" in train) ? train : null;
   const pipeline = buildMergePipeline(rows, known);
   const checked =
     known &&

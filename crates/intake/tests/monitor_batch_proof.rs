@@ -545,3 +545,86 @@ async fn staff_status_projects_fresh_live_workers_and_ignores_stale_monitor() {
     assert_eq!(stale_snapshot["workers_active"], 0);
     assert_eq!(stale_snapshot["workers"].as_array().unwrap().len(), 0);
 }
+
+#[cfg(unix)]
+struct RestoreDirMode(std::path::PathBuf);
+
+#[cfg(unix)]
+impl Drop for RestoreDirMode {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt as _;
+        let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o755));
+    }
+}
+
+#[tokio::test]
+async fn publish_staff_snapshot_writes_0640_readable_from_readonly_dir() {
+    let dir = tempdir().unwrap();
+    let db_path = dir.path().join("coord.sqlite");
+    let db = db_path.to_str().unwrap();
+    let now_secs = 1_797_480_000_i64;
+
+    seed_single_transfer_task(db, now_secs).await;
+    let saved = coord_intake::staff_copy_set(
+        db,
+        "W1526",
+        "Package transfer vehicle picker",
+        "We are updating package transfers so the right vehicle size can be chosen.",
+        now_secs,
+    )
+    .await;
+    assert!(saved.succeeded(), "{}", saved.json());
+
+    let monitor_path = format!("{db}.monitor.json");
+    fs::write(
+        &monitor_path,
+        json!({
+            "at": now_secs - 20,
+            "observers": {
+                "workers": [{
+                    "host": "pat-dev2-ts",
+                    "status": "ok",
+                    "agents": [
+                        {"id": "8a2931f9-0000-0000-0000-000000000000", "label": "WDBL1", "status": "running"}
+                    ]
+                }]
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let snapshot_dir = dir.path().join("published");
+    let snapshot_path = snapshot_dir.join("staff-status.json");
+    let snapshot_str = snapshot_path.to_str().unwrap();
+    let reply = coord_intake::publish_staff_snapshot(db, snapshot_str, now_secs).await;
+    assert!(reply.succeeded(), "{}", reply.json());
+    let receipt = parse(&reply);
+    assert_eq!(receipt["ok"], true);
+    assert_eq!(receipt["path"], snapshot_str);
+    assert_eq!(receipt["generated_at"], now_secs);
+    let expected_bytes = usize::try_from(receipt["bytes"].as_u64().unwrap()).unwrap();
+    assert!(expected_bytes > 0);
+
+    #[cfg(unix)]
+    let _restore_guard = {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = fs::metadata(&snapshot_path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o640, "published snapshot must have 0640 permissions");
+        fs::set_permissions(&snapshot_dir, fs::Permissions::from_mode(0o555)).unwrap();
+        RestoreDirMode(snapshot_dir.clone())
+    };
+
+    let raw = fs::read_to_string(&snapshot_path).unwrap();
+    assert_eq!(raw.len(), expected_bytes);
+    let snapshot: Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(snapshot["generated_at"], now_secs);
+    assert_eq!(snapshot["workers_active"], 1);
+    assert_eq!(
+        snapshot["items"][0]["title"],
+        "Package transfer vehicle picker"
+    );
+    for forbidden in ["WDBL1", "W1526", "pat-dev2-ts", "8a2931f9"] {
+        assert!(!raw.contains(forbidden), "leaked {forbidden} in snapshot");
+    }
+}

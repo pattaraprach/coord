@@ -4,7 +4,7 @@ use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::process::{Child, Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 use tempfile::tempdir;
@@ -49,7 +49,11 @@ fn send_http(port: u16, raw_request: &str) -> (u16, Value) {
     (status, parsed)
 }
 
-fn spawn_test_server(dir: &std::path::Path, key: &str) -> (u16, ServerGuard) {
+fn spawn_test_server_with_args(
+    dir: &std::path::Path,
+    key: &str,
+    extra_args: &[&str],
+) -> (u16, ServerGuard) {
     let db = dir.join("coord.sqlite");
     let key_file = dir.join("coord.sqlite.owner-key");
     let monitor_file = dir.join("coord.sqlite.monitor.json");
@@ -75,17 +79,19 @@ fn spawn_test_server(dir: &std::path::Path, key: &str) -> (u16, ServerGuard) {
     )
     .expect("write monitor");
 
-    let mut child = Command::new(env!("CARGO_BIN_EXE_coord"))
-        .args([
-            db.to_str().expect("db"),
-            "serve",
-            "--port",
-            "0",
-            "--monitor-json",
-            monitor_file.to_str().expect("monitor"),
-            "--owner-key-file",
-            key_file.to_str().expect("key"),
-        ])
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_coord"));
+    cmd.args([
+        db.to_str().expect("db"),
+        "serve",
+        "--port",
+        "0",
+        "--monitor-json",
+        monitor_file.to_str().expect("monitor"),
+        "--owner-key-file",
+        key_file.to_str().expect("key"),
+    ]);
+    cmd.args(extra_args);
+    let mut child = cmd
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -99,6 +105,10 @@ fn spawn_test_server(dir: &std::path::Path, key: &str) -> (u16, ServerGuard) {
     let banner: Value = serde_json::from_str(line.trim()).expect("banner json");
     let port = u16::try_from(banner["port"].as_u64().expect("port")).expect("u16");
     (port, ServerGuard(child))
+}
+
+fn spawn_test_server(dir: &std::path::Path, key: &str) -> (u16, ServerGuard) {
+    spawn_test_server_with_args(dir, key, &[])
 }
 
 #[test]
@@ -252,4 +262,136 @@ fn owner_http_server_rejects_bad_mutations_and_oversized_bodies() {
         ),
     );
     assert_eq!(chunked_too_big, 413);
+}
+
+#[test]
+fn allow_host_permits_tailscale_and_localhost_while_rejecting_untrusted_hosts() {
+    let dir = tempdir().expect("tempdir");
+    let key = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    let (port, _guard) =
+        spawn_test_server_with_args(dir.path(), key, &["--allow-host", "coord.tailnet.ts.net"]);
+
+    let (localhost_ok, _) = send_http(
+        port,
+        &format!("GET /api/health HTTP/1.1\r\nHost: localhost:{port}\r\n\r\n"),
+    );
+    assert_eq!(localhost_ok, 200);
+
+    let (ts_ok, _) = send_http(
+        port,
+        "GET /api/health HTTP/1.1\r\nHost: coord.tailnet.ts.net\r\n\r\n",
+    );
+    assert_eq!(ts_ok, 200);
+
+    let (ts_443_ok, _) = send_http(
+        port,
+        "GET /api/health HTTP/1.1\r\nHost: coord.tailnet.ts.net:443\r\n\r\n",
+    );
+    assert_eq!(ts_443_ok, 200);
+
+    let (untrusted_host, _) = send_http(
+        port,
+        "GET /api/health HTTP/1.1\r\nHost: evil.example.com\r\n\r\n",
+    );
+    assert_eq!(untrusted_host, 403);
+
+    let body = json!({
+        "id": "22222222-3333-4444-5555-666666666666",
+        "target": "ebc9cd5f-0a78-466a-9c07-6e7caf200936",
+        "answers": [{
+            "ref": "main.2",
+            "revision": "r1",
+            "question": { "kind": "q", "title": "Allow Tailscale POST" },
+            "choice": "A",
+            "note": "Proceed"
+        }]
+    })
+    .to_string();
+
+    let (ts_post_ok, _) = send_http(
+        port,
+        &format!(
+            "POST /api/answers/enqueue HTTP/1.1\r\nHost: coord.tailnet.ts.net\r\nOrigin: https://coord.tailnet.ts.net\r\nAuthorization: Bearer {key}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        ),
+    );
+    assert_eq!(ts_post_ok, 200);
+
+    let (bad_origin_post, _) = send_http(
+        port,
+        &format!(
+            "POST /api/answers/enqueue HTTP/1.1\r\nHost: coord.tailnet.ts.net\r\nOrigin: https://evil.example.com\r\nAuthorization: Bearer {key}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        ),
+    );
+    assert_eq!(bad_origin_post, 403);
+}
+
+#[test]
+fn answer_mutations_overwrite_client_supplied_now_ms_with_server_time() {
+    let dir = tempdir().expect("tempdir");
+    let key = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    let (port, _guard) = spawn_test_server(dir.path(), key);
+    let before_ms = i64::try_from(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_secs(),
+    )
+    .expect("i64 secs")
+    .saturating_mul(1_000);
+
+    let batch = "33333333-4444-5555-6666-777777777777";
+    let enqueue_body = json!({
+        "id": batch,
+        "target": "ebc9cd5f-0a78-466a-9c07-6e7caf200936",
+        "now_ms": 1_000_i64,
+        "answers": [{
+            "ref": "main.3",
+            "revision": "r1",
+            "question": { "kind": "q", "title": "Server clock enforcement" },
+            "choice": "A",
+            "note": "Check timestamp"
+        }]
+    })
+    .to_string();
+    let (enq_status, _) = send_http(
+        port,
+        &format!(
+            "POST /api/answers/enqueue HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: http://127.0.0.1:{port}\r\nAuthorization: Bearer {key}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{enqueue_body}",
+            enqueue_body.len()
+        ),
+    );
+    assert_eq!(enq_status, 200);
+
+    let move_body = json!({
+        "id": batch,
+        "from": "recording",
+        "to": "recorded",
+        "detail": "recorded",
+        "now_ms": 2_000_i64
+    })
+    .to_string();
+    let (move_status, _) = send_http(
+        port,
+        &format!(
+            "POST /api/answers/move HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: http://127.0.0.1:{port}\r\nAuthorization: Bearer {key}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{move_body}",
+            move_body.len()
+        ),
+    );
+    assert_eq!(move_status, 200);
+
+    let (ans_status, ans_json) = send_http(
+        port,
+        &format!(
+            "GET /api/answers HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {key}\r\n\r\n"
+        ),
+    );
+    assert_eq!(ans_status, 200);
+    let item = &ans_json["answers"][0];
+    let recorded_at = item["at"].as_i64().expect("answer timestamp");
+    assert!(
+        recorded_at >= before_ms.saturating_sub(1_000),
+        "server must overwrite client now_ms=1000/2000; got {recorded_at} < {before_ms}"
+    );
 }

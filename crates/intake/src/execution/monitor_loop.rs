@@ -13,7 +13,9 @@ use coord_domain::{
 };
 use serde_json::{Value, json};
 
-use crate::paseo::{PaseoSessionsConfig, PaseoSyncConfig, resolve_sessions, sync_paseo_session};
+use crate::paseo::{
+    PaseoSessionsConfig, PaseoSyncConfig, SyncPagePayload, resolve_sessions, sync_paseo_session,
+};
 use crate::{Reply, db, error::AppError, error::CommandReply};
 
 use super::{
@@ -60,6 +62,8 @@ pub struct WatchConfig {
     pub paseo_port: u16,
     /// Optional Paseo session targets synchronized via native WebSocket each cycle.
     pub paseo_sessions: Option<PaseoSessionsConfig>,
+    /// Optional output path for publishing the sanitized `0640` staff status snapshot each cycle.
+    pub staff_snapshot_path: Option<String>,
     /// Single-shot or continuous supervision mode.
     pub mode: WatchMode,
 }
@@ -80,22 +84,27 @@ impl WatchConfig {
             waiting_tsv_path: None,
             paseo_port: Self::DEFAULT_PASEO_PORT,
             paseo_sessions: None,
+            staff_snapshot_path: None,
             mode,
         }
     }
 
     /// Create a default 60-second configuration for `db_path` and `repo`, populating optional
     /// Paseo session sync fields from `COORD_PASEO_PORT`, `COORD_PASEO_AGENTS`,
-    /// `COORD_COORDINATOR_SERVER`, and `COORD_COORDINATOR_FILE` when present in the environment.
+    /// `COORD_COORDINATOR_SERVER`, `COORD_COORDINATOR_FILE`, and `COORD_STAFF_SNAPSHOT`
+    /// when present in the environment.
     ///
     /// # Errors
     ///
     /// Returns an error message when any configured Paseo environment variable is malformed.
     pub fn from_env_for_db(db_path: String, repo: String, mode: WatchMode) -> Result<Self, String> {
-        let (paseo_port, paseo_sessions) = parse_paseo_env_with(|key| std::env::var(key).ok())?;
+        let get_env = |key: &str| std::env::var(key).ok();
+        let (paseo_port, paseo_sessions) = parse_paseo_env_with(get_env)?;
+        let staff_snapshot_path = read_non_empty_env(&get_env, "COORD_STAFF_SNAPSHOT");
         let mut config = Self::new(db_path, repo, mode);
         config.paseo_port = paseo_port;
         config.paseo_sessions = paseo_sessions;
+        config.staff_snapshot_path = staff_snapshot_path;
         Ok(config)
     }
 
@@ -189,10 +198,15 @@ fn classify_paseo_sync_reply(reply: &Reply) -> PaseoSyncOutcome {
     }
 }
 
+fn paseo_session_timeout(interval_secs: u64) -> Duration {
+    Duration::from_secs(interval_secs.clamp(5, 30))
+}
+
 async fn sync_optional_paseo(
     db_path: &str,
     port: u16,
     sessions: Option<&PaseoSessionsConfig>,
+    session_timeout: Duration,
     now_secs: i64,
 ) -> Option<Value> {
     let sessions = sessions?;
@@ -202,11 +216,25 @@ async fn sync_optional_paseo(
     let mut failed = 0_usize;
 
     for target in resolved.targets {
+        let source = target.source.clone();
         let sync_cfg = PaseoSyncConfig::for_port(port, target);
-        let reply = sync_paseo_session(db_path, &sync_cfg, now_secs).await;
-        match classify_paseo_sync_reply(&reply) {
-            PaseoSyncOutcome::Synced => synced = synced.saturating_add(1),
-            PaseoSyncOutcome::Failed => failed = failed.saturating_add(1),
+        if let Ok(reply) = tokio::time::timeout(
+            session_timeout,
+            sync_paseo_session(db_path, &sync_cfg, now_secs),
+        )
+        .await
+        {
+            match classify_paseo_sync_reply(&reply) {
+                PaseoSyncOutcome::Synced => synced = synced.saturating_add(1),
+                PaseoSyncOutcome::Failed => failed = failed.saturating_add(1),
+            }
+        } else {
+            if let Ok(payload) =
+                serde_json::to_string(&SyncPagePayload::unavailable(&source, now_secs))
+            {
+                let _ = crate::sync(db_path, &payload).await;
+            }
+            failed = failed.saturating_add(1);
         }
     }
 
@@ -216,6 +244,23 @@ async fn sync_optional_paseo(
         "failed": failed,
         "missing": resolved.missing
     }))
+}
+
+async fn publish_optional_staff_snapshot(
+    db_path: &str,
+    snapshot_path: Option<&str>,
+    now_secs: i64,
+) -> Option<Value> {
+    let path = snapshot_path.map(str::trim).filter(|p| !p.is_empty())?;
+    let reply = super::staff_status_store::publish_staff_snapshot(db_path, path, now_secs).await;
+    Some(
+        serde_json::from_str::<Value>(reply.json()).unwrap_or_else(|_| {
+            json!({
+                "ok": false,
+                "error": "invalid staff snapshot response"
+            })
+        }),
+    )
 }
 
 /// Execute one complete monitor cycle (native tick, GitHub batch sync, freshness, CI health,
@@ -252,6 +297,7 @@ async fn run_watch_cycle_inner<C: GitHubClient>(
         &config.db_path,
         config.paseo_port,
         config.paseo_sessions.as_ref(),
+        paseo_session_timeout(config.interval_secs),
         now_secs,
     )
     .await;
@@ -286,10 +332,12 @@ async fn run_watch_cycle_inner<C: GitHubClient>(
     )
     .await;
 
-    let effective_monitor_path = config
-        .monitor_json_path
-        .as_deref()
-        .or_else(|| rust_fleet.as_ref().and(output_targets.primary.as_deref()));
+    let effective_monitor_path = config.monitor_json_path.as_deref().or_else(|| {
+        rust_fleet
+            .as_ref()
+            .filter(|summary| summary.get("error").is_none())
+            .and(output_targets.primary.as_deref())
+    });
 
     let ci_health = effective_monitor_path.map(|path| evaluate_optional_ci_health(path, now_secs));
 
@@ -314,6 +362,13 @@ async fn run_watch_cycle_inner<C: GitHubClient>(
     )
     .await;
 
+    let staff_snapshot = publish_optional_staff_snapshot(
+        &config.db_path,
+        config.staff_snapshot_path.as_deref(),
+        now_secs,
+    )
+    .await;
+
     let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     Ok(json!({
         "cycle": cycle_index,
@@ -328,7 +383,8 @@ async fn run_watch_cycle_inner<C: GitHubClient>(
         "rust_fleet": rust_fleet,
         "dropped_work": dropped_work,
         "ledger_checks": ledger_checks,
-        "digest": digest
+        "digest": digest,
+        "staff_snapshot": staff_snapshot
     }))
 }
 
@@ -449,14 +505,36 @@ async fn observe_optional_fleet(
     output_targets: &MonitorOutputTargets,
     now_secs: i64,
 ) -> Option<Value> {
-    let config = FleetObserverConfig::from_env().ok()?;
+    let config = match FleetObserverConfig::from_env() {
+        Ok(cfg) => cfg,
+        Err(err) => {
+            return Some(json!({
+                "ok": false,
+                "error": format!("invalid fleet observer config: {err}")
+            }));
+        }
+    };
     if config.observe_hosts.is_empty() && config.ci_hosts.is_empty() {
         return None;
     }
-    let reply = run_observe_fleet(&config, prior_monitor_json, now_secs)
-        .await
-        .ok()?;
-    let parsed: Value = serde_json::from_str(&reply.json).ok()?;
+    let reply = match run_observe_fleet(&config, prior_monitor_json, now_secs).await {
+        Ok(reply) => reply,
+        Err(err) => {
+            return Some(json!({
+                "ok": false,
+                "error": err.message()
+            }));
+        }
+    };
+    let parsed: Value = match serde_json::from_str(&reply.json) {
+        Ok(parsed) => parsed,
+        Err(err) => {
+            return Some(json!({
+                "ok": false,
+                "error": format!("invalid fleet observer output: {err}")
+            }));
+        }
+    };
     let mut written_paths = Vec::new();
     let mut write_errors = Vec::new();
     for out_path in output_targets.paths() {

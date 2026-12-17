@@ -11,7 +11,8 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::Message;
-use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
+use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async_with_config};
 use uuid::Uuid;
 
 use super::protocol::{
@@ -28,6 +29,9 @@ pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(4);
 
 /// Maximum duration allowed for any single correlated Paseo RPC call.
 pub const RPC_TIMEOUT: Duration = Duration::from_secs(10);
+
+const CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
+const MAX_WS_MESSAGE_BYTES: usize = 4 * 1024 * 1024;
 
 /// Errors returned by [`PaseoClient`] and [`PaseoRoute`].
 #[derive(Debug, thiserror::Error)]
@@ -238,8 +242,11 @@ impl PaseoClient {
     /// # Errors
     /// Returns [`PaseoClientError`] on connect/handshake timeout, transport failure, or `hello.rejected`.
     pub async fn connect_url(url: &str) -> Result<Self, PaseoClientError> {
+        let ws_config = WebSocketConfig::default()
+            .max_message_size(Some(MAX_WS_MESSAGE_BYTES))
+            .max_frame_size(Some(MAX_WS_MESSAGE_BYTES));
         let connect_and_handshake = async {
-            let (mut stream, _) = connect_async(url).await?;
+            let (mut stream, _) = connect_async_with_config(url, Some(ws_config), false).await?;
             let server_info = perform_handshake(&mut stream).await?;
             Ok::<Self, PaseoClientError>(Self {
                 stream,
@@ -380,7 +387,7 @@ impl PaseoClient {
     /// # Errors
     /// Returns [`PaseoClientError`] if sending the close frame fails.
     pub async fn close(mut self) -> Result<(), PaseoClientError> {
-        let _ = self.stream.close(None).await;
+        let _ = tokio::time::timeout(CLOSE_TIMEOUT, self.stream.close(None)).await;
         Ok(())
     }
 }
@@ -458,7 +465,9 @@ async fn send_route_close(stream: &mut WsStream, route_id: &str) -> Result<(), P
         route_id,
     });
     let encoded = serde_json::to_string(&envelope)?;
-    stream.send_text(encoded).await
+    tokio::time::timeout(CLOSE_TIMEOUT, stream.send_text(encoded))
+        .await
+        .map_err(|_| PaseoClientError::Timeout("route close"))?
 }
 
 async fn perform_handshake<T: FrameTransport>(

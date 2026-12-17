@@ -559,3 +559,128 @@ async fn watch_cycle_degrades_cleanly_when_paseo_port_is_unreachable() {
     assert_eq!(feeds[0]["source"], "paseo/srv_local/agent-dead");
     assert_eq!(feeds[0]["state"], "unavailable");
 }
+
+async fn start_slow_paginating_paseo_server() -> MockPaseoServer {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind slow Paseo listener");
+    let port = listener.local_addr().expect("addr").port();
+    let handle = tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let Ok(mut ws) = accept_async(stream).await else {
+                    return;
+                };
+                while let Some(Ok(Message::Text(text))) = ws.next().await {
+                    let Ok(frame) = serde_json::from_str::<Value>(&text) else {
+                        break;
+                    };
+                    let reply = slow_paseo_reply(&frame).await;
+                    if ws
+                        .send(Message::Text(reply.to_string().into()))
+                        .await
+                        .is_err()
+                    {
+                        return;
+                    }
+                }
+            });
+        }
+    });
+    MockPaseoServer { port, handle }
+}
+
+async fn slow_paseo_reply(frame: &Value) -> Value {
+    if frame["type"] == "hello" {
+        return paseo_session_frame(
+            "status",
+            &json!({ "status": "server_info", "serverId": "srv_local", "protocolVersion": 1 }),
+        );
+    }
+    let msg = &frame["message"];
+    let req_id = msg["requestId"].as_str().unwrap_or_default();
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    match msg["type"].as_str() {
+        Some("hosts.list.request") => paseo_session_frame(
+            "hosts.list.response",
+            &json!({
+                "requestId": req_id,
+                "directory": { "self": { "serverId": "srv_local", "label": "local" }, "hosts": [] }
+            }),
+        ),
+        Some("fetch_agent_request") => paseo_session_frame(
+            "fetch_agent_response",
+            &json!({
+                "requestId": req_id,
+                "agent": { "id": "agent-slow", "status": "running", "pendingPermissions": [] },
+                "error": null
+            }),
+        ),
+        _ => paseo_session_frame(
+            "fetch_agent_timeline_response",
+            &json!({
+                "requestId": req_id,
+                "agentId": "agent-slow",
+                "epoch": "ep1",
+                "reset": false,
+                "staleCursor": false,
+                "gap": false,
+                "startCursor": { "epoch": "ep1", "seq": 1 },
+                "endCursor": { "epoch": "ep1", "seq": 1 },
+                "hasNewer": false,
+                "entries": [],
+                "error": null
+            }),
+        ),
+    }
+}
+
+#[tokio::test]
+async fn watch_cycle_bounds_slow_paseo_session_and_publishes_staff_snapshot() {
+    let server = start_slow_paginating_paseo_server().await;
+    let dir = tempdir().expect("tempdir");
+    let db = dir.path().join("coord.sqlite");
+    let db_str = db.to_str().expect("db utf8");
+    let staff_snapshot = dir.path().join("staff-status.json");
+
+    let client = ScriptedGitHub::new(
+        vec![Ok(vec![sample_open_pr(3105, "main-staff")])],
+        BTreeMap::new(),
+        Vec::new(),
+    );
+    let mut config = WatchConfig::new(
+        db_str.to_owned(),
+        "royalsilkholidays/rsh-erp".to_owned(),
+        WatchMode::Once,
+    );
+    config.interval_secs = 10;
+    config.paseo_port = server.port;
+    config.paseo_sessions = Some(
+        PaseoSessionsConfig::from_options(None, None, &["srv_local/agent-slow".to_owned()])
+            .expect("valid paseo sessions config"),
+    );
+    config.staff_snapshot_path = Some(staff_snapshot.to_str().expect("snapshot utf8").to_owned());
+
+    let started = std::time::Instant::now();
+    let report = run_watch_cycle_with_client(&config, 1, 1_797_481_200, &client)
+        .await
+        .expect("watch cycle finishes within per-session Paseo budget");
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed >= Duration::from_secs(9) && elapsed < Duration::from_secs(13),
+        "slow Paseo session should terminate at the 10s per-session budget, got: {elapsed:?}"
+    );
+    assert_eq!(report["paseo"]["failed"], 1);
+    assert_eq!(report["paseo"]["synced"], 0);
+    assert_eq!(report["staff_snapshot"]["ok"], true);
+    assert!(
+        staff_snapshot.exists(),
+        "watch cycle must publish staff snapshot"
+    );
+
+    let board_json: Value = serde_json::from_str(board(db_str).await.json()).expect("board json");
+    let feeds = board_json["feeds"].as_array().expect("feeds");
+    assert_eq!(feeds.len(), 1);
+    assert_eq!(feeds[0]["source"], "paseo/srv_local/agent-slow");
+    assert_eq!(feeds[0]["state"], "unavailable");
+}

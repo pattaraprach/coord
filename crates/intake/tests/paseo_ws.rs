@@ -646,3 +646,63 @@ async fn handshake_fails_closed_on_hello_rejected() {
         "expected HelloRejected, got {err:?}"
     );
 }
+
+#[tokio::test]
+async fn client_rejects_oversized_ws_messages_above_4mib() {
+    let oversized_text = "x".repeat(4 * 1024 * 1024 + 4096);
+    let server = MockServer::start(Arc::new(move |frame| {
+        if frame["type"] == "hello" {
+            return vec![server_info_frame("srv_local")];
+        }
+        let req_id = frame["message"]["requestId"].as_str().unwrap_or_default();
+        vec![session_frame(
+            "fetch_agent_response",
+            &json!({
+                "requestId": req_id,
+                "agent": { "id": "big", "status": "idle", "padding": oversized_text },
+                "error": null
+            }),
+        )]
+    }))
+    .await;
+
+    let mut client = PaseoClient::connect_port(server.port).await.unwrap();
+    let err = client.fetch_agent("big").await.unwrap_err();
+    assert!(
+        matches!(err, PaseoClientError::WebSocket(_)),
+        "expected WebSocket size error, got {err:?}"
+    );
+}
+
+#[tokio::test]
+async fn client_close_completes_within_timeout_when_peer_stalls() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let handle = tokio::spawn(async move {
+        let Ok((stream, _)) = listener.accept().await else {
+            return;
+        };
+        let Ok(mut ws) = accept_async(stream).await else {
+            return;
+        };
+        if let Some(Ok(Message::Text(_))) = ws.next().await {
+            let _ = ws
+                .send(Message::Text(
+                    server_info_frame("srv_stall").to_string().into(),
+                ))
+                .await;
+        }
+        // Hold the socket open without reading/replying to the close frame.
+        tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+        drop(ws);
+    });
+
+    let client = PaseoClient::connect_port(port).await.unwrap();
+    let started = std::time::Instant::now();
+    client.close().await.unwrap();
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(4),
+        "close must finish within the 2s close timeout"
+    );
+    handle.abort();
+}

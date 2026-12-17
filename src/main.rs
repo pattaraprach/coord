@@ -164,6 +164,7 @@ fn watch_subcommand() -> ClapCommand {
         )
         .arg(flag_path("monitor-json"))
         .arg(flag_path("waiting-tsv"))
+        .arg(flag_path("staff-snapshot"))
 }
 
 fn serve_subcommand() -> ClapCommand {
@@ -184,6 +185,7 @@ fn serve_subcommand() -> ClapCommand {
         .arg(flag_path("monitor-json"))
         .arg(flag_path("owner-key-file"))
         .arg(flag_path("board-html"))
+        .arg(allow_host_arg())
 }
 
 fn run_subcommand() -> ClapCommand {
@@ -203,6 +205,7 @@ fn run_subcommand() -> ClapCommand {
         )
         .arg(flag_path("board-html"))
         .arg(flag_path("owner-key-file"))
+        .arg(allow_host_arg())
         .arg(
             Arg::new("interval")
                 .long("interval")
@@ -212,6 +215,7 @@ fn run_subcommand() -> ClapCommand {
         )
         .arg(flag_path("monitor-json"))
         .arg(flag_path("waiting-tsv"))
+        .arg(flag_path("staff-snapshot"))
         .arg(Arg::new("repo").long("repo").value_name("OWNER/REPO"))
 }
 
@@ -236,12 +240,8 @@ fn serve_staff_subcommand() -> ClapCommand {
                 .value_name("ADDR")
                 .default_value("127.0.0.1"),
         )
-        .arg(
-            Arg::new("allow-host")
-                .long("allow-host")
-                .value_name("HOST")
-                .action(ArgAction::Append),
-        )
+        .arg(allow_host_arg())
+        .arg(flag_path("staff-snapshot"))
 }
 
 fn staff_copy_subcommand() -> ClapCommand {
@@ -321,6 +321,13 @@ fn passthrough_arg() -> Arg {
 
 fn flag_path(name: &'static str) -> Arg {
     Arg::new(name).long(name).value_name("PATH")
+}
+
+fn allow_host_arg() -> Arg {
+    Arg::new("allow-host")
+        .long("allow-host")
+        .value_name("HOST")
+        .action(ArgAction::Append)
 }
 
 async fn run_mcp(db_path: &str, m: &ArgMatches) -> io::Result<ExitCode> {
@@ -413,6 +420,7 @@ async fn run_watch(db_path: &str, m: &ArgMatches) -> io::Result<ExitCode> {
     config.interval_secs = m.get_one::<u64>("interval").copied().unwrap_or(60);
     config.monitor_json_path = m.get_one::<String>("monitor-json").cloned();
     config.waiting_tsv_path = m.get_one::<String>("waiting-tsv").cloned();
+    config.staff_snapshot_path = resolve_staff_snapshot(m);
 
     let continuous = !matches!(config.mode, coord_intake::WatchMode::Once);
     let reply = coord_intake::watch(config, |cycle| {
@@ -425,6 +433,37 @@ async fn run_watch(db_path: &str, m: &ArgMatches) -> io::Result<ExitCode> {
         writeln!(io::stdout().lock(), "{}", reply.json())?;
     }
     Ok(exit_code_for(&reply))
+}
+
+fn collect_allowed_hosts(m: &ArgMatches) -> Vec<String> {
+    let mut hosts = Vec::new();
+    if let Ok(raw_env) = std::env::var("COORD_ALLOW_HOSTS") {
+        for item in raw_env.split(',') {
+            let trimmed = item.trim();
+            if !trimmed.is_empty() {
+                hosts.push(trimmed.to_owned());
+            }
+        }
+    }
+    if let Some(vals) = m.get_many::<String>("allow-host") {
+        for raw in vals {
+            for item in raw.split(',') {
+                let trimmed = item.trim();
+                if !trimmed.is_empty() {
+                    hosts.push(trimmed.to_owned());
+                }
+            }
+        }
+    }
+    hosts
+}
+
+fn resolve_staff_snapshot(m: &ArgMatches) -> Option<String> {
+    m.get_one::<String>("staff-snapshot")
+        .cloned()
+        .or_else(|| std::env::var("COORD_STAFF_SNAPSHOT").ok())
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
 }
 
 fn build_serve_config(db_path: &str, m: &ArgMatches) -> http_server::ServeConfig {
@@ -447,6 +486,7 @@ fn build_serve_config(db_path: &str, m: &ArgMatches) -> http_server::ServeConfig
         monitor_json_path: m.get_one::<String>("monitor-json").cloned(),
         owner_key_path,
         board_html_path: m.get_one::<String>("board-html").cloned(),
+        allowed_hosts: collect_allowed_hosts(m),
     }
 }
 
@@ -464,6 +504,9 @@ fn resolve_run_repo(m: &ArgMatches) -> Option<String> {
 
 async fn run_unified(db_path: &str, m: &ArgMatches) -> io::Result<ExitCode> {
     let serve_config = build_serve_config(db_path, m);
+    if let Some(path) = serve_config.board_html_path.as_deref() {
+        let _ = http_server::load_board_shell(path)?;
+    }
     let listener = http_server::bind_listener(&serve_config.bind, serve_config.port).await?;
     let Some(repo) = resolve_run_repo(m) else {
         return http_server::serve_with_listener(
@@ -482,6 +525,7 @@ async fn run_unified(db_path: &str, m: &ArgMatches) -> io::Result<ExitCode> {
     watch_config.interval_secs = m.get_one::<u64>("interval").copied().unwrap_or(60);
     watch_config.monitor_json_path = m.get_one::<String>("monitor-json").cloned();
     watch_config.waiting_tsv_path = m.get_one::<String>("waiting-tsv").cloned();
+    watch_config.staff_snapshot_path = resolve_staff_snapshot(m);
 
     run_unified_with_watch(listener, serve_config, watch_config).await
 }
@@ -492,44 +536,67 @@ enum UnifiedStop {
     ServerExited(Result<io::Result<ExitCode>, tokio::task::JoinError>),
 }
 
+const UNIFIED_SHUTDOWN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
 async fn run_unified_with_watch(
     listener: tokio::net::TcpListener,
     serve_config: http_server::ServeConfig,
     watch_config: coord_intake::WatchConfig,
 ) -> io::Result<ExitCode> {
+    let question_events = owner::sse::QuestionEventBus::new();
+    let server_bus = question_events.clone();
+    let watch_bus = question_events.clone();
     let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
-    let server_task = tokio::spawn(async move {
-        http_server::serve_with_listener(listener, serve_config, async move {
+    let mut server_task = tokio::spawn(async move {
+        http_server::serve_with_listener_and_bus(listener, serve_config, server_bus, async move {
             let _ = shutdown_rx.await;
         })
         .await
     });
-    let watch_fut = coord_intake::watch(watch_config, |cycle| {
-        let _ = writeln!(io::stdout().lock(), "{cycle}");
-    });
-    tokio::pin!(watch_fut);
-    tokio::pin!(server_task);
 
-    let stop = tokio::select! {
-        () = http_server::shutdown_signal() => UnifiedStop::Signal,
-        reply = &mut watch_fut => UnifiedStop::WatchExited(reply),
-        res = &mut server_task => UnifiedStop::ServerExited(res),
+    let stop = {
+        let watch_fut = coord_intake::watch(watch_config, move |cycle| {
+            let _ = writeln!(io::stdout().lock(), "{cycle}");
+            watch_bus.notify_refresh();
+        });
+        tokio::pin!(watch_fut);
+        tokio::select! {
+            () = http_server::shutdown_signal() => UnifiedStop::Signal,
+            reply = &mut watch_fut => UnifiedStop::WatchExited(reply),
+            res = &mut server_task => UnifiedStop::ServerExited(res),
+        }
     };
 
     match stop {
         UnifiedStop::Signal => {
+            question_events.shutdown();
             let _ = shutdown_tx.send(());
-            server_task.await.map_err(io::Error::other)?
+            await_server_shutdown(server_task).await
         }
         UnifiedStop::WatchExited(reply) => {
+            question_events.shutdown();
             let _ = shutdown_tx.send(());
-            let _ = server_task.await;
+            let _ = await_server_shutdown(server_task).await;
             if !reply.succeeded() {
                 writeln!(io::stdout().lock(), "{}", reply.json())?;
             }
             Ok(exit_code_for(&reply))
         }
-        UnifiedStop::ServerExited(res) => res.map_err(io::Error::other)?,
+        UnifiedStop::ServerExited(res) => {
+            question_events.shutdown();
+            res.map_err(io::Error::other)?
+        }
+    }
+}
+
+async fn await_server_shutdown(
+    mut server_task: tokio::task::JoinHandle<io::Result<ExitCode>>,
+) -> io::Result<ExitCode> {
+    if let Ok(join_res) = tokio::time::timeout(UNIFIED_SHUTDOWN_TIMEOUT, &mut server_task).await {
+        join_res.map_err(io::Error::other)?
+    } else {
+        server_task.abort();
+        Ok(ExitCode::SUCCESS)
     }
 }
 
@@ -542,10 +609,12 @@ async fn run_serve_staff(db_path: &str, m: &ArgMatches) -> io::Result<ExitCode> 
         .get_many::<String>("allow-host")
         .map(|vals| vals.cloned().collect())
         .unwrap_or_default();
+    let snapshot_path = resolve_staff_snapshot(m);
     staff_server::serve_staff(staff_server::StaffServeConfig {
         db_path: db_path.to_owned(),
         bind_addr: http_server::format_bind_addr(bind, port),
         allowed_hosts,
+        snapshot_path,
     })
     .await
 }
@@ -1107,10 +1176,14 @@ mod tests {
                 "127.0.0.1",
                 "--board-html",
                 "/opt/coord/board.html",
+                "--allow-host",
+                "coord.tailnet.ts.net",
                 "--interval",
                 "45",
                 "--monitor-json",
                 "/var/lib/coord/coord.sqlite.monitor.json",
+                "--staff-snapshot",
+                "/var/lib/coord/staff/staff-status.json",
                 "--repo",
                 "org/repo",
             ])
@@ -1129,13 +1202,47 @@ mod tests {
         );
         assert_eq!(
             run_sub
+                .get_many::<String>("allow-host")
+                .unwrap()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            vec!["coord.tailnet.ts.net"]
+        );
+        assert_eq!(
+            run_sub
                 .get_one::<String>("monitor-json")
                 .map(String::as_str),
             Some("/var/lib/coord/coord.sqlite.monitor.json")
         );
         assert_eq!(
+            run_sub
+                .get_one::<String>("staff-snapshot")
+                .map(String::as_str),
+            Some("/var/lib/coord/staff/staff-status.json")
+        );
+        assert_eq!(
             run_sub.get_one::<String>("repo").map(String::as_str),
             Some("org/repo")
+        );
+
+        let staff = build_cli()
+            .try_get_matches_from([
+                "coord",
+                "_",
+                "serve-staff",
+                "--allow-host",
+                "status.example.com",
+                "--staff-snapshot",
+                "/var/lib/coord/staff/staff-status.json",
+            ])
+            .unwrap();
+        let (staff_cmd, staff_sub) = staff.subcommand().unwrap();
+        assert_eq!(staff_cmd, "serve-staff");
+        assert_eq!(
+            staff_sub
+                .get_one::<String>("staff-snapshot")
+                .map(String::as_str),
+            Some("/var/lib/coord/staff/staff-status.json")
         );
     }
 

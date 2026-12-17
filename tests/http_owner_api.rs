@@ -6,7 +6,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 use tempfile::tempdir;
@@ -853,5 +853,82 @@ fn get_board_enriches_workboard_briefing_workers_and_monitor() {
         alerts
             .iter()
             .any(|a| a["kind"] == "CI pressure" && a["id"] == "ci/pat-dev-ts")
+    );
+}
+
+#[test]
+fn explicit_missing_board_html_fails_startup_cleanly() {
+    let dir = tempdir().expect("tempdir");
+    let db = dir.path().join("coord.sqlite");
+    let key = dir.path().join("coord.owner-key");
+    let missing = dir.path().join("missing-board.html");
+
+    for subcmd in ["serve", "run"] {
+        let out = Command::new(env!("CARGO_BIN_EXE_coord"))
+            .args([
+                db.to_str().expect("db"),
+                subcmd,
+                "--port",
+                "0",
+                "--owner-key-file",
+                key.to_str().expect("key"),
+                "--board-html",
+                missing.to_str().expect("missing"),
+            ])
+            .env_remove("COORD_REPO")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .output()
+            .expect("run coord with missing board-html");
+        assert!(
+            !out.status.success(),
+            "coord {subcmd} must fail startup when --board-html is missing"
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("failed to load --board-html"),
+            "expected clear --board-html error on stderr for `{subcmd}`, got:\n{stderr}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn open_sse_client_disconnects_and_server_shuts_down_promptly_on_sigterm() {
+    let dir = tempdir().expect("tempdir");
+    let (port, key, mut guard) = spawn_server(
+        dir.path(),
+        &SpawnOptions {
+            envs: &[],
+            unset_envs: &[],
+            board_html: None,
+        },
+    );
+
+    let (mut sse, headers) = open_sse_stream(port, &key);
+    assert!(headers.starts_with("http/1.1 200"));
+    assert!(read_sse_until(&mut sse, ": ready").contains(": ready"));
+
+    let start = Instant::now();
+    let pid = guard.0.id().to_string();
+    let kill_status = Command::new("kill")
+        .args(["-TERM", &pid])
+        .status()
+        .expect("send SIGTERM");
+    assert!(kill_status.success(), "kill -TERM must succeed");
+
+    let mut tail = Vec::new();
+    sse.read_to_end(&mut tail)
+        .expect("SSE stream must close cleanly on shutdown");
+    let exit_status = guard.0.wait().expect("wait for server exit");
+    let elapsed = start.elapsed();
+
+    assert!(
+        exit_status.success(),
+        "server should exit cleanly on SIGTERM, got {exit_status}"
+    );
+    assert!(
+        elapsed < Duration::from_secs(2),
+        "server took {elapsed:?} to shut down with open SSE client (limit 2s)"
     );
 }

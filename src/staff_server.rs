@@ -4,6 +4,7 @@
 use std::io::{self, Write};
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use axum::extract::{DefaultBodyLimit, Request, State};
 use axum::http::{HeaderValue, Method, StatusCode, header};
@@ -13,8 +14,10 @@ use axum::routing::get;
 use axum::{Json, Router};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
+use tokio::sync::Mutex;
 
 const DEFAULT_BIND_ADDR: &str = "127.0.0.1:7841";
+const CACHE_TTL: Duration = Duration::from_secs(5);
 const MAX_BODY_BYTES: usize = 4 * 1024;
 const STAFF_HTML: &str = include_str!("../assets/staff.html");
 const STAFF_CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; img-src data:; frame-ancestors 'none'";
@@ -22,13 +25,21 @@ const STAFF_CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; script-s
 #[derive(Debug, Clone)]
 pub(crate) struct StaffServeConfig {
     pub(crate) db_path: String,
+    pub(crate) snapshot_path: Option<String>,
     pub(crate) bind_addr: String,
     pub(crate) allowed_hosts: Vec<String>,
 }
 
+struct CachedStaffSnapshot {
+    body: Value,
+    fetched_at: Instant,
+}
+
 struct StaffState {
     db_path: String,
+    snapshot_path: Option<String>,
     allowed_hosts: Vec<String>,
+    cache: Mutex<Option<CachedStaffSnapshot>>,
 }
 
 pub(crate) async fn serve_staff(config: StaffServeConfig) -> io::Result<ExitCode> {
@@ -53,6 +64,10 @@ where
     let local_addr = listener.local_addr()?;
     let port = local_addr.port();
     let allowed_hosts = build_allowed_hosts(port, &config.allowed_hosts);
+    let snapshot_path = config
+        .snapshot_path
+        .map(|raw| raw.trim().to_owned())
+        .filter(|trimmed| !trimmed.is_empty());
     writeln!(
         io::stdout().lock(),
         "{}",
@@ -60,12 +75,15 @@ where
             "service": "coord-staff",
             "listening": format!("http://{local_addr}"),
             "port": port,
-            "db": config.db_path
+            "db": config.db_path,
+            "snapshot": snapshot_path
         })
     )?;
     let state = Arc::new(StaffState {
         db_path: config.db_path,
+        snapshot_path,
         allowed_hosts,
+        cache: Mutex::new(None),
     });
     axum::serve(listener, build_router(state))
         .with_graceful_shutdown(shutdown)
@@ -216,8 +234,75 @@ fn method_not_allowed() -> Response {
 }
 
 async fn handle_staff_status(State(state): State<Arc<StaffState>>) -> Response {
+    let mut cache = state.cache.lock().await;
+    if let Some(cached) = cache.as_ref()
+        && cached.fetched_at.elapsed() < CACHE_TTL
+    {
+        return json_response(StatusCode::OK, cached.body.clone());
+    }
+    match load_live_staff_status(&state).await {
+        Ok(body) => {
+            *cache = Some(CachedStaffSnapshot {
+                body: body.clone(),
+                fetched_at: Instant::now(),
+            });
+            json_response(StatusCode::OK, body)
+        }
+        Err(response) => {
+            *cache = None;
+            response
+        }
+    }
+}
+
+async fn load_live_staff_status(state: &StaffState) -> Result<Value, Response> {
+    if let Some(path) = state.snapshot_path.as_deref() {
+        return read_snapshot_file(path)
+            .await
+            .ok_or_else(staff_status_unavailable);
+    }
     let reply = coord_intake::staff_status(&state.db_path, now_unix_secs()).await;
-    reply_to_http(&reply)
+    if !reply.succeeded() {
+        return Err(reply_to_http(&reply));
+    }
+    serde_json::from_str::<Value>(reply.json()).map_err(|_| staff_status_unavailable())
+}
+
+async fn read_snapshot_file(path: &str) -> Option<Value> {
+    let raw = match tokio::fs::read_to_string(path).await {
+        Ok(raw) => raw,
+        Err(err) => {
+            let _ = writeln!(
+                io::stderr().lock(),
+                "coord-staff: failed to read snapshot {path}: {err}"
+            );
+            return None;
+        }
+    };
+    match serde_json::from_str::<Value>(&raw) {
+        Ok(value) if value.is_object() => Some(value),
+        Ok(_) => {
+            let _ = writeln!(
+                io::stderr().lock(),
+                "coord-staff: invalid snapshot JSON object in {path}"
+            );
+            None
+        }
+        Err(err) => {
+            let _ = writeln!(
+                io::stderr().lock(),
+                "coord-staff: invalid snapshot JSON in {path}: {err}"
+            );
+            None
+        }
+    }
+}
+
+fn staff_status_unavailable() -> Response {
+    json_response(
+        StatusCode::SERVICE_UNAVAILABLE,
+        json!({"error": "staff status unavailable"}),
+    )
 }
 
 fn json_response(status: StatusCode, value: Value) -> Response {
@@ -341,5 +426,88 @@ mod tests {
             denied.headers().get(header::ALLOW),
             Some(&HeaderValue::from_static("GET, HEAD"))
         );
+    }
+
+    async fn read_json_response(res: Response) -> (StatusCode, Value) {
+        let status = res.status();
+        let bytes = axum::body::to_bytes(res.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body = serde_json::from_slice(&bytes).unwrap();
+        (status, body)
+    }
+
+    async fn expire_cache(state: &StaffState) {
+        if let Some(entry) = state.cache.lock().await.as_mut() {
+            entry.fetched_at = Instant::now()
+                .checked_sub(CACHE_TTL + Duration::from_secs(1))
+                .expect("monotonic clock supports subtracting cache TTL");
+        }
+    }
+
+    #[tokio::test]
+    async fn snapshot_path_serves_file_with_five_second_cache_without_opening_db() {
+        let dir = tempfile::tempdir().unwrap();
+        let snapshot_file = dir.path().join("staff-status.json");
+        std::fs::write(
+            &snapshot_file,
+            json!({
+                "generated_at": 1_797_480_000_i64,
+                "summary": {"all": 1},
+                "items": [{"id": "item-1", "title": "First version"}]
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let state = Arc::new(StaffState {
+            db_path: dir
+                .path()
+                .join("missing/coord.sqlite")
+                .display()
+                .to_string(),
+            snapshot_path: Some(snapshot_file.display().to_string()),
+            allowed_hosts: Vec::new(),
+            cache: Mutex::new(None),
+        });
+
+        let (status, first_body) =
+            read_json_response(handle_staff_status(State(Arc::clone(&state))).await).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(first_body["items"][0]["title"], "First version");
+
+        std::fs::write(
+            &snapshot_file,
+            json!({
+                "generated_at": 1_797_480_010_i64,
+                "summary": {"all": 1},
+                "items": [{"id": "item-1", "title": "Second version"}]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let (status, cached_body) =
+            read_json_response(handle_staff_status(State(Arc::clone(&state))).await).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(cached_body["items"][0]["title"], "First version");
+
+        expire_cache(&state).await;
+        let (status, refreshed_body) =
+            read_json_response(handle_staff_status(State(Arc::clone(&state))).await).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(refreshed_body["items"][0]["title"], "Second version");
+
+        std::fs::write(&snapshot_file, "{not valid json").unwrap();
+        expire_cache(&state).await;
+        let (status, corrupt_body) =
+            read_json_response(handle_staff_status(State(Arc::clone(&state))).await).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(corrupt_body["error"], "staff status unavailable");
+
+        std::fs::remove_file(&snapshot_file).unwrap();
+        let (status, missing_body) =
+            read_json_response(handle_staff_status(State(state)).await).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(missing_body["error"], "staff status unavailable");
     }
 }

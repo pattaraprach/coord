@@ -21,6 +21,7 @@ const MAX_TOPIC_LEN: usize = 256;
 const MIN_CONSOLIDATED_SCHEMA_VERSION: i64 = 16;
 const MAX_BRIEFINGS_LIMIT: i64 = 100;
 const MAX_RELEASE_HISTORY_LIMIT: i64 = 500;
+const MAX_RELEASE_HISTORY_PER_PR: i64 = 12;
 
 /// One pull request release history observation persisted in `release_history`.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -1093,7 +1094,7 @@ pub async fn list_recent_briefings(db_path: &str, limit: usize) -> Reply {
     read_recent_briefings(db_path, limit).await.into()
 }
 
-/// Upsert a batch of pull request release history rows in one transaction and one `SQL` statement.
+/// Upsert a batch of pull request release history rows in one transaction, keeping the newest 12 per PR.
 pub async fn upsert_release_history_batch(db_path: &str, entries: &[ReleaseHistoryEntry]) -> Reply {
     persist_release_history_batch(db_path, entries).await.into()
 }
@@ -1212,24 +1213,44 @@ async fn persist_release_history_batch(
     let encoded = serde_json::to_string(entries)?;
     let mut conn = db::open_writer(db_path).await?;
     db::begin_immediate(&mut conn).await?;
-    let write_res = sqlx::query(
-        "INSERT INTO release_history (pr, at, body) \
-         SELECT CAST(json_extract(j.value, '$.pr') AS INTEGER), \
-                CAST(json_extract(j.value, '$.at') AS INTEGER), \
-                json_extract(j.value, '$.body') \
-         FROM json_each(?) AS j \
-         WHERE true \
-         ON CONFLICT(pr) DO UPDATE SET \
-             at = excluded.at, \
-             body = excluded.body",
-    )
-    .bind(encoded)
-    .execute(&mut conn)
+    let write_res = async {
+        let outcome = sqlx::query(
+            "INSERT INTO release_history (pr, at, body) \
+             SELECT CAST(json_extract(j.value, '$.pr') AS INTEGER), \
+                    CAST(json_extract(j.value, '$.at') AS INTEGER), \
+                    json_extract(j.value, '$.body') \
+             FROM json_each(?) AS j \
+             WHERE true \
+             ON CONFLICT(pr, at) DO UPDATE SET \
+                 body = excluded.body",
+        )
+        .bind(&encoded)
+        .execute(&mut conn)
+        .await?;
+        sqlx::query(
+            "DELETE FROM release_history \
+             WHERE pr IN ( \
+                 SELECT DISTINCT CAST(json_extract(j.value, '$.pr') AS INTEGER) \
+                 FROM json_each(?) AS j \
+             ) \
+             AND ( \
+                 SELECT COUNT(*) \
+                 FROM release_history AS newer \
+                 WHERE newer.pr = release_history.pr \
+                   AND newer.at > release_history.at \
+             ) >= ?",
+        )
+        .bind(&encoded)
+        .bind(MAX_RELEASE_HISTORY_PER_PR)
+        .execute(&mut conn)
+        .await?;
+        Ok::<u64, sqlx::Error>(outcome.rows_affected())
+    }
     .await;
     match write_res {
-        Ok(outcome) => {
+        Ok(upserted) => {
             db::commit(&mut conn).await?;
-            CommandReply::ok(&json!({ "upserted": outcome.rows_affected() }))
+            CommandReply::ok(&json!({ "upserted": upserted }))
         }
         Err(error) => {
             db::rollback(&mut conn).await?;

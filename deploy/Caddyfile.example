@@ -3,16 +3,44 @@
 # SECURITY BOUNDARY:
 # - ONLY the isolated, read-only Staff Status server (127.0.0.1:7841) is proxied here.
 # - NEVER expose the private Owner Board (127.0.0.1:7840) to the public internet.
-#   Access the Owner Board strictly over Tailscale or an SSH local port forward:
+#   Access the Owner Board strictly over loopback, Tailscale, or an SSH local port forward:
 #     ssh -N -L 7840:127.0.0.1:7840 user@your-vps
 #
-# AUTHENTICATION NOTE:
-# Staff Status exposes sanitized, zero-jargon work progress only (no owner key,
-# no write endpoints, no worker hostnames/UUIDs). For private company access,
-# front this hostname with Cloudflare Access (Zero Trust) or restrict access at
-# the proxy layer (e.g. Tailscale/VPN allowlist or HTTP auth).
+# MANDATORY AUTHENTICATION:
+# Authentication is REQUIRED by default so deploying this file verbatim fails closed
+# and NEVER exposes an unauthenticated public endpoint.
+#
+# Option A (default below): HTTP Basic Auth in Caddy.
+#   Generate a real bcrypt hash with:
+#     caddy hash-password --plaintext 'replace-with-a-strong-password'
+#   and replace the placeholder hash below.
+#
+# Option B (Cloudflare Access / Zero Trust):
+#   If fronting this hostname with Cloudflare Access, replace `basic_auth` with strict
+#   Cloudflare Access JWT verification (validating the `Cf-Access-Jwt-Assertion` header
+#   against your team's JWKS / audience) AND restrict VPS origin firewall ingress on
+#   ports 80/443 to Cloudflare IP ranges (or use a Cloudflare Tunnel) so direct-to-VPS
+#   requests cannot bypass Access.
+#
+# RATE LIMITING:
+# Enforce edge/network rate limits in front of this proxy (Cloudflare WAF rate-limiting
+# rule, `caddy-ratelimit` plugin if compiled into Caddy, or host firewall `nftables`
+# per-IP connection/request throttling).
 
 status.example.com {
+	# Fail closed by default: this syntactically valid placeholder hash matches no password.
+	# Replace with a hash from `caddy hash-password` (or Cloudflare Access JWT enforcement).
+	basic_auth {
+		staff $2a$14$REPLACEME000000000000.0000000000000000000000000000000
+	}
+
+	# Read-only endpoint: reject non-GET/HEAD requests and cap request body size.
+	@disallowed not method GET HEAD
+	respond @disallowed 405
+	request_body {
+		max_size 4KB
+	}
+
 	encode zstd gzip
 
 	# Preserve the public Host header so `coord serve-staff --allow-host status.example.com`
@@ -20,10 +48,18 @@ status.example.com {
 	reverse_proxy 127.0.0.1:7841 {
 		header_up Host {http.request.host}
 		header_up X-Forwarded-Proto {scheme}
+		transport http {
+			dial_timeout 5s
+			response_header_timeout 10s
+		}
 	}
 
 	header {
 		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "no-referrer"
+		Permissions-Policy "camera=(), microphone=(), geolocation=()"
 		-Server
 	}
 }
