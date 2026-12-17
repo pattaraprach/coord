@@ -1,0 +1,66 @@
+--- oq.py
++++ oq.py
+@@ -5,3 +5,3 @@
+   oq thread T2125 "Title"                      open a thread
+-  oq add T2125 "Question text" [--lane pp] [--pr 1852] [--choice key "what happens"]... [--rec key --why "reason"] [--img path "caption"]...
++  oq add T2125 "Question text" [--lane pp] [--pr 1852] [--choice key "what happens" --tradeoff key "benefit" "drawback"]... [--rec key --why "reason"] [--img path "caption"]...
+   oq look "Title" "Body" [--lane acct]         add a pending look
+@@ -12,2 +12,4 @@
+   oq edit REF field value                      change title|body|rec|why|lane|prs
++  oq edit REF tradeoffs --tradeoff key "benefit" "drawback" ...
++  oq edit REF rec key --why "reason"
+   oq ls [all]                                  compact list of open items
+@@ -72,2 +74,3 @@
+         r["choices"] = json.loads(r["choices"] or "[]")
++        r["cards"] = json.loads(r.pop("tradeoffs", None) or "{}").get("cards", [])
+         r["imgs"] = json.loads(r["imgs"] or "[]")
+@@ -76,2 +79,4 @@
+         r["titleh"] = md(r["title"])
++        r["comparison"] = {c["key"]: "<br>+ " + html.escape(c["benefit"]) + "<br>− " + html.escape(c["cost"])
++                           for c in r["cards"]}
+         data.append(r)
+@@ -97,2 +102,6 @@
+                 lines.append(f"- `{k}`: {d}{mark}")
++                for card in r["cards"]:
++                    if card["key"] == k:
++                        lines.append(f"  - Pro: {card['benefit']}")
++                        lines.append(f"  - Con: {card['cost']}")
+             if r.get("why"):
+@@ -162,3 +171,3 @@
+  if(F.q){const t=(r.ref+' '+r.title+' '+r.body+' '+r.prs).toLowerCase();if(!t.includes(F.q.toLowerCase()))return false}return true}
+-function card(r){const ch=r.choices.length?`<div class=ch>${r.choices.map(([k,d])=>`<div><b>${k}</b>${d}</div>`).join('')}</div>`:'';
++function card(r){const ch=r.choices.length?`<div class=ch>${r.choices.map(([k,d])=>`<div><b>${k}</b>${d}${Object.hasOwn(r.comparison,k)?r.comparison[k]:""}</div>`).join('')}</div>`:'';
+  const im=r.imgs.map(([p,c])=>`<figure><a href="${p}" target=_blank><img src="${p}" loading=lazy></a><figcaption>${c||p.split('/').pop()}</figcaption></figure>`).join('');
+@@ -199,6 +208,13 @@
+     elif cmd == "add":
+-        lane, pr, rec, why = opt(a, "--lane"), opt(a, "--pr"), opt(a, "--rec"), opt(a, "--why")
+-        if rec and not why:
+-            sys.exit("--rec needs --why: say in one sentence why you recommend it (owner 11-09).")
+-        ch, im = opt(a, "--choice", True, 2), opt(a, "--img", True, 2)
++        from oq_tradeoffs import comparison, entries, store_fields
++        ch = list(entries(a, "--choice", 2))
++        details = list(entries(a, "--tradeoff", 3))
++        recs, reasons = list(entries(a, "--rec", 1)), list(entries(a, "--why", 1))
++        if len(recs) > 1 or len(reasons) > 1:
++            sys.exit("Supply at most one recommendation and its reason")
++        rec, why = recs[0][0] if recs else "", reasons[0][0] if reasons else ""
++        data = comparison(ch, details, rec, why)
++        lane, pr, im = opt(a, "--lane"), opt(a, "--pr"), opt(a, "--img", True, 2)
++        if any(v.startswith("--") for v in a):
++            sys.exit("Unknown question option")
+         th, text = a[0], " ".join(a[1:])
+@@ -212,5 +228,6 @@
+             sys.exit(f"oq add refused: {error}")
++        fields = store_fields(con, data)
+         ref = next_ref(th + ".")
+         put(ref, thread=th, n=int(ref.split(".")[1]), kind="q", lane=lane, prs=pr, title=title, body=body,
+-            choices=json.dumps(ch), rec=rec, why=why, imgs=json.dumps(im), status="open", answer="")
++            choices=json.dumps(ch), rec=rec, why=why, imgs=json.dumps(im), status="open", answer="", **fields)
+         print(ref)
+@@ -229,4 +246,4 @@
+     elif cmd == "edit":
+-        field = {"prs": "prs", "title": "title", "body": "body", "rec": "rec", "lane": "lane", "why": "why"}[a[1]]
+-        con.execute(f"update items set {field}=?, updated=? where ref=?", (" ".join(a[2:]), now(), a[0]))
++        from oq_tradeoffs import edit
++        edit(con, a, now)
+     elif cmd == "ls":

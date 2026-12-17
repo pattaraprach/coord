@@ -150,7 +150,7 @@ export function ownerServer(db, workboard, key, config, reopen, questions = conf
           }
         }
         const id = /^\/api\/files\/([a-zA-Z0-9_-]+)$/.exec(req.url)?.[1]
-        const file = id && readArtifact(id)
+        const file = id && (id.startsWith('question-') ? questions?.attachment?.(id) : readArtifact(id))
         if (!file) return send(404, {})
         res.writeHead(200, {
           'Content-Type': file.type,

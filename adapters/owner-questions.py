@@ -1,4 +1,5 @@
 """Read the legacy question store and conditionally record one owner batch."""
+import base64
 import datetime
 import hashlib
 import json
@@ -27,6 +28,8 @@ def image_hash(reports, name):
 
 def item(row, reports):
     q = dict(row)
+    if not q.get("tradeoffs"):
+        q.pop("tradeoffs", None)
     q["choices"] = json.loads(q["choices"] or "[]")
     q["imgs"] = [[path, caption, image_hash(reports, path)]
                  for path, caption in json.loads(q["imgs"] or "[]")]
@@ -85,6 +88,39 @@ def review_receipts(con, reports):
             continue
 
 
+def previews(rows, reports, known):
+    result = {}
+    left = 16 * 1024 * 1024
+    for row in rows:
+        if row["kind"] not in ("q", "look"):
+            continue
+        for name, _, sha in row["imgs"]:
+            if not sha:
+                continue
+            if len(name) > 380 or re.search(r"[\\:\x00-\x1f?#%]", name) or any(
+                not part or part.startswith(".") or part.lower() in {"private", "secrets", "node_modules"}
+                for part in name.split("/")
+            ):
+                continue
+            path = reports / name
+            try:
+                if path.resolve() != path or reports not in path.parents or path.stat().st_nlink != 1:
+                    continue
+                if sha in known or sha in result:
+                    result.setdefault(sha, None)
+                    continue
+                if path.stat().st_size > left:
+                    continue
+                with path.open("rb") as image:
+                    content = image.read(left + 1)
+                if len(content) <= left and hashlib.sha256(content).hexdigest() == sha:
+                    result[sha] = base64.b64encode(content).decode("ascii")
+                    left -= len(content)
+            except OSError:
+                continue
+    return result
+
+
 def main(data):
     home = pathlib.Path.home()
     folder = home / ".rsh-coord"
@@ -98,8 +134,11 @@ def main(data):
     if not batch and not checks:
         con.execute("begin")
         rows = con.execute("select * from items where status='open' and kind in ('q','look','later') order by rowid desc")
-        return dict(target=target, items=[item(r, reports) for r in rows], answered=list(answered_refs(con)),
-                    reviews=list(review_receipts(con, reports)))
+        result = dict(target=target, items=[item(r, reports) for r in rows], answered=list(answered_refs(con)),
+                      reviews=list(review_receipts(con, reports)))
+        if "knownImages" in data:
+            result["previews"] = previews(result["items"], reports, set(data["knownImages"]))
+        return result
     if data["target"] != target:
         return dict(result="changed")
     with con:

@@ -72,9 +72,9 @@ Reuse ReUI [Kanban](https://reui.io/components/kanban), [Gantt](https://reui.io/
 
 ## Owner question presentation
 
-The existing React and ReUI controls own selection, review and sending. The AI SDK supports streaming model results and tool calls. This view needs neither. Ollama already accepts a JSON schema through its local chat API. Reuse the interpreter's Zod dependency to supply that schema, bound field sizes and reject missing, reordered or unknown keys.
+The asker supplies each outcome, benefit and drawback. The [oq writer](../../../adapters/oq_tradeoffs.py) validates these together and saves them with the question. A change to a trade-off invalidates the prior draft. Missing trade-offs on legacy records leave their fingerprints intact.
 
-Use [json-render](https://json-render.dev/docs/quick-start) to bind the validated explanation to the local comparison and sequence components. The catalog has no actions. Text and PR references stay data. Model output never selects a recipient, approval, choice or link. Reuse the result for the same source revision. Retain original choices on inference failure.
+React and ReUI own selection and sending. Zod checks the ordered keys and field bounds. [json-render](https://json-render.dev/docs/quick-start) displays the comparison and sequence components without actions. Coord never asks a model to fill missing fields. Screenshots are available only through the owner route. A remote preview must match the source hash and an active question. The app keeps these bytes in memory.
 
 The optional [worker notice replay](../../../verification/README.md#worker-relay-token-replay) uses OpenAI tiktoken for local BPE counting. It was exercised with version 0.14.0. The project supplies message grouping and read assumptions. No tokenizer or model runs in the monitor.
 

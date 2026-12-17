@@ -1,3 +1,4 @@
+import { authorComparison } from './interpret/decision.mjs'
 import { readFileSync } from 'node:fs'
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -13,7 +14,7 @@ export function questionSource(host) {
       const child = execFile(
         'ssh',
         ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=5', host, command],
-        { timeout: 28000, maxBuffer: 4 * 1024 * 1024 },
+        { timeout: 28000, maxBuffer: (data.knownImages ? 28 : 4) * 1024 * 1024 },
         (err, out) => {
           if (err) return reject(Error('Question source offline'))
           try {
@@ -63,6 +64,7 @@ export function present(q) {
     title: title || (external?.url ? 'GitHub review for #' + external.prs[0] : ref),
     body,
     choices: options,
+    comparison: external ? undefined : authorComparison(q),
     kind,
     rec,
     why,

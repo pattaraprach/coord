@@ -41,14 +41,14 @@ test('multiple answer batches, notices and comparisons need a bounded number of 
     store.claim(id,'notice'+n)
     const draft = {...question,ref:'B.'+n,revision:'b'+n,body:'',imgs:[],prs:''}
     open.push(draft)
-    store.save(draft.revision,[n],'test')
+    draft.tradeoffs = JSON.stringify({cards:[{key:'go',benefit:'Save '+n,cost:'Delay'}]})
   }
   const service = questionService(path,{ source:async()=>({target,items:open}),recipient:()=>target })
   t.after(() => service.close())
   await service.read()
   const count = meter(t)
   const {history,questions} = await service.read()
-  assert.ok(count() <= 4)
+  assert.ok(count() <= 3)
   assert.equal(history.length,25)
   assert.equal(questions.length,25)
   for (const row of history) {
@@ -57,7 +57,7 @@ test('multiple answer batches, notices and comparisons need a bounded number of 
     assert.equal(row.history[1].detail,'Recorded '+n)
     assert.deepEqual(row.notices.map(n=>n.token),['notice'+n])
   }
-  assert.deepEqual(questions[22].comparison.cards,[23])
+  assert.deepEqual(questions[22].comparison.cards,[{key:'go',benefit:'Save 23',cost:'Delay'}])
   const refs = Array.from({length:1000},(_,i)=>'T.'+i)
   store.observeQuestions([...refs,refs[1]], [refs[4]])
   assert.ok(count() <= 3)

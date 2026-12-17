@@ -27,7 +27,6 @@ export function reopen(key, port, args) {
     process.env.COORD_QUESTIONS_REPO,
     process.env.COORD_QUESTIONS_HOST,
     process.env.COORD_QUESTIONS_UNTIL,
-    process.env.COORD_QUESTIONS_LOCAL_AI,
     process.env.COORD_BRIEFS
   ])
   const sign = (direction, nonce) =>

@@ -3,7 +3,7 @@ import { api } from "@/components/Owner";
 import type { Navigate } from "@/components/Briefing";
 import type { Item } from "@/lib/inventory";
 
-export type Card = { key: string; benefit: string; cost: string; explanation?: string };
+export type Card = { key: string; benefit: string; cost: string };
 export type Question = {
   ref: string;
   revision: string;
@@ -17,8 +17,8 @@ export type Question = {
   why: string;
   refs: string[];
   prs?: string;
-  images: { id: string | null; caption: string }[];
-  comparison?: { cards: Card[]; source: string };
+  images: { id: string | null; caption: string; remote?: boolean }[];
+  comparison?: { cards: Card[]; source: "Asker" };
 };
 export type Tracked = {
   batch: string;

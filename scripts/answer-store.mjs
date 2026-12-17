@@ -31,7 +31,7 @@ export function answersAt(path, clock = Date.now) {
  CREATE TABLE IF NOT EXISTS source_decisions(ref TEXT PRIMARY KEY, observed INTEGER NOT NULL) STRICT;
  CREATE TABLE IF NOT EXISTS source_reopened(ref TEXT PRIMARY KEY, observed INTEGER NOT NULL) STRICT;
  CREATE TABLE IF NOT EXISTS notices(batch TEXT,token TEXT,at INTEGER,state TEXT,PRIMARY KEY(batch,token));
- CREATE TABLE IF NOT EXISTS comparisons(revision TEXT PRIMARY KEY,cards TEXT,source TEXT);`)
+`)
   const sql = (s) => db.prepare(s)
   function tx(fn) {
     db.exec('BEGIN IMMEDIATE')
@@ -225,11 +225,6 @@ export function answersAt(path, clock = Date.now) {
       }
       return batches
     },
-    generatedFor: (revisions) => new Map(
-      sql('SELECT revision,cards,source FROM comparisons WHERE revision IN (SELECT value FROM json_each(?))')
-        .all(JSON.stringify(revisions)).map(r => [r.revision, { cards: JSON.parse(r.cards), source: r.source }])),
-    save: (rev, cards, source) =>
-      sql('INSERT OR REPLACE INTO comparisons VALUES(?,?,?)').run(rev, JSON.stringify(cards), source),
     close: () => db.close()
   }
 }

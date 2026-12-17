@@ -11,11 +11,13 @@ export function Gallery({
   token,
   title,
   inline = false,
+  evidence = false,
 }: {
   files: Item[];
   token: string;
   title: string;
   inline?: boolean;
+  evidence?: boolean;
 }) {
   const [id, select] = useState("");
   const file = files.find((f) => f.id === id) ?? files[0];
@@ -25,10 +27,10 @@ export function Gallery({
       title={title}
       className="sm:max-w-[92vw]"
       trigger={
-        <button
+        <Button size="sm" variant="outline"
           className={
-            "my-1 inline-flex max-w-full cursor-pointer items-center gap-2 rounded-md border bg-background px-2 py-1 text-xs hover:bg-muted " +
-            (inline ? "w-full flex-col pb-2 font-medium" : "")
+            "max-w-full " +
+            (inline ? "h-auto w-full flex-col pb-2 font-medium" : "")
           }
         >
           {inline ? (
@@ -38,8 +40,8 @@ export function Gallery({
           ) : (
             <Images className="size-4" />
           )}
-          {inline ? "View mockups" : "Mockups & plans"} · {files.length}
-        </button>
+          {evidence ? "Screenshots" : inline ? "View mockups" : "Mockups & plans"} · {files.length}
+        </Button>
       }
     >
       <div className="mb-2 flex max-h-28 flex-wrap gap-2 overflow-auto">

@@ -111,7 +111,12 @@ Start the authenticated single-project app with its existing coordinator file an
 
 **Review on GitHub** opens the PR. After approving there, choose **I approved on GitHub**, add an optional note and send it with other answers. Coord checks the owner’s latest review with a verdict against the requested and current commit. If the revision changed or GitHub is unavailable, the report still goes to Main with the check result. The report leaves the source question open. Main must verify the current head on GitHub and reconcile the question in `oq`. No button in Coord submits a GitHub review.
 
-Set `COORD_QUESTIONS_UNTIL` to a Unix timestamp in milliseconds for a trial cutoff. Source polling, sending and reminders stop at the cutoff. With `COORD_QUESTIONS_LOCAL_AI=1`, install Gemma 4 in local Ollama first. The on-demand model runs on loopback port 11573. The original choices remain usable when inference is unavailable. The authenticated app caches explanations per revision and does not run generated code.
+Set `COORD_QUESTIONS_UNTIL` to a Unix timestamp in milliseconds for a trial cutoff. Source polling, sending and reminders stop at the cutoff.
+
+Install the [publisher patch](../adapters/oq-writer.patch) on a copy of the matching `oq.py` first. Run `python3 verification/oq-writer.py /path/to/patched/oq.py` from the repo. It uses a temporary home. Back up the original writer and database. Install [oq_tradeoffs.py](../adapters/oq_tradeoffs.py) next to the writer before replacing it. The first successful comparison adds a nullable `items.tradeoffs` column. Old writers can mistake new flags for question text. Check the installed writer before using [the authoring instructions](../skills/coord/SKILL.md#owner-decisions).
+
+Existing decisions remain answerable. To add missing details, use `oq edit REF tradeoffs --tradeoff KEY "benefit" "drawback" ...` with all options together. Changed details require a fresh decision. Use `oq edit REF rec KEY --why "reason"` to change a recommendation.
+
 
 Use Questions to select answers. Review the list before Send now. Closing a tab can discard unsent selections. The private ledger at `<db>.answers.sqlite` holds sent decisions across restarts. Back it up with the main database. Keep local access restricted to the owner account. The feedback helper runs as that account. For the default Mac database, symlink `~/Applications/coord-feedback` to the bundle's `scripts/coord-feedback`. For other paths use Node 24 with `scripts/answer-feedback.mjs <db>.answers.sqlite` followed by the same arguments.
 

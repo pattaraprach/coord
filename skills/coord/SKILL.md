@@ -22,6 +22,8 @@ On transfer or stand-down, read [what crosses the handoff](../../docs/handoff.md
 
 ### Owner decisions
 
+Lead with the decision. Put evidence below it. Keep holds explicit. For each `oq add` option supply `--choice KEY "what happens" --tradeoff KEY "benefit" "drawback"`. State who gains what and what they give up. For a recommendation add `--rec KEY --why "why this fits now"`. If facts are missing, check them before publishing. Never invent a trade-off to pass validation.
+
 After publishing an owner ask in oq, run `question REF` once. Tell the owner it is in Coord only on `open`. For `batch`, recover with `show BATCH REF`. If missing or unavailable, check the original ask before retrying. Never poll or inspect SQLite.
 
 On a pushed owner decision, run the supplied `ack` once. Deduplicate by batch and ref. Apply only the selected scope. Verify GitHub approval on the current PR head. Use `progress BATCH REF "blocker or change"` for unfinished work and `proof BATCH REF "evidence"` for a result. Never reply to the sender.

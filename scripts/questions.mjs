@@ -1,3 +1,4 @@
+import { questionImages } from '../adapters/question-images.mjs'
 import { reviewOutcomes } from './review-outcomes.mjs'
 import { transitionPending } from './continuity.mjs'
 import { readFileSync } from 'node:fs'
@@ -6,7 +7,6 @@ import { notifyChecks } from './check-digest.mjs'
 import { approvedQuestions, reviewReports } from './github-review.mjs'
 import { answersAt, uuid } from './answer-store.mjs'
 import { questionSource, present } from '../adapters/question-source.mjs'
-import { withLocalModel } from '../adapters/interpret/decision.mjs'
 import { deliver, follow, steer } from './answer-delivery.mjs'
 
 export function questionService(path, io) {
@@ -22,37 +22,8 @@ export function questionService(path, io) {
     job,
     reading,
     delivery,
-    requested = false,
-    inference
-  const attempted = new Set()
-  function generate() {
-    if (!io.generate || inference || stopped) return
-    const generated = store.generatedFor(items.filter(q => !q.external).map(q => q.revision))
-    const todo = items
-      .filter(
-        (q) =>
-          q.kind === 'q' &&
-          !q.external &&
-          q.choices.length > 1 &&
-          !generated.has(q.revision) &&
-          !attempted.has(q.revision)
-      )
-      .slice(0, 5)
-    if (!todo.length) return
-    for (const q of todo) attempted.add(q.revision)
-    inference = io
-      .generate(async (render) => {
-        for (const q of todo) {
-          if (stopped) return
-          const cards = await render(q)
-          if (!stopped) store.save(q.revision, cards, 'Local model')
-        }
-      })
-      .catch(() => console.warn('Decision explanations unavailable. Original choices retained.'))
-      .finally(() => {
-        inference = null
-      })
-  }
+    requested = false
+  let images = new Map()
   function unavailable() {
     error = io.expired?.()
       ? 'Mac trial ended. Sending is disabled.'
@@ -91,9 +62,10 @@ export function questionService(path, io) {
   async function load() {
     try {
       if (io.expired?.()) throw Error('Session ended')
-      const source = await io.source({})
+      const source = await io.source({knownImages: [...images.keys()]})
       if (!uuid.test(source.target) || source.target !== io.recipient()) throw Error('Coordinator mismatch')
       const questions = source.items.map(present)
+      const nextImages = questionImages(source, questions, images)
       const open = new Set(questions.map(q => q.ref))
       const [verified, outcomes] = await Promise.all([
         io.approvals?.(questions) ?? [],
@@ -102,12 +74,12 @@ export function questionService(path, io) {
       if (source.target !== io.recipient()) throw Error('Coordinator changed during refresh')
       if (stopped || io.expired?.()) return
       if (source.answered) store.observeQuestions(source.answered, [...open], outcomes)
+      images = nextImages
       approvals = verified
       items = questions.filter(q => !verified.some(a => a.ref === q.ref))
       checked = Date.now()
       target = source.target
       error = ''
-      if (!stopped) generate()
     } catch {
       unavailable()
     }
@@ -155,13 +127,16 @@ export function questionService(path, io) {
       return { ...a, notices: batches.get(a.batch).notices }
     })
     const hidden = new Set(history.filter((a) => a.stage !== 'conflict').map((a) => a.ref + '/' + a.revision))
-    const visible = items
+    const questions = items
       .filter((q) => !hidden.has(q.ref + '/' + q.revision))
-    const generated = store.generatedFor(visible.filter(q => !q.external).map(q => q.revision))
-    const questions = visible.map(q => ({ ...q, comparison: q.external ? undefined : generated.get(q.revision) }))
     return { target, checked, error, warning, questions, approvals, history }
   }
   return {
+    attachment(id) {
+      if (error || !target || target !== recipient() || !items.some(q => q.images.some(i => i.remote && i.id === id)))
+        return null
+      return images.get(id.slice('question-'.length))
+    },
     start() {
       void refresh()
       timer = setInterval(() => void refresh(), 45000)
@@ -227,7 +202,6 @@ export function configuredQuestions(db, config) {
     approvals: approvedQuestions,
     checks: process.env.COORD_CHECKS_PUSH === '1' ? db + '.briefings.sqlite' : undefined,
     feedback: '~/Applications/coord-feedback',
-    expired,
-    generate: process.env.COORD_QUESTIONS_LOCAL_AI === '1' ? withLocalModel : null
+    expired
   })
 }

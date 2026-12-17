@@ -9,7 +9,7 @@ const text = z.string().max(195);
 const catalog = defineCatalog(schema, {
   components: {
     Comparison: {
-      props: z.object({ benefit: text, cost: text, explanation: text.nullable() }),
+      props: z.object({ benefit: text, cost: text }),
       description: "One benefit and one limitation",
     },
     Sequence: {
@@ -22,8 +22,7 @@ const catalog = defineCatalog(schema, {
 const { registry } = defineRegistry(catalog, {
   components: {
     Comparison: ({ props }) => (
-      <div className="mt-3 space-y-2 text-[13px] leading-5">
-        {props.explanation && <p className="text-muted-foreground">{props.explanation}</p>}
+      <div className="space-y-2 text-[13px] leading-5">
         <p className="flex gap-2">
           <Plus
             aria-label="Pro"
@@ -54,7 +53,7 @@ const { registry } = defineRegistry(catalog, {
 });
 export function Visual({ question: q, index }: { question: Question; index: number }) {
   const [key, label] = q.choices[index];
-  const card = q.comparison?.cards[index];
+  const card = q.comparison?.source === "Asker" ? q.comparison.cards[index] : undefined;
   const steps = label.match(/#\d+/g) ?? [];
   const ordered = steps.length >= 2 && steps.length <= 10 && /→/.test(label);
   if (!ordered && card?.key !== key) return null;
@@ -74,7 +73,7 @@ export function Visual({ question: q, index }: { question: Question; index: numb
             elements: {
               compare: {
                 type: "Comparison",
-                props: { benefit: card.benefit, cost: card.cost, explanation: card.explanation ?? null },
+                props: { benefit: card.benefit, cost: card.cost },
               },
             },
           }}

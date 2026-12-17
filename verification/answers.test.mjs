@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { once } from 'node:events'
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
 import { answersAt } from '../scripts/answer-store.mjs'
 import { ownerKey, ownerServer } from '../scripts/owner.mjs'
@@ -16,7 +16,7 @@ import { approvedQuestions, mergedReviews, observation, reviewReports } from '..
 import { present } from '../adapters/question-source.mjs'
 
 function fixture(t) {
-  const home = mkdtempSync(join(tmpdir(), 'answer-test-'))
+  const home = mkdtempSync(join(realpathSync(tmpdir()), "answer-test-"))
   const path = join(home, 'private.sqlite')
   const target = randomUUID(),
     id = randomUUID()
@@ -226,7 +226,7 @@ test('one reminder per deadline, one open handoff, no repeated transfer', async 
   assert.equal(f.sent.length, 4)
   assert.equal(f.sent.at(-1).key, next)
 })
-test('authenticated owner route, reject wrong origin and model-altered choices', async (t) => {
+test('authenticated owner route, reject wrong origin and mismatched choice details', async (t) => {
   const f = fixture(t),
     { items, payload } = await f.batch()
   const question = items[0]
@@ -315,12 +315,14 @@ test('a GitHub review cannot be turned into a local approval, even by a direct P
       ['wait', 'Hold']
     ])
   )
+  f.db.exec('ALTER TABLE items ADD COLUMN tradeoffs TEXT')
+  const cards = [['go','Ship','Risk'],['wait','Review','Delay']].map(([key,benefit,cost])=>({key,benefit,cost}))
+  f.db.prepare("UPDATE items SET tradeoffs=? WHERE ref='X'").run(JSON.stringify({cards}))
   const { items, payload } = await f.batch()
   const item = items.find((x) => x.ref === 'X')
   assert.equal(item.external.url, 'https://github.com/sample/widgets/pull/82')
   const visual = questionService(f.path, f.io)
   try {
-    f.store.save(item.revision, [{ key: 'go', benefit: 'bad', cost: 'bad' }], 'Local model')
     assert.equal((await visual.read()).questions.find((q) => q.ref === 'X').comparison, undefined)
     await assert.rejects(
       visual.act({
@@ -713,4 +715,77 @@ test('a superseded report retires only for a matching source revision and a veri
   assert.equal((await refresh()).receiptOnly, false)
   assert.equal(f.store.list()[0].flag, 'No progress')
   assert.equal(f.store.list()[0].history.at(-1).stage,'progress')
+})
+
+test('only the current asker’s trade-offs appear, and revisions change only for edited questions', async t => {
+  const f = fixture(t)
+  const old = (await f.source({})).items
+  f.db.exec('ALTER TABLE items ADD COLUMN tradeoffs TEXT')
+  const cards = [
+    {key:'go',benefit:'Learn now',cost:'Occupy the only test slot'},
+    {key:'wait',benefit:'Keep the slot free',cost:'Results tomorrow'}
+  ]
+  const db = new DatabaseSync(f.path)
+  db.exec('CREATE TABLE IF NOT EXISTS comparisons(revision TEXT PRIMARY KEY,cards TEXT,source TEXT)')
+  for (const q of old)
+    db.prepare('INSERT INTO comparisons VALUES(?,?,?)').run(q.revision,JSON.stringify(cards),'Local model')
+  db.close()
+  const service = questionService(f.path,f.io)
+  t.after(() => service.close())
+  const legacy = (await service.read()).questions
+  assert.deepEqual(legacy.map(q=>q.revision),old.map(q=>q.revision))
+  assert.ok(legacy.every(q=>q.comparison === undefined))
+  const change = f.db.prepare("UPDATE items SET tradeoffs=? WHERE ref='X'")
+  change.run(JSON.stringify({cards}))
+  const get = async () => (await service.publication()).questions.find(q=>q.ref==='X')
+  const updated = await get()
+  assert.notEqual(updated.revision,old.find(q=>q.ref==='X').revision)
+  assert.deepEqual(updated.comparison,{source:'Asker',cards})
+  change.run(JSON.stringify({cards:[...cards].reverse()}))
+  assert.equal((await get()).comparison,undefined)
+  change.run('{')
+  assert.equal((await get()).comparison,undefined)
+})
+
+test('source images require owner authentication, active question, safe path and matching content', async t => {
+  const f = fixture(t)
+  const folder = join(f.path,'..','coord','reports')
+  mkdirSync(join(folder,'private'),{recursive:true})
+  const image = Buffer.from('89504e470d0a1a0a00000000','hex')
+  for (const file of ['screen.png','private/hidden.png']) writeFileSync(join(folder,file),image)
+  writeFileSync(join(folder,'bad.png'),'invalid')
+  const change = f.db.prepare("UPDATE items SET imgs=? WHERE ref='X'")
+  change.run(JSON.stringify([['screen.png','Test'],['bad.png','Invalid']]))
+  let corrupt = false
+  const service = questionService(f.path,{...f.io,source:async data=>{
+    const reply = await f.source(data)
+    if (corrupt) for (const key of Object.keys(reply.previews))
+      reply.previews[key] = Buffer.concat([image,Buffer.from('changed')]).toString('base64')
+    return reply
+  }})
+  const db = f.path + '.board', key = ownerKey(db)
+  const server = ownerServer(db,null,key,null,null,service)
+  server.listen(0,'127.0.0.1')
+  await once(server,'listening')
+  t.after(() => server.close())
+  const images = async () => (await service.publication()).questions.find(q=>q.ref==='X').images
+  const [valid,invalid] = await images()
+  assert.equal(invalid.id,null)
+  assert.match(valid.id,/^question-[a-f0-9]{64}$/)
+  const url = 'http://127.0.0.1:'+server.address().port+'/api/files/'+valid.id
+  const read = () => fetch(url,{headers:{Authorization:'Bearer '+key}})
+  assert.equal((await fetch(url)).status,401)
+  assert.equal((await images())[0].id,valid.id)
+  assert.deepEqual(Buffer.from(await (await read()).arrayBuffer()),image)
+  change.run(JSON.stringify([['private/hidden.png','Private']]))
+  assert.equal((await images())[0].id,null)
+  assert.equal((await read()).status,404)
+  change.run(JSON.stringify([['screen.png','Test']]))
+  corrupt = true
+  assert.equal((await images())[0].id,null)
+  corrupt = false
+  assert.equal((await images())[0].id,valid.id)
+  f.db.exec("UPDATE items SET status='closed' WHERE ref='X'")
+  await service.publication()
+  assert.equal((await read()).status,404)
 })

@@ -16,7 +16,7 @@ import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/reui/badge";
 import { type Question, useDesk, options } from "./state";
 import { Visual } from "./Visual";
-import { Gallery } from "./WorkLinks";
+import { DecisionBrief, decisionFiles } from "./DecisionBrief";
 import { Timeline, status } from "./Timeline";
 
 export function Summary() {
@@ -49,12 +49,12 @@ function Decide({ q }: { q: Question }) {
   const next =
     questions.find((x) => x.kind === "q" && !queue.includes(x) && !get(x).saved && x.ref !== q.ref) ??
     questions.find((x) => x.kind === "look" && x.ref !== q.ref && !queue.includes(x) && !get(x).saved);
-  const files = q.images.flatMap((im) => catalog?.items.filter((f) => f.id === im.id) ?? []);
+  const files = decisionFiles(q, catalog?.items);
   const choices = options(q);
   const reporting = !!q.external?.report && d.key === q.external.report;
   const needsNote = q.kind === "look" && d.key === "change";
   return (
-    <section className="min-w-0 space-y-4 [overflow-wrap:anywhere]">
+    <section className="min-w-0 space-y-3 [overflow-wrap:anywhere]">
       <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
         {q.ref} · Main coordinator{" "}
         {q.refs
@@ -65,14 +65,7 @@ function Decide({ q }: { q: Question }) {
             </Button>
           ))}
       </div>
-      <h2 className="text-xl leading-snug font-semibold tracking-tight md:text-2xl">{q.title}</h2>
-      {q.body && <p className="max-w-[75ch] whitespace-pre-wrap text-muted-foreground">{q.body}</p>}
-      <Gallery files={files} token={token} title={q.title} inline />
-      {q.images.length > files.length && (
-        <p className="text-attention-ink">
-          Some review images are unavailable or changed. Check the source before accepting.
-        </p>
-      )}
+      <DecisionBrief q={q} files={files} token={token} />
       {q.kind === "later" ? (
         <p>Parked for later.</p>
       ) : !choices.length ? (
@@ -104,25 +97,30 @@ function Decide({ q }: { q: Question }) {
             {choices.map(([key, label], index) => (
               <label
                 key={key}
-                className="cursor-pointer space-y-2 rounded-xl border p-4 hover:border-ring has-[:checked]:border-ring has-[:checked]:bg-accent/50"
+                className={
+                  "cursor-pointer rounded-xl border p-4 text-sm leading-relaxed hover:border-ring has-[:checked]:border-ring has-[:checked]:bg-accent/50 " +
+                  (q.comparison ? "grid grid-rows-[auto_1fr] gap-3 lg:row-span-2 lg:grid-rows-subgrid" : "space-y-2")
+                }
               >
-                <span className="flex items-start gap-2.5 font-medium">
-                  <input
-                    className="mt-0.5 size-4 shrink-0 accent-primary"
-                    type="radio"
-                    name="choice"
-                    checked={d.key === key}
-                    disabled={q.kind === "look" && key === "ok" && files.length < q.images.length}
-                    onChange={() => edit(q, { key })}
-                  />
-                  {label}
-                </span>
-                {key === q.rec && (
-                  <Badge variant="success-light">
-                    <Check />
-                    Recommended
-                  </Badge>
-                )}
+                <div className="space-y-1.5">
+                  <span className="flex items-start gap-2.5 font-medium">
+                    <input
+                      className="mt-0.5 size-4 shrink-0 accent-primary"
+                      type="radio"
+                      name="choice"
+                      checked={d.key === key}
+                      disabled={q.kind === "look" && key === "ok" && files.length < q.images.length}
+                      onChange={() => edit(q, { key })}
+                    />
+                    {label}
+                  </span>
+                  {key === q.rec && (
+                    <Badge variant="success-light">
+                      <Check />
+                      Recommended by asker
+                    </Badge>
+                  )}
+                </div>
                 {key === q.external?.report && (
                   <p className="text-[13px] text-muted-foreground">
                     Tell Main you already approved. Coord checks the current revision when you send.
@@ -138,14 +136,14 @@ function Decide({ q }: { q: Question }) {
             ))}
           </fieldset>
           {q.rec && choices.some(([k]) => k === q.rec) && (
-            <p className="flex items-start gap-2 text-progress-ink">
+            <p className="flex max-w-[75ch] items-start gap-2 text-sm leading-relaxed text-progress-ink">
               <Lightbulb className="mt-0.5 size-4 shrink-0" />
               {q.why || "The coordinator supplied no reason. Check before choosing."}
             </p>
           )}
-          {q.comparison && (
+          {q.kind === "q" && !q.external && !q.comparison && choices.length > 1 && (
             <p className="text-xs text-muted-foreground">
-              {q.comparison.source} · Trade-offs only. Original choices above.
+              The asker did not include trade-offs for these options.
             </p>
           )}
           {(note || needsNote || reporting || d.note) && (
