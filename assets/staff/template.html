@@ -80,6 +80,10 @@
     box-sizing: border-box;
   }
 
+  html {
+    scrollbar-gutter: stable;
+  }
+
   html, body {
     margin: 0;
     padding: 0;
@@ -96,7 +100,7 @@
     flex-direction: column;
     background: linear-gradient(180deg, #3ba4db 0%, #5cb9e8 30%, #87cff2 64%, #c5e8fa 90%, #e5f5fd 100%);
     background-attachment: fixed;
-    overflow-x: hidden;
+    overflow-x: clip;
   }
 
   html[data-theme="simple"] body {
@@ -1628,15 +1632,13 @@
 
   .card-title {
     margin: 0;
+    display: block;
     font-size: 14.5px;
     font-weight: 800;
-    line-height: 1.28;
+    line-height: 1.32;
     color: var(--ink);
-    display: -webkit-box;
-    -webkit-line-clamp: 2;
-    -webkit-box-orient: vertical;
-    overflow: hidden;
-    word-break: break-word;
+    text-wrap: balance;
+    overflow-wrap: break-word;
   }
 
   html[data-theme="simple"] .card-title {
@@ -1859,6 +1861,7 @@
     align-items: center;
     justify-content: center;
     padding: 20px;
+    overscroll-behavior: contain;
   }
 
   .modal-backdrop.is-open {
@@ -1876,6 +1879,7 @@
     min-height: 558px;
     max-height: calc(100vh - 36px);
     overflow-y: auto;
+    overscroll-behavior: contain;
     padding: 40px 56px 56px;
     background: url("{{ASSET:dialog-frame}}") center / 100% 100% no-repeat;
     border: none;
@@ -1956,9 +1960,12 @@
     font-family: var(--font-display);
     font-size: clamp(19px, 2.5vw, 24px);
     font-weight: 700;
-    line-height: 1.25;
+    line-height: 1.3;
     color: #ffffff;
     text-shadow: 0 2px 4px rgba(5, 24, 38, 0.65);
+    text-wrap: balance;
+    overflow-wrap: break-word;
+    overflow: visible;
   }
 
   html[data-theme="simple"] .modal-header-banner {
@@ -3359,7 +3366,8 @@
     hasLoadedOnce: false,
     isFetching: false,
     openItemId: null,
-    lastFocusedEl: null
+    lastFocusedEl: null,
+    scrollLocked: false
   };
 
   var el = {
@@ -3384,6 +3392,7 @@
     workshopWorkers: document.getElementById("workshop-workers"),
     reportGrid: document.getElementById("report-grid"),
     modalBackdrop: document.getElementById("modal-backdrop"),
+    modalFrame: document.getElementById("modal-frame"),
     modalClose: document.getElementById("modal-close"),
     modalTitle: document.getElementById("modal-title"),
     modalMetaRow: document.getElementById("modal-meta-row"),
@@ -4280,30 +4289,83 @@
     }
   }
 
+  function focusWithoutScroll(node) {
+    if (!node || typeof node.focus !== "function") {
+      return;
+    }
+    try {
+      node.focus({ preventScroll: true });
+    } catch (_e) {
+      node.focus();
+    }
+  }
+
+  function lockPageScroll() {
+    if (state.scrollLocked) {
+      return;
+    }
+    var docEl = document.documentElement;
+    var clientWidthBefore = docEl.clientWidth;
+    docEl.style.overflow = "hidden";
+    var scrollbarGap = docEl.clientWidth - clientWidthBefore;
+    if (scrollbarGap > 0) {
+      docEl.style.paddingRight = scrollbarGap + "px";
+    }
+    state.scrollLocked = true;
+  }
+
+  function unlockPageScroll() {
+    if (!state.scrollLocked) {
+      return;
+    }
+    var docEl = document.documentElement;
+    docEl.style.overflow = "";
+    docEl.style.paddingRight = "";
+    state.scrollLocked = false;
+  }
+
   function openModal(itemId, triggerEl) {
     var item = findItemById(itemId);
     if (!item) {
       return;
     }
+    var wasOpen = Boolean(state.openItemId);
     state.openItemId = itemId;
-    state.lastFocusedEl = triggerEl || document.activeElement;
+    if (!wasOpen) {
+      state.lastFocusedEl = triggerEl || document.activeElement;
+    }
     renderModalContent(item);
+    lockPageScroll();
     el.modalBackdrop.classList.add("is-open");
     el.modalBackdrop.setAttribute("aria-hidden", "false");
-    document.body.style.overflow = "hidden";
-    el.modalClose.focus();
+    if (el.modalFrame) {
+      el.modalFrame.scrollTop = 0;
+    }
+    focusWithoutScroll(el.modalClose);
   }
 
   function closeModal() {
     if (!state.openItemId) {
       return;
     }
+    var closingId = state.openItemId;
     state.openItemId = null;
     el.modalBackdrop.classList.remove("is-open");
     el.modalBackdrop.setAttribute("aria-hidden", "true");
-    document.body.style.overflow = "";
-    if (state.lastFocusedEl && typeof state.lastFocusedEl.focus === "function") {
-      state.lastFocusedEl.focus();
+    unlockPageScroll();
+
+    var focusTarget = state.lastFocusedEl;
+    if (focusTarget && !focusTarget.isConnected && closingId) {
+      var cards = el.reportGrid.querySelectorAll(".report-card");
+      for (var c = 0; c < cards.length; c++) {
+        if (cards[c].getAttribute("data-item-id") === closingId) {
+          focusTarget = cards[c];
+          break;
+        }
+      }
+    }
+    if (focusTarget && focusTarget.isConnected) {
+      focusWithoutScroll(focusTarget);
     }
     state.lastFocusedEl = null;
   }

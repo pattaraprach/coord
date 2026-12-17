@@ -23,14 +23,16 @@ const MAX_ACTIVE_STAFF_ITEMS: usize = 14;
 const MAX_LIVE_STAFF_ITEMS: usize = 10;
 
 /// Maximum character length for a simplified staff-facing work title.
-pub const MAX_STAFF_TITLE_CHARS: usize = 56;
+pub const MAX_STAFF_TITLE_CHARS: usize = 64;
 
 /// Maximum character length for a sanitized staff-facing latest update blurb.
 pub const MAX_STAFF_UPDATE_CHARS: usize = 240;
 
 const MIN_STAFF_TITLE_CHARS: usize = 6;
+const MIN_CLAUSE_CHARS: usize = 18;
+const MIN_CONJUNCTION_CLAUSE_CHARS: usize = 24;
 const MIN_STAFF_UPDATE_CHARS: usize = 10;
-const MAX_WORKER_ACTIVITY_CHARS: usize = 36;
+const MAX_WORKER_ACTIVITY_CHARS: usize = 48;
 const JUST_NOW_WINDOW_SECS: i64 = 300;
 const HOUR_SECS: i64 = 3_600;
 const DAY_SECS: i64 = 86_400;
@@ -369,8 +371,9 @@ pub fn simplify_staff_title(raw: &str) -> Option<String> {
         return None;
     }
 
-    let capitalized = capitalize_first(&cleaned);
-    let bounded = trim_to_word_boundary(&capitalized, MAX_STAFF_TITLE_CHARS);
+    let tightened = tighten_staff_phrases(&cleaned);
+    let capitalized = capitalize_first(&tightened);
+    let bounded = condense_to_limit(&capitalized, MAX_STAFF_TITLE_CHARS);
     if bounded.chars().count() < MIN_STAFF_TITLE_CHARS || has_surviving_jargon(&bounded) {
         return None;
     }
@@ -393,7 +396,7 @@ pub fn sanitize_staff_cached_title(raw: &str) -> Option<String> {
         return None;
     }
     let capitalized = capitalize_first(&cleaned);
-    let bounded = trim_to_word_boundary(&capitalized, MAX_STAFF_TITLE_CHARS);
+    let bounded = condense_to_limit(&capitalized, MAX_STAFF_TITLE_CHARS);
     if bounded.chars().count() < MIN_STAFF_TITLE_CHARS || contains_forbidden_staff_jargon(&bounded)
     {
         return None;
@@ -479,11 +482,7 @@ pub fn build_staff_status(
 
     let items = merge_balanced_buckets(active, live);
     let summary = summarize_items(&items);
-    let projected_workers = project_workers(workers);
-    let workers_active = projected_workers
-        .iter()
-        .filter(|worker| worker.state == "working")
-        .count();
+    let (projected_workers, workers_active) = project_workers(workers);
 
     StaffStatusSnapshot {
         generated_at: now_secs,
@@ -569,19 +568,93 @@ fn project_item(input: &RawStaffTaskInput, now_secs: i64) -> Option<RankedItem> 
     })
 }
 
-fn project_workers(inputs: &[RawStaffWorkerInput]) -> Vec<StaffWorkerBadge> {
-    let mut badges: Vec<StaffWorkerBadge> = inputs.iter().filter_map(project_worker).collect();
-    badges.sort_by(|left, right| {
-        worker_state_rank(left.state)
-            .cmp(&worker_state_rank(right.state))
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WorkerActivitySource {
+    Named,
+    Generic,
+    Idle,
+}
+
+struct ProjectedWorker {
+    role: &'static str,
+    activity: String,
+    state: &'static str,
+    source: WorkerActivitySource,
+}
+
+fn project_workers(inputs: &[RawStaffWorkerInput]) -> (Vec<StaffWorkerBadge>, usize) {
+    let mut projected: Vec<ProjectedWorker> = inputs.iter().filter_map(project_worker).collect();
+    let workers_active = projected
+        .iter()
+        .filter(|worker| worker.state == "working")
+        .count();
+    let presence = if projected
+        .iter()
+        .any(|worker| worker.source == WorkerActivitySource::Named)
+    {
+        NamedPresence::HasNamed
+    } else {
+        NamedPresence::GenericOnly
+    };
+
+    projected.sort_by(|left, right| {
+        worker_source_rank(left.source)
+            .cmp(&worker_source_rank(right.source))
             .then_with(|| worker_role_rank(left.role).cmp(&worker_role_rank(right.role)))
             .then_with(|| left.activity.cmp(&right.activity))
     });
-    badges.truncate(MAX_STAFF_WORKERS);
+
+    let badges = collect_worker_badges(projected, presence);
+    (badges, workers_active)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NamedPresence {
+    HasNamed,
+    GenericOnly,
+}
+
+fn collect_worker_badges(
+    projected: Vec<ProjectedWorker>,
+    presence: NamedPresence,
+) -> Vec<StaffWorkerBadge> {
+    let mut badges = Vec::with_capacity(projected.len().min(MAX_STAFF_WORKERS));
+    let mut seen_generic = BTreeSet::new();
+    let mut generic_emitted = 0_usize;
+
+    for worker in projected {
+        if badges.len() >= MAX_STAFF_WORKERS {
+            break;
+        }
+        match worker.source {
+            WorkerActivitySource::Named | WorkerActivitySource::Idle => {
+                badges.push(StaffWorkerBadge {
+                    role: worker.role,
+                    activity: worker.activity,
+                    state: worker.state,
+                });
+            }
+            WorkerActivitySource::Generic => {
+                if presence == NamedPresence::HasNamed && generic_emitted >= 1 {
+                    continue;
+                }
+                let Some(message) = next_distinct_generic_activity(worker.role, &mut seen_generic)
+                else {
+                    continue;
+                };
+                generic_emitted += 1;
+                badges.push(StaffWorkerBadge {
+                    role: worker.role,
+                    activity: message.to_owned(),
+                    state: worker.state,
+                });
+            }
+        }
+    }
     badges
 }
 
-fn project_worker(input: &RawStaffWorkerInput) -> Option<StaffWorkerBadge> {
+fn project_worker(input: &RawStaffWorkerInput) -> Option<ProjectedWorker> {
     let raw_state = input.state.trim().to_ascii_lowercase();
     let state = match raw_state.as_str() {
         "running" | "initializing" | "working" | "active" => "working",
@@ -607,37 +680,71 @@ fn project_worker(input: &RawStaffWorkerInput) -> Option<StaffWorkerBadge> {
         "builder"
     };
 
-    let activity = if state == "idle" {
-        "Ready for next task".to_owned()
-    } else {
-        input
-            .task_title
-            .as_deref()
-            .and_then(simplify_staff_title)
-            .map(|clean| trim_to_word_boundary(&clean, MAX_WORKER_ACTIVITY_CHARS))
-            .filter(|short| !contains_forbidden_staff_jargon(short))
-            .unwrap_or_else(|| fallback_worker_activity(role).to_owned())
-    };
+    if state == "idle" {
+        return Some(ProjectedWorker {
+            role,
+            activity: "Ready for next task".to_owned(),
+            state,
+            source: WorkerActivitySource::Idle,
+        });
+    }
 
-    Some(StaffWorkerBadge {
-        role,
-        activity,
-        state,
-    })
-}
+    let named = input
+        .task_title
+        .as_deref()
+        .and_then(simplify_staff_title)
+        .map(|clean| condense_to_limit(&clean, MAX_WORKER_ACTIVITY_CHARS))
+        .filter(|short| {
+            short.chars().count() >= MIN_STAFF_TITLE_CHARS
+                && !contains_forbidden_staff_jargon(short)
+        });
 
-fn fallback_worker_activity(role: &'static str) -> &'static str {
-    match role {
-        "checker" => "Checking recent updates",
-        "fixer" => "Fixing an app issue",
-        _ => "Improving the app",
+    match named {
+        Some(activity) => Some(ProjectedWorker {
+            role,
+            activity,
+            state,
+            source: WorkerActivitySource::Named,
+        }),
+        None => Some(ProjectedWorker {
+            role,
+            activity: String::new(),
+            state,
+            source: WorkerActivitySource::Generic,
+        }),
     }
 }
 
-fn worker_state_rank(state: &str) -> u8 {
-    match state {
-        "working" => 0,
-        _ => 1,
+fn next_distinct_generic_activity(
+    role: &'static str,
+    seen: &mut BTreeSet<&'static str>,
+) -> Option<&'static str> {
+    let pool: &[&'static str] = match role {
+        "checker" => &[
+            "Checking recent updates",
+            "Checking quality",
+            "Reviewing changes",
+        ],
+        "fixer" => &[
+            "Fixing an app issue",
+            "Tracking down a bug",
+            "Verifying a fix",
+        ],
+        _ => &[
+            "Improving the app",
+            "Preparing updates",
+            "Checking quality",
+            "Keeping things fast",
+        ],
+    };
+    pool.iter().copied().find(|msg| seen.insert(msg))
+}
+
+const fn worker_source_rank(source: WorkerActivitySource) -> u8 {
+    match source {
+        WorkerActivitySource::Named => 0,
+        WorkerActivitySource::Generic => 1,
+        WorkerActivitySource::Idle => 2,
     }
 }
 
@@ -1079,20 +1186,317 @@ fn capitalize_first(input: &str) -> String {
     out
 }
 
-fn trim_to_word_boundary(input: &str, max_chars: usize) -> String {
+fn tighten_staff_phrases(input: &str) -> String {
+    let mut current = strip_leading_article(input);
+    for (pattern, replacement) in PHRASE_TIGHTENINGS.iter() {
+        if pattern.is_match(&current) {
+            current = pattern.replace_all(&current, *replacement).into_owned();
+        }
+    }
+    clean_edges_and_spaces(&current)
+}
+
+fn strip_leading_article(input: &str) -> String {
+    let trimmed = input.trim();
+    let Some(rest) = trimmed
+        .strip_prefix("a ")
+        .or_else(|| trimmed.strip_prefix("A "))
+        .or_else(|| trimmed.strip_prefix("an "))
+        .or_else(|| trimmed.strip_prefix("An "))
+    else {
+        return trimmed.to_owned();
+    };
+    let rest_trimmed = rest.trim_start();
+    if rest_trimmed.chars().count() >= MIN_STAFF_TITLE_CHARS
+        && rest_trimmed.split_whitespace().count() >= 3
+    {
+        rest_trimmed.to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+fn condense_to_limit(input: &str, max_chars: usize) -> String {
     if input.chars().count() <= max_chars {
         return input.to_owned();
     }
-    let limit = max_chars.saturating_sub(1);
-    let prefix: String = input.chars().take(limit).collect();
-    let cut = prefix
-        .rfind(char::is_whitespace)
-        .filter(|&idx| idx >= MIN_STAFF_TITLE_CHARS)
-        .map_or(prefix.as_str(), |idx| &prefix[..idx]);
-    let clean = cut.trim_end_matches(|ch: char| {
-        ch.is_whitespace() || matches!(ch, ':' | '-' | '—' | '–' | ',' | ';' | '.')
-    });
-    format!("{clean}…")
+    let without_aside = strip_trailing_parenthetical(input);
+    if without_aside.chars().count() <= max_chars {
+        return without_aside;
+    }
+    if let Some(clause) = split_primary_clause(&without_aside, max_chars) {
+        return clause;
+    }
+    if let Some(without_category) = strip_category_prefix(&without_aside) {
+        if without_category.chars().count() <= max_chars {
+            return without_category;
+        }
+        if let Some(clause) = split_primary_clause(&without_category, max_chars) {
+            return clause;
+        }
+        if let Some(clause) = split_secondary_clause(&without_category, max_chars) {
+            return clause;
+        }
+    }
+    if let Some(clause) = split_secondary_clause(&without_aside, max_chars) {
+        return clause;
+    }
+    trim_clean_words(&without_aside, max_chars)
+}
+
+fn strip_trailing_parenthetical(input: &str) -> String {
+    let trimmed = input.trim_end();
+    if !trimmed.ends_with(')') {
+        return trimmed.to_owned();
+    }
+    let Some(open_idx) = trimmed.rfind(" (") else {
+        return trimmed.to_owned();
+    };
+    let candidate = trimmed[..open_idx].trim_end();
+    if candidate.chars().count() >= MIN_CLAUSE_CHARS {
+        candidate.to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+fn strip_category_prefix(input: &str) -> Option<String> {
+    let matched = CATEGORY_PREFIX_RE.find(input)?;
+    let rest = input[matched.end()..].trim();
+    if rest.chars().count() >= MIN_CLAUSE_CHARS && rest.split_whitespace().count() >= 3 {
+        Some(capitalize_first(rest))
+    } else {
+        None
+    }
+}
+
+fn split_primary_clause(input: &str, max_chars: usize) -> Option<String> {
+    const PRIMARY_DELIMS: &[&str] = &[
+        "; ",
+        " — ",
+        " – ",
+        ", and ",
+        ", without ",
+        ", including ",
+        ", while ",
+        ", when ",
+        ", ",
+    ];
+    split_clause_by_delimiters(input, PRIMARY_DELIMS, MIN_CLAUSE_CHARS, max_chars)
+}
+
+fn split_secondary_clause(input: &str, max_chars: usize) -> Option<String> {
+    const PREPOSITION_DELIMS: &[&str] = &[
+        " without ",
+        " including ",
+        " instead of ",
+        " because ",
+        " while ",
+        " when ",
+        " before ",
+        " after ",
+        " during ",
+        " where ",
+    ];
+    const CONJUNCTION_DELIMS: &[&str] = &[" and ", " or "];
+    split_clause_by_delimiters(input, PREPOSITION_DELIMS, MIN_CLAUSE_CHARS, max_chars).or_else(
+        || {
+            split_clause_by_delimiters(
+                input,
+                CONJUNCTION_DELIMS,
+                MIN_CONJUNCTION_CLAUSE_CHARS,
+                max_chars,
+            )
+        },
+    )
+}
+
+fn split_clause_by_delimiters(
+    input: &str,
+    delimiters: &[&str],
+    min_chars: usize,
+    max_chars: usize,
+) -> Option<String> {
+    for delim in delimiters {
+        let mut best: Option<String> = None;
+        for (idx, _) in input.match_indices(delim) {
+            let candidate = clean_clause_tail(&input[..idx]);
+            let len = candidate.chars().count();
+            if len < min_chars || len > max_chars {
+                continue;
+            }
+            if candidate
+                .split_whitespace()
+                .last()
+                .is_some_and(is_dangling_stop_word)
+            {
+                continue;
+            }
+            best = Some(candidate);
+        }
+        if best.is_some() {
+            return best;
+        }
+    }
+    None
+}
+
+fn trim_clean_words(input: &str, max_chars: usize) -> String {
+    let mut out = String::new();
+    let mut char_len = 0_usize;
+    for word in input.split_whitespace() {
+        let word_len = word.chars().count();
+        let added = if out.is_empty() {
+            word_len
+        } else {
+            word_len + 1
+        };
+        if char_len + added > max_chars {
+            break;
+        }
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(word);
+        char_len += added;
+    }
+    if out.is_empty() {
+        out = input.chars().take(max_chars).collect();
+    }
+    strip_dangling_tail(&out)
+}
+
+fn strip_dangling_tail(input: &str) -> String {
+    let mut current = clean_clause_tail(input);
+    loop {
+        let Some((head, tail)) = current.rsplit_once(char::is_whitespace) else {
+            return current;
+        };
+        let cleaned_head = clean_clause_tail(head);
+        if is_dangling_stop_word(tail) && cleaned_head.chars().count() >= MIN_STAFF_TITLE_CHARS {
+            current = cleaned_head;
+        } else {
+            return current;
+        }
+    }
+}
+
+fn clean_clause_tail(input: &str) -> String {
+    let mut current = strip_unclosed_quote(input.trim_end());
+    current = current
+        .trim_end_matches(|ch: char| {
+            ch.is_whitespace() || matches!(ch, ':' | '-' | '—' | '–' | ',' | ';' | '.' | '/' | '(')
+        })
+        .to_owned();
+    current
+}
+
+fn strip_unclosed_quote(input: &str) -> String {
+    for quote in ['\'', '"'] {
+        if quote == '\'' && input.contains("'s") {
+            let non_possessive = input
+                .match_indices('\'')
+                .filter(|&(idx, _)| !input[idx..].starts_with("'s"))
+                .count();
+            if non_possessive % 2 == 0 {
+                continue;
+            }
+        }
+        if input.chars().filter(|&ch| ch == quote).count() % 2 == 1
+            && let Some(pos) = input.rfind(quote)
+        {
+            let before = input[..pos].trim_end();
+            if before.chars().count() >= MIN_STAFF_TITLE_CHARS {
+                return before.to_owned();
+            }
+        }
+    }
+    input.to_owned()
+}
+
+fn is_dangling_stop_word(raw_word: &str) -> bool {
+    let trimmed = raw_word.trim_matches(|ch: char| !ch.is_ascii_alphanumeric());
+    if trimmed.is_empty() {
+        return true;
+    }
+    matches!(
+        trimmed.to_ascii_lowercase().as_str(),
+        "in" | "on"
+            | "of"
+            | "to"
+            | "for"
+            | "a"
+            | "an"
+            | "the"
+            | "and"
+            | "or"
+            | "with"
+            | "after"
+            | "from"
+            | "is"
+            | "are"
+            | "as"
+            | "by"
+            | "not"
+            | "that"
+            | "when"
+            | "while"
+            | "its"
+            | "their"
+            | "his"
+            | "her"
+            | "one"
+            | "every"
+            | "this"
+            | "these"
+            | "those"
+            | "at"
+            | "into"
+            | "onto"
+            | "than"
+            | "be"
+            | "can"
+            | "will"
+            | "would"
+            | "could"
+            | "should"
+            | "has"
+            | "have"
+            | "had"
+            | "was"
+            | "were"
+            | "but"
+            | "if"
+            | "so"
+            | "about"
+            | "under"
+            | "over"
+            | "between"
+            | "without"
+            | "including"
+            | "some"
+            | "any"
+            | "each"
+            | "all"
+            | "both"
+            | "my"
+            | "our"
+            | "your"
+            | "very"
+            | "still"
+            | "also"
+            | "only"
+            | "just"
+            | "which"
+            | "who"
+            | "whose"
+            | "where"
+            | "during"
+            | "before"
+            | "until"
+            | "through"
+            | "per"
+    )
 }
 
 fn has_surviving_jargon(title: &str) -> bool {
@@ -1177,7 +1581,7 @@ static PROVE_SUFFIX_RE: LazyLock<Regex> = LazyLock::new(|| {
 
 static TECH_PAREN_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?i)\s*\([^)]*(?:\bpr\b|pat-dev|#\d+|\berp-\d+|\broy-\d+|\bw\d+\b|\b[a-z]{2,6}\d+[a-z]?\b|\b[0-9a-f]{7,40}\b|\.(?:ts|tsx|cs|sql|rs|js|json|yml|yaml)\b|(?-i:\b[A-Z]{2,6}[_-][A-Z0-9-]+\b)|\bprod\b|\bmain\s+fix\b|\bowner\b|\binherited\b|\bfound\s+by\b|\bit\s+was\s+there\s+before\b|\bfixture\b|\brepro\b|\bstaging\b|\blocal\b|->)[^)]*\)",
+        r"(?i)\s*\([^)]*(?:\bpr\b|pat-dev|#\d+|\berp-\d+|\broy-\d+|\bw\d+\b|\b[a-z]{2,6}\d+[a-z]?\b|\b[0-9a-f]{7,40}\b|\.(?:ts|tsx|cs|sql|rs|js|json|yml|yaml)\b|(?-i:\b[A-Z]{2,6}[_-][A-Z0-9-]+\b)|(?-i:\b[a-z]{2,}[A-Z][A-Za-z0-9]*\b)|\b(?:true|false|null)\b|\bprod\b|\bmain\s+fix\b|\bowner\b|\binherited\b|\bfound\s+by\b|\bit\s+was\s+there\s+before\b|\bfixture\b|\brepro\b|\bstaging\b|\blocal\b|->)[^)]*\)",
     )
     .expect("valid tech paren regex")
 });
@@ -1201,8 +1605,68 @@ static UUID_RE: LazyLock<Regex> = LazyLock::new(|| {
         .expect("valid uuid regex")
 });
 
-static EMPTY_WRAPPER_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\(\s*\)|\[\s*\]").expect("valid empty wrapper regex"));
+static EMPTY_WRAPPER_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\(\s*(?:\.{2,3})?\s*\)|\[\s*\]").expect("valid empty wrapper regex")
+});
+
+static CATEGORY_PREFIX_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)^(?:manual\s+service|packages?|transfers?|hotels?|bookings?|guides?|invoices?|reports?|itinerar(?:y|ies)|products?|pricing)\s*:\s*",
+    )
+    .expect("valid category prefix regex")
+});
+
+static PHRASE_TIGHTENINGS: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
+    [
+        (
+            r"(?i)\bsays\s+the\s+workspace\s+could\s+not\s+be\s+refreshed\b",
+            "fails to refresh booking",
+        ),
+        (
+            r"(?i)\bthe\s+workspace\s+could\s+not\s+be\s+refreshed\b",
+            "booking could not be refreshed",
+        ),
+        (
+            r"(?i)^after\s+a\s+colleague\s+changes\s+.{1,60}?,\s*save\s+(.+)$",
+            "Save $1 after a colleague's edit",
+        ),
+        (r"(?i)\bthe\s+booking\s+workspace\b", "bookings"),
+        (
+            r"(?i)\bthe\s+booking\s+line['’]s\s+supplier\s+assignment\b",
+            "booking assignment",
+        ),
+        (r"(?i)\bthe\s+booking\s+line['’]s\s+", "booking "),
+        (
+            r"(?i)\bfrom\s+the\s+transfer\s+line\s+menu\b",
+            "from transfer menu",
+        ),
+        (
+            r"(?i)\bairport\s+rep\s+assignment\s+missing\b",
+            "airport rep missing",
+        ),
+        (
+            r"(?i)\bsupplier\s+added\s+later\s+to\s+a\s+transfer\b",
+            "new transfer supplier",
+        ),
+        (r"(?i)\badded\s+later\s+to\s+", "added to "),
+        (r"(?i)\bis\s+not\s+offered\s+in\b", "is missing from"),
+        (r"(?i)\bthe\s+entire\s+screen\b", "the screen"),
+        (
+            r"(?i)\bputs\s+the\s+row\s+back\s+in\s+server\s+order\b",
+            "restores row order",
+        ),
+        (r"(?i)\bin\s+server\s+order\b", "to original order"),
+        (r"(?i)\bcan\s+load\s+", "loads "),
+        (
+            r"(?i)\bevery\s+confirmed\s+transfer\b",
+            "confirmed transfers",
+        ),
+        (r#"(?i)\bas\s+['"]change\s+not\s+sent['"]"#, "as unsent"),
+    ]
+    .into_iter()
+    .map(|(pat, rep)| (Regex::new(pat).expect("valid phrase tightening regex"), rep))
+    .collect()
+});
 
 static LEADING_PREFIX_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
@@ -1739,7 +2203,7 @@ mod tests {
     }
 
     #[test]
-    fn formats_bangkok_dates_truncates_at_56_and_parses_timestamps() {
+    fn formats_bangkok_dates_condenses_long_titles_and_parses_timestamps() {
         assert_eq!(
             parse_touched_secs("2026-12-17T02:30:00Z"),
             Some(1_797_474_600)
@@ -1757,10 +2221,171 @@ mod tests {
         assert_eq!(format_bkk_date_label(1_797_328_800, NOW), "15 Dec");
 
         let raw = "Bug: ERP-220 Booking confirmation voucher email sometimes clips long hotel room descriptions and guest meal preferences";
-        let simplified = simplify_staff_title(raw).expect("truncated title");
+        let simplified = simplify_staff_title(raw).expect("condensed title");
         assert!(simplified.chars().count() <= MAX_STAFF_TITLE_CHARS);
-        assert!(simplified.ends_with('…'));
+        assert!(!simplified.contains('…'));
         assert!(!simplified.contains("ERP-220"));
+    }
+
+    #[test]
+    fn real_world_verbose_titles_simplify_without_ellipsis_or_jargon() {
+        let cases = [
+            (
+                "Airport rep assignment missing from the transfer line menu on booking 3f825274 (it was there before)",
+                "Airport rep missing from transfer menu",
+            ),
+            (
+                "Transfer report shows 2x Van / Sedan+Van for one booked van, and vehicles in the Pax column (RSH26-0014)",
+                "Transfer report shows 2x Van / Sedan+Van for one booked van",
+            ),
+            (
+                "Main fix: after a colleague changes sell, cost and quantity, Save says the workspace could not be refreshed",
+                "Save fails to refresh booking after a colleague's edit",
+            ),
+            (
+                "Bug: a same-date trip move marks every confirmed transfer as 'Change not sent' (supplierChangeNotSent true; extra notes)",
+                "Same-date trip move marks confirmed transfers as unsent",
+            ),
+            (
+                "fix(guides): airport rep lists only its guide pool, Conversational accepted (W1541)",
+                "Airport rep lists only its guide pool, Conversational accepted",
+            ),
+            (
+                "Main fix: Save refreshes the booking workspace after a colleague's change (W1513)",
+                "Save refreshes bookings after a colleague's change",
+            ),
+            (
+                "Bug: a supplier added later to a transfer is not offered in the booking line's supplier assignment (...)",
+                "New transfer supplier is missing from booking assignment",
+            ),
+            (
+                "Group booking emails by verified party and show automatic replies",
+                "Group booking emails by verified party",
+            ),
+            (
+                "Returning to a booking can load the entire screen twice and delay other screens",
+                "Returning to a booking loads the screen twice",
+            ),
+            (
+                "Manual service: staff cannot write a description; service type list is empty",
+                "Manual service: staff cannot write a description",
+            ),
+            (
+                "Add Service and booking lines preselect the service language",
+                "Add Service and booking lines preselect the service language",
+            ),
+            (
+                "Add Service hides hotel rooms with no rate again, and the Show all toggle works",
+                "Add Service hides hotel rooms with no rate again",
+            ),
+            (
+                "Print an Extra under review only when the booking accepted it",
+                "Print an Extra under review only when the booking accepted it",
+            ),
+            (
+                "A refused itinerary drag puts the row back in server order",
+                "Refused itinerary drag restores row order",
+            ),
+        ];
+
+        for (raw, expected) in cases {
+            let simplified = simplify_staff_title(raw)
+                .unwrap_or_else(|| panic!("expected clean title for: {raw}"));
+            assert_eq!(simplified, expected, "unexpected simplification for: {raw}");
+            assert!(
+                !simplified.contains('…'),
+                "title must never chop with ellipsis: {simplified}"
+            );
+            assert!(
+                simplified.chars().count() <= MAX_STAFF_TITLE_CHARS,
+                "title exceeded limit: {simplified}"
+            );
+            assert!(
+                !contains_forbidden_staff_jargon(&simplified),
+                "jargon survived in title: {simplified}"
+            );
+        }
+    }
+
+    #[test]
+    fn category_prefix_is_dropped_only_when_needed_and_dangling_words_are_stripped() {
+        let long_prefixed =
+            "Packages: Room rates fail to update when dates change on existing bookings";
+        assert_eq!(
+            simplify_staff_title(long_prefixed).as_deref(),
+            Some("Room rates fail to update when dates change on existing bookings")
+        );
+
+        let dangling = "Transfer summary exports show duplicate driver names across every single booking for one";
+        let simplified = simplify_staff_title(dangling).expect("clean trimmed title");
+        assert!(!simplified.contains('…'));
+        assert!(simplified.chars().count() <= MAX_STAFF_TITLE_CHARS);
+        let last_word = simplified.split_whitespace().last().unwrap_or("");
+        assert!(
+            !is_dangling_stop_word(last_word),
+            "must not end on dangling stop word: {simplified}"
+        );
+    }
+
+    #[test]
+    fn deduplicates_and_cycles_generic_guild_worker_badges_without_ellipsis() {
+        let generic_only: Vec<RawStaffWorkerInput> = (0..5)
+            .map(|_| RawStaffWorkerInput {
+                state: "running".to_owned(),
+                task_title: None,
+                task_bug_hint: BugHint::Normal,
+                task_stage_hint: String::new(),
+            })
+            .collect();
+        let snapshot_generic = build_staff_status(&[], &generic_only, NOW);
+        assert_eq!(snapshot_generic.workers_active, 5);
+        let activities: Vec<&str> = snapshot_generic
+            .workers
+            .iter()
+            .map(|w| w.activity.as_str())
+            .collect();
+        assert_eq!(
+            activities,
+            vec![
+                "Improving the app",
+                "Preparing updates",
+                "Checking quality",
+                "Keeping things fast",
+            ]
+        );
+
+        let mixed = [
+            RawStaffWorkerInput {
+                state: "running".to_owned(),
+                task_title: Some(
+                    "Main fix: Save refreshes the booking workspace after a colleague's change (W1513)"
+                        .to_owned(),
+                ),
+                task_bug_hint: BugHint::Bug,
+                task_stage_hint: "building".to_owned(),
+            },
+            RawStaffWorkerInput {
+                state: "running".to_owned(),
+                task_title: None,
+                task_bug_hint: BugHint::Normal,
+                task_stage_hint: String::new(),
+            },
+            RawStaffWorkerInput {
+                state: "running".to_owned(),
+                task_title: None,
+                task_bug_hint: BugHint::Normal,
+                task_stage_hint: String::new(),
+            },
+        ];
+        let snapshot_mixed = build_staff_status(&[], &mixed, NOW);
+        assert_eq!(snapshot_mixed.workers_active, 3);
+        assert_eq!(snapshot_mixed.workers.len(), 2);
+        assert_eq!(
+            snapshot_mixed.workers[0].activity,
+            "Save refreshes bookings"
+        );
+        assert!(!snapshot_mixed.workers[0].activity.contains('…'));
+        assert_eq!(snapshot_mixed.workers[1].activity, "Improving the app");
     }
 
     #[test]

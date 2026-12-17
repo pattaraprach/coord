@@ -85,6 +85,11 @@ impl Default for TaskPrSummary {
     }
 }
 
+struct PrLookup {
+    by_task: BTreeMap<String, TaskPrSummary>,
+    pr_to_task: BTreeMap<i64, String>,
+}
+
 struct PlaybookLookup {
     by_task: BTreeMap<String, String>,
     by_pr: BTreeMap<i64, String>,
@@ -94,6 +99,7 @@ struct PlaybookLookup {
 struct ObservedAgent {
     id_prefix: Option<String>,
     label_key: Option<String>,
+    label_tokens: Vec<String>,
     status: String,
 }
 
@@ -149,15 +155,20 @@ async fn load_staff_status(db_path: &str, now_secs: i64) -> Result<CommandReply,
         Vec::new()
     };
 
-    let pr_map = summarize_prs(prs);
-    let playbook_lookup = index_playbooks(playbooks);
+    let pr_lookup = summarize_prs(prs);
+    let playbook_lookup = index_playbooks(playbooks, &pr_lookup.pr_to_task);
     let copy_map = index_staff_copy(copies);
     let live_agents = load_fresh_live_agents(db_path, now_secs);
-    let (worker_inputs, live_assigned_tasks) =
-        join_workers(&live_agents, &tasks, &pr_map, &playbook_lookup, &copy_map);
+    let (worker_inputs, live_assigned_tasks) = join_workers(
+        &live_agents,
+        &tasks,
+        &pr_lookup.by_task,
+        &playbook_lookup,
+        &copy_map,
+    );
     let inputs = join_inputs(
         tasks,
-        &pr_map,
+        &pr_lookup.by_task,
         &playbook_lookup,
         &copy_map,
         &live_assigned_tasks,
@@ -323,13 +334,17 @@ async fn fetch_staff_copy(conn: &mut SqliteConnection) -> Result<Vec<StaffCopyRo
     Ok(rows)
 }
 
-fn summarize_prs(rows: Vec<StaffPrRow>) -> BTreeMap<String, TaskPrSummary> {
+fn summarize_prs(rows: Vec<StaffPrRow>) -> PrLookup {
     let mut by_task: BTreeMap<String, TaskPrSummary> = BTreeMap::new();
+    let mut pr_to_task: BTreeMap<i64, String> = BTreeMap::new();
     for row in rows {
         let task_id = row.task.trim();
         if task_id.is_empty() {
             continue;
         }
+        pr_to_task
+            .entry(row.n)
+            .or_insert_with(|| task_id.to_owned());
         let entry = by_task.entry(task_id.to_owned()).or_default();
         entry.pr_numbers.push(row.n);
         if row.state.trim().eq_ignore_ascii_case("open") {
@@ -342,7 +357,10 @@ fn summarize_prs(rows: Vec<StaffPrRow>) -> BTreeMap<String, TaskPrSummary> {
             entry.live_status = LiveStatus::Live;
         }
     }
-    by_task
+    PrLookup {
+        by_task,
+        pr_to_task,
+    }
 }
 
 fn is_passing_check(raw: &str) -> bool {
@@ -351,28 +369,39 @@ fn is_passing_check(raw: &str) -> bool {
         || raw.eq_ignore_ascii_case("passed")
 }
 
-fn index_playbooks(rows: Vec<StaffPlaybookRow>) -> PlaybookLookup {
+fn index_playbooks(
+    rows: Vec<StaffPlaybookRow>,
+    pr_to_task: &BTreeMap<i64, String>,
+) -> PlaybookLookup {
     let mut by_task = BTreeMap::new();
     let mut by_pr = BTreeMap::new();
     let mut worker_task = BTreeMap::new();
     for row in rows {
         let step = row.current_step.trim();
-        let task_id = row.task_id.trim();
+        let resolved_task = if row.task_id.trim().is_empty() {
+            row.pr_number
+                .and_then(|n| pr_to_task.get(&n))
+                .map_or("", String::as_str)
+        } else {
+            row.task_id.trim()
+        };
         let worker = row.worker.trim();
         if !step.is_empty() {
-            if !task_id.is_empty() {
+            if !resolved_task.is_empty() {
                 by_task
-                    .entry(task_id.to_owned())
+                    .entry(resolved_task.to_owned())
                     .or_insert_with(|| step.to_owned());
             }
             if let Some(pr_number) = row.pr_number {
                 by_pr.entry(pr_number).or_insert_with(|| step.to_owned());
             }
         }
-        if !worker.is_empty() && !task_id.is_empty() {
-            worker_task
-                .entry(worker.to_ascii_lowercase())
-                .or_insert_with(|| (task_id.to_owned(), step.to_owned()));
+        if !worker.is_empty() && !resolved_task.is_empty() {
+            for key in collect_worker_index_keys(worker) {
+                worker_task
+                    .entry(key)
+                    .or_insert_with(|| (resolved_task.to_owned(), step.to_owned()));
+            }
         }
     }
     PlaybookLookup {
@@ -463,18 +492,20 @@ fn collect_agents_from_doc(doc: &Value, dedup: &mut BTreeMap<String, ObservedAge
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(|s| s.chars().take(8).collect::<String>().to_ascii_lowercase());
-            let label_key = agent
+            let raw_label = agent
                 .get("label")
                 .and_then(Value::as_str)
                 .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_ascii_lowercase);
+                .filter(|s| !s.is_empty());
+            let label_key = raw_label.map(str::to_ascii_lowercase);
+            let label_tokens = raw_label.map_or_else(Vec::new, extract_worker_tokens);
             let Some(dedup_key) = id_prefix.clone().or_else(|| label_key.clone()) else {
                 continue;
             };
             let candidate = ObservedAgent {
                 id_prefix,
                 label_key,
+                label_tokens,
                 status: status.to_ascii_lowercase(),
             };
             match dedup.get(&dedup_key) {
@@ -547,16 +578,100 @@ fn index_tasks_by_worker(tasks: &[StaffTaskRow]) -> BTreeMap<String, &StaffTaskR
         if who.is_empty() {
             continue;
         }
-        let lower = who.to_ascii_lowercase();
-        insert_preferred_task(&mut by_worker, lower.clone(), task);
-        if let Some(tail) = lower.rsplit('/').next()
-            && tail != lower
-            && !tail.is_empty()
-        {
-            insert_preferred_task(&mut by_worker, tail.to_owned(), task);
+        for key in collect_worker_index_keys(who) {
+            insert_preferred_task(&mut by_worker, key, task);
         }
     }
     by_worker
+}
+
+fn collect_worker_index_keys(raw: &str) -> Vec<String> {
+    let mut keys = Vec::new();
+    let lower = raw.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return keys;
+    }
+    push_unique_key(&mut keys, lower.clone());
+    if let Some(tail) = lower.rsplit('/').next()
+        && tail != lower
+        && !tail.is_empty()
+        && !is_non_worker_token(tail)
+    {
+        push_unique_key(&mut keys, tail.to_owned());
+    }
+    for token in extract_worker_tokens(raw) {
+        push_unique_key(&mut keys, token);
+    }
+    keys
+}
+
+fn extract_worker_tokens(raw: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    for part in raw.split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '-' || ch == '_')) {
+        let trimmed = part.trim_matches(|ch: char| ch == '-' || ch == '_');
+        if trimmed.is_empty() {
+            continue;
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        if is_non_worker_token(&lower) {
+            continue;
+        }
+        push_unique_key(&mut tokens, lower.clone());
+        if let Some(hex_prefix) = extract_uuid_prefix(&lower) {
+            push_unique_key(&mut tokens, hex_prefix);
+        }
+    }
+    tokens
+}
+
+fn extract_uuid_prefix(token: &str) -> Option<String> {
+    let bytes = token.as_bytes();
+    if bytes.len() < 8 {
+        return None;
+    }
+    let first_eight_hex = bytes[..8].iter().all(u8::is_ascii_hexdigit);
+    if !first_eight_hex {
+        return None;
+    }
+    let is_uuid_or_long_hex = (bytes.len() > 8 && bytes[8] == b'-')
+        || (bytes.len() > 8 && bytes.iter().all(u8::is_ascii_hexdigit));
+    is_uuid_or_long_hex.then(|| token[..8].to_owned())
+}
+
+fn is_non_worker_token(token: &str) -> bool {
+    if token.len() < 3 || token.starts_with("pat-dev") || token.ends_with("-ts") {
+        return true;
+    }
+    matches!(
+        token,
+        "backend"
+            | "frontend"
+            | "worker"
+            | "workers"
+            | "paseo"
+            | "local"
+            | "main"
+            | "host"
+            | "codex"
+            | "claude"
+            | "agent"
+            | "ext"
+            | "review"
+            | "owner"
+            | "fix"
+            | "bug"
+            | "dev"
+            | "prod"
+            | "staging"
+            | "boat"
+            | "boon"
+    )
+}
+
+fn push_unique_key(keys: &mut Vec<String>, candidate: String) {
+    if !keys.iter().any(|existing| existing == &candidate) {
+        keys.push(candidate);
+    }
 }
 
 fn insert_preferred_task<'a>(
@@ -566,15 +681,23 @@ fn insert_preferred_task<'a>(
 ) {
     let replace = match map.get(&key) {
         None => true,
-        Some(existing) => is_live_state(&existing.state) && !is_live_state(&candidate.state),
+        Some(existing) => {
+            task_activity_priority(&candidate.state) < task_activity_priority(&existing.state)
+        }
     };
     if replace {
         map.insert(key, candidate);
     }
 }
 
-fn is_live_state(state: &str) -> bool {
-    state.trim().eq_ignore_ascii_case("live")
+fn task_activity_priority(state: &str) -> u8 {
+    match state.trim().to_ascii_lowercase().as_str() {
+        "building" | "review" | "waiting-owner" | "waiting" => 0,
+        "planned" | "untriaged" => 1,
+        "merged" => 2,
+        "live" => 3,
+        _ => 4,
+    }
 }
 
 fn resolve_agent_task<'a>(
@@ -583,16 +706,32 @@ fn resolve_agent_task<'a>(
     tasks_by_id: &BTreeMap<&str, &'a StaffTaskRow>,
     playbooks: &PlaybookLookup,
 ) -> Option<(&'a StaffTaskRow, String)> {
-    for key in agent.label_key.iter().chain(agent.id_prefix.iter()) {
+    let lookup_keys = agent
+        .id_prefix
+        .iter()
+        .chain(agent.label_key.iter())
+        .chain(agent.label_tokens.iter());
+
+    for key in lookup_keys {
         if let Some((task_id, step)) = playbooks.worker_task.get(key)
             && let Some(task) = tasks_by_id.get(task_id.as_str())
         {
             return Some((*task, step.clone()));
         }
+    }
+
+    if let Some(prefix) = &agent.id_prefix
+        && let Some(task) = tasks_by_worker.get(prefix)
+    {
+        return Some((*task, String::new()));
+    }
+
+    for key in agent.label_key.iter().chain(agent.label_tokens.iter()) {
         if let Some(task) = tasks_by_worker.get(key) {
             return Some((*task, String::new()));
         }
     }
+
     None
 }
 
@@ -660,4 +799,156 @@ fn resolve_playbook_step(
 fn serialize_snapshot(snapshot: &StaffStatusSnapshot) -> Result<CommandReply, AppError> {
     let value = serde_json::to_value(snapshot)?;
     CommandReply::ok(&value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_task(id: &str, title: &str, who: &str, state: &str) -> StaffTaskRow {
+        StaffTaskRow {
+            id: id.to_owned(),
+            title: title.to_owned(),
+            who: who.to_owned(),
+            state: state.to_owned(),
+            created: "2026-12-16T03:00:00Z".to_owned(),
+            touched: "2026-12-17T03:50:00Z".to_owned(),
+        }
+    }
+
+    fn sample_agent(id_prefix: &str, label: &str, status: &str) -> ObservedAgent {
+        ObservedAgent {
+            id_prefix: (!id_prefix.is_empty()).then(|| id_prefix.to_ascii_lowercase()),
+            label_key: (!label.is_empty()).then(|| label.to_ascii_lowercase()),
+            label_tokens: extract_worker_tokens(label),
+            status: status.to_owned(),
+        }
+    }
+
+    #[test]
+    fn matches_workers_by_uuid_prefix_case_insensitive_tokens_and_playbooks() {
+        let tasks = vec![
+            sample_task(
+                "W1533",
+                "Airport rep assignment missing from the transfer line menu on booking 3f825274",
+                "WREP1 49b32754 pat-dev",
+                "building",
+            ),
+            sample_task(
+                "W1534",
+                "Transfer report shows 2x Van / Sedan+Van for one booked van (RSH26-0014)",
+                "paseo/pat-dev2-ts/wtrr1",
+                "building",
+            ),
+            sample_task(
+                "W1535",
+                "Group booking emails by verified party and show automatic replies",
+                "RSH backend",
+                "building",
+            ),
+            sample_task(
+                "W1536",
+                "Returning to a booking can load the entire screen twice and delay other screens",
+                "",
+                "review",
+            ),
+            sample_task("W1537", "Add itinerary day copy shortcut", "WSPD1", "live"),
+            sample_task(
+                "W1538",
+                "Manual service: staff cannot write a description; service type list is empty",
+                "WSPD1 pat-dev2-ts",
+                "building",
+            ),
+        ];
+        let pr_lookup = summarize_prs(vec![StaffPrRow {
+            n: 2910,
+            task: "W1536".to_owned(),
+            state: "open".to_owned(),
+            checks: "success".to_owned(),
+            live: String::new(),
+        }]);
+        let playbooks = index_playbooks(
+            vec![StaffPlaybookRow {
+                pr_number: Some(2910),
+                task_id: String::new(),
+                worker: "WITRD1".to_owned(),
+                current_step: "verify".to_owned(),
+            }],
+            &pr_lookup.pr_to_task,
+        );
+        let agents = vec![
+            sample_agent("49b32754", "OTHER", "running"),
+            sample_agent("11111111", "WTRR1", "running"),
+            sample_agent("22222222", "rsh", "running"),
+            sample_agent("33333333", "witrd1", "running"),
+            sample_agent("44444444", "WSPD1", "running"),
+            sample_agent("55555555", "WARCH1", "running"),
+        ];
+
+        let (worker_inputs, assigned) = join_workers(
+            &agents,
+            &tasks,
+            &pr_lookup.by_task,
+            &playbooks,
+            &BTreeMap::new(),
+        );
+        assert!(assigned.contains("W1533"));
+        assert!(assigned.contains("W1534"));
+        assert!(assigned.contains("W1535"));
+        assert!(assigned.contains("W1536"));
+        assert!(assigned.contains("W1538"));
+        assert!(!assigned.contains("W1537"));
+
+        let snapshot = build_staff_status(&[], &worker_inputs, 1_797_494_400);
+        assert_eq!(snapshot.workers_active, 6);
+        let activities: Vec<&str> = snapshot
+            .workers
+            .iter()
+            .map(|w| w.activity.as_str())
+            .collect();
+        assert!(activities.contains(&"Airport rep missing from transfer menu"));
+        assert!(activities.contains(&"Group booking emails by verified party"));
+        assert!(activities.contains(&"Returning to a booking loads the screen twice"));
+        assert!(activities.contains(&"Manual service: staff cannot write a description"));
+        assert_eq!(
+            activities
+                .iter()
+                .filter(|&&a| a == "Improving the app")
+                .count(),
+            1
+        );
+        let json = serde_json::to_string(&snapshot).unwrap();
+        for forbidden in [
+            "WREP1", "WTRR1", "WITRD1", "WSPD1", "WARCH1", "49b32754", "pat-dev",
+        ] {
+            assert!(
+                !json.contains(forbidden),
+                "leaked token {forbidden}: {json}"
+            );
+        }
+    }
+
+    #[test]
+    fn shared_host_tokens_never_cross_match_unrelated_workers() {
+        let tasks = vec![sample_task(
+            "W1540",
+            "Booking voucher PDF missing guest name",
+            "WDBL1 pat-dev2-ts backend",
+            "building",
+        )];
+        let pr_lookup = summarize_prs(Vec::new());
+        let playbooks = index_playbooks(Vec::new(), &pr_lookup.pr_to_task);
+        let agents = vec![sample_agent("99999999", "WDBG2 pat-dev2-ts", "running")];
+
+        let (worker_inputs, assigned) = join_workers(
+            &agents,
+            &tasks,
+            &pr_lookup.by_task,
+            &playbooks,
+            &BTreeMap::new(),
+        );
+        assert!(assigned.is_empty());
+        assert_eq!(worker_inputs.len(), 1);
+        assert!(worker_inputs[0].task_title.is_none());
+    }
 }
