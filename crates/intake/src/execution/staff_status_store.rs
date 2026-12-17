@@ -1,8 +1,13 @@
 //! `SQLite` store for the zero-jargon staff status page and curated `staff_copy` cache.
 //!
 //! Runs bounded, flat set-based SELECT queries (zero N+1 loops) and joins
-//! task, pull request, playbook, cached staff copy, and fresh live fleet worker
-//! state in memory before delegating projection to [`coord_domain::build_staff_status`].
+//! task, pull request, playbook, PR-owner, cached staff copy, and fresh live fleet
+//! worker state in memory before delegating projection to
+//! [`coord_domain::build_staff_status`].
+//!
+//! A live worker's topic resolves in this order: its task or playbook run, its PR-owner
+//! claim (`pr_owners` table and `pr-owners.tsv`), a known PR number inside its label, and
+//! finally an unclaimed playbook run for a generic session label.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, OpenOptions};
@@ -33,6 +38,7 @@ use super::legacy_import::DEFAULT_PROJECT;
 const MIN_TRACKER_SCHEMA_VERSION: i64 = 10;
 const MIN_PLAYBOOK_SCHEMA_VERSION: i64 = 13;
 const MIN_STAFF_COPY_SCHEMA_VERSION: i64 = 15;
+const MIN_PR_OWNER_SCHEMA_VERSION: i64 = 18;
 const MONITOR_STALE_LIMIT_SECS: i64 = 300;
 const MILLIS_CUTOFF: i64 = 10_000_000_000;
 static SNAPSHOT_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -67,6 +73,15 @@ struct StaffPlaybookRow {
     worker: String,
     current_step: String,
     updated_at: i64,
+}
+
+#[derive(sqlx::FromRow)]
+struct StaffPrOwnerRow {
+    pr: i64,
+    owner: String,
+    session_id: String,
+    updated_at: i64,
+    note: String,
 }
 
 #[derive(sqlx::FromRow, Serialize)]
@@ -105,6 +120,36 @@ impl Default for TaskPrSummary {
 struct PrLookup {
     by_task: BTreeMap<String, TaskPrSummary>,
     pr_to_task: BTreeMap<i64, String>,
+    /// Every fetched PR's title, including PRs with no linked task.
+    pr_title_by_num: BTreeMap<i64, String>,
+}
+
+/// One PR claim read from `pr_owners` or `pr-owners.tsv`, before newest-wins indexing.
+struct PrOwnerClaim {
+    pr: i64,
+    owner_ids: Vec<String>,
+    note: String,
+    at_secs: i64,
+}
+
+#[derive(Clone)]
+struct PrOwnerEntry {
+    pr: i64,
+    note: String,
+}
+
+/// Newest PR claim per session prefix and per worker code (both lowercase).
+#[derive(Default)]
+struct PrOwnerLookup {
+    by_session: BTreeMap<String, PrOwnerEntry>,
+    by_worker: BTreeMap<String, PrOwnerEntry>,
+}
+
+struct UnmatchedRun {
+    worker_key: String,
+    task_id: String,
+    step: String,
+    pr_number: Option<i64>,
 }
 
 struct PlaybookLookup {
@@ -113,11 +158,13 @@ struct PlaybookLookup {
     updated_by_task: BTreeMap<String, i64>,
     updated_by_pr: BTreeMap<i64, i64>,
     worker_task: BTreeMap<String, (String, String)>,
-    unmatched_runs: Vec<(String, String, String)>,
+    unmatched_runs: Vec<UnmatchedRun>,
 }
 
 struct ObservedAgent {
     id_prefix: Option<String>,
+    /// Trimmed label with its case kept: `R3028` and `VPP6` mark checkers, `W…` implementers.
+    label: Option<String>,
     label_key: Option<String>,
     label_tokens: Vec<String>,
     status: String,
@@ -182,15 +229,24 @@ async fn load_staff_status(db_path: &str, now_secs: i64) -> Result<CommandReply,
         Vec::new()
     };
 
+    let mut owner_claims = if version >= MIN_PR_OWNER_SCHEMA_VERSION {
+        fetch_pr_owner_claims(&mut conn).await?
+    } else {
+        Vec::new()
+    };
+    owner_claims.extend(load_pr_owner_tsv_claims().await);
+
     let pr_lookup = summarize_prs(prs);
     let playbook_lookup = index_playbooks(playbooks, &pr_lookup.pr_to_task);
+    let owner_lookup = index_pr_owners(owner_claims);
     let copy_map = index_staff_copy(copies);
     let live_agents = load_fresh_live_agents(db_path, now_secs).await;
     let (worker_inputs, live_assigned_tasks) = join_workers(
         &live_agents,
         &tasks,
-        &pr_lookup.by_task,
+        &pr_lookup,
         &playbook_lookup,
+        &owner_lookup,
         &copy_map,
     );
     let inputs = join_inputs(
@@ -398,7 +454,6 @@ async fn fetch_prs(conn: &mut SqliteConnection) -> Result<Vec<StaffPrRow>, AppEr
         "SELECT n, task, title, branch, state, draft, checks, pushed, live \
          FROM tracker_prs \
          WHERE project = 'royalsilkholidays/rsh-erp' \
-           AND task != '' \
          ORDER BY n DESC \
          LIMIT 500",
     )
@@ -418,6 +473,169 @@ async fn fetch_playbooks(conn: &mut SqliteConnection) -> Result<Vec<StaffPlayboo
     Ok(rows)
 }
 
+async fn fetch_pr_owner_claims(conn: &mut SqliteConnection) -> Result<Vec<PrOwnerClaim>, AppError> {
+    let rows = sqlx::query_as::<_, StaffPrOwnerRow>(
+        "SELECT pr, owner, session_id, updated_at, note \
+         FROM pr_owners \
+         ORDER BY updated_at DESC, pr DESC \
+         LIMIT 1000",
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|row| PrOwnerClaim {
+            pr: row.pr,
+            owner_ids: vec![row.owner, row.session_id],
+            note: row.note,
+            at_secs: normalize_unix_secs(row.updated_at).unwrap_or(0),
+        })
+        .collect())
+}
+
+/// `COORD_PR_OWNERS_TSV`, else `~/coord/pr-owners.tsv`, the same file the workflow reader uses.
+fn pr_owners_tsv_path() -> Option<PathBuf> {
+    let non_empty = |name: &str| {
+        std::env::var(name)
+            .ok()
+            .map(|val| val.trim().to_owned())
+            .filter(|val| !val.is_empty())
+    };
+    non_empty("COORD_PR_OWNERS_TSV")
+        .map(PathBuf::from)
+        .or_else(|| non_empty("HOME").map(|home| Path::new(&home).join("coord/pr-owners.tsv")))
+}
+
+async fn load_pr_owner_tsv_claims() -> Vec<PrOwnerClaim> {
+    let Some(path) = pr_owners_tsv_path() else {
+        return Vec::new();
+    };
+    match tokio::fs::read_to_string(&path).await {
+        Ok(raw) => parse_pr_owners_tsv(&raw),
+        Err(err) => {
+            if err.kind() == io::ErrorKind::PermissionDenied {
+                let _ = writeln!(
+                    io::stderr().lock(),
+                    "coord-intake: permission denied reading PR owners {}: {err}",
+                    path.display()
+                );
+            }
+            Vec::new()
+        }
+    }
+}
+
+/// Parse `pr<TAB>session_id_or_LINE<TAB>note<TAB>ts` rows. The file is append-only, so a
+/// later row never counts as older than an earlier one, even when its timestamp is missing.
+fn parse_pr_owners_tsv(raw: &str) -> Vec<PrOwnerClaim> {
+    let mut last_at = 0_i64;
+    let mut claims = Vec::new();
+    for line in raw.lines() {
+        let line = line.trim_end_matches('\r');
+        if line.trim().is_empty() || line.trim_start().starts_with('#') {
+            continue;
+        }
+        let mut cols = line.split('\t');
+        let Some(pr) = cols
+            .next()
+            .and_then(|raw_pr| raw_pr.trim().trim_start_matches('#').parse::<i64>().ok())
+            .filter(|pr| *pr > 0)
+        else {
+            continue;
+        };
+        let owner = cols.next().map_or("", str::trim);
+        let note = cols.next().map_or("", str::trim);
+        let at_secs = cols
+            .next()
+            .and_then(parse_touched_secs)
+            .unwrap_or(last_at)
+            .max(last_at);
+        last_at = at_secs;
+        claims.push(PrOwnerClaim {
+            pr,
+            owner_ids: vec![owner.to_owned()],
+            note: note.to_owned(),
+            at_secs,
+        });
+    }
+    claims
+}
+
+/// Index claims oldest first so the newest claim per session and per worker code wins.
+fn index_pr_owners(mut claims: Vec<PrOwnerClaim>) -> PrOwnerLookup {
+    claims.sort_by_key(|claim| claim.at_secs);
+    let mut lookup = PrOwnerLookup::default();
+    for claim in claims {
+        let entry = PrOwnerEntry {
+            pr: claim.pr,
+            note: claim.note,
+        };
+        for owner_id in &claim.owner_ids {
+            if let Some(prefix) = owner_session_prefix(owner_id) {
+                lookup.by_session.insert(prefix, entry.clone());
+            } else if is_worker_code(owner_id.trim()) {
+                lookup
+                    .by_worker
+                    .insert(owner_id.trim().to_ascii_lowercase(), entry.clone());
+            }
+        }
+        if let Some(code) = note_worker_code(&entry.note) {
+            lookup.by_worker.insert(code.to_ascii_lowercase(), entry);
+        }
+    }
+    lookup
+}
+
+impl PrOwnerLookup {
+    fn claim_for(&self, agent: &ObservedAgent) -> Option<&PrOwnerEntry> {
+        if let Some(entry) = agent
+            .id_prefix
+            .as_ref()
+            .and_then(|prefix| self.by_session.get(prefix))
+        {
+            return Some(entry);
+        }
+        agent
+            .label_key
+            .iter()
+            .chain(agent.label_tokens.iter())
+            .find_map(|key| self.by_worker.get(key).or_else(|| self.by_session.get(key)))
+    }
+}
+
+/// First eight characters of a Paseo session id; `LINE`, `HOLD` and worker codes yield `None`.
+fn owner_session_prefix(owner_id: &str) -> Option<String> {
+    let head = owner_id.trim().get(..8)?;
+    head.bytes()
+        .all(|b| b.is_ascii_hexdigit())
+        .then(|| head.to_ascii_lowercase())
+}
+
+/// A worker code such as `WMF6b`, `R3026p0` or `WTRLANG1`: starts with a letter, holds a digit.
+fn is_worker_code(token: &str) -> bool {
+    (3..=16).contains(&token.len())
+        && token.bytes().all(|b| b.is_ascii_alphanumeric())
+        && token
+            .bytes()
+            .next()
+            .is_some_and(|b| b.is_ascii_alphabetic())
+        && token.bytes().any(|b| b.is_ascii_digit())
+        && !is_hex_id(token)
+}
+
+fn is_hex_id(token: &str) -> bool {
+    token.len() >= 8 && token.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// The claimant's worker code: the note's first word, as the workflow reader reads it.
+fn note_worker_code(note: &str) -> Option<&str> {
+    let head = note
+        .split_whitespace()
+        .next()?
+        .trim_matches(|ch: char| !ch.is_ascii_alphanumeric());
+    is_worker_code(head).then_some(head)
+}
+
 async fn fetch_staff_copy(conn: &mut SqliteConnection) -> Result<Vec<StaffCopyRow>, AppError> {
     let rows = sqlx::query_as::<_, StaffCopyRow>(
         "SELECT task_id, source_hash, staff_title, staff_update, updated_at \
@@ -433,7 +651,14 @@ async fn fetch_staff_copy(conn: &mut SqliteConnection) -> Result<Vec<StaffCopyRo
 fn summarize_prs(rows: Vec<StaffPrRow>) -> PrLookup {
     let mut by_task: BTreeMap<String, TaskPrSummary> = BTreeMap::new();
     let mut pr_to_task: BTreeMap<i64, String> = BTreeMap::new();
+    let mut pr_title_by_num: BTreeMap<i64, String> = BTreeMap::new();
     for row in rows {
+        let title = row.title.trim();
+        if !title.is_empty() {
+            pr_title_by_num
+                .entry(row.n)
+                .or_insert_with(|| title.to_owned());
+        }
         let task_id = row.task.trim();
         if task_id.is_empty() {
             continue;
@@ -472,6 +697,7 @@ fn summarize_prs(rows: Vec<StaffPrRow>) -> PrLookup {
     PrLookup {
         by_task,
         pr_to_task,
+        pr_title_by_num,
     }
 }
 
@@ -534,11 +760,12 @@ fn index_playbooks(
             }
         }
         if !worker.is_empty() {
-            unmatched_runs.push((
-                worker.to_ascii_lowercase(),
-                resolved_task.to_owned(),
-                step.to_owned(),
-            ));
+            unmatched_runs.push(UnmatchedRun {
+                worker_key: worker.to_ascii_lowercase(),
+                task_id: resolved_task.to_owned(),
+                step: step.to_owned(),
+                pr_number: row.pr_number,
+            });
         }
     }
     PlaybookLookup {
@@ -664,6 +891,7 @@ fn collect_agents_from_doc(doc: &Value, dedup: &mut BTreeMap<String, ObservedAge
             };
             let candidate = ObservedAgent {
                 id_prefix,
+                label: raw_label.map(str::to_owned),
                 label_key,
                 label_tokens,
                 status: status.to_ascii_lowercase(),
@@ -682,60 +910,153 @@ fn is_working_agent_status(status: &str) -> bool {
     matches!(status, "running" | "initializing" | "working" | "active")
 }
 
+/// What a live worker is on: a tracked task, or a PR that has no task in view.
+enum WorkerTopic<'a> {
+    Task(&'a StaffTaskRow, String),
+    Pr { title: &'a str, step: String },
+}
+
+impl WorkerTopic<'_> {
+    fn with_step(mut self, run_step: &str) -> Self {
+        if !run_step.is_empty() {
+            match &mut self {
+                Self::Task(_, step) | Self::Pr { step, .. } => run_step.clone_into(step),
+            }
+        }
+        self
+    }
+}
+
+/// The worker's own duty, read from its label or its PR-owner note.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AgentDuty {
+    Checker,
+    Implementer,
+    Unknown,
+}
+
+struct TopicIndex<'a> {
+    tasks_by_id: BTreeMap<&'a str, &'a StaffTaskRow>,
+    tasks_by_worker: BTreeMap<String, &'a StaffTaskRow>,
+    prs: &'a PrLookup,
+    playbooks: &'a PlaybookLookup,
+    owners: &'a PrOwnerLookup,
+}
+
+impl<'a> TopicIndex<'a> {
+    /// The PR's task when it is in view, else the PR's own title; unknown PRs yield `None`.
+    fn pr_topic(&self, pr: i64) -> Option<WorkerTopic<'a>> {
+        let step = self.playbooks.by_pr.get(&pr).cloned().unwrap_or_default();
+        if let Some(task) = self
+            .prs
+            .pr_to_task
+            .get(&pr)
+            .and_then(|task_id| self.tasks_by_id.get(task_id.as_str()))
+        {
+            return Some(WorkerTopic::Task(task, step));
+        }
+        self.prs
+            .pr_title_by_num
+            .get(&pr)
+            .map(|title| WorkerTopic::Pr {
+                title: title.as_str(),
+                step,
+            })
+    }
+
+    fn resolve(
+        &self,
+        agent: &ObservedAgent,
+        claim: Option<&PrOwnerEntry>,
+    ) -> Option<WorkerTopic<'a>> {
+        resolve_agent_task(
+            agent,
+            &self.tasks_by_worker,
+            &self.tasks_by_id,
+            self.playbooks,
+        )
+        .map(|(task, step)| WorkerTopic::Task(task, step))
+        .or_else(|| claim.and_then(|entry| self.pr_topic(entry.pr)))
+        .or_else(|| {
+            agent
+                .label
+                .as_deref()
+                .and_then(|label| embedded_label_pr(label, &self.prs.pr_title_by_num))
+                .and_then(|pr| self.pr_topic(pr))
+        })
+    }
+}
+
 fn join_workers(
     agents: &[ObservedAgent],
     tasks: &[StaffTaskRow],
-    pr_map: &BTreeMap<String, TaskPrSummary>,
+    prs: &PrLookup,
     playbooks: &PlaybookLookup,
+    owners: &PrOwnerLookup,
     copy_map: &BTreeMap<String, StaffCopyRow>,
 ) -> (Vec<RawStaffWorkerInput>, BTreeSet<String>) {
-    let tasks_by_id: BTreeMap<&str, &StaffTaskRow> =
-        tasks.iter().map(|task| (task.id.as_str(), task)).collect();
-    let tasks_by_worker = index_tasks_by_worker(tasks);
+    let index = TopicIndex {
+        tasks_by_id: tasks.iter().map(|task| (task.id.as_str(), task)).collect(),
+        tasks_by_worker: index_tasks_by_worker(tasks),
+        prs,
+        playbooks,
+        owners,
+    };
     let mut live_assigned_tasks = BTreeSet::new();
     let mut worker_inputs = Vec::with_capacity(agents.len());
 
     let mut used_playbook_workers = BTreeSet::new();
     for agent in agents {
-        let mut matched = resolve_agent_task(agent, &tasks_by_worker, &tasks_by_id, playbooks);
-        if matched.is_none()
+        let claim = owners.claim_for(agent);
+        let duty = agent_duty(agent, claim);
+        let mut topic = index.resolve(agent, claim);
+        if topic.is_none()
             && is_working_agent_status(&agent.status)
             && agent.label_key.as_deref() == Some("rsh")
         {
-            matched = claim_next_playbook_task(
-                playbooks,
-                &tasks_by_id,
-                &tasks_by_worker,
-                &mut used_playbook_workers,
-            );
+            topic = claim_next_playbook_task(&index, &mut used_playbook_workers);
         }
-        let (task_title, task_stage_hint) = match matched {
-            Some((task, step_override)) => {
+        let (task_title, task_stage_hint, task_bug_hint) = match topic {
+            Some(WorkerTopic::Task(task, step_override)) => {
                 live_assigned_tasks.insert(task.id.clone());
                 let title = matching_copy(task, copy_map)
                     .map_or_else(|| task.title.clone(), |copy| copy.staff_title.clone());
-                let pr_summary = pr_map.get(&task.id);
+                let pr_summary = prs.by_task.get(&task.id);
                 let step = if step_override.is_empty() {
                     resolve_playbook_step(&task.id, pr_summary, playbooks)
                 } else {
                     step_override
                 };
-                let stage_hint = if !step.is_empty() {
-                    step
-                } else if pr_summary.is_some_and(|pr| pr.pr_presence == PrPresence::Open) {
-                    "checking".to_owned()
-                } else {
-                    task.state.clone()
-                };
-                (Some(title), stage_hint)
+                let pr_presence = pr_summary.map_or(PrPresence::None, |pr| pr.pr_presence);
+                let pr_titles = pr_summary
+                    .into_iter()
+                    .flat_map(|pr| pr.pr_numbers.iter())
+                    .filter_map(|n| prs.pr_title_by_num.get(n))
+                    .map(String::as_str);
+                let bug_hint =
+                    worker_bug_hint(duty, std::iter::once(task.title.as_str()).chain(pr_titles));
+                (
+                    Some(title),
+                    worker_stage_hint(duty, step, pr_presence, &task.state),
+                    bug_hint,
+                )
             }
-            None => (None, String::new()),
+            Some(WorkerTopic::Pr { title, step }) => (
+                Some(title.to_owned()),
+                worker_stage_hint(duty, step, PrPresence::None, "building"),
+                worker_bug_hint(duty, std::iter::once(title)),
+            ),
+            None => (
+                None,
+                worker_stage_hint(duty, String::new(), PrPresence::None, ""),
+                BugHint::Normal,
+            ),
         };
 
         worker_inputs.push(RawStaffWorkerInput {
             state: agent.status.clone(),
             task_title,
-            task_bug_hint: BugHint::Normal,
+            task_bug_hint,
             task_stage_hint,
         });
     }
@@ -743,23 +1064,162 @@ fn join_workers(
     (worker_inputs, live_assigned_tasks)
 }
 
+/// A checker always reads as reviewing. Otherwise its playbook step decides; an
+/// implementer with no step is still building, even after its PR opens.
+fn worker_stage_hint(
+    duty: AgentDuty,
+    step: String,
+    pr_presence: PrPresence,
+    task_state: &str,
+) -> String {
+    match duty {
+        AgentDuty::Checker => "review".to_owned(),
+        _ if !step.is_empty() => step,
+        AgentDuty::Implementer => "building".to_owned(),
+        AgentDuty::Unknown if pr_presence == PrPresence::Open => "checking".to_owned(),
+        AgentDuty::Unknown => task_state.to_owned(),
+    }
+}
+
+/// Mark a non-checker's work as a bug fix when its task or PR title names a defect.
+fn worker_bug_hint<'t>(duty: AgentDuty, titles: impl IntoIterator<Item = &'t str>) -> BugHint {
+    if duty != AgentDuty::Checker && titles.into_iter().any(title_signals_bug) {
+        BugHint::Bug
+    } else {
+        BugHint::Normal
+    }
+}
+
+const BUG_TITLE_WORDS: &[&str] = &[
+    "bug",
+    "bugs",
+    "bugfix",
+    "hotfix",
+    "fix",
+    "fixes",
+    "fixed",
+    "broken",
+    "regression",
+    "missing",
+    "wrong",
+    "stale",
+    "fails",
+    "failing",
+    "failed",
+    "error",
+    "errors",
+    "crash",
+    "crashes",
+    "cannot",
+    "unable",
+    "stuck",
+    "incorrect",
+    "mismatch",
+    "duplicate",
+    "duplicates",
+];
+
+fn title_signals_bug(title: &str) -> bool {
+    title
+        .split(|ch: char| !ch.is_ascii_alphanumeric())
+        .any(|word| {
+            BUG_TITLE_WORDS
+                .iter()
+                .any(|bug| word.eq_ignore_ascii_case(bug))
+        })
+}
+
+fn agent_duty(agent: &ObservedAgent, claim: Option<&PrOwnerEntry>) -> AgentDuty {
+    let label_duty = agent
+        .label
+        .as_deref()
+        .and_then(|label| {
+            label
+                .split(|ch: char| !ch.is_ascii_alphanumeric())
+                .find(|s| !s.is_empty())
+        })
+        .map_or(AgentDuty::Unknown, code_duty);
+    if label_duty != AgentDuty::Unknown {
+        return label_duty;
+    }
+    claim.map_or(AgentDuty::Unknown, |entry| note_duty(&entry.note))
+}
+
+/// `R3028`, `V2837b` and `VPP6` are checkers; `WMF6b` and `W2968M` are implementers.
+fn code_duty(code: &str) -> AgentDuty {
+    let mut chars = code.chars();
+    let (Some(first), Some(second)) = (chars.next(), chars.next()) else {
+        return AgentDuty::Unknown;
+    };
+    let upper_or_digit = |ch: char| ch.is_ascii_uppercase() || ch.is_ascii_digit();
+    match first {
+        'R' | 'V' if second.is_ascii_digit() => AgentDuty::Checker,
+        'V' if code[1..].chars().all(upper_or_digit)
+            && code.bytes().any(|b| b.is_ascii_digit()) =>
+        {
+            AgentDuty::Checker
+        }
+        'W' if upper_or_digit(second) => AgentDuty::Implementer,
+        _ => AgentDuty::Unknown,
+    }
+}
+
+fn note_duty(note: &str) -> AgentDuty {
+    let head_duty = note_worker_code(note).map_or(AgentDuty::Unknown, code_duty);
+    if head_duty != AgentDuty::Unknown {
+        return head_duty;
+    }
+    let lower = note.to_ascii_lowercase();
+    if lower.contains("reviewer") || lower.contains("verifier") {
+        AgentDuty::Checker
+    } else if lower.contains("implementer") {
+        AgentDuty::Implementer
+    } else {
+        AgentDuty::Unknown
+    }
+}
+
+/// A 3-to-5-digit PR number inside a worker code (`R3028`, `WMIG2813b`, `W2968M`), accepted
+/// only when that PR is known, so stray digits and session ids never match.
+fn embedded_label_pr(label: &str, known_prs: &BTreeMap<i64, String>) -> Option<i64> {
+    label
+        .split(|ch: char| !ch.is_ascii_alphanumeric())
+        .filter(|token| {
+            token
+                .bytes()
+                .next()
+                .is_some_and(|b| b.is_ascii_alphabetic())
+        })
+        .filter(|token| !is_hex_id(token))
+        .flat_map(|token| token.split(|ch: char| !ch.is_ascii_digit()))
+        .filter(|digits| (3..=5).contains(&digits.len()))
+        .filter_map(|digits| digits.parse::<i64>().ok())
+        .find(|pr| known_prs.contains_key(pr))
+}
+
 fn claim_next_playbook_task<'a>(
-    playbooks: &PlaybookLookup,
-    tasks_by_id: &BTreeMap<&str, &'a StaffTaskRow>,
-    tasks_by_worker: &BTreeMap<String, &'a StaffTaskRow>,
+    index: &TopicIndex<'a>,
     used: &mut BTreeSet<String>,
-) -> Option<(&'a StaffTaskRow, String)> {
-    for (worker_key, task_id, step) in &playbooks.unmatched_runs {
-        if used.contains(worker_key) {
+) -> Option<WorkerTopic<'a>> {
+    for run in &index.playbooks.unmatched_runs {
+        if used.contains(&run.worker_key) {
             continue;
         }
-        let task = (!task_id.is_empty())
-            .then(|| tasks_by_id.get(task_id.as_str()).copied())
+        let topic = (!run.task_id.is_empty())
+            .then(|| index.tasks_by_id.get(run.task_id.as_str()).copied())
             .flatten()
-            .or_else(|| tasks_by_worker.get(worker_key).copied());
-        if let Some(found) = task {
-            used.insert(worker_key.clone());
-            return Some((found, step.clone()));
+            .or_else(|| index.tasks_by_worker.get(&run.worker_key).copied())
+            .map(|task| WorkerTopic::Task(task, String::new()))
+            .or_else(|| run.pr_number.and_then(|pr| index.pr_topic(pr)))
+            .or_else(|| {
+                collect_worker_index_keys(&run.worker_key)
+                    .iter()
+                    .find_map(|key| index.owners.by_worker.get(key))
+                    .and_then(|entry| index.pr_topic(entry.pr))
+            });
+        if let Some(found) = topic {
+            used.insert(run.worker_key.clone());
+            return Some(found.with_step(&run.step));
         }
     }
     None
@@ -1049,6 +1509,7 @@ fn serialize_snapshot(snapshot: &StaffStatusSnapshot) -> Result<CommandReply, Ap
 #[cfg(test)]
 mod tests {
     use super::*;
+    use coord_domain::StaffWorkerBadge;
 
     fn sample_task(id: &str, title: &str, who: &str, state: &str) -> StaffTaskRow {
         StaffTaskRow {
@@ -1078,6 +1539,7 @@ mod tests {
     fn sample_agent(id_prefix: &str, label: &str, status: &str) -> ObservedAgent {
         ObservedAgent {
             id_prefix: (!id_prefix.is_empty()).then(|| id_prefix.to_ascii_lowercase()),
+            label: (!label.is_empty()).then(|| label.to_owned()),
             label_key: (!label.is_empty()).then(|| label.to_ascii_lowercase()),
             label_tokens: extract_worker_tokens(label),
             status: status.to_owned(),
@@ -1142,8 +1604,9 @@ mod tests {
         let (worker_inputs, assigned) = join_workers(
             &agents,
             &tasks,
-            &pr_lookup.by_task,
+            &pr_lookup,
             &playbooks,
+            &PrOwnerLookup::default(),
             &BTreeMap::new(),
         );
         assert!(assigned.contains("W1533"));
@@ -1197,12 +1660,292 @@ mod tests {
         let (worker_inputs, assigned) = join_workers(
             &agents,
             &tasks,
-            &pr_lookup.by_task,
+            &pr_lookup,
             &playbooks,
+            &PrOwnerLookup::default(),
             &BTreeMap::new(),
         );
         assert!(assigned.is_empty());
         assert_eq!(worker_inputs.len(), 1);
         assert!(worker_inputs[0].task_title.is_none());
+    }
+
+    fn pr_row(n: i64, task: &str, title: &str) -> StaffPrRow {
+        StaffPrRow {
+            n,
+            task: task.to_owned(),
+            title: title.to_owned(),
+            branch: format!("w{n}-branch"),
+            state: "open".to_owned(),
+            draft: 0,
+            checks: "success".to_owned(),
+            pushed: "2026-12-17T03:55:00Z".to_owned(),
+            live: String::new(),
+        }
+    }
+
+    /// The live VPS fleet from 2026-12-17: generic `RSH` sessions known only through
+    /// `pr-owners.tsv`, and worker codes that embed their PR number.
+    const LIVE_PR_OWNERS_TSV: &str = "\
+3026\t72b1a6d9\tR3026p0 reviewer: second pass on the arrival flight sheet\t2026-12-17T06:10:00Z
+3027\tfacc0700\tW3027p implementer pat-dev: push 1a2b3c4d\t2026-12-17T06:20:00Z
+3022\te78e104c\tWMF6b implementer\t2026-12-17T06:30:00Z
+3023\t724c5d12\tWCNS1 implementer\t2026-12-17T06:31:00Z
+2813\t5afd75be\tWMIG2813b implementer\t2026-12-17T06:32:00Z
+3031\tLINE\tWBTN4 queued for the button row\t2026-12-17T06:33:00Z
+";
+
+    struct LiveFleet {
+        tasks: Vec<StaffTaskRow>,
+        prs: PrLookup,
+        playbooks: PlaybookLookup,
+        owners: PrOwnerLookup,
+    }
+
+    fn live_fleet() -> LiveFleet {
+        let tasks = vec![
+            sample_task(
+                "W3026",
+                "Show the guest arrival flight on the transfer sheet",
+                "",
+                "review",
+            ),
+            sample_task(
+                "W3028",
+                "Itinerary PDF lists the meals for each day",
+                "",
+                "review",
+            ),
+            sample_task(
+                "W2813",
+                "Move supplier contacts into the new hotel form",
+                "",
+                "building",
+            ),
+            sample_task(
+                "W2968",
+                "Let staff reorder the tour days by dragging",
+                "",
+                "building",
+            ),
+            sample_task(
+                "W3022",
+                "Group the booking timeline by travel date",
+                "",
+                "building",
+            ),
+            sample_task(
+                "W3023",
+                "Bug: a same-date trip move drops the booked transfer",
+                "",
+                "building",
+            ),
+            sample_task(
+                "W2837",
+                "Quote totals include the child discount",
+                "",
+                "review",
+            ),
+            sample_task("W3031", "Line up the booking action buttons", "", "planned"),
+        ];
+        let prs = summarize_prs(vec![
+            pr_row(3026, "W3026", "Arrival flight on the transfer sheet"),
+            pr_row(3027, "", "Add a supplier phone field to the hotel form"),
+            pr_row(3028, "W3028", "Itinerary PDF day meals"),
+            pr_row(2813, "W2813", "Supplier contacts migration"),
+            pr_row(2968, "W2968", "Drag to reorder tour days"),
+            pr_row(3022, "W3022", "Booking timeline by travel date"),
+            pr_row(
+                3023,
+                "W3023",
+                "Keep the transfer when a trip moves on the same date",
+            ),
+            pr_row(2837, "W2837", "Child discount in quote totals"),
+            pr_row(3031, "W3031", "Booking action buttons in one row"),
+        ]);
+        let playbooks = index_playbooks(
+            vec![StaffPlaybookRow {
+                pr_number: None,
+                task_id: String::new(),
+                worker: "WBTN4".to_owned(),
+                current_step: "build".to_owned(),
+                updated_at: 1_797_494_300,
+            }],
+            &prs.pr_to_task,
+        );
+        let owners = index_pr_owners(parse_pr_owners_tsv(LIVE_PR_OWNERS_TSV));
+        LiveFleet {
+            tasks,
+            prs,
+            playbooks,
+            owners,
+        }
+    }
+
+    fn join_live(fleet: &LiveFleet, agents: &[ObservedAgent]) -> Vec<RawStaffWorkerInput> {
+        join_workers(
+            agents,
+            &fleet.tasks,
+            &fleet.prs,
+            &fleet.playbooks,
+            &fleet.owners,
+            &BTreeMap::new(),
+        )
+        .0
+    }
+
+    fn badge_for(worker: &RawStaffWorkerInput) -> StaffWorkerBadge {
+        let snapshot = build_staff_status(&[], std::slice::from_ref(worker), 1_797_494_400);
+        snapshot
+            .workers
+            .into_iter()
+            .next()
+            .expect("one working badge")
+    }
+
+    #[test]
+    fn generic_rsh_sessions_resolve_through_pr_owner_claims() {
+        let fleet = live_fleet();
+        let workers = join_live(
+            &fleet,
+            &[
+                sample_agent("72b1a6d9", "RSH", "running"),
+                sample_agent("facc0700", "RSH", "running"),
+            ],
+        );
+
+        assert_eq!(
+            workers[0].task_title.as_deref(),
+            Some("Show the guest arrival flight on the transfer sheet")
+        );
+        assert_eq!(workers[0].task_stage_hint, "review");
+        assert_eq!(badge_for(&workers[0]).role, "checker");
+
+        assert_eq!(
+            workers[1].task_title.as_deref(),
+            Some("Add a supplier phone field to the hotel form"),
+            "a PR with no linked task still names its own title"
+        );
+        assert_eq!(workers[1].task_stage_hint, "building");
+        assert_eq!(badge_for(&workers[1]).role, "builder");
+    }
+
+    #[test]
+    fn worker_codes_resolve_through_embedded_known_pr_numbers() {
+        let fleet = live_fleet();
+        let workers = join_live(
+            &fleet,
+            &[
+                sample_agent("a0000001", "R3028", "running"),
+                sample_agent("a0000002", "WMIG2813b", "running"),
+                sample_agent("a0000003", "W2968M", "running"),
+                sample_agent("a0000004", "V2837b", "running"),
+            ],
+        );
+        let titles: Vec<Option<&str>> = workers.iter().map(|w| w.task_title.as_deref()).collect();
+        assert_eq!(
+            titles,
+            [
+                Some("Itinerary PDF lists the meals for each day"),
+                Some("Move supplier contacts into the new hotel form"),
+                Some("Let staff reorder the tour days by dragging"),
+                Some("Quote totals include the child discount"),
+            ]
+        );
+        let roles: Vec<&str> = workers.iter().map(|w| badge_for(w).role).collect();
+        assert_eq!(roles, ["checker", "builder", "builder", "checker"]);
+    }
+
+    #[test]
+    fn implementer_on_a_bug_task_shows_as_fixer_even_with_an_open_pr() {
+        let fleet = live_fleet();
+        let workers = join_live(
+            &fleet,
+            &[
+                sample_agent("724c5d12", "WCNS1", "running"),
+                sample_agent("e78e104c", "WMF6b", "running"),
+            ],
+        );
+        assert_eq!(
+            workers[0].task_title.as_deref(),
+            Some("Bug: a same-date trip move drops the booked transfer")
+        );
+        assert_eq!(workers[0].task_bug_hint, BugHint::Bug);
+        assert_eq!(badge_for(&workers[0]).role, "fixer");
+
+        assert_eq!(
+            workers[1].task_title.as_deref(),
+            Some("Group the booking timeline by travel date")
+        );
+        assert_eq!(workers[1].task_bug_hint, BugHint::Normal);
+        assert_eq!(badge_for(&workers[1]).role, "builder");
+    }
+
+    #[test]
+    fn unclaimed_rsh_session_takes_a_playbook_run_linked_through_its_pr_owner_note() {
+        let fleet = live_fleet();
+        let workers = join_live(&fleet, &[sample_agent("bbbbbbbb", "RSH", "running")]);
+        assert_eq!(
+            workers[0].task_title.as_deref(),
+            Some("Line up the booking action buttons")
+        );
+        assert_eq!(workers[0].task_stage_hint, "build");
+    }
+
+    #[test]
+    fn unknown_digits_and_session_ids_in_labels_never_match_a_pr() {
+        let fleet = live_fleet();
+        let workers = join_live(
+            &fleet,
+            &[
+                sample_agent("c0000001", "WABC999", "running"),
+                sample_agent("c0000002", "WX 30230000", "running"),
+                sample_agent("c0000003", "VPP6", "running"),
+            ],
+        );
+        assert!(
+            workers.iter().all(|w| w.task_title.is_none()),
+            "{workers:?}"
+        );
+        assert_eq!(badge_for(&workers[2]).role, "checker");
+    }
+
+    #[test]
+    fn pr_owner_index_keeps_the_newest_claim_and_ignores_line_as_a_session() {
+        let claims = parse_pr_owners_tsv(
+            "# header\n\
+             3001\t72b1a6d9\tR3001 reviewer\t2026-12-17T05:00:00Z\n\
+             3026\t72b1a6d9-aaaa-4444-bbbb-111111111111\tR3026p0 reviewer\t\n\
+             3040\tLINE\tWQ7 queued\t2026-12-17T04:00:00Z\n\
+             bad\tfacc0700\tnote\t2026-12-17T05:00:00Z\n",
+        );
+        assert_eq!(claims.len(), 3);
+        let lookup = index_pr_owners(claims);
+        assert_eq!(lookup.by_session.get("72b1a6d9").map(|e| e.pr), Some(3026));
+        assert_eq!(lookup.by_worker.get("r3026p0").map(|e| e.pr), Some(3026));
+        assert_eq!(lookup.by_worker.get("wq7").map(|e| e.pr), Some(3040));
+        assert!(!lookup.by_session.contains_key("line"));
+        assert!(!lookup.by_worker.contains_key("line"));
+    }
+
+    #[test]
+    fn labels_and_notes_name_checker_and_implementer_duties() {
+        for (code, duty) in [
+            ("R3028", AgentDuty::Checker),
+            ("R3026p0", AgentDuty::Checker),
+            ("V2837b", AgentDuty::Checker),
+            ("VPP6", AgentDuty::Checker),
+            ("WMIG2813b", AgentDuty::Implementer),
+            ("W2968M", AgentDuty::Implementer),
+            ("RSH", AgentDuty::Unknown),
+            ("Verify", AgentDuty::Unknown),
+            ("witrd1", AgentDuty::Unknown),
+        ] {
+            assert_eq!(code_duty(code), duty, "{code}");
+        }
+        assert_eq!(note_duty("R3026p0 reviewer"), AgentDuty::Checker);
+        assert_eq!(note_duty("second-pass verifier"), AgentDuty::Checker);
+        assert_eq!(note_duty("W3027p implementer"), AgentDuty::Implementer);
+        assert_eq!(note_duty("queued"), AgentDuty::Unknown);
     }
 }
