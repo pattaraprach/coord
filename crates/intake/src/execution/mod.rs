@@ -4,7 +4,11 @@ mod dispatch;
 pub use dispatch::dispatch;
 pub(crate) use dispatch::{overview, schedule};
 mod answer_store;
-pub use answer_store::{list_answer_notices, record_answer_notice};
+pub use answer_store::{
+    AnswerDeliveryConfig, AnswerMessage, AnswerTransport, DEFAULT_ANSWER_RETRY_COOLDOWN_SECS,
+    OWNER_API_NOTICE_TOKEN, PaseoAnswerTransport, deliver_pending_answers,
+    deliver_pending_answers_with, list_answer_notices, record_answer_notice,
+};
 mod backup;
 pub use backup::backup_database;
 mod checks_cli;
