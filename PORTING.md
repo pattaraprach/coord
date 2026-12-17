@@ -1,34 +1,48 @@
 # Rust Port Notes (`.mjs` → `coord` Rust Monolith)
 
-Status: **`.mjs` frozen for new features.** Slice 1 is ported into `coord-domain` and `coord-intake` with full test, clippy, rustdoc, and table-ownership enforcement.
+Status: **`.mjs` frozen for new features.** Slices 1, 2, and 3 (storage + batch sync) are ported into `coord-domain` and `coord-intake` with full test, clippy (`-D warnings -F clippy::too_many_lines`), rustdoc, table-ownership, and zero-N+1 AST & latency proofs.
 
-## Slice 1 · API Mapping
+## Slice 1 · Freshness, Placement & Notice Safety
 
 | Original `.mjs` | Rust Equivalent | Notes |
 | --- | --- | --- |
-| `adapters/workboard.mjs` (`readFreshness`, `parseTimestamp`, `isExpired`) | `coord_domain::freshness::{evaluate_sync_state, evaluate_mtime, parse_iso_utc_millis, is_stale}` | Pure `std` Rust (zero external dependencies); `SyncStatus`, `FreshnessState`, `FreshnessSource` are `#[non_exhaustive]` enums. |
+| `adapters/workboard.mjs` (`readFreshness`, `parseTimestamp`, `isExpired`) | `coord_domain::freshness::{evaluate_sync_state, evaluate_mtime, parse_iso_utc_millis, is_stale}` | Pure `std` Rust (zero deps); `SyncStatus`, `FreshnessState`, `FreshnessSource` are `#[non_exhaustive]` enums. |
 | `scripts/operations.mjs` (`staleTracker`) | `coord_domain::is_stale` + `FreshnessPolicy` | Explicit `FreshnessPolicy` replaces ambient `process.env.COORD_TRACKER_MAX_AGE`. |
 | `scripts/placement.mjs` (`capacityWaits`, `placementChecks`) | `coord_domain::placement::{parse_capacity_clause, evaluate_capacity_waits, placement_checks}` + `coord_intake::placement` (`coord <db> placement`) | Handles named waits, unlabeled `launch capacity: ...`, launcher alias matching (`pat-dev3` vs `pat-dev3-ts`), open host listing, and `"Host blocked only by admit"`. |
 | `scripts/check-digest.mjs` (`compareKey`, `isSafeItem`, urgent ID check) | `coord_domain::check_key::{normalize_message_action, is_safe_notice_id, is_safe_notice_reason, is_urgent_check_id}` | Pure string validation with zero regex dependency. |
-| External `~/.rsh-coord/work.db` `sync_state` | `crates/intake/migrations/0009_tracker_sync.sql` (`tracker_sync_state`) + `coord_intake::administer` (`record_sync`, `tracker_freshness`) | Owned exclusively by `execution/tracker.rs` inside `coord.sqlite` (enforced by `crates/intake/tests/ownership.rs`). |
+| External `~/.rsh-coord/work.db` `sync_state` | `crates/intake/migrations/0009_tracker_sync.sql` (`tracker_sync_state`) + `coord_intake::administer` (`record_sync`, `tracker_freshness`) | Owned by `execution/tracker.rs` and `execution/workboard_sync.rs` inside `coord.sqlite`. |
 
-## Slice 1 · Test Mapping
+## Slice 2 · Check Policy, Status Clocks, Check Digest & Result Evidence
 
-| Original `.mjs` Test | Rust Test |
-| --- | --- |
-| `verification/workboard-freshness.test.mjs` | `coord_domain::freshness::tests::*` + `crates/intake/tests/tracker_sync.rs::tracker_sync_state_transitions_between_fresh_degraded_stale_and_recovered` |
-| `verification/placement.test.mjs` (clause parsing, open hosts, admit-only check) | `coord_domain::placement::tests::*` + `crates/intake/tests/tracker_sync.rs::placement_endpoint_matches_open_launch_waits_and_admit_only_blockers` |
-| `verification/check-digest.test.mjs` & `verification/reconciliation-results.test.mjs` (notice safety & closed-state normalization) | `coord_domain::check_key::tests::*` |
-| `crates/intake/tests/ownership.rs` | Updated `OWNERS` + added rejection cases proving foreign modules cannot read or write `tracker_sync_state`. |
+| Original `.mjs` | Rust Equivalent | Notes |
+| --- | --- | --- |
+| `scripts/check-policy.mjs` + `scripts/status-age.mjs` + `adapters/identifiers.mjs` (`waitingPr`) | `coord_domain::check_policy::{Thresholds, evaluate_status_clocks, restore_missing_tasks, waiting_pr, waiting_pr_for_task}` | Pre-indexes tasks and PRs once per scan (`BTreeMap`, O(N log N)); zero external deps; 500-task scale test included. |
+| `scripts/check-digest.mjs` (diffing, 30m `Still blocked` follow-ups, cooldown bypass, 420-char urgent inline notices) | `coord_domain::check_digest::{compare_key, diff_digest, apply_followups, has_opportunity_change, build_check_notice, format_check_notice}` | Uses `DiffScope` and `RecipientScope` enums (zero `bool` params); 500-item scale test included. |
+| `scripts/result-evidence.mjs` | `coord_domain::check_digest::build_result_evidence_packet` | Emits exact `JSON.stringify`-compatible UTF-8 payloads for both `fingerprint` (invariant `I8d`) and `stable_fingerprint` (`merged -> live` dedup). |
+| `.briefings.sqlite` (`status_clocks`, `check_digest`, `check_receipt`, `check_followup`, `topic_reports`) | `crates/intake/migrations/0010_monitor_state.sql` + `crates/intake/src/execution/digest_store.rs` (`administer`: `save_status_clocks`, `publish_digest`, `mark_checks_seen`, `record_topic_report`, `load_topic_reports`) | Single-DB `coord.sqlite` (`PRAGMA user_version = 10`); all multi-row writes/reads use set-based `json_each(?)` batch SQL (O(1) statements). |
+
+## Slice 3 (Storage Core) · Single-DB Workboard Sync & Deploy Promotion
+
+| Original `~/.rsh-coord/work.py` / `.mjs` | Rust Equivalent | Notes |
+| --- | --- | --- |
+| `work.py sync` PR/task writes + truncation refusal | `crates/intake/src/execution/workboard_sync.rs::sync_workboard` (`administer`: `sync_workboard`) | Enforces `open_count < open_pr_limit` (500) before any write; batch upserts PRs + tasks via `json_each(?)` and advances `tracker_sync_state` in 1–3 SQL statements total. |
+| `work.py deployed <sha>` | `crates/intake/src/execution/workboard_sync.rs::mark_deployed` (`administer`: `mark_deployed`) | 2 SQL statements total (batch `tracker_prs.live` + set-based `tracker_tasks` promotion); never touches `tracker_sync_state` and never holds a write lock during network I/O. |
+| `adapters/workboard.mjs` task+PR read | `crates/intake/src/execution/workboard_sync.rs::load_workboard` (`administer`: `load_workboard`) | 2 SQL statements total (tasks + PRs), joined in memory via `BTreeMap`. |
+
+## Architecture, Zero-N+1 & Performance Proofs
+
+- **Crate dependency enforcement**: `tests/architecture.rs` enforces zero runtime deps on `coord-domain` and prohibits `coord -> sqlx` or reverse edges.
+- **Table & query ownership**: `crates/intake/tests/ownership.rs` parses every static `sqlx::query*` literal via `syn` + `sqlparser` (`SQLiteDialect`), verifies every table in migrations `0001..0010` has exactly one owner, and rejects cross-module reads/writes on `tracker_sync_state`, `tracker_tasks`, `tracker_prs`, `check_digest`, `check_followup`, and `topic_reports`.
+- **AST-level zero-N+1 proof**: `crates/intake/tests/monitor_batch_proof.rs::zero_n_plus_one_sql_queries_in_batch_sync_and_digest_modules` walks the `syn` AST of `workboard_sync.rs` and `digest_store.rs` and fails the build if any `sqlx::query*` call appears inside any `for`, `while`, or `loop`.
+- **Scale & latency proof**: `monitor_batch_proof.rs` verifies 400-task/400-PR batch sync, 400-row joined load, 150-PR deploy promotion, 252-item digest publish + `merged -> live` dedup, and 200-digest batch topic-report lookup all complete in milliseconds, alongside 500-task `check_policy` and 500-item `check_digest` benchmarks in `coord-domain`.
 
 ## Deliberate Differences & Preserved Quirks
 
-- **Typed enums instead of magic strings**: `HostStatus`, `CapacityWaitState`, `FreshnessState`, `FreshnessSource`, and `SyncStatus` make invalid states unrepresentable in Rust; wire formatting happens only at JSON serialization boundaries in `coord-intake`.
-- **Single-DB ownership**: `tracker_sync_state` lives inside `coord.sqlite` (`PRAGMA user_version = 9`) rather than an external SQLite file, moving toward ADR 0001's one-DB-per-project design.
-- **Preserved quirk**: `parse_capacity_clause` intentionally preserves the strict rejection of ambiguous multi-clause strings (`capacity V7; capacity V8`), trailing uncolonized prose (`capacity V7 if needed`), and `host capacity or ...` alternatives.
+- **Typed enums instead of magic strings / booleans**: `HostStatus`, `CapacityWaitState`, `FreshnessState`, `FreshnessSource`, `SyncStatus`, `DiffScope`, `RecipientScope`, `CheckActor`, and `ConditionPriority` enforce invariants at compile time (`max-fn-params-bools = 0`).
+- **Deterministic canonical keys in `coord-domain`**: `ActivityMarker::marker` and `check_digest::compare_key` use length-prefixed canonical strings rather than SHA-256/`JSON.stringify` so `coord-domain` keeps zero external dependencies and deterministic `BTreeMap` ordering.
+- **Bit-exact result-evidence hashing**: `build_result_evidence_packet` emits RFC 8259 / `JSON.stringify`-identical UTF-8 bytes in `fingerprint_payload` and `stable_fingerprint_payload` for `sha2` hashing in `coord-intake`.
 
 ## Remaining Port Roadmap
 
-- **Slice 2 (Check Digest, Reconciliation & Briefings)**: Port `scripts/check-digest.mjs`, `scripts/result-evidence.mjs`, `scripts/reconciliation.mjs`, and `scripts/status-age.mjs` into `coord-intake` tables inside `coord.sqlite` (eliminating `.briefings.sqlite`).
-- **Slice 3 (GitHub PR Sync & Monitor Loop)**: Move GitHub PR synchronization (retiring external `~/.rsh-coord/work.py`) and the 60s monitor loop (`scripts/watch`) into `coord`, leaving only a thin replaceable runtime adapter (Paseo/T3).
-- **Slice 4 (Owner HTTP Server & Answers)**: Port `scripts/owner.mjs` and `scripts/answer-store.mjs` into Axum inside the single `coord` binary (eliminating `.answers.sqlite` and Node server runtime on VPS).
+- **Slice 3b (Rust Monitor Loop & GitHub Transport)**: Add the native Rust `watch` scheduler + `gh` PR fetcher feeding `sync_workboard` directly (retiring `scripts/watch` and `~/.rsh-coord/work.py`), plus Main's remaining deterministic checks (#1 release CI starvation, #2 SQL budget counts on READY, #5 UI `/verify` mockup+geometry, #6 late owner approval, #7 ledger/READY/worker SLA).
+- **Slice 4 (Axum Owner HTTP Server & Answers)**: Port `scripts/owner.mjs` and `scripts/answer-store.mjs` into Axum inside the single `coord` binary (eliminating `.answers.sqlite` and Node server runtime on VPS).

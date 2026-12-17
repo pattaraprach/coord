@@ -1,0 +1,294 @@
+//! Correctness, zero-N+1 AST guard, and scale/latency proof for Rust Slice 2 & 3 batch storage.
+use std::{fs, path::Path, time::Instant};
+
+use serde_json::{Value, json};
+use syn::{
+    Expr, ExprCall,
+    visit::{self, Visit},
+};
+use tempfile::tempdir;
+
+fn parse(reply: &coord_intake::Reply) -> Value {
+    serde_json::from_str(reply.json()).expect("valid JSON reply")
+}
+
+async fn admin(path: &str, payload: Value) -> Value {
+    let reply = coord_intake::administer(path, &payload.to_string()).await;
+    assert!(reply.succeeded(), "{}", reply.json());
+    parse(&reply)
+}
+
+struct NoQueryInLoops<'a> {
+    file: &'a str,
+    loop_depth: usize,
+    violations: Vec<String>,
+}
+
+impl<'ast> Visit<'ast> for NoQueryInLoops<'_> {
+    fn visit_expr_for_loop(&mut self, node: &'ast syn::ExprForLoop) {
+        self.loop_depth += 1;
+        visit::visit_expr_for_loop(self, node);
+        self.loop_depth -= 1;
+    }
+
+    fn visit_expr_while(&mut self, node: &'ast syn::ExprWhile) {
+        self.loop_depth += 1;
+        visit::visit_expr_while(self, node);
+        self.loop_depth -= 1;
+    }
+
+    fn visit_expr_loop(&mut self, node: &'ast syn::ExprLoop) {
+        self.loop_depth += 1;
+        visit::visit_expr_loop(self, node);
+        self.loop_depth -= 1;
+    }
+
+    fn visit_expr_call(&mut self, call: &'ast ExprCall) {
+        if self.loop_depth > 0
+            && let Expr::Path(path) = call.func.as_ref()
+            && let Some(method) = path.path.segments.last()
+            && matches!(
+                method.ident.to_string().as_str(),
+                "query" | "query_as" | "query_scalar" | "raw_sql"
+            )
+        {
+            self.violations
+                .push(format!("{}: sqlx::{} inside loop", self.file, method.ident));
+        }
+        visit::visit_expr_call(self, call);
+    }
+}
+
+#[test]
+fn zero_n_plus_one_sql_queries_in_batch_sync_and_digest_modules() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/execution");
+    for file in ["workboard_sync.rs", "digest_store.rs"] {
+        let source = fs::read_to_string(root.join(file)).expect("read execution module");
+        let syntax = syn::parse_file(&source).expect("parse execution module");
+        let mut checker = NoQueryInLoops {
+            file,
+            loop_depth: 0,
+            violations: Vec::new(),
+        };
+        checker.visit_file(&syntax);
+        assert!(
+            checker.violations.is_empty(),
+            "N+1 SQL queries detected: {:?}",
+            checker.violations
+        );
+    }
+}
+
+#[tokio::test]
+async fn batch_workboard_sync_load_and_deploy_at_400_items_is_fast_and_exact() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("coord.sqlite");
+    let db = path.to_str().unwrap();
+    let project = "royalsilkholidays/rsh-erp";
+    let now = 1_797_474_600_000_i64;
+
+    let tasks: Vec<Value> = (1..=400)
+        .map(|i| {
+            json!({
+                "id": format!("W{i}"),
+                "title": format!("Task {i}"),
+                "lane": "main",
+                "who": "worker",
+                "next": "verify",
+                "waits": "",
+                "state": if i <= 200 { "merged" } else { "building" },
+                "touched": "2026-12-17T02:00:00Z"
+            })
+        })
+        .collect();
+    let prs: Vec<Value> = (1..=400)
+        .map(|i| {
+            json!({
+                "n": i,
+                "task": format!("W{i}"),
+                "title": format!("PR {i}"),
+                "state": if i <= 200 { "merged" } else { "open" },
+                "draft": false,
+                "base": "main",
+                "merged_sha": if i <= 200 { format!("{i:040x}") } else { String::new() }
+            })
+        })
+        .collect();
+
+    let sync_start = Instant::now();
+    let synced = admin(
+        db,
+        json!({
+            "kind": "sync_workboard",
+            "project": project,
+            "attempt_at": now - 5_000,
+            "completed_at": now,
+            "tasks": tasks,
+            "prs": prs
+        }),
+    )
+    .await;
+    let sync_ms = sync_start.elapsed().as_millis();
+    assert_eq!(synced["prs"], 400);
+    assert_eq!(synced["tasks"], 400);
+    assert_eq!(synced["open_pr_count"], 200);
+    assert!(sync_ms < 500, "400-row batch sync took {sync_ms}ms");
+
+    // Truncated open-PR batch (>= 500) must fail closed without advancing sync_state.
+    let truncated_prs: Vec<Value> = (1..=500)
+        .map(|i| json!({"n": i, "state": "open"}))
+        .collect();
+    let refused = coord_intake::administer(
+        db,
+        &json!({
+            "kind": "sync_workboard",
+            "project": project,
+            "attempt_at": now + 1_000,
+            "completed_at": now + 2_000,
+            "prs": truncated_prs
+        })
+        .to_string(),
+    )
+    .await;
+    assert!(!refused.succeeded(), "truncated PR batch must be refused");
+
+    // Load all 400 tasks + 400 PRs in 2 queries.
+    let load_start = Instant::now();
+    let loaded = admin(db, json!({"kind": "load_workboard", "project": project})).await;
+    let load_ms = load_start.elapsed().as_millis();
+    assert_eq!(loaded["tasks"].as_array().unwrap().len(), 400);
+    assert!(load_ms < 250, "400-row load_workboard took {load_ms}ms");
+
+    // Mark 150 of the 200 merged PRs live; sync_state.last_success_at must remain untouched.
+    let deploy_start = Instant::now();
+    let deployed = admin(
+        db,
+        json!({
+            "kind": "mark_deployed",
+            "project": project,
+            "sha": "36bc962a",
+            "pr_numbers": (1..=150).collect::<Vec<i64>>(),
+            "at_iso": "2026-12-17T03:00:00Z"
+        }),
+    )
+    .await;
+    let deploy_ms = deploy_start.elapsed().as_millis();
+    assert_eq!(deployed["prs_updated"], 150);
+    assert_eq!(deployed["tasks_marked_live"], 150);
+    assert!(deploy_ms < 250, "150-PR mark_deployed took {deploy_ms}ms");
+
+    let freshness = admin(
+        db,
+        json!({"kind": "tracker_freshness", "project": project, "now_ms": now + 10_000}),
+    )
+    .await;
+    assert_eq!(freshness["lastSuccessAt"], now);
+    assert_eq!(freshness["state"], "fresh");
+}
+
+fn build_digest_items(report_digest: &str) -> Vec<Value> {
+    let mut items: Vec<Value> = (1..=250)
+        .map(|i| {
+            json!({
+                "id": format!("W{i}"),
+                "reason": "Worker pickup",
+                "action": "Check progress."
+            })
+        })
+        .collect();
+    items.push(json!({
+        "id": "message/1001",
+        "reason": "Check result",
+        "action": "Compare outcomes to evidence.",
+        "results": [{
+            "digest": report_digest,
+            "stableFingerprint": "stable0123456789abcdef01",
+            "reference": "W42 #82 merged abcd1234",
+            "outstanding": ["Check the requested result"]
+        }]
+    }));
+    items.push(json!({
+        "id": "message/2008",
+        "reason": "Unclassified message",
+        "action": "Check W1460. W1460 is marked merged. Check for a new request."
+    }));
+    items
+}
+
+#[tokio::test]
+async fn batch_digest_publish_dedup_and_topic_reports_scale_cleanly() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("coord.sqlite");
+    let db = path.to_str().unwrap();
+    let now = 1_800_000_000_000_i64;
+    let report_digest = "a".repeat(64);
+    let mut items = build_digest_items(&report_digest);
+
+    let start = Instant::now();
+    let first = admin(
+        db,
+        json!({
+            "kind": "publish_digest",
+            "target": "main",
+            "observed": now,
+            "items": items,
+            "eligible_ids": ["W1"]
+        }),
+    )
+    .await;
+    let publish_ms = start.elapsed().as_millis();
+    assert_eq!(first["published"], true);
+    assert_eq!(first["delivery"], "pending");
+    assert!(
+        publish_ms < 250,
+        "252-item publish_digest took {publish_ms}ms"
+    );
+
+    let version = first["version"].as_str().unwrap().to_owned();
+    admin(
+        db,
+        json!({"kind": "mark_checks_seen", "version": version, "now_ms": now + 1_000}),
+    )
+    .await;
+
+    // Moving W42 / W1460 from merged -> live preserves seen/delivery (no noisy re-raise).
+    items[250]["results"][0]["reference"] = json!("W42 #82 live 36bc962a");
+    items[251]["action"] = json!("Check W1460. W1460 is marked live. Check for a new request.");
+    let after_deploy = admin(
+        db,
+        json!({
+            "kind": "publish_digest",
+            "target": "main",
+            "observed": now + 60_000,
+            "items": items,
+            "eligible_ids": ["W1"]
+        }),
+    )
+    .await;
+    assert_eq!(after_deploy["delivery"], "pending");
+
+    let report_req = json!({
+        "kind": "record_topic_report",
+        "digest": report_digest,
+        "source": "paseo/srv/main",
+        "topic": "neon-cost",
+        "revision": 1,
+        "actor": "paseo/srv/main",
+        "reference": "report-1",
+        "summary": "Verified live",
+        "at": now + 61_000,
+        "linked": true
+    });
+    assert_eq!(admin(db, report_req.clone()).await["saved"], 1);
+    assert_eq!(admin(db, report_req).await["saved"], 0);
+
+    let batch_digests: Vec<String> = std::iter::once(report_digest)
+        .chain((1..=199).map(|i| format!("{i:064x}")))
+        .collect();
+    let loaded = admin(
+        db,
+        json!({"kind": "load_topic_reports", "digests": batch_digests}),
+    )
+    .await;
+    assert_eq!(loaded["reports"].as_array().unwrap().len(), 1);
+}

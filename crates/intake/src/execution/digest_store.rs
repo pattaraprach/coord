@@ -1,0 +1,874 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use coord_domain::{is_urgent_check_id, normalize_message_action};
+use sha2::{Digest, Sha256};
+
+use super::{AppError, SqliteConnection, Value, json};
+
+const MINUTE_MS: i64 = 60_000;
+const FRESH_WINDOW_MS: i64 = 3 * MINUTE_MS;
+const RECHECK_ESCALATION_MS: i64 = 30 * MINUTE_MS;
+const MAX_TARGET_LEN: usize = 128;
+const MAX_FIELD_CHARS: usize = 500;
+const MAX_TOPIC_LEN: usize = 256;
+
+/// Input for publishing a check digest snapshot into `coord.sqlite`.
+#[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct PublishDigestInput {
+    pub(super) target: String,
+    pub(super) observed: i64,
+    #[serde(default)]
+    pub(super) version: Option<String>,
+    #[serde(default)]
+    pub(super) items: Option<Vec<Value>>,
+    #[serde(default)]
+    pub(super) tracked_ids: Option<Vec<String>>,
+    #[serde(default)]
+    pub(super) eligible_ids: Vec<String>,
+}
+
+/// Input for recording one topic report against a request revision digest.
+#[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct TopicReportInput {
+    pub(super) digest: String,
+    pub(super) source: String,
+    pub(super) topic: String,
+    pub(super) revision: i64,
+    pub(super) actor: String,
+    pub(super) reference: String,
+    pub(super) summary: String,
+    pub(super) at: i64,
+    #[serde(default)]
+    pub(super) linked: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TargetMatch {
+    Same,
+    Different,
+}
+
+#[derive(sqlx::FromRow)]
+struct StatusClockRow {
+    observed: i64,
+    body: String,
+}
+
+#[derive(sqlx::FromRow)]
+struct DigestRow {
+    version: String,
+    target: String,
+    observed: i64,
+    body: String,
+    seen: Option<i64>,
+    attempted: Option<i64>,
+    delivery: String,
+}
+
+#[derive(sqlx::FromRow)]
+struct DigestHeadRow {
+    version: String,
+    target: String,
+    observed: i64,
+    body: String,
+}
+
+#[derive(sqlx::FromRow)]
+struct DigestLinkRow {
+    observed: i64,
+    target: String,
+    body: String,
+}
+
+#[derive(sqlx::FromRow)]
+struct ReceiptRow {
+    body: String,
+}
+
+#[derive(sqlx::FromRow)]
+struct FollowupRow {
+    id: String,
+    original: String,
+    acknowledged: Option<i64>,
+}
+
+#[derive(serde::Serialize)]
+struct FollowupUpsertRow {
+    id: String,
+    original: String,
+    acknowledged: Option<i64>,
+    first_seen: i64,
+}
+
+struct FollowupPlan {
+    dropped_ids: Vec<String>,
+    upserts: Vec<FollowupUpsertRow>,
+}
+
+struct DigestTransition {
+    seen: Option<i64>,
+    attempted: Option<i64>,
+    delivery: String,
+}
+
+#[derive(sqlx::FromRow)]
+struct PriorTopicReportRow {
+    actor: String,
+    reference: String,
+    summary: String,
+}
+
+#[derive(sqlx::FromRow)]
+struct StoredTopicReportRow {
+    digest: String,
+    source: String,
+    topic: String,
+    revision: i64,
+    actor: String,
+    reference: String,
+    summary: String,
+    at: i64,
+}
+
+fn is_fresh(observed: i64, now_ms: i64) -> bool {
+    observed > 0 && observed <= now_ms && now_ms.saturating_sub(observed) < FRESH_WINDOW_MS
+}
+
+fn normalize_bounded(raw: String, max_len: usize, label: &str) -> Result<String, AppError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > max_len {
+        return Err(AppError::Invalid(format!("invalid {label}")));
+    }
+    if trimmed.len() == raw.len() {
+        Ok(raw)
+    } else {
+        Ok(trimmed.to_owned())
+    }
+}
+
+fn validate_report_field(raw: &str, label: &str) -> Result<(), AppError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || raw.chars().count() > MAX_FIELD_CHARS {
+        return Err(AppError::Invalid(format!("invalid {label}")));
+    }
+    Ok(())
+}
+
+fn is_word_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || byte == b'_'
+}
+
+fn match_landed_prefix(rest: &str) -> Option<usize> {
+    if rest
+        .get(..7)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("merged "))
+    {
+        return Some(7);
+    }
+    if rest
+        .get(..5)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("live "))
+    {
+        return Some(5);
+    }
+    None
+}
+
+fn normalize_landed_reference(reference: &str) -> String {
+    let bytes = reference.as_bytes();
+    let mut out = String::with_capacity(reference.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        let at_boundary = index == 0 || !is_word_byte(bytes[index - 1]);
+        if at_boundary && let Some(prefix_len) = match_landed_prefix(&reference[index..]) {
+            let hex_start = index + prefix_len;
+            let hex_len = bytes[hex_start..]
+                .iter()
+                .take_while(|byte| byte.is_ascii_hexdigit())
+                .count();
+            let after_hex = hex_start + hex_len;
+            let end_boundary = after_hex == bytes.len() || !is_word_byte(bytes[after_hex]);
+            if (7..=64).contains(&hex_len) && end_boundary {
+                out.push_str("landed");
+                index = after_hex;
+                continue;
+            }
+        }
+        if let Some(ch) = reference[index..].chars().next() {
+            out.push(ch);
+            index += ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    out
+}
+
+fn compare_key(item: &Value) -> Result<String, AppError> {
+    let is_message = item
+        .get("id")
+        .and_then(Value::as_str)
+        .is_some_and(|id| id.starts_with("message/"));
+    if !is_message {
+        return Ok(serde_json::to_string(item)?);
+    }
+    let mut normalized = item.clone();
+    if let Some(object) = normalized.as_object_mut() {
+        if let Some(action) = object.get("action").and_then(Value::as_str) {
+            object.insert(
+                "action".into(),
+                Value::String(normalize_message_action(action)),
+            );
+        }
+        if let Some(results) = object.get("results").and_then(Value::as_array) {
+            let mut entries: Vec<(String, Value)> = results
+                .iter()
+                .map(|entry| {
+                    let key = entry
+                        .get("stableFingerprint")
+                        .filter(|v| !v.is_null())
+                        .cloned()
+                        .unwrap_or_else(|| {
+                            entry.get("reference").and_then(Value::as_str).map_or_else(
+                                || entry.get("digest").cloned().unwrap_or(Value::Null),
+                                |reference| Value::String(normalize_landed_reference(reference)),
+                            )
+                        });
+                    let sort_key = key.as_str().map_or_else(|| key.to_string(), str::to_owned);
+                    let outstanding = entry.get("outstanding").cloned().unwrap_or(Value::Null);
+                    (sort_key, json!({"key": key, "outstanding": outstanding}))
+                })
+                .collect();
+            entries.sort_by(|left, right| left.0.cmp(&right.0));
+            let sorted: Vec<Value> = entries.into_iter().map(|(_, val)| val).collect();
+            object.insert("results".into(), Value::Array(sorted));
+        }
+    }
+    Ok(serde_json::to_string(&normalized)?)
+}
+
+fn compare_keys_from_json(body: &str) -> Result<BTreeSet<String>, AppError> {
+    let items: Vec<Value> = serde_json::from_str(body)?;
+    let mut keys = BTreeSet::new();
+    for item in &items {
+        keys.insert(compare_key(item)?);
+    }
+    Ok(keys)
+}
+
+fn validate_items(items: &[Value]) -> Result<(), AppError> {
+    for item in items {
+        let valid = item
+            .get("id")
+            .and_then(Value::as_str)
+            .is_some_and(|id| !id.trim().is_empty());
+        if !item.is_object() || !valid {
+            return Err(AppError::Invalid(
+                "each digest item must be an object with a non-empty string id".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn is_default_tracked(id: &str) -> bool {
+    !id.starts_with("handoff/")
+        && !id.starts_with("host/")
+        && !id.starts_with("ci/")
+        && !id.starts_with("capacity/")
+        && !id.starts_with("gate/")
+        && !id.starts_with("permit/")
+}
+
+fn resolve_tracked_ids(tracked_ids: Option<Vec<String>>, items: &[Value]) -> BTreeSet<String> {
+    if let Some(ids) = tracked_ids {
+        return ids.into_iter().collect();
+    }
+    items
+        .iter()
+        .filter_map(|item| item.get("id").and_then(Value::as_str))
+        .filter(|id| is_default_tracked(id))
+        .map(str::to_owned)
+        .collect()
+}
+
+fn escalate_item_copy(item: &mut Value) {
+    let Some(object) = item.as_object_mut() else {
+        return;
+    };
+    if let Some(reason) = object.get("reason").and_then(Value::as_str) {
+        let updated = format!("Still blocked · {reason}");
+        object.insert("reason".into(), Value::String(updated));
+    }
+    if let Some(action) = object.get("action").and_then(Value::as_str) {
+        let updated = format!("Record progress or name the blocker and next check. {action}");
+        object.insert("action".into(), Value::String(updated));
+    }
+}
+
+struct FollowupContext<'a> {
+    tracked: &'a BTreeSet<String>,
+    eligible: &'a BTreeSet<String>,
+    known_receipt_keys: &'a BTreeSet<String>,
+    prior_seen: Option<i64>,
+    observed: i64,
+    target_match: TargetMatch,
+}
+
+fn plan_followups(
+    items: &mut [Value],
+    prior_rows: Vec<FollowupRow>,
+    ctx: &FollowupContext<'_>,
+) -> Result<FollowupPlan, AppError> {
+    let mut prior_map: BTreeMap<String, FollowupRow> = prior_rows
+        .into_iter()
+        .map(|row| (row.id.clone(), row))
+        .collect();
+    let mut upserts = Vec::new();
+    for item in items {
+        let Some(id) = item.get("id").and_then(Value::as_str).map(str::to_owned) else {
+            continue;
+        };
+        if !ctx.tracked.contains(&id) {
+            continue;
+        }
+        let original = compare_key(item)?;
+        let saved = prior_map.remove(&id);
+        let unchanged = ctx.target_match == TargetMatch::Same
+            && saved.as_ref().is_some_and(|row| row.original == original);
+        if unchanged {
+            let overdue = ctx.eligible.contains(&id)
+                && saved
+                    .as_ref()
+                    .and_then(|row| row.acknowledged)
+                    .is_some_and(|acknowledged| {
+                        ctx.observed.saturating_sub(acknowledged) >= RECHECK_ESCALATION_MS
+                    });
+            if overdue {
+                escalate_item_copy(item);
+            }
+        } else {
+            let acknowledged = if saved.is_none() && ctx.known_receipt_keys.contains(&original) {
+                ctx.prior_seen
+            } else {
+                None
+            };
+            upserts.push(FollowupUpsertRow {
+                id,
+                original,
+                acknowledged,
+                first_seen: ctx.observed,
+            });
+        }
+    }
+    let dropped_ids: Vec<String> = prior_map.into_keys().collect();
+    Ok(FollowupPlan {
+        dropped_ids,
+        upserts,
+    })
+}
+
+async fn apply_followup_plan(
+    db: &mut SqliteConnection,
+    plan: &FollowupPlan,
+) -> Result<(), AppError> {
+    if !plan.dropped_ids.is_empty() {
+        let encoded_drops = serde_json::to_string(&plan.dropped_ids)?;
+        sqlx::query(
+            "DELETE FROM check_followup \
+             WHERE id IN (SELECT value FROM json_each(?))",
+        )
+        .bind(encoded_drops)
+        .execute(&mut *db)
+        .await?;
+    }
+    if !plan.upserts.is_empty() {
+        let encoded_upserts = serde_json::to_string(&plan.upserts)?;
+        sqlx::query(
+            "INSERT INTO check_followup (id, original, acknowledged, first_seen) \
+             SELECT \
+                 json_extract(value, '$.id'), \
+                 json_extract(value, '$.original'), \
+                 CAST(json_extract(value, '$.acknowledged') AS INTEGER), \
+                 CAST(json_extract(value, '$.first_seen') AS INTEGER) \
+             FROM json_each(?) \
+             WHERE true \
+             ON CONFLICT(id) DO UPDATE SET \
+                 original = excluded.original, \
+                 acknowledged = excluded.acknowledged, \
+                 first_seen = excluded.first_seen",
+        )
+        .bind(encoded_upserts)
+        .execute(db)
+        .await?;
+    }
+    Ok(())
+}
+
+async fn update_receipt_baseline(
+    db: &mut SqliteConnection,
+    target_match: TargetMatch,
+    receipt: Option<&ReceiptRow>,
+    items: &[Value],
+) -> Result<(), AppError> {
+    if target_match == TargetMatch::Different {
+        sqlx::query("DELETE FROM check_receipt WHERE id = 1")
+            .execute(db)
+            .await?;
+        return Ok(());
+    }
+    let Some(existing) = receipt else {
+        return Ok(());
+    };
+    let open_ids: BTreeSet<&str> = items
+        .iter()
+        .filter_map(|item| item.get("id").and_then(Value::as_str))
+        .collect();
+    let prior_items: Vec<Value> = serde_json::from_str(&existing.body)?;
+    let baseline: Vec<Value> = prior_items
+        .into_iter()
+        .map(|entry| {
+            let id = entry.get("id").and_then(Value::as_str);
+            if id.is_some_and(|key| open_ids.contains(key)) {
+                entry
+            } else {
+                json!({"id": id.unwrap_or("")})
+            }
+        })
+        .collect();
+    let encoded = serde_json::to_string(&baseline)?;
+    sqlx::query("UPDATE check_receipt SET body = ? WHERE id = 1")
+        .bind(encoded)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+fn compute_digest_transition(
+    prior: Option<&DigestRow>,
+    target_match: TargetMatch,
+    items: &[Value],
+) -> Result<DigestTransition, AppError> {
+    let known = match (target_match, prior) {
+        (TargetMatch::Same, Some(row)) => compare_keys_from_json(&row.body)?,
+        _ => BTreeSet::new(),
+    };
+    let mut opportunity = false;
+    let mut all_known = !items.is_empty();
+    for item in items {
+        let key = compare_key(item)?;
+        let is_known = known.contains(&key);
+        if !is_known {
+            all_known = false;
+            if item
+                .get("id")
+                .and_then(Value::as_str)
+                .is_some_and(is_urgent_check_id)
+            {
+                opportunity = true;
+            }
+        }
+    }
+    let attempted = match (target_match, prior) {
+        (TargetMatch::Same, Some(row)) if !opportunity => row.attempted,
+        _ => None,
+    };
+    let (seen, delivery) = match prior {
+        Some(row) if all_known => (row.seen, row.delivery.clone()),
+        _ if items.is_empty() => (None, "clear".to_owned()),
+        _ => (None, "pending".to_owned()),
+    };
+    Ok(DigestTransition {
+        seen,
+        attempted,
+        delivery,
+    })
+}
+
+fn resolve_version(explicit: Option<String>, target: &str, observed: i64, body: &str) -> String {
+    if let Some(raw) = explicit {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() {
+            return if trimmed.len() == raw.len() {
+                raw
+            } else {
+                trimmed.to_owned()
+            };
+        }
+    }
+    let mut hasher = Sha256::new();
+    hasher.update(target.as_bytes());
+    hasher.update(b":");
+    hasher.update(observed.to_string().as_bytes());
+    hasher.update(b":");
+    hasher.update(body.as_bytes());
+    format!("{:x}", hasher.finalize())
+}
+
+/// Persist the singleton `status_clocks` JSON snapshot with monotonic `observed` checks.
+pub(super) async fn save_status_clocks(
+    db: &mut SqliteConnection,
+    observed: i64,
+    body_json: &str,
+) -> Result<Value, AppError> {
+    if observed < 1 {
+        return Err(AppError::Invalid(
+            "invalid status_clocks observed timestamp".into(),
+        ));
+    }
+    let _: Value = serde_json::from_str(body_json)?;
+    let prior: Option<StatusClockRow> =
+        sqlx::query_as("SELECT observed, body FROM status_clocks WHERE singleton = 1")
+            .fetch_optional(&mut *db)
+            .await?;
+    if let Some(row) = prior {
+        if observed < row.observed {
+            return Err(AppError::Conflict(
+                "status clocks observed timestamp cannot move backward".into(),
+            ));
+        }
+        if observed == row.observed {
+            if row.body == body_json {
+                return Ok(json!({
+                    "updated": false,
+                    "idempotent": true,
+                    "observed": observed,
+                }));
+            }
+            return Err(AppError::Conflict(
+                "status clocks body mismatch at same observed timestamp".into(),
+            ));
+        }
+    }
+    sqlx::query(
+        "INSERT INTO status_clocks (singleton, observed, body) \
+         VALUES (1, ?, ?) \
+         ON CONFLICT(singleton) DO UPDATE SET \
+             observed = excluded.observed, \
+             body = excluded.body",
+    )
+    .bind(observed)
+    .bind(body_json)
+    .execute(db)
+    .await?;
+    Ok(json!({
+        "updated": true,
+        "idempotent": false,
+        "observed": observed,
+    }))
+}
+
+async fn invalidate_digest(db: &mut SqliteConnection, observed: i64) -> Result<Value, AppError> {
+    let negated = observed.saturating_neg();
+    let result =
+        sqlx::query("UPDATE check_digest SET observed = ? WHERE id = 1 AND abs(observed) <= ?")
+            .bind(negated)
+            .bind(observed)
+            .execute(db)
+            .await?;
+    Ok(json!({
+        "published": false,
+        "invalidated": result.rows_affected() > 0,
+        "observed": observed,
+    }))
+}
+
+async fn upsert_digest_row(
+    db: &mut SqliteConnection,
+    version: &str,
+    target: &str,
+    observed: i64,
+    body: &str,
+    transition: &DigestTransition,
+) -> Result<(), AppError> {
+    sqlx::query(
+        "INSERT INTO check_digest (id, version, target, observed, body, seen, attempted, delivery) \
+         VALUES (1, ?, ?, ?, ?, ?, ?, ?) \
+         ON CONFLICT(id) DO UPDATE SET \
+             version = excluded.version, \
+             target = excluded.target, \
+             observed = excluded.observed, \
+             body = excluded.body, \
+             seen = excluded.seen, \
+             attempted = excluded.attempted, \
+             delivery = excluded.delivery",
+    )
+    .bind(version)
+    .bind(target)
+    .bind(observed)
+    .bind(body)
+    .bind(transition.seen)
+    .bind(transition.attempted)
+    .bind(&transition.delivery)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+/// Publish a check digest and batch-reconcile `check_followup` and `check_receipt` in O(1) queries.
+pub(super) async fn publish_digest(
+    db: &mut SqliteConnection,
+    input: PublishDigestInput,
+) -> Result<Value, AppError> {
+    let target = normalize_bounded(input.target, MAX_TARGET_LEN, "digest target")?;
+    if input.observed < 1 {
+        return Err(AppError::Invalid(
+            "invalid digest observed timestamp".into(),
+        ));
+    }
+    let Some(mut items) = input.items else {
+        return invalidate_digest(db, input.observed).await;
+    };
+    validate_items(&items)?;
+    let prior: Option<DigestRow> = sqlx::query_as(
+        "SELECT version, target, observed, body, seen, attempted, delivery \
+         FROM check_digest WHERE id = 1",
+    )
+    .fetch_optional(&mut *db)
+    .await?;
+    if let Some(existing) = prior.as_ref()
+        && existing.observed.abs() >= input.observed
+    {
+        return Ok(json!({
+            "published": false,
+            "stale": true,
+            "observed": existing.observed,
+        }));
+    }
+    let target_match = if prior.as_ref().is_some_and(|row| row.target == target) {
+        TargetMatch::Same
+    } else {
+        TargetMatch::Different
+    };
+    let prior_followups: Vec<FollowupRow> =
+        sqlx::query_as("SELECT id, original, acknowledged FROM check_followup")
+            .fetch_all(&mut *db)
+            .await?;
+    let receipt: Option<ReceiptRow> = if target_match == TargetMatch::Same {
+        sqlx::query_as("SELECT body FROM check_receipt WHERE id = 1")
+            .fetch_optional(&mut *db)
+            .await?
+    } else {
+        None
+    };
+    let known_receipt_keys = match receipt.as_ref() {
+        Some(row) => compare_keys_from_json(&row.body)?,
+        None => BTreeSet::new(),
+    };
+    let tracked = resolve_tracked_ids(input.tracked_ids, &items);
+    let eligible: BTreeSet<String> = input.eligible_ids.into_iter().collect();
+    let ctx = FollowupContext {
+        tracked: &tracked,
+        eligible: &eligible,
+        known_receipt_keys: &known_receipt_keys,
+        prior_seen: prior.as_ref().and_then(|row| row.seen),
+        observed: input.observed,
+        target_match,
+    };
+    let plan = plan_followups(&mut items, prior_followups, &ctx)?;
+    apply_followup_plan(&mut *db, &plan).await?;
+    let body = serde_json::to_string(&items)?;
+    if target_match == TargetMatch::Same
+        && let Some(existing) = prior.as_ref()
+        && existing.body == body
+    {
+        sqlx::query("UPDATE check_digest SET observed = ? WHERE id = 1")
+            .bind(input.observed)
+            .execute(db)
+            .await?;
+        return Ok(json!({
+            "published": true,
+            "changed": false,
+            "version": existing.version,
+            "observed": input.observed,
+            "delivery": existing.delivery,
+        }));
+    }
+    update_receipt_baseline(&mut *db, target_match, receipt.as_ref(), &items).await?;
+    let transition = compute_digest_transition(prior.as_ref(), target_match, &items)?;
+    let version = resolve_version(input.version, &target, input.observed, &body);
+    upsert_digest_row(db, &version, &target, input.observed, &body, &transition).await?;
+    Ok(json!({
+        "published": true,
+        "changed": true,
+        "version": version,
+        "observed": input.observed,
+        "delivery": transition.delivery,
+        "followups_upserted": plan.upserts.len(),
+        "followups_dropped": plan.dropped_ids.len(),
+    }))
+}
+
+/// Mark the current fresh digest version as seen, acknowledge follow-ups, and save the receipt.
+pub(super) async fn mark_seen(
+    db: &mut SqliteConnection,
+    version: &str,
+    now_ms: i64,
+) -> Result<Value, AppError> {
+    let version = version.trim();
+    if version.is_empty() || now_ms < 1 {
+        return Err(AppError::Invalid("invalid mark_seen arguments".into()));
+    }
+    let row: Option<DigestHeadRow> =
+        sqlx::query_as("SELECT version, target, observed, body FROM check_digest WHERE id = 1")
+            .fetch_optional(&mut *db)
+            .await?;
+    let Some(row) = row.filter(|entry| is_fresh(entry.observed, now_ms)) else {
+        return Err(AppError::Conflict(
+            "Checks unavailable or stale. Keep prior checks until the next fresh scan.".into(),
+        ));
+    };
+    if row.version != version {
+        return Err(AppError::Conflict(
+            "Checks changed. Read the latest version.".into(),
+        ));
+    }
+    sqlx::query("UPDATE check_digest SET seen = COALESCE(seen, ?) WHERE id = 1")
+        .bind(now_ms)
+        .execute(&mut *db)
+        .await?;
+    sqlx::query("UPDATE check_followup SET acknowledged = COALESCE(acknowledged, ?)")
+        .bind(now_ms)
+        .execute(&mut *db)
+        .await?;
+    sqlx::query(
+        "INSERT INTO check_receipt (id, target, body) \
+         VALUES (1, ?, ?) \
+         ON CONFLICT(id) DO UPDATE SET \
+             target = excluded.target, \
+             body = excluded.body",
+    )
+    .bind(&row.target)
+    .bind(&row.body)
+    .execute(db)
+    .await?;
+    Ok(json!({
+        "seen": version,
+        "observed": row.observed,
+        "target": row.target,
+    }))
+}
+
+fn digest_contains_result(body: &str, digest: &str) -> Result<bool, AppError> {
+    let items: Vec<Value> = serde_json::from_str(body)?;
+    Ok(items.iter().any(|check| {
+        check
+            .get("results")
+            .and_then(Value::as_array)
+            .is_some_and(|results| {
+                results
+                    .iter()
+                    .any(|entry| entry.get("digest").and_then(Value::as_str) == Some(digest))
+            })
+    }))
+}
+
+/// Record a topic report with idempotent replay, conflict detection, and linked-evidence checks.
+pub(super) async fn record_topic_report(
+    db: &mut SqliteConnection,
+    input: TopicReportInput,
+) -> Result<Value, AppError> {
+    let digest = normalize_bounded(input.digest, MAX_TARGET_LEN, "topic report digest")?;
+    if !digest.as_bytes().iter().all(u8::is_ascii_hexdigit) {
+        return Err(AppError::Invalid("topic report digest must be hex".into()));
+    }
+    let digest = digest.to_ascii_lowercase();
+    let source = normalize_bounded(input.source, MAX_TOPIC_LEN, "topic report source")?;
+    let topic = normalize_bounded(input.topic, MAX_TOPIC_LEN, "topic report topic")?;
+    validate_report_field(&input.actor, "topic report actor")?;
+    validate_report_field(&input.reference, "topic report reference")?;
+    validate_report_field(&input.summary, "topic report summary")?;
+    if input.revision < 1 || input.at < 1 {
+        return Err(AppError::Invalid(
+            "topic report revision and timestamp must be positive".into(),
+        ));
+    }
+    let prior: Option<PriorTopicReportRow> =
+        sqlx::query_as("SELECT actor, reference, summary FROM topic_reports WHERE digest = ?")
+            .bind(&digest)
+            .fetch_optional(&mut *db)
+            .await?;
+    if let Some(existing) = prior {
+        if existing.actor == input.actor
+            && existing.reference == input.reference
+            && existing.summary == input.summary
+        {
+            return Ok(json!({"saved": 0, "digest": digest}));
+        }
+        return Err(AppError::Conflict(
+            "A different report exists for this revision".into(),
+        ));
+    }
+    if input.linked {
+        let digest_row: Option<DigestLinkRow> =
+            sqlx::query_as("SELECT observed, target, body FROM check_digest WHERE id = 1")
+                .fetch_optional(&mut *db)
+                .await?;
+        let actor_target = input.actor.rsplit('/').next().unwrap_or(&input.actor);
+        let valid_link = match digest_row {
+            Some(row) if is_fresh(row.observed, input.at) && row.target == actor_target => {
+                digest_contains_result(&row.body, &digest)?
+            }
+            _ => false,
+        };
+        if !valid_link {
+            return Err(AppError::Conflict(
+                "Work evidence changed or expired. Read checks message/ID again.".into(),
+            ));
+        }
+    }
+    sqlx::query(
+        "INSERT INTO topic_reports \
+         (digest, source, topic, revision, actor, reference, summary, at) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(&digest)
+    .bind(&source)
+    .bind(&topic)
+    .bind(input.revision)
+    .bind(&input.actor)
+    .bind(&input.reference)
+    .bind(&input.summary)
+    .bind(input.at)
+    .execute(db)
+    .await?;
+    Ok(json!({"saved": 1, "digest": digest}))
+}
+
+/// Load all stored topic reports matching any of the given digests in a single batch query.
+pub(super) async fn load_topic_reports(
+    db: &mut SqliteConnection,
+    digests: &[String],
+) -> Result<Value, AppError> {
+    if digests.is_empty() {
+        return Ok(json!({"reports": []}));
+    }
+    let encoded = serde_json::to_string(digests)?;
+    let rows: Vec<StoredTopicReportRow> = sqlx::query_as(
+        "SELECT digest, source, topic, revision, actor, reference, summary, at \
+         FROM topic_reports \
+         WHERE digest IN (SELECT value FROM json_each(?)) \
+         ORDER BY at DESC, digest",
+    )
+    .bind(encoded)
+    .fetch_all(db)
+    .await?;
+    let reports: Vec<Value> = rows
+        .into_iter()
+        .map(|row| {
+            json!({
+                "digest": row.digest,
+                "source": row.source,
+                "topic": row.topic,
+                "revision": row.revision,
+                "actor": row.actor,
+                "reference": row.reference,
+                "summary": row.summary,
+                "at": row.at,
+            })
+        })
+        .collect();
+    Ok(json!({"reports": reports}))
+}

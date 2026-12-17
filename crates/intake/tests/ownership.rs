@@ -21,6 +21,13 @@ const OWNERS: &[(&str, &str)] = &[
     ("coordinator_notes", "execution"),
     ("tracker_view", "execution"),
     ("tracker_sync_state", "execution"),
+    ("tracker_tasks", "execution"),
+    ("tracker_prs", "execution"),
+    ("status_clocks", "execution"),
+    ("check_digest", "execution"),
+    ("check_receipt", "execution"),
+    ("check_followup", "execution"),
+    ("topic_reports", "execution"),
     ("suggestions", "requests"),
     ("due_snapshot", "work"),
     ("feed_checkpoints", "messaging"),
@@ -74,10 +81,31 @@ fn permitted(file: &str, table: &str, stmt: &Statement) -> bool {
             Statement::Update(_) => file == "execution/dispatch/attempts.rs",
             _ => false,
         },
-        Statement::Insert(_) | Statement::Update(_)
-            if matches!(table, "tracker_view" | "tracker_sync_state") =>
-        {
+        Statement::Insert(_) | Statement::Update(_) if table == "tracker_view" => {
             file == "execution/tracker.rs"
+        }
+        Statement::Insert(_) | Statement::Update(_) if table == "tracker_sync_state" => {
+            matches!(file, "execution/tracker.rs" | "execution/workboard_sync.rs")
+        }
+        Statement::Insert(_) | Statement::Update(_)
+            if matches!(table, "tracker_tasks" | "tracker_prs") =>
+        {
+            file == "execution/workboard_sync.rs"
+        }
+        Statement::Insert(_) | Statement::Update(_)
+            if matches!(
+                table,
+                "status_clocks"
+                    | "check_digest"
+                    | "check_receipt"
+                    | "check_followup"
+                    | "topic_reports"
+            ) =>
+        {
+            file == "execution/digest_store.rs"
+        }
+        Statement::Delete(_) if matches!(table, "check_receipt" | "check_followup") => {
+            file == "execution/digest_store.rs"
         }
         Statement::Insert(_) if *owner == "execution" => file == "execution/handoffs.rs",
         Statement::Update(_) if *owner == "execution" => {
@@ -127,6 +155,9 @@ fn check_sql(file: &str, sql: &str) -> Result<(), String> {
     for statement in &statements {
         let violation = visit_relations(statement, |relation| {
             let name = relation.to_string().to_lowercase();
+            if name == "json_each" {
+                return ControlFlow::Continue(());
+            }
             if permitted(file, &name, statement) {
                 ControlFlow::Continue(())
             } else {
@@ -210,7 +241,18 @@ fn reject_foreign_reads_and_alternate_writers() {
             "execution/handoffs.rs",
             "UPDATE tracker_sync_state SET last_status='ok'",
         ),
+        (
+            "execution/handoffs.rs",
+            "INSERT INTO tracker_prs(project, n, state) VALUES('p', 1, 'open')",
+        ),
+        (
+            "execution/tracker.rs",
+            "DELETE FROM check_followup WHERE id='W1'",
+        ),
         ("work/items.rs", "SELECT * FROM tracker_sync_state"),
+        ("work/items.rs", "SELECT * FROM tracker_tasks"),
+        ("requests/view.rs", "SELECT * FROM check_digest"),
+        ("requests/view.rs", "SELECT * FROM topic_reports"),
         ("work/items.rs", "SELECT * FROM coordinator_terms"),
         ("work/items.rs", "SELECT * FROM project_binding"),
         (

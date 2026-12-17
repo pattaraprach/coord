@@ -3,12 +3,14 @@ pub(crate) use submission::Submission;
 mod dispatch;
 pub use dispatch::dispatch;
 pub(crate) use dispatch::{overview, schedule};
+mod digest_store;
 mod exceptions;
 mod handoffs;
 mod placement;
 pub use placement::placement;
 mod resume;
 mod tracker;
+mod workboard_sync;
 pub(crate) use tracker::check_count;
 
 use crate::{
@@ -124,6 +126,24 @@ enum Admin {
         now_ms: i64,
         max_age_seconds: Option<i64>,
     },
+    SyncWorkboard(workboard_sync::WorkboardSyncBatch),
+    MarkDeployed(workboard_sync::DeployMarkInput),
+    LoadWorkboard {
+        project: String,
+    },
+    SaveStatusClocks {
+        observed: i64,
+        body: String,
+    },
+    PublishDigest(digest_store::PublishDigestInput),
+    MarkChecksSeen {
+        version: String,
+        now_ms: i64,
+    },
+    RecordTopicReport(digest_store::TopicReportInput),
+    LoadTopicReports {
+        digests: Vec<String>,
+    },
 }
 
 enum Change<'a> {
@@ -194,6 +214,30 @@ async fn apply(conn: &mut SqliteConnection, change: Change<'_>) -> Result<Value,
             max_age_seconds,
         }) => {
             return tracker::freshness(conn, project.as_deref(), now_ms, max_age_seconds).await;
+        }
+        Change::Owner(Admin::SyncWorkboard(batch)) => {
+            return workboard_sync::sync_workboard(conn, batch).await;
+        }
+        Change::Owner(Admin::MarkDeployed(input)) => {
+            return workboard_sync::mark_deployed(conn, input).await;
+        }
+        Change::Owner(Admin::LoadWorkboard { project }) => {
+            return workboard_sync::load_workboard(conn, &project).await;
+        }
+        Change::Owner(Admin::SaveStatusClocks { observed, body }) => {
+            return digest_store::save_status_clocks(conn, observed, &body).await;
+        }
+        Change::Owner(Admin::PublishDigest(input)) => {
+            return digest_store::publish_digest(conn, input).await;
+        }
+        Change::Owner(Admin::MarkChecksSeen { version, now_ms }) => {
+            return digest_store::mark_seen(conn, &version, now_ms).await;
+        }
+        Change::Owner(Admin::RecordTopicReport(input)) => {
+            return digest_store::record_topic_report(conn, input).await;
+        }
+        Change::Owner(Admin::LoadTopicReports { digests }) => {
+            return digest_store::load_topic_reports(conn, &digests).await;
         }
         Change::Activate(binding, checkpoint) => {
             if terms.authorize(binding, now)? == handoffs::Access::Candidate {
