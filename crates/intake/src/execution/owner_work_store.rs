@@ -1,0 +1,568 @@
+//! Single-owner batch SQL storage for owner-work links, owner questions, task notes,
+//! and structured pending worker launches inside `coord.sqlite`.
+//!
+//! All multi-row reads and writes use set-based `json_each(?)` queries (zero N+1 SQL).
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use coord_domain::{
+    CoordinatorFinding, DEFAULT_PENDING_LAUNCH_SLA_SECS, LaunchQueueState, OwnerWorkWatchInput,
+    PendingLaunchRecord, check_dropped_owner_work, check_pending_launches, is_terminal_task_state,
+    is_valid_work_id, match_live_worker, match_open_owner_question, parse_iso_utc_millis,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sqlx::{Row, SqliteConnection};
+
+use crate::error::AppError;
+
+/// One owner-message -> task link imported from legacy `followup.db` or recorded natively.
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct OwnerWorkLinkInput {
+    pub(super) task_id: String,
+    pub(super) source_ref: String,
+    #[serde(default)]
+    pub(super) summary: String,
+    pub(super) linked_at: i64,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct OwnerQuestionInput {
+    #[serde(rename = "ref")]
+    pub(super) item_ref: String,
+    #[serde(default)]
+    pub(super) task_id: String,
+    #[serde(default)]
+    pub(super) prs: String,
+    pub(super) title: String,
+    pub(super) status: String,
+    pub(super) created_at: i64,
+    pub(super) updated_at: i64,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct TaskNoteInput {
+    pub(super) task_id: String,
+    pub(super) at: String,
+    pub(super) text: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct OwnerWorkImportBatch {
+    pub(super) project: String,
+    #[serde(default)]
+    pub(super) links: Vec<OwnerWorkLinkInput>,
+    #[serde(default)]
+    pub(super) questions: Vec<OwnerQuestionInput>,
+    #[serde(default)]
+    pub(super) notes: Vec<TaskNoteInput>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct QueueLaunchInput {
+    pub(super) worker_label: String,
+    pub(super) task_id: String,
+    #[serde(default)]
+    pub(super) brief_path: String,
+    pub(super) queued_at: i64,
+    #[serde(default)]
+    pub(super) deadline_secs: Option<i64>,
+}
+
+pub(super) struct DroppedWorkReport {
+    pub(super) evaluated_owner_tasks: usize,
+    pub(super) queued_launches: usize,
+    pub(super) findings: Vec<CoordinatorFinding>,
+}
+
+pub(super) async fn import_owner_work_snapshot(
+    conn: &mut SqliteConnection,
+    batch: OwnerWorkImportBatch,
+) -> Result<Value, AppError> {
+    let project = batch.project.trim();
+    if project.is_empty() {
+        return Err(AppError::Invalid("project must not be empty".into()));
+    }
+    let valid_links: Vec<&OwnerWorkLinkInput> = batch
+        .links
+        .iter()
+        .filter(|row| is_valid_work_id(row.task_id.trim()) && !row.source_ref.trim().is_empty())
+        .collect();
+    if !valid_links.is_empty() {
+        let links_json = serde_json::to_string(&valid_links)?;
+        sqlx::query(
+            "INSERT INTO owner_work_links(task_id, source_ref, summary, linked_at)
+             SELECT trim(json_extract(j.value, '$.task_id')),
+                    trim(json_extract(j.value, '$.source_ref')),
+                    COALESCE(json_extract(j.value, '$.summary'), ''),
+                    CAST(json_extract(j.value, '$.linked_at') AS INTEGER)
+             FROM json_each(?) AS j
+             WHERE true
+             ON CONFLICT(task_id, source_ref) DO UPDATE SET
+               summary = CASE WHEN excluded.summary != '' THEN excluded.summary ELSE owner_work_links.summary END,
+               linked_at = MAX(owner_work_links.linked_at, excluded.linked_at)",
+        )
+        .bind(&links_json)
+        .execute(&mut *conn)
+        .await?;
+    }
+
+    let valid_questions: Vec<&OwnerQuestionInput> = batch
+        .questions
+        .iter()
+        .filter(|row| {
+            !row.item_ref.trim().is_empty()
+                && matches!(row.status.as_str(), "open" | "answered" | "closed")
+        })
+        .collect();
+    if !valid_questions.is_empty() {
+        let questions_json = serde_json::to_string(&valid_questions)?;
+        sqlx::query(
+            "INSERT INTO owner_questions(ref, task_id, prs, title, status, created_at, updated_at)
+             SELECT trim(json_extract(j.value, '$.ref')),
+                    COALESCE(json_extract(j.value, '$.task_id'), ''),
+                    COALESCE(json_extract(j.value, '$.prs'), ''),
+                    COALESCE(json_extract(j.value, '$.title'), ''),
+                    json_extract(j.value, '$.status'),
+                    CAST(json_extract(j.value, '$.created_at') AS INTEGER),
+                    CAST(json_extract(j.value, '$.updated_at') AS INTEGER)
+             FROM json_each(?) AS j
+             WHERE true
+             ON CONFLICT(ref) DO UPDATE SET
+               task_id = excluded.task_id,
+               prs = excluded.prs,
+               title = excluded.title,
+               status = excluded.status,
+               updated_at = MAX(owner_questions.updated_at, excluded.updated_at)",
+        )
+        .bind(&questions_json)
+        .execute(&mut *conn)
+        .await?;
+    }
+
+    let valid_notes: Vec<&TaskNoteInput> = batch
+        .notes
+        .iter()
+        .filter(|row| !row.task_id.trim().is_empty() && !row.at.trim().is_empty())
+        .collect();
+    if !valid_notes.is_empty() {
+        let notes_json = serde_json::to_string(&valid_notes)?;
+        sqlx::query(
+            "INSERT OR IGNORE INTO tracker_task_notes(project, task_id, at, text)
+             SELECT ?,
+                    trim(json_extract(j.value, '$.task_id')),
+                    trim(json_extract(j.value, '$.at')),
+                    COALESCE(json_extract(j.value, '$.text'), '')
+             FROM json_each(?) AS j",
+        )
+        .bind(project)
+        .bind(&notes_json)
+        .execute(&mut *conn)
+        .await?;
+    }
+
+    Ok(json!({
+        "project": project,
+        "links": valid_links.len(),
+        "questions": valid_questions.len(),
+        "notes": valid_notes.len()
+    }))
+}
+
+pub(super) async fn link_owner_work(
+    conn: &mut SqliteConnection,
+    input: OwnerWorkLinkInput,
+) -> Result<Value, AppError> {
+    let task_id = input.task_id.trim();
+    let source_ref = input.source_ref.trim();
+    if !is_valid_work_id(task_id) {
+        return Err(AppError::Invalid(format!(
+            "invalid work id: {task_id} (expected W<digits>)"
+        )));
+    }
+    if source_ref.is_empty() {
+        return Err(AppError::Invalid("source_ref must not be empty".into()));
+    }
+    sqlx::query(
+        "INSERT INTO owner_work_links(task_id, source_ref, summary, linked_at)
+         VALUES(?, ?, ?, ?)
+         ON CONFLICT(task_id, source_ref) DO UPDATE SET
+           summary = CASE WHEN excluded.summary != '' THEN excluded.summary ELSE owner_work_links.summary END,
+           linked_at = MAX(owner_work_links.linked_at, excluded.linked_at)",
+    )
+    .bind(task_id)
+    .bind(source_ref)
+    .bind(input.summary.trim())
+    .bind(input.linked_at)
+    .execute(&mut *conn)
+    .await?;
+
+    Ok(json!({
+        "task_id": task_id,
+        "source_ref": source_ref,
+        "linked_at": input.linked_at
+    }))
+}
+
+pub(super) async fn queue_pending_launch(
+    conn: &mut SqliteConnection,
+    input: QueueLaunchInput,
+    now_secs: i64,
+) -> Result<Value, AppError> {
+    let worker = input.worker_label.trim();
+    let task_id = input.task_id.trim();
+    if worker.is_empty() {
+        return Err(AppError::Invalid("worker_label must not be empty".into()));
+    }
+    if !is_valid_work_id(task_id) {
+        return Err(AppError::Invalid(format!(
+            "invalid work id: {task_id} (expected W<digits>)"
+        )));
+    }
+    let deadline = input
+        .deadline_secs
+        .unwrap_or(DEFAULT_PENDING_LAUNCH_SLA_SECS);
+    if deadline <= 0 {
+        return Err(AppError::Invalid("deadline_secs must be positive".into()));
+    }
+    sqlx::query(
+        "INSERT INTO pending_launches(
+             worker_label, task_id, brief_path, queued_at, deadline_secs, started_at, host, status, updated_at
+         ) VALUES(?, ?, ?, ?, ?, NULL, '', 'queued', ?)
+         ON CONFLICT(worker_label) DO UPDATE SET
+             task_id = excluded.task_id,
+             brief_path = excluded.brief_path,
+             queued_at = excluded.queued_at,
+             deadline_secs = excluded.deadline_secs,
+             started_at = NULL,
+             host = '',
+             status = 'queued',
+             updated_at = excluded.updated_at",
+    )
+    .bind(worker)
+    .bind(task_id)
+    .bind(input.brief_path.trim())
+    .bind(input.queued_at)
+    .bind(deadline)
+    .bind(now_secs)
+    .execute(&mut *conn)
+    .await?;
+
+    Ok(json!({
+        "worker_label": worker,
+        "task_id": task_id,
+        "brief_path": input.brief_path.trim(),
+        "queued_at": input.queued_at,
+        "deadline_secs": deadline,
+        "status": "queued"
+    }))
+}
+
+pub(super) async fn update_pending_launch_state(
+    conn: &mut SqliteConnection,
+    worker_label: &str,
+    next_state: LaunchQueueState,
+    host: &str,
+    now_secs: i64,
+) -> Result<Value, AppError> {
+    let worker = worker_label.trim();
+    if worker.is_empty() {
+        return Err(AppError::Invalid("worker_label must not be empty".into()));
+    }
+    let started_at = match next_state {
+        LaunchQueueState::Started => Some(now_secs),
+        LaunchQueueState::Queued | LaunchQueueState::Cancelled | _ => None,
+    };
+    let result = sqlx::query(
+        "UPDATE pending_launches
+         SET status = ?, started_at = COALESCE(?, started_at), host = ?, updated_at = ?
+         WHERE worker_label = ?",
+    )
+    .bind(next_state.as_str())
+    .bind(started_at)
+    .bind(host.trim())
+    .bind(now_secs)
+    .bind(worker)
+    .execute(&mut *conn)
+    .await?;
+    if result.rows_affected() == 0 {
+        return Err(AppError::NotFound(format!(
+            "pending launch not found: {worker}"
+        )));
+    }
+    Ok(json!({
+        "worker_label": worker,
+        "status": next_state.as_str(),
+        "host": host.trim(),
+        "updated_at": now_secs
+    }))
+}
+
+pub(super) async fn mark_live_launches_started(
+    conn: &mut SqliteConnection,
+    live_worker_hosts: &BTreeMap<String, String>,
+    now_secs: i64,
+) -> Result<u64, AppError> {
+    if live_worker_hosts.is_empty() {
+        return Ok(0);
+    }
+    let rows_json = serde_json::to_string(
+        &live_worker_hosts
+            .iter()
+            .map(|(worker, host)| json!({ "worker": worker, "host": host }))
+            .collect::<Vec<_>>(),
+    )?;
+    let res = sqlx::query(
+        "UPDATE pending_launches
+         SET status = 'started',
+             started_at = COALESCE(started_at, ?),
+             host = COALESCE(
+                 (SELECT json_extract(j.value, '$.host')
+                  FROM json_each(?) AS j
+                  WHERE json_extract(j.value, '$.worker') = pending_launches.worker_label
+                  LIMIT 1),
+                 host
+             ),
+             updated_at = ?
+         WHERE status = 'queued'
+           AND worker_label IN (SELECT json_extract(j.value, '$.worker') FROM json_each(?) AS j)",
+    )
+    .bind(now_secs)
+    .bind(&rows_json)
+    .bind(now_secs)
+    .bind(&rows_json)
+    .execute(&mut *conn)
+    .await?;
+    Ok(res.rows_affected())
+}
+
+pub(super) async fn evaluate_dropped_owner_work(
+    conn: &mut SqliteConnection,
+    project: &str,
+    live_labels: &BTreeSet<String>,
+    live_id_prefixes: &BTreeSet<String>,
+    now_secs: i64,
+) -> Result<DroppedWorkReport, AppError> {
+    let linked_task_ids: BTreeSet<String> =
+        sqlx::query_scalar("SELECT DISTINCT task_id FROM owner_work_links")
+            .fetch_all(&mut *conn)
+            .await?
+            .into_iter()
+            .collect();
+    let (open_oq_refs, open_oq_task_ids, open_oq_texts) = load_open_owner_questions(conn).await?;
+    let (launches, queued_by_task) = load_queued_launches(conn).await?;
+    let (latest_note_by_task, open_prs_by_task, latest_push_by_task) =
+        load_task_evidence(conn, project).await?;
+
+    let task_rows = sqlx::query(
+        "SELECT id, title, who, waits, state, touched
+         FROM tracker_tasks
+         WHERE project = ?
+           AND state NOT IN ('live', 'done', 'merged', 'dropped', 'parked')
+         ORDER BY id ASC",
+    )
+    .bind(project)
+    .fetch_all(&mut *conn)
+    .await?;
+
+    let mut watch_inputs = Vec::new();
+    for row in task_rows {
+        let task_id: String = row.get("id");
+        let state: String = row.get("state");
+        if is_terminal_task_state(&state) {
+            continue;
+        }
+        if !linked_task_ids.contains(&task_id) && !state.eq_ignore_ascii_case("waiting-owner") {
+            continue;
+        }
+        let title: String = row.get("title");
+        let who: String = row.get("who");
+        let waits: String = row.get("waits");
+        let touched: String = row.get("touched");
+
+        let open_prs = open_prs_by_task
+            .get(&task_id)
+            .map_or(&[][..], Vec::as_slice);
+        let (note_secs, note_text) = latest_note_by_task
+            .get(&task_id)
+            .map_or((None, ""), |(ts, txt)| (*ts, txt.as_str()));
+        let touched_secs = parse_iso_utc_millis(touched.trim()).map(|ms| ms / 1_000);
+        let push_secs = latest_push_by_task.get(&task_id).copied();
+        let last_activity_secs = [touched_secs, note_secs, push_secs]
+            .into_iter()
+            .flatten()
+            .max();
+        let last_line = pick_last_line(note_text, &waits, &title);
+
+        watch_inputs.push(OwnerWorkWatchInput {
+            worker: match_live_worker(&who, open_prs, live_labels, live_id_prefixes),
+            owner_question: match_open_owner_question(
+                &task_id,
+                &waits,
+                &title,
+                open_prs,
+                &open_oq_refs,
+                &open_oq_task_ids,
+                &open_oq_texts,
+            ),
+            queued_launch_at_secs: queued_by_task.get(&task_id).copied(),
+            task_id,
+            title,
+            state,
+            last_activity_secs,
+            last_line,
+        });
+    }
+
+    let evaluated_owner_tasks = watch_inputs.len();
+    let queued_launches = launches.len();
+    let mut findings = check_dropped_owner_work(&watch_inputs, now_secs);
+    findings.extend(check_pending_launches(&launches, live_labels, now_secs));
+    Ok(DroppedWorkReport {
+        evaluated_owner_tasks,
+        queued_launches,
+        findings,
+    })
+}
+
+fn pick_last_line(note_text: &str, waits: &str, title: &str) -> String {
+    if !note_text.is_empty() {
+        return note_text.to_owned();
+    }
+    if waits.trim().is_empty() {
+        title.to_owned()
+    } else {
+        format!("waits: {} — {}", waits.trim(), title.trim())
+    }
+}
+
+type OpenQuestionMaps = (BTreeSet<String>, BTreeSet<String>, Vec<String>);
+
+async fn load_open_owner_questions(
+    conn: &mut SqliteConnection,
+) -> Result<OpenQuestionMaps, AppError> {
+    let rows =
+        sqlx::query("SELECT ref, task_id, prs, title FROM owner_questions WHERE status = 'open'")
+            .fetch_all(&mut *conn)
+            .await?;
+    let mut refs = BTreeSet::new();
+    let mut task_ids = BTreeSet::new();
+    let mut texts = Vec::with_capacity(rows.len());
+    for row in rows {
+        let item_ref: String = row.get("ref");
+        let task_id: String = row.get("task_id");
+        let prs: String = row.get("prs");
+        let title: String = row.get("title");
+        refs.insert(item_ref.clone());
+        if !task_id.trim().is_empty() {
+            task_ids.insert(task_id.trim().to_owned());
+        }
+        texts.push(format!("{item_ref} {task_id} {prs} {title}"));
+    }
+    Ok((refs, task_ids, texts))
+}
+
+async fn load_queued_launches(
+    conn: &mut SqliteConnection,
+) -> Result<(Vec<PendingLaunchRecord>, BTreeMap<String, i64>), AppError> {
+    let rows = sqlx::query(
+        "SELECT worker_label, task_id, brief_path, queued_at, deadline_secs, started_at, status
+         FROM pending_launches
+         WHERE status = 'queued'
+         ORDER BY queued_at ASC",
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut launches = Vec::with_capacity(rows.len());
+    let mut queued_by_task: BTreeMap<String, i64> = BTreeMap::new();
+    for row in rows {
+        let status_raw: String = row.get("status");
+        let state = LaunchQueueState::parse_stored(&status_raw).unwrap_or(LaunchQueueState::Queued);
+        let task_id: String = row.get("task_id");
+        let queued_at: i64 = row.get("queued_at");
+        if state == LaunchQueueState::Queued {
+            queued_by_task
+                .entry(task_id.clone())
+                .and_modify(|prev| *prev = (*prev).max(queued_at))
+                .or_insert(queued_at);
+        }
+        launches.push(PendingLaunchRecord {
+            worker_label: row.get("worker_label"),
+            task_id,
+            brief_path: row.get("brief_path"),
+            queued_at_secs: queued_at,
+            deadline_secs: row.get("deadline_secs"),
+            started_at_secs: row.get("started_at"),
+            state,
+        });
+    }
+    Ok((launches, queued_by_task))
+}
+
+type TaskEvidenceMaps = (
+    BTreeMap<String, (Option<i64>, String)>,
+    BTreeMap<String, Vec<u64>>,
+    BTreeMap<String, i64>,
+);
+
+async fn load_task_evidence(
+    conn: &mut SqliteConnection,
+    project: &str,
+) -> Result<TaskEvidenceMaps, AppError> {
+    let note_rows = sqlx::query(
+        "SELECT task_id, at, text
+         FROM tracker_task_notes
+         WHERE project = ?
+         ORDER BY at ASC",
+    )
+    .bind(project)
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut latest_note_by_task: BTreeMap<String, (Option<i64>, String)> = BTreeMap::new();
+    for row in note_rows {
+        let task_id: String = row.get("task_id");
+        let at: String = row.get("at");
+        let text: String = row.get("text");
+        let secs = parse_iso_utc_millis(at.trim()).map(|ms| ms / 1_000);
+        latest_note_by_task.insert(task_id, (secs, text));
+    }
+
+    let pr_rows = sqlx::query(
+        "SELECT n, task, state, pushed
+         FROM tracker_prs
+         WHERE project = ? AND task != ''",
+    )
+    .bind(project)
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut open_prs_by_task: BTreeMap<String, Vec<u64>> = BTreeMap::new();
+    let mut latest_push_by_task: BTreeMap<String, i64> = BTreeMap::new();
+    for row in pr_rows {
+        let task_id: String = row.get("task");
+        let pr_n: i64 = row.get("n");
+        let state: String = row.get("state");
+        let pushed: String = row.get("pushed");
+        if state.eq_ignore_ascii_case("open")
+            && let Ok(num) = u64::try_from(pr_n)
+        {
+            open_prs_by_task
+                .entry(task_id.clone())
+                .or_default()
+                .push(num);
+        }
+        if let Some(ms) = parse_iso_utc_millis(pushed.trim()) {
+            let secs = ms / 1_000;
+            latest_push_by_task
+                .entry(task_id)
+                .and_modify(|prev| *prev = (*prev).max(secs))
+                .or_insert(secs);
+        }
+    }
+
+    Ok((latest_note_by_task, open_prs_by_task, latest_push_by_task))
+}

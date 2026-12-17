@@ -1,0 +1,509 @@
+//! Database-backed deterministic checks for dropped owner work and overdue pending launches.
+
+use std::collections::BTreeSet;
+
+use crate::coordinator_checks::{CoordinatorFinding, FindingSeverity};
+
+/// Maximum seconds an open owner-asked task may go without a note, push, or update (24 hours).
+pub const DROPPED_OWNER_WORK_STALE_SECS: i64 = 86_400;
+
+/// Default maximum seconds a queued launch may wait before starting (30 minutes).
+pub const DEFAULT_PENDING_LAUNCH_SLA_SECS: i64 = 1_800;
+
+/// Maximum characters preserved from a task's last line in a dropped-work finding.
+pub const MAX_LAST_LINE_CHARS: usize = 160;
+
+/// Whether a live running worker or reviewer/verifier is currently active on a task.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum WorkerPresence {
+    /// At least one running worker, reviewer, or verifier matches the task.
+    Live,
+    /// No running worker matches the task.
+    Absent,
+}
+
+/// Whether an open owner question (`oq`) exists for a task waiting on the owner.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum OwnerQuestionPresence {
+    /// An open owner question references this task, its PRs, or its wait key.
+    Open,
+    /// No open owner question matches this task.
+    Missing,
+}
+
+/// Lifecycle state of a structured pending launch record in `coord.sqlite`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum LaunchQueueState {
+    /// Launch is waiting for host capacity to start.
+    Queued,
+    /// Worker has started on a host.
+    Started,
+    /// Launch was explicitly cancelled.
+    Cancelled,
+}
+
+impl LaunchQueueState {
+    /// Parse a stored `SQLite` launch status string.
+    pub fn parse_stored(raw: &str) -> Option<Self> {
+        match raw {
+            "queued" => Some(Self::Queued),
+            "started" => Some(Self::Started),
+            "cancelled" => Some(Self::Cancelled),
+            _ => None,
+        }
+    }
+
+    /// Canonical wire/storage representation.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Queued => "queued",
+            Self::Started => "started",
+            Self::Cancelled => "cancelled",
+        }
+    }
+}
+
+/// One structured pending worker launch stored in `coord.sqlite`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingLaunchRecord {
+    /// Planned worker label (for example `WDBG2`).
+    pub worker_label: String,
+    /// Linked tracker work identifier (for example `W1442`).
+    pub task_id: String,
+    /// Brief path associated with the launch.
+    pub brief_path: String,
+    /// Unix epoch seconds when the launch was queued.
+    pub queued_at_secs: i64,
+    /// Allowed wait in seconds before flagging `Owner work not picked` (default 1800s / 30 min).
+    pub deadline_secs: i64,
+    /// Unix epoch seconds when the worker was observed running, if started.
+    pub started_at_secs: Option<i64>,
+    /// Current lifecycle state.
+    pub state: LaunchQueueState,
+}
+
+/// Structured database snapshot of one owner-linked open work item evaluated for abandonment.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OwnerWorkWatchInput {
+    /// Work identifier (for example `W1442`).
+    pub task_id: String,
+    /// Task title.
+    pub title: String,
+    /// Current task state (`building`, `review`, `waiting`, `waiting-owner`, `planned`, ...).
+    pub state: String,
+    /// Latest Unix epoch seconds across task touch, task notes, and linked PR pushes.
+    pub last_activity_secs: Option<i64>,
+    /// Most recent note or status line attached to this task.
+    pub last_line: String,
+    /// Whether a live running worker matches this task.
+    pub worker: WorkerPresence,
+    /// Whether an open `oq` owner question matches this task.
+    pub owner_question: OwnerQuestionPresence,
+    /// Unix epoch seconds of an active queued launch for this task, if any.
+    pub queued_launch_at_secs: Option<i64>,
+}
+
+/// Return whether a tracker task state is terminal and excluded from dropped-work alerts.
+pub fn is_terminal_task_state(state: &str) -> bool {
+    matches!(
+        state.trim().to_ascii_lowercase().as_str(),
+        "live" | "done" | "merged" | "dropped" | "parked"
+    )
+}
+
+/// Match running fleet agents against a task's `who` field and linked open PR reviewer/verifier labels.
+pub fn match_live_worker(
+    who: &str,
+    open_prs: &[u64],
+    live_labels: &BTreeSet<String>,
+    live_id_prefixes: &BTreeSet<String>,
+) -> WorkerPresence {
+    if !live_labels.is_empty() || !live_id_prefixes.is_empty() {
+        for token in split_identifier_tokens(who) {
+            if token.len() >= 4 && (live_labels.contains(token) || live_id_prefixes.contains(token))
+            {
+                return WorkerPresence::Live;
+            }
+        }
+        for &pr in open_prs {
+            let pr_str = pr.to_string();
+            let matched_pr_agent = live_labels
+                .iter()
+                .any(|label| matches_pr_agent_label(label, &pr_str));
+            if matched_pr_agent {
+                return WorkerPresence::Live;
+            }
+        }
+    }
+    WorkerPresence::Absent
+}
+
+/// Match open `owner_questions` rows against a task's ID, wait text, title, and open PR numbers.
+pub fn match_open_owner_question(
+    task_id: &str,
+    waits: &str,
+    title: &str,
+    open_prs: &[u64],
+    open_oq_refs: &BTreeSet<String>,
+    open_oq_task_ids: &BTreeSet<String>,
+    open_oq_texts: &[String],
+) -> OwnerQuestionPresence {
+    if open_oq_task_ids.contains(task_id) {
+        return OwnerQuestionPresence::Open;
+    }
+    for oq_ref in open_oq_refs {
+        if oq_ref.len() >= 2 && (contains_token(waits, oq_ref) || contains_token(title, oq_ref)) {
+            return OwnerQuestionPresence::Open;
+        }
+    }
+    for text in open_oq_texts {
+        if contains_token(text, task_id) {
+            return OwnerQuestionPresence::Open;
+        }
+        for &pr in open_prs {
+            let tag = format!("#{pr}");
+            if contains_token(text, &tag) {
+                return OwnerQuestionPresence::Open;
+            }
+        }
+    }
+    OwnerQuestionPresence::Missing
+}
+
+/// Flag open owner-asked work items violating any of the three dropped-work rules:
+/// - (a) no live worker and no queued launch
+/// - (b) `waiting-owner` state without an open owner question in `oq`
+/// - (c) no note, push, or task activity for 24 hours
+pub fn check_dropped_owner_work(
+    items: &[OwnerWorkWatchInput],
+    now_secs: i64,
+) -> Vec<CoordinatorFinding> {
+    let mut seen = BTreeSet::new();
+    let mut findings = Vec::new();
+    for item in items {
+        if is_terminal_task_state(&item.state) || !seen.insert(item.task_id.clone()) {
+            continue;
+        }
+        let mut triggers: Vec<String> = Vec::new();
+        if item.worker == WorkerPresence::Absent && item.queued_launch_at_secs.is_none() {
+            triggers.push("no live worker and no queued launch".to_owned());
+        }
+        if item.state.eq_ignore_ascii_case("waiting-owner")
+            && item.owner_question == OwnerQuestionPresence::Missing
+        {
+            triggers.push("waiting-owner without open oq question".to_owned());
+        }
+        match item.last_activity_secs {
+            Some(ts) => {
+                let age = now_secs.saturating_sub(ts);
+                if age >= DROPPED_OWNER_WORK_STALE_SECS {
+                    triggers.push(format!("no note/push for {}h", age / 3_600));
+                }
+            }
+            None => triggers.push("no recorded note/push timestamp".to_owned()),
+        }
+        if triggers.is_empty() {
+            continue;
+        }
+        let excerpt = compact_last_line(&item.last_line, &item.title);
+        findings.push(CoordinatorFinding {
+            id: format!("dropped-owner-work/{}", item.task_id),
+            category: "dropped-owner-work".to_owned(),
+            severity: FindingSeverity::High,
+            reason: format!(
+                "Dropped owner work {} ({}) — last line: {}",
+                item.task_id,
+                triggers.join("; "),
+                excerpt
+            ),
+            action: format!(
+                "Staff {} (coord-feedback queue-launch), open an oq item if genuinely waiting on owner, or update/close the task.",
+                item.task_id
+            ),
+        });
+    }
+    findings
+}
+
+/// Flag structured pending launches that have not started within their deadline (default 30 min).
+pub fn check_pending_launches(
+    launches: &[PendingLaunchRecord],
+    live_labels: &BTreeSet<String>,
+    now_secs: i64,
+) -> Vec<CoordinatorFinding> {
+    let mut findings = Vec::new();
+    for launch in launches {
+        if launch.state != LaunchQueueState::Queued
+            || launch.started_at_secs.is_some()
+            || live_labels.contains(&launch.worker_label)
+        {
+            continue;
+        }
+        let deadline = if launch.deadline_secs > 0 {
+            launch.deadline_secs
+        } else {
+            DEFAULT_PENDING_LAUNCH_SLA_SECS
+        };
+        let wait_secs = now_secs.saturating_sub(launch.queued_at_secs);
+        if wait_secs < deadline {
+            continue;
+        }
+        let brief_note = if launch.brief_path.trim().is_empty() {
+            String::new()
+        } else {
+            format!(" ({})", launch.brief_path.trim())
+        };
+        findings.push(CoordinatorFinding {
+            id: format!("owner-work-not-picked/{}/{}", launch.task_id, launch.worker_label),
+            category: "owner-work-not-picked".to_owned(),
+            severity: FindingSeverity::High,
+            reason: format!(
+                "Owner work not picked {}: queued launch {}{} has not started after {} min (limit {} min)",
+                launch.task_id,
+                launch.worker_label,
+                brief_note,
+                wait_secs / 60,
+                deadline / 60
+            ),
+            action: format!(
+                "Check coord-feedback admit and launch-worker --show, free a host slot, and start {} for {}.",
+                launch.worker_label, launch.task_id
+            ),
+        });
+    }
+    findings
+}
+
+fn compact_last_line(last_line: &str, fallback_title: &str) -> String {
+    let source = if last_line.trim().is_empty() {
+        fallback_title.trim()
+    } else {
+        last_line.trim()
+    };
+    let single_line: String = source.split_whitespace().collect::<Vec<_>>().join(" ");
+    if single_line.chars().count() <= MAX_LAST_LINE_CHARS {
+        return single_line;
+    }
+    let truncated: String = single_line.chars().take(MAX_LAST_LINE_CHARS - 1).collect();
+    format!("{truncated}…")
+}
+
+fn split_identifier_tokens(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_' && c != '.')
+        .filter(|tok| !tok.is_empty())
+}
+
+fn matches_pr_agent_label(label: &str, pr_digits: &str) -> bool {
+    let bytes = label.as_bytes();
+    let mut start = 0;
+    while let Some(pos) = label[start..].find(pr_digits) {
+        let abs = start + pos;
+        let left_is_letter = abs > 0 && bytes[abs - 1].is_ascii_alphabetic();
+        let right = abs + pr_digits.len();
+        let right_not_digit = right == bytes.len() || !bytes[right].is_ascii_digit();
+        if left_is_letter && right_not_digit {
+            return true;
+        }
+        start = abs + pr_digits.len();
+    }
+    false
+}
+
+fn contains_token(haystack: &str, needle: &str) -> bool {
+    if needle.is_empty() {
+        return false;
+    }
+    let bytes = haystack.as_bytes();
+    let mut start = 0;
+    while let Some(pos) = haystack[start..].find(needle) {
+        let abs = start + pos;
+        let left_ok = abs == 0 || !bytes[abs - 1].is_ascii_alphanumeric();
+        let right = abs + needle.len();
+        let right_ok = right == bytes.len() || !bytes[right].is_ascii_alphanumeric();
+        if left_ok && right_ok {
+            return true;
+        }
+        start = abs + needle.len();
+    }
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn flags_w1442_dropped_owner_work_and_clears_active_tasks() {
+        let now = 1_797_484_200_i64;
+        let items = vec![
+            OwnerWorkWatchInput {
+                task_id: "W1442".to_owned(),
+                title: "ERP-168 debug access".to_owned(),
+                state: "waiting-owner".to_owned(),
+                last_activity_secs: Some(now - 3 * 86_400),
+                last_line: "WRSH2 checking 46 compiler boundary rows. No migration or push."
+                    .to_owned(),
+                worker: WorkerPresence::Absent,
+                owner_question: OwnerQuestionPresence::Missing,
+                queued_launch_at_secs: None,
+            },
+            OwnerWorkWatchInput {
+                task_id: "W1533".to_owned(),
+                title: "Airport rep menu bug".to_owned(),
+                state: "building".to_owned(),
+                last_activity_secs: Some(now - 600),
+                last_line: "WREP1 tracing write path".to_owned(),
+                worker: WorkerPresence::Live,
+                owner_question: OwnerQuestionPresence::Missing,
+                queued_launch_at_secs: None,
+            },
+            OwnerWorkWatchInput {
+                task_id: "W1500".to_owned(),
+                title: "Already shipped".to_owned(),
+                state: "live".to_owned(),
+                last_activity_secs: Some(now - 10 * 86_400),
+                last_line: "shipped".to_owned(),
+                worker: WorkerPresence::Absent,
+                owner_question: OwnerQuestionPresence::Missing,
+                queued_launch_at_secs: None,
+            },
+        ];
+
+        let findings = check_dropped_owner_work(&items, now);
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].id, "dropped-owner-work/W1442");
+        assert!(findings[0].reason.contains("Dropped owner work W1442"));
+        assert!(
+            findings[0]
+                .reason
+                .contains("no live worker and no queued launch")
+        );
+        assert!(
+            findings[0]
+                .reason
+                .contains("waiting-owner without open oq question")
+        );
+        assert!(findings[0].reason.contains("no note/push for 72h"));
+        assert!(findings[0].reason.contains("46 compiler boundary rows"));
+    }
+
+    #[test]
+    fn flags_wdbg2_not_picked_after_30_min_and_clears_when_live() {
+        let queued_at = 1_797_483_939_i64;
+        let launch = PendingLaunchRecord {
+            worker_label: "WDBG2".to_owned(),
+            task_id: "W1442".to_owned(),
+            brief_path: "~/coord/briefs/main/wdbg2-debug-access-finish.md".to_owned(),
+            queued_at_secs: queued_at,
+            deadline_secs: DEFAULT_PENDING_LAUNCH_SLA_SECS,
+            started_at_secs: None,
+            state: LaunchQueueState::Queued,
+        };
+        let empty = BTreeSet::new();
+
+        // At +29 min: not overdue yet.
+        assert!(
+            check_pending_launches(std::slice::from_ref(&launch), &empty, queued_at + 1_740)
+                .is_empty()
+        );
+
+        // At +30 min: fires Owner work not picked W1442.
+        let overdue =
+            check_pending_launches(std::slice::from_ref(&launch), &empty, queued_at + 1_800);
+        assert_eq!(overdue.len(), 1);
+        assert_eq!(overdue[0].id, "owner-work-not-picked/W1442/WDBG2");
+        assert!(overdue[0].reason.contains("Owner work not picked W1442"));
+        assert!(overdue[0].reason.contains("WDBG2"));
+
+        // Once WDBG2 is running on a host: clears immediately.
+        let running = BTreeSet::from(["WDBG2".to_owned()]);
+        assert!(check_pending_launches(&[launch], &running, queued_at + 2_400).is_empty());
+    }
+
+    #[test]
+    fn matches_live_worker_by_label_id_or_pr_reviewer_and_matches_open_oq() {
+        let labels = BTreeSet::from([
+            "R3001".to_owned(),
+            "WITRD1".to_owned(),
+            "WBK2989".to_owned(),
+        ]);
+        let ids = BTreeSet::from(["612202b2".to_owned()]);
+        assert_eq!(
+            match_live_worker("WITRD1 612202b2", &[], &labels, &ids),
+            WorkerPresence::Live
+        );
+        assert_eq!(
+            match_live_worker("WHOST1", &[3001], &labels, &ids),
+            WorkerPresence::Live
+        );
+        assert_eq!(
+            match_live_worker("WREGUI1", &[2989], &labels, &ids),
+            WorkerPresence::Live
+        );
+        assert_eq!(
+            match_live_worker("WRSH2 backend", &[2999], &labels, &ids),
+            WorkerPresence::Absent
+        );
+
+        let refs = BTreeSet::from(["T1708.1".to_owned()]);
+        let oq_tasks = BTreeSet::from(["W112".to_owned()]);
+        let texts = vec!["Rotate keys for #2950".to_owned()];
+        assert_eq!(
+            match_open_owner_question("W112", "", "keys", &[], &refs, &oq_tasks, &texts),
+            OwnerQuestionPresence::Open
+        );
+        assert_eq!(
+            match_open_owner_question("W999", "T1708.1", "keys", &[], &refs, &oq_tasks, &texts),
+            OwnerQuestionPresence::Open
+        );
+        assert_eq!(
+            match_open_owner_question("W52", "", "docs", &[2950], &refs, &oq_tasks, &texts),
+            OwnerQuestionPresence::Open
+        );
+        assert_eq!(
+            match_open_owner_question(
+                "W1442",
+                "Owner decision",
+                "ERP-168",
+                &[],
+                &refs,
+                &oq_tasks,
+                &texts
+            ),
+            OwnerQuestionPresence::Missing
+        );
+    }
+
+    #[test]
+    fn scales_linearly_across_500_owner_work_items() {
+        let now = 1_797_484_200_i64;
+        let mut items = Vec::with_capacity(500);
+        for i in 0..500_u32 {
+            items.push(OwnerWorkWatchInput {
+                task_id: format!("W{i}"),
+                title: format!("Task {i}"),
+                state: if i == 442 {
+                    "waiting-owner"
+                } else {
+                    "building"
+                }
+                .to_owned(),
+                last_activity_secs: Some(if i == 442 { now - 100_000 } else { now - 300 }),
+                last_line: format!("line {i}"),
+                worker: if i == 442 {
+                    WorkerPresence::Absent
+                } else {
+                    WorkerPresence::Live
+                },
+                owner_question: OwnerQuestionPresence::Missing,
+                queued_launch_at_secs: None,
+            });
+        }
+        let findings = check_dropped_owner_work(&items, now);
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].id, "dropped-owner-work/W442");
+    }
+}

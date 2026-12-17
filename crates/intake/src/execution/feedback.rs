@@ -1,6 +1,6 @@
 use std::fs;
 
-use coord_domain::is_valid_work_id;
+use coord_domain::{LaunchQueueState, is_valid_work_id};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -14,7 +14,32 @@ use super::{
     checks_cli,
     digest_store::{self, TopicReportInput},
     dispatch,
+    legacy_import::{self, DEFAULT_PROJECT, LegacyDbPaths},
+    owner_work_store::{self, OwnerWorkLinkInput, QueueLaunchInput},
 };
+
+/// Whether dropped-work evaluation refreshes legacy `~/.rsh-coord/*.db` snapshots first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum LegacySyncMode {
+    /// Import legacy `SQLite` DBs if present before evaluating `coord.sqlite`.
+    RefreshIfPresent,
+    /// Evaluate strictly what is already stored in `coord.sqlite`.
+    CoordSqliteOnly,
+}
+
+/// Evaluate DB-strict dropped owner work and overdue pending launches on `db_path`.
+pub async fn dropped_work_check(
+    db_path: &str,
+    project: Option<&str>,
+    monitor_json_path: Option<&str>,
+    sync_mode: LegacySyncMode,
+    now_secs: i64,
+) -> Reply {
+    run_dropped_work_check(db_path, project, monitor_json_path, sync_mode, now_secs)
+        .await
+        .into()
+}
 
 /// Native Rust equivalent of `coord-feedback` for `admit`, `ci`, `list`, `show`,
 /// `ack`, `progress`, `proof`, `verified`, `seen`, and `queue`.
@@ -40,6 +65,12 @@ async fn run_feedback(
             "commands": [
                 "admit [HOST]",
                 "ci [HOST]",
+                "dropped-work [--project REPO] [--no-sync]",
+                "queue-launch WORKER TASK_ID [--brief PATH] [--queued-at SECS] [--deadline SECS]",
+                "start-launch WORKER [HOST]",
+                "cancel-launch WORKER",
+                "link-owner TASK_ID SOURCE_REF [SUMMARY...]",
+                "migrate-legacy [PROJECT]",
                 "list",
                 "show BATCH [REF]",
                 "ack BATCH REF|all [NOTE]",
@@ -59,6 +90,16 @@ async fn run_feedback(
     match cmd {
         "admit" => feedback_admit(rest, monitor_json_path, now_secs),
         "ci" => feedback_ci(rest, monitor_json_path, now_secs),
+        "dropped-work" => feedback_dropped_work(db_path, rest, monitor_json_path, now_secs).await,
+        "queue-launch" => feedback_queue_launch(db_path, rest, now_secs).await,
+        "start-launch" => {
+            feedback_update_launch(db_path, rest, LaunchQueueState::Started, now_secs).await
+        }
+        "cancel-launch" => {
+            feedback_update_launch(db_path, rest, LaunchQueueState::Cancelled, now_secs).await
+        }
+        "link-owner" => feedback_link_owner(db_path, rest, now_secs).await,
+        "migrate-legacy" => feedback_migrate_legacy(db_path, rest, now_secs).await,
         "list" => feedback_list(db_path, now_ms).await,
         "show" => feedback_show(db_path, rest, now_ms).await,
         "ack" | "progress" | "proof" | "verified" => {
@@ -441,4 +482,257 @@ async fn feedback_queue(db_path: &str, now_secs: i64) -> Result<CommandReply, Ap
     } else {
         CommandReply::rejected(&parsed)
     }
+}
+
+async fn feedback_dropped_work(
+    db_path: &str,
+    rest: &[String],
+    monitor_json_path: Option<&str>,
+    now_secs: i64,
+) -> Result<CommandReply, AppError> {
+    let mut project: Option<&str> = None;
+    let mut sync_mode = LegacySyncMode::RefreshIfPresent;
+    let mut i = 0_usize;
+    while i < rest.len() {
+        match rest[i].as_str() {
+            "--no-sync" => sync_mode = LegacySyncMode::CoordSqliteOnly,
+            "--project" => {
+                i += 1;
+                project = Some(
+                    rest.get(i)
+                        .map(String::as_str)
+                        .ok_or_else(|| AppError::Invalid("missing value for --project".into()))?,
+                );
+            }
+            other => {
+                return Err(AppError::Invalid(format!(
+                    "unknown dropped-work option: {other}"
+                )));
+            }
+        }
+        i += 1;
+    }
+    run_dropped_work_check(db_path, project, monitor_json_path, sync_mode, now_secs).await
+}
+
+async fn run_dropped_work_check(
+    db_path: &str,
+    project: Option<&str>,
+    monitor_json_path: Option<&str>,
+    sync_mode: LegacySyncMode,
+    now_secs: i64,
+) -> Result<CommandReply, AppError> {
+    let effective_project = project.unwrap_or(DEFAULT_PROJECT);
+    if sync_mode == LegacySyncMode::RefreshIfPresent
+        && let Some(paths) = LegacyDbPaths::from_home(Some(effective_project))
+    {
+        let _ = legacy_import::import_legacy_from_paths(db_path, &paths, now_secs).await?;
+    }
+    let live = legacy_import::load_live_fleet_agents(monitor_json_path);
+    let mut conn = db::open_writer(db_path).await?;
+    db::begin_immediate(&mut conn).await?;
+    let eval = async {
+        let auto_started =
+            owner_work_store::mark_live_launches_started(&mut conn, &live.worker_hosts, now_secs)
+                .await?;
+        let report = owner_work_store::evaluate_dropped_owner_work(
+            &mut conn,
+            effective_project,
+            &live.labels,
+            &live.id_prefixes,
+            now_secs,
+        )
+        .await?;
+        Ok::<_, AppError>((auto_started, report))
+    }
+    .await;
+    let (auto_started, report) = match eval {
+        Ok(res) => {
+            db::commit(&mut conn).await?;
+            res
+        }
+        Err(err) => {
+            db::rollback(&mut conn).await?;
+            return Err(err);
+        }
+    };
+    let findings: Vec<Value> = report
+        .findings
+        .iter()
+        .map(|f| {
+            json!({
+                "id": f.id,
+                "category": f.category,
+                "severity": f.severity.as_str(),
+                "reason": f.reason,
+                "action": f.action
+            })
+        })
+        .collect();
+    CommandReply::ok(&json!({
+        "source": "sqlite",
+        "project": effective_project,
+        "evaluated_owner_tasks": report.evaluated_owner_tasks,
+        "queued_launches": report.queued_launches,
+        "auto_started_launches": auto_started,
+        "count": findings.len(),
+        "findings": findings
+    }))
+}
+
+async fn feedback_queue_launch(
+    db_path: &str,
+    rest: &[String],
+    now_secs: i64,
+) -> Result<CommandReply, AppError> {
+    if rest.len() < 2 {
+        return Err(AppError::Invalid(
+            "Use queue-launch WORKER TASK_ID [--brief PATH] [--queued-at SECS] [--deadline SECS]"
+                .into(),
+        ));
+    }
+    let worker_label = rest[0].clone();
+    let task_id = rest[1].clone();
+    let mut brief_path = String::new();
+    let mut queued_at = now_secs;
+    let mut deadline_secs = None;
+    let mut i = 2_usize;
+    while i < rest.len() {
+        match rest[i].as_str() {
+            "--brief" => {
+                i += 1;
+                brief_path = rest
+                    .get(i)
+                    .cloned()
+                    .ok_or_else(|| AppError::Invalid("missing value for --brief".into()))?;
+            }
+            "--queued-at" => {
+                i += 1;
+                let raw = rest
+                    .get(i)
+                    .ok_or_else(|| AppError::Invalid("missing value for --queued-at".into()))?;
+                queued_at = raw
+                    .parse::<i64>()
+                    .map_err(|_| AppError::Invalid("invalid --queued-at integer".into()))?;
+            }
+            "--deadline" => {
+                i += 1;
+                let raw = rest
+                    .get(i)
+                    .ok_or_else(|| AppError::Invalid("missing value for --deadline".into()))?;
+                deadline_secs = Some(
+                    raw.parse::<i64>()
+                        .map_err(|_| AppError::Invalid("invalid --deadline integer".into()))?,
+                );
+            }
+            other => {
+                return Err(AppError::Invalid(format!(
+                    "unknown queue-launch option: {other}"
+                )));
+            }
+        }
+        i += 1;
+    }
+    let mut conn = db::open_writer(db_path).await?;
+    db::begin_immediate(&mut conn).await?;
+    let res = owner_work_store::queue_pending_launch(
+        &mut conn,
+        QueueLaunchInput {
+            worker_label,
+            task_id,
+            brief_path,
+            queued_at,
+            deadline_secs,
+        },
+        now_secs,
+    )
+    .await;
+    match res {
+        Ok(value) => {
+            db::commit(&mut conn).await?;
+            CommandReply::ok(&value)
+        }
+        Err(err) => {
+            db::rollback(&mut conn).await?;
+            Err(err)
+        }
+    }
+}
+
+async fn feedback_update_launch(
+    db_path: &str,
+    rest: &[String],
+    next_state: LaunchQueueState,
+    now_secs: i64,
+) -> Result<CommandReply, AppError> {
+    let Some(worker_label) = rest.first() else {
+        return Err(AppError::Invalid("Supply WORKER label".into()));
+    };
+    let host = rest.get(1).map_or("", String::as_str);
+    let mut conn = db::open_writer(db_path).await?;
+    db::begin_immediate(&mut conn).await?;
+    let res = owner_work_store::update_pending_launch_state(
+        &mut conn,
+        worker_label,
+        next_state,
+        host,
+        now_secs,
+    )
+    .await;
+    match res {
+        Ok(value) => {
+            db::commit(&mut conn).await?;
+            CommandReply::ok(&value)
+        }
+        Err(err) => {
+            db::rollback(&mut conn).await?;
+            Err(err)
+        }
+    }
+}
+
+async fn feedback_link_owner(
+    db_path: &str,
+    rest: &[String],
+    now_secs: i64,
+) -> Result<CommandReply, AppError> {
+    let [task_id, source_ref, tail @ ..] = rest else {
+        return Err(AppError::Invalid(
+            "Use link-owner TASK_ID SOURCE_REF [SUMMARY...]".into(),
+        ));
+    };
+    let mut conn = db::open_writer(db_path).await?;
+    db::begin_immediate(&mut conn).await?;
+    let res = owner_work_store::link_owner_work(
+        &mut conn,
+        OwnerWorkLinkInput {
+            task_id: task_id.clone(),
+            source_ref: source_ref.clone(),
+            summary: tail.join(" "),
+            linked_at: now_secs,
+        },
+    )
+    .await;
+    match res {
+        Ok(value) => {
+            db::commit(&mut conn).await?;
+            CommandReply::ok(&value)
+        }
+        Err(err) => {
+            db::rollback(&mut conn).await?;
+            Err(err)
+        }
+    }
+}
+
+async fn feedback_migrate_legacy(
+    db_path: &str,
+    rest: &[String],
+    now_secs: i64,
+) -> Result<CommandReply, AppError> {
+    let project = rest.first().map(String::as_str);
+    let paths = LegacyDbPaths::from_home(project)
+        .ok_or_else(|| AppError::Invalid("HOME environment variable not set".into()))?;
+    let summary = legacy_import::import_legacy_from_paths(db_path, &paths, now_secs).await?;
+    CommandReply::ok(&summary)
 }

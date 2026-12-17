@@ -86,7 +86,13 @@ async fn dispatch_command(args: &[String]) -> io::Result<coord_intake::Reply> {
         [_, cmd] if cmd == "check-brief" => {
             coord_intake::check_brief(&io::read_to_string(io::stdin().lock())?)
         }
-        [_, cmd, rest @ ..] if cmd == "check-rules" => run_check_rules(rest)?,
+        [path, cmd, rest @ ..] if cmd == "check-rules" => run_check_rules(path, rest).await?,
+        [path, cmd] if cmd == "migrate-legacy" => {
+            coord_intake::migrate_legacy_dbs(path, None, now()?).await
+        }
+        [path, cmd, project] if cmd == "migrate-legacy" => {
+            coord_intake::migrate_legacy_dbs(path, Some(project), now()?).await
+        }
         [_, cmd] if cmd == "launchd-plist" => {
             coord_intake::launchd_plist(&io::read_to_string(io::stdin().lock())?)
         }
@@ -280,7 +286,12 @@ enum RulesScopeFlag {
     Full,
 }
 
-fn run_check_rules(flags: &[String]) -> io::Result<coord_intake::Reply> {
+enum CheckRulesSource {
+    PipedJson(String),
+    DefaultLedger(String),
+}
+
+async fn run_check_rules(db_path: &str, flags: &[String]) -> io::Result<coord_intake::Reply> {
     let mut explicit_tsv: Option<&str> = None;
     let mut at_secs: Option<i64> = None;
     let mut scope_flag = RulesScopeFlag::Active;
@@ -307,26 +318,92 @@ fn run_check_rules(flags: &[String]) -> io::Result<coord_intake::Reply> {
         }
         i += 1;
     }
-    let payload = read_check_rules_input(explicit_tsv, scope_flag)?;
     let ts = match at_secs {
         Some(v) => v,
         None => now()?,
     };
-    Ok(coord_intake::check_rules(&payload, ts))
+    match read_check_rules_source(explicit_tsv, scope_flag)? {
+        CheckRulesSource::PipedJson(payload) => Ok(coord_intake::check_rules(&payload, ts)),
+        CheckRulesSource::DefaultLedger(payload) => {
+            let ledger_reply = coord_intake::check_rules(&payload, ts);
+            if !ledger_reply.succeeded() {
+                return Ok(ledger_reply);
+            }
+            merge_dropped_work_into_rules(db_path, ledger_reply, ts).await
+        }
+    }
 }
 
-fn read_check_rules_input(
+async fn merge_dropped_work_into_rules(
+    db_path: &str,
+    ledger_reply: coord_intake::Reply,
+    ts: i64,
+) -> io::Result<coord_intake::Reply> {
+    let Some(resolved_db) = resolve_coord_db_for_rules(db_path) else {
+        return Ok(ledger_reply);
+    };
+    let monitor_path = format!("{resolved_db}.monitor.json");
+    let dw_reply = coord_intake::dropped_work_check(
+        &resolved_db,
+        None,
+        Some(&monitor_path),
+        coord_intake::LegacySyncMode::RefreshIfPresent,
+        ts,
+    )
+    .await;
+    if !dw_reply.succeeded() {
+        return Ok(ledger_reply);
+    }
+    let Ok(mut combined) = serde_json::from_str::<serde_json::Value>(ledger_reply.json()) else {
+        return Ok(ledger_reply);
+    };
+    let Ok(dw_json) = serde_json::from_str::<serde_json::Value>(dw_reply.json()) else {
+        return Ok(ledger_reply);
+    };
+    if let (Some(dest), Some(extra)) = (
+        combined
+            .get_mut("findings")
+            .and_then(serde_json::Value::as_array_mut),
+        dw_json
+            .get("findings")
+            .and_then(serde_json::Value::as_array),
+    ) {
+        dest.extend(extra.iter().cloned());
+        let new_count = dest.len();
+        combined["count"] = serde_json::json!(new_count);
+    }
+    combined["evaluated_owner_tasks"] = dw_json["evaluated_owner_tasks"].clone();
+    combined["queued_launches"] = dw_json["queued_launches"].clone();
+    Ok(coord_intake::Reply::from_preformatted_ok(
+        combined.to_string(),
+    ))
+}
+
+fn resolve_coord_db_for_rules(db_path: &str) -> Option<String> {
+    if db_path != "_" && std::path::Path::new(db_path).exists() {
+        return Some(db_path.to_owned());
+    }
+    let home = std::env::var("HOME").ok()?;
+    let default_db = format!("{home}/Library/Application Support/Coord/coord.sqlite");
+    std::path::Path::new(&default_db)
+        .exists()
+        .then_some(default_db)
+}
+
+fn read_check_rules_source(
     explicit_tsv: Option<&str>,
     scope_flag: RulesScopeFlag,
-) -> io::Result<String> {
+) -> io::Result<CheckRulesSource> {
     if let Some(path) = explicit_tsv {
         let raw = std::fs::read_to_string(path)?;
-        return Ok(build_waiting_tsv_payload(&raw, scope_flag));
+        return Ok(CheckRulesSource::DefaultLedger(build_waiting_tsv_payload(
+            &raw, scope_flag,
+        )));
     }
     if !io::stdin().is_terminal() {
         let stdin_text = io::read_to_string(io::stdin().lock())?;
         if !stdin_text.trim().is_empty() {
-            return Ok(stdin_text);
+            return Ok(CheckRulesSource::PipedJson(stdin_text));
         }
     }
     let home = std::env::var("HOME").map_err(|_| {
@@ -340,7 +417,9 @@ fn read_check_rules_input(
             "no stdin JSON and default ledger missing at {default_path}; usage: coord _ check-rules [--all] [--waiting-tsv PATH]"
         ))
     })?;
-    Ok(build_waiting_tsv_payload(&raw, scope_flag))
+    Ok(CheckRulesSource::DefaultLedger(build_waiting_tsv_payload(
+        &raw, scope_flag,
+    )))
 }
 
 fn build_waiting_tsv_payload(raw: &str, scope_flag: RulesScopeFlag) -> String {

@@ -9,6 +9,7 @@ mod coverage;
 mod freshness;
 mod github_sync;
 mod launchd;
+mod owner_work;
 mod passages;
 mod placement;
 pub use answers::{
@@ -66,6 +67,12 @@ pub use github_sync::{
 pub use launchd::{
     DEFAULT_LAUNCHD_LABEL, LaunchAgentSpec, LaunchdError, MAX_WATCH_INTERVAL_SECS,
     MIN_WATCH_INTERVAL_SECS, render_launchd_plist, validate_launchd_spec,
+};
+pub use owner_work::{
+    DEFAULT_PENDING_LAUNCH_SLA_SECS, DROPPED_OWNER_WORK_STALE_SECS, LaunchQueueState,
+    MAX_LAST_LINE_CHARS, OwnerQuestionPresence, OwnerWorkWatchInput, PendingLaunchRecord,
+    WorkerPresence, check_dropped_owner_work, check_pending_launches, is_terminal_task_state,
+    match_live_worker, match_open_owner_question,
 };
 pub use passages::{ByteRange, match_passages, unresolved_segments};
 pub use placement::{

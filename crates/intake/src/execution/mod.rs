@@ -9,17 +9,20 @@ pub use checks_cli::{check_brief, check_rules, ci_health};
 mod digest_store;
 mod exceptions;
 mod feedback;
-pub use feedback::feedback;
+pub use feedback::{LegacySyncMode, dropped_work_check, feedback};
 mod github_transport;
 pub use github_transport::{
     CommitInclusion, GhCliClient, GitHubClient, gh_deployed, gh_sync, launchd_plist,
     mark_github_deployed_with_client, sync_github_workboard_with_client,
 };
 mod handoffs;
+mod legacy_import;
+pub use legacy_import::{DEFAULT_PROJECT, LegacyDbPaths, migrate_legacy_dbs};
 mod monitor_loop;
 pub use monitor_loop::{
     WatchConfig, WatchMode, run_watch_cycle_with_client, run_watch_loop_with_client, watch,
 };
+mod owner_work_store;
 mod placement;
 pub use placement::placement;
 mod resume;
@@ -166,6 +169,9 @@ enum Admin {
         batch: Option<String>,
         now_ms: i64,
     },
+    ImportOwnerWork(owner_work_store::OwnerWorkImportBatch),
+    LinkOwnerWork(owner_work_store::OwnerWorkLinkInput),
+    QueuePendingLaunch(owner_work_store::QueueLaunchInput),
 }
 
 enum Change<'a> {
@@ -201,80 +207,10 @@ async fn apply(conn: &mut SqliteConnection, change: Change<'_>) -> Result<Value,
     let now = unix_seconds()?;
     let terms = Terms::load(conn).await?;
     match change {
-        Change::Owner(Admin::Attach { session }) => {
-            return terms.attach(conn, &session, now).await;
-        }
-        Change::Owner(Admin::Nominate {
-            session,
-            expected,
-            rotate_after,
-            expires_after,
-        }) => {
-            terms
-                .nominate(
-                    conn,
-                    &session,
-                    expected,
-                    now,
-                    rotate_after.unwrap_or(DEFAULT_ROTATE),
-                    expires_after.unwrap_or(DEFAULT_EXPIRY),
-                )
-                .await?;
-        }
-        Change::Owner(Admin::Signal { generation, reason }) => {
-            terms.signal(conn, generation, &reason).await?;
-        }
-        Change::Owner(Admin::Tracker { observed, tasks }) => {
-            return tracker::observe(conn, observed, tasks).await;
-        }
-        Change::Owner(Admin::RecordSync(sync)) => {
-            return tracker::record_sync(conn, sync).await;
-        }
-        Change::Owner(Admin::TrackerFreshness {
-            project,
-            now_ms,
-            max_age_seconds,
-        }) => {
-            return tracker::freshness(conn, project.as_deref(), now_ms, max_age_seconds).await;
-        }
-        Change::Owner(Admin::SyncWorkboard(batch)) => {
-            return workboard_sync::sync_workboard(conn, batch).await;
-        }
-        Change::Owner(Admin::MarkDeployed(input)) => {
-            return workboard_sync::mark_deployed(conn, input).await;
-        }
-        Change::Owner(Admin::LoadWorkboard { project }) => {
-            return workboard_sync::load_workboard(conn, &project).await;
-        }
-        Change::Owner(Admin::SaveStatusClocks { observed, body }) => {
-            return digest_store::save_status_clocks(conn, observed, &body).await;
-        }
-        Change::Owner(Admin::PublishDigest(input)) => {
-            return digest_store::publish_digest(conn, input).await;
-        }
-        Change::Owner(Admin::MarkChecksSeen { version, now_ms }) => {
-            return digest_store::mark_seen(conn, &version, now_ms).await;
-        }
-        Change::Owner(Admin::RecordTopicReport(input)) => {
-            return digest_store::record_topic_report(conn, input).await;
-        }
-        Change::Owner(Admin::LoadTopicReports { digests }) => {
-            return digest_store::load_topic_reports(conn, &digests).await;
-        }
-        Change::Owner(Admin::EnqueueAnswers(input)) => {
-            return answer_store::enqueue_batch(conn, input).await;
-        }
-        Change::Owner(Admin::MoveAnswers(input)) => {
-            return answer_store::move_batch(conn, input).await;
-        }
-        Change::Owner(Admin::ReportAnswer(input)) => {
-            return answer_store::report_answer(conn, input).await;
-        }
-        Change::Owner(Admin::RetargetAnswers(input)) => {
-            return answer_store::retarget_batch(conn, input).await;
-        }
-        Change::Owner(Admin::ListAnswers { batch, now_ms }) => {
-            return answer_store::list_answers(conn, batch.as_deref(), now_ms).await;
+        Change::Owner(admin) => {
+            if let Some(value) = apply_admin(conn, admin, &terms, now).await? {
+                return Ok(value);
+            }
         }
         Change::Activate(binding, checkpoint) => {
             if terms.authorize(binding, now)? == handoffs::Access::Candidate {
@@ -292,4 +228,73 @@ async fn apply(conn: &mut SqliteConnection, change: Change<'_>) -> Result<Value,
         }
     }
     Ok(Terms::load(conn).await?.summary(now))
+}
+
+async fn apply_admin(
+    conn: &mut SqliteConnection,
+    admin: Admin,
+    terms: &Terms,
+    now: i64,
+) -> Result<Option<Value>, AppError> {
+    let reply = match admin {
+        Admin::Attach { session } => terms.attach(conn, &session, now).await?,
+        Admin::Nominate {
+            session,
+            expected,
+            rotate_after,
+            expires_after,
+        } => {
+            terms
+                .nominate(
+                    conn,
+                    &session,
+                    expected,
+                    now,
+                    rotate_after.unwrap_or(DEFAULT_ROTATE),
+                    expires_after.unwrap_or(DEFAULT_EXPIRY),
+                )
+                .await?;
+            return Ok(None);
+        }
+        Admin::Signal { generation, reason } => {
+            terms.signal(conn, generation, &reason).await?;
+            return Ok(None);
+        }
+        Admin::Tracker { observed, tasks } => tracker::observe(conn, observed, tasks).await?,
+        Admin::RecordSync(sync) => tracker::record_sync(conn, sync).await?,
+        Admin::TrackerFreshness {
+            project,
+            now_ms,
+            max_age_seconds,
+        } => tracker::freshness(conn, project.as_deref(), now_ms, max_age_seconds).await?,
+        Admin::SyncWorkboard(batch) => workboard_sync::sync_workboard(conn, batch).await?,
+        Admin::MarkDeployed(input) => workboard_sync::mark_deployed(conn, input).await?,
+        Admin::LoadWorkboard { project } => workboard_sync::load_workboard(conn, &project).await?,
+        Admin::SaveStatusClocks { observed, body } => {
+            digest_store::save_status_clocks(conn, observed, &body).await?
+        }
+        Admin::PublishDigest(input) => digest_store::publish_digest(conn, input).await?,
+        Admin::MarkChecksSeen { version, now_ms } => {
+            digest_store::mark_seen(conn, &version, now_ms).await?
+        }
+        Admin::RecordTopicReport(input) => digest_store::record_topic_report(conn, input).await?,
+        Admin::LoadTopicReports { digests } => {
+            digest_store::load_topic_reports(conn, &digests).await?
+        }
+        Admin::EnqueueAnswers(input) => answer_store::enqueue_batch(conn, input).await?,
+        Admin::MoveAnswers(input) => answer_store::move_batch(conn, input).await?,
+        Admin::ReportAnswer(input) => answer_store::report_answer(conn, input).await?,
+        Admin::RetargetAnswers(input) => answer_store::retarget_batch(conn, input).await?,
+        Admin::ListAnswers { batch, now_ms } => {
+            answer_store::list_answers(conn, batch.as_deref(), now_ms).await?
+        }
+        Admin::ImportOwnerWork(batch) => {
+            owner_work_store::import_owner_work_snapshot(conn, batch).await?
+        }
+        Admin::LinkOwnerWork(input) => owner_work_store::link_owner_work(conn, input).await?,
+        Admin::QueuePendingLaunch(input) => {
+            owner_work_store::queue_pending_launch(conn, input, now).await?
+        }
+    };
+    Ok(Some(reply))
 }

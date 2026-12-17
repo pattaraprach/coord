@@ -14,10 +14,12 @@ mod error;
 mod evidence;
 mod execution;
 pub use execution::{
-    CommitInclusion, Coordinator, GhCliClient, GitHubClient, WatchConfig, WatchMode, administer,
-    check_brief, check_rules, ci_health, dispatch, feedback, gh_deployed, gh_sync, launchd_plist,
-    mark_github_deployed_with_client, placement, rotation, run_watch_cycle_with_client,
-    run_watch_loop_with_client, sync_github_workboard_with_client, watch,
+    CommitInclusion, Coordinator, DEFAULT_PROJECT, GhCliClient, GitHubClient, LegacyDbPaths,
+    LegacySyncMode, WatchConfig, WatchMode, administer, check_brief, check_rules, ci_health,
+    dispatch, dropped_work_check, feedback, gh_deployed, gh_sync, launchd_plist,
+    mark_github_deployed_with_client, migrate_legacy_dbs, placement, rotation,
+    run_watch_cycle_with_client, run_watch_loop_with_client, sync_github_workboard_with_client,
+    watch,
 };
 mod fault;
 mod messaging;
@@ -50,6 +52,13 @@ pub fn format_utc_iso(unix_secs: i64) -> String {
 pub struct Reply(CommandReply);
 
 impl Reply {
+    /// Wrap a pre-serialized successful JSON response.
+    pub fn from_preformatted_ok(json: String) -> Self {
+        Self(CommandReply {
+            success: true,
+            json,
+        })
+    }
     /// Returns the durable response or an explanation of the refusal.
     pub fn json(&self) -> &str {
         &self.0.json
