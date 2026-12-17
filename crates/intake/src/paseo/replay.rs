@@ -87,6 +87,16 @@ pub async fn read_page<R: TimelineReader + ?Sized>(
     observed_at: i64,
     agent: &AgentSnapshot,
 ) -> Result<SyncPagePayload, ReadPageError> {
+    read_page_with_optional_agent(reader, target, prior, observed_at, Some(agent)).await
+}
+
+pub(crate) async fn read_page_with_optional_agent<R: TimelineReader + ?Sized>(
+    reader: &mut R,
+    target: &PaseoSessionTarget,
+    prior: Option<&PriorCheckpoint>,
+    observed_at: i64,
+    agent: Option<&AgentSnapshot>,
+) -> Result<SyncPagePayload, ReadPageError> {
     let cursor = prior.and_then(|checkpoint| {
         checkpoint
             .epoch
@@ -101,8 +111,30 @@ pub async fn read_page<R: TimelineReader + ?Sized>(
         .fetch_timeline_page(&target.agent, cursor.as_ref(), TIMELINE_PAGE_LIMIT)
         .await?;
 
+    let resolved_agent = match agent.or(first.agent.as_ref()) {
+        Some(snapshot) if snapshot.id == target.agent => snapshot,
+        Some(snapshot) => {
+            return Err(ReadPageError::Unavailable(format!(
+                "unexpected agent snapshot {} for {}",
+                snapshot.id, target.agent
+            )));
+        }
+        None => {
+            return Err(ReadPageError::Unavailable(format!(
+                "agent {} not found",
+                target.agent
+            )));
+        }
+    };
+
     let Some(prior_cp) = prior else {
-        return Ok(normalize_page(&first, target, None, observed_at, agent)?);
+        return Ok(normalize_page(
+            &first,
+            target,
+            None,
+            observed_at,
+            resolved_agent,
+        )?);
     };
     let Some(prior_epoch) = prior_cp.epoch.as_deref().filter(|epoch| !epoch.is_empty()) else {
         return Ok(normalize_page(
@@ -110,7 +142,7 @@ pub async fn read_page<R: TimelineReader + ?Sized>(
             target,
             Some(prior_cp),
             observed_at,
-            agent,
+            resolved_agent,
         )?);
     };
 
@@ -120,7 +152,7 @@ pub async fn read_page<R: TimelineReader + ?Sized>(
             target,
             Some(prior_cp),
             observed_at,
-            agent,
+            resolved_agent,
         )?);
     }
 
@@ -131,7 +163,7 @@ pub async fn read_page<R: TimelineReader + ?Sized>(
         prior_epoch,
         &first.epoch,
         observed_at,
-        agent,
+        resolved_agent,
     )
     .await
 }

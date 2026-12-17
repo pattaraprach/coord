@@ -129,8 +129,15 @@ async fn fetch_with_client(
 ) -> Result<SyncPagePayload, ReadPageError> {
     let directory = client.list_hosts().await?;
     if directory.self_host.server_id == target.server {
-        let agent = require_agent(client.fetch_agent(&target.agent).await?, &target.agent)?;
-        return read_page(client, target, prior, now_secs, &agent).await;
+        let fetched = client.fetch_agent(&target.agent).await?;
+        return replay::read_page_with_optional_agent(
+            client,
+            target,
+            prior,
+            now_secs,
+            fetched.as_ref(),
+        )
+        .await;
     }
     let online = directory.hosts.iter().any(|host| {
         host.server_id.as_deref() == Some(target.server.as_str()) && host.status == "online"
@@ -140,28 +147,11 @@ async fn fetch_with_client(
     }
     let mut route = client.open_host_route(&target.server).await?;
     let outcome = async {
-        let agent = require_agent(route.fetch_agent(&target.agent).await?, &target.agent)?;
-        read_page(&mut route, target, prior, now_secs, &agent).await
+        let fetched = route.fetch_agent(&target.agent).await?;
+        replay::read_page_with_optional_agent(&mut route, target, prior, now_secs, fetched.as_ref())
+            .await
     }
     .await;
     let _ = route.close().await;
     outcome
-}
-
-fn require_agent(
-    fetched: Option<AgentSnapshot>,
-    agent_id: &str,
-) -> Result<AgentSnapshot, ReadPageError> {
-    let Some(agent) = fetched else {
-        return Err(ReadPageError::Unavailable(format!(
-            "agent {agent_id} not found"
-        )));
-    };
-    if agent.id != agent_id {
-        return Err(ReadPageError::Unavailable(format!(
-            "unexpected agent snapshot {} for {agent_id}",
-            agent.id
-        )));
-    }
-    Ok(agent)
 }
