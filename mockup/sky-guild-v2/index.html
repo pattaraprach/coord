@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en" data-theme="sky-guild">
+  <meta charset="utf-8" /><meta
+    name="viewport"
+    content="width=device-width,initial-scale=1"
+  />
+  <title>Sky Guild · Staff reports</title>
+  <link rel="icon" href="assets/ready.svg" /><link
+    rel="stylesheet"
+    href="style.css"
+  />
+  <header>
+    <strong>RSH ERP &nbsp; / &nbsp; Staff reports</strong>
+    <button id="appearance">
+      <svg
+        width="19"
+        height="19"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="2"
+      >
+        <path d="M12 2a10 10 0 1 0 0 20c4 0-2-7 4-7 10 0 6-13-4-13Z" />
+        <circle cx="7" cy="11" r="1" />
+        <circle cx="11" cy="7" r="1" />
+        <circle cx="16" cy="9" r="1" />
+      </svg>
+      Appearance
+    </button>
+  </header>
+  <main>
+    <details open id="review">
+      <summary>Review controls</summary>
+      <section class="bar">
+        <label
+          >All workers
+          <select id="all">
+            <option value="">Individual</option>
+          </select></label
+        >
+        <button id="burst">Trigger Impact Burst</button
+        ><button id="hover">Simulate Hover</button>
+        <label
+          ><input id="debug" type="checkbox" /> Show frames &amp; FPS</label
+        >
+      </section>
+    </details>
+    <div class="brand">
+      <img src="assets/guild-crest.webp" alt="" />
+      <div>
+        <small>ROYAL SILK HOLIDAYS</small>
+        <h1>The Sky Guild</h1>
+      </div>
+    </div>
+    <section id="crew" aria-label="Workshop"></section>
+    <details open id="specimens" class="paper">
+      <summary>Guild seals</summary>
+      <div id="strip"></div>
+      <button id="replay">Replay stamp press</button>
+    </details>
+    <section id="reports">
+      <div class="line">
+        <h2>Report board</h2>
+        <input
+          type="search"
+          placeholder="Search reports"
+          aria-label="Search reports"
+        />
+      </div>
+      <nav aria-label="Stage filter"></nav>
+      <div id="grid"></div>
+    </section>
+  </main>
+  <dialog id="report" aria-labelledby="heading">
+    <button class="close" aria-label="Close report">×</button
+    ><small>REPORT DETAILS</small>
+    <h2 id="heading"></h2>
+    <p id="description"></p>
+    <div id="track"></div>
+    <p id="note"></p>
+  </dialog>
+  <dialog id="themes" aria-labelledby="title">
+    <button class="close" aria-label="Close appearance">×</button>
+    <h2 id="title">Appearance</h2>
+    <p>Choose a theme for your report board.</p>
+    <div id="choices" role="group" aria-label="Themes"></div>
+    <p role="status"></p>
+  </dialog>
+  <script type="module" src="page.js"></script>
+</html>
