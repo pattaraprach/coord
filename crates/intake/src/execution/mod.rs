@@ -16,7 +16,7 @@ pub use digest_store::{
 };
 mod exceptions;
 mod feedback;
-pub use feedback::{LegacySyncMode, dropped_work_check, feedback};
+pub use feedback::{dropped_work_check, feedback};
 mod github_transport;
 pub use github_transport::{
     CommitInclusion, GhCliClient, GitHubClient, gh_deployed, gh_sync, launchd_plist,
@@ -26,7 +26,9 @@ mod handoffs;
 mod host_observer;
 pub use host_observer::{FleetObserverConfig, observe_fleet};
 mod legacy_import;
-pub use legacy_import::{DEFAULT_PROJECT, LegacyDbPaths, migrate_legacy_dbs};
+pub use legacy_import::{
+    DEFAULT_PROJECT, LegacyDbPaths, LegacySyncMode, SQLITE_ONLY_ENV, migrate_legacy_dbs,
+};
 mod monitor_loop;
 pub use monitor_loop::{
     WatchConfig, WatchMode, run_watch_cycle_with_client, run_watch_loop_with_client, watch,

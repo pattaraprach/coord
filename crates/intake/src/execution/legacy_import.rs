@@ -32,8 +32,49 @@ use super::{
 /// Default repository project key when migrating legacy `~/.rsh-coord/*.db` files.
 pub const DEFAULT_PROJECT: &str = "royalsilkholidays/rsh-erp";
 
+/// Environment flag that makes `coord.sqlite` the only store. When it is `1`, nothing reads
+/// or imports the legacy `~/.rsh-coord/*.db` files or the `<db>.answers.sqlite` and
+/// `<db>.briefings.sqlite` sidecars, so stale legacy rows cannot overwrite current edits.
+pub const SQLITE_ONLY_ENV: &str = "COORD_SQLITE_ONLY";
+
 const SIBLING_MONITOR_MAX_AGE_SECS: u64 = 180;
 const LEGACY_BRIEFING_FRESH_WINDOW_MS: u64 = 300_000;
+
+/// Whether dropped-work evaluation refreshes legacy `~/.rsh-coord/*.db` snapshots first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum LegacySyncMode {
+    /// Import legacy `SQLite` DBs if present before evaluating `coord.sqlite`.
+    RefreshIfPresent,
+    /// Evaluate strictly what is already stored in `coord.sqlite`.
+    CoordSqliteOnly,
+}
+
+impl LegacySyncMode {
+    /// The requested mode, unless `COORD_SQLITE_ONLY=1` forbids any legacy refresh.
+    pub(super) fn enforced(self) -> Self {
+        if sqlite_only() {
+            Self::CoordSqliteOnly
+        } else {
+            self
+        }
+    }
+}
+
+/// Whether `COORD_SQLITE_ONLY=1` is set for this process.
+pub(super) fn sqlite_only() -> bool {
+    std::env::var_os(SQLITE_ONLY_ENV).is_some_and(|value| value == "1")
+}
+
+/// Default legacy mode for `db_path`. Temporary databases and `COORD_SQLITE_ONLY=1`
+/// never read legacy files; any other database refreshes from them when present.
+pub(super) fn legacy_sync_mode_for_db(db_path: &str) -> LegacySyncMode {
+    if is_temp_db_path(db_path) {
+        LegacySyncMode::CoordSqliteOnly
+    } else {
+        LegacySyncMode::RefreshIfPresent.enforced()
+    }
+}
 
 /// Explicit paths for the three legacy `SQLite` databases being consolidated into `coord.sqlite`.
 #[derive(Debug, Clone)]
@@ -91,6 +132,11 @@ pub(super) async fn import_legacy_from_paths(
     paths: &LegacyDbPaths,
     now_secs: i64,
 ) -> Result<Value, AppError> {
+    if sqlite_only() {
+        return Err(AppError::Invalid(format!(
+            "{SQLITE_ONLY_ENV}=1: legacy import is disabled; coord.sqlite is the only store"
+        )));
+    }
     let now_ms = now_secs
         .checked_mul(1_000)
         .ok_or_else(|| AppError::Invalid("clock overflow".into()))?;
@@ -245,8 +291,9 @@ fn merge_live_fleet_agents(out: &mut LiveFleetAgents, parsed: &Value) {
 
 /// Read fresh (`< 300s` old) `check_digest` items from sibling `<db_path>.briefings.sqlite`
 /// in one read-only `SQLite` query, preserving all item fields (`results`, `topics`, `action`, etc.).
+/// Returns nothing when `COORD_SQLITE_ONLY=1`.
 pub(super) async fn read_fresh_legacy_briefing_items(db_path: &str, now_ms: i64) -> Vec<Value> {
-    if now_ms <= 0 {
+    if now_ms <= 0 || sqlite_only() {
         return Vec::new();
     }
     let path = PathBuf::from(format!("{db_path}.briefings.sqlite"));

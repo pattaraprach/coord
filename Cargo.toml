@@ -110,6 +110,7 @@ enum_glob_use = "allow"                  # use Enum::* inside a function that ma
 
 [dev-dependencies]
 tempfile = "3"
+sqlx.workspace = true
 tear-host = { git = "https://github.com/anomalyco/tear", rev = "1d895602e09b4cd4dd7b6e90430e2d589987c076" }
 
 [[example]]

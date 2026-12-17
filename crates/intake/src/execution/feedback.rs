@@ -15,20 +15,10 @@ use super::{
     checks_cli,
     digest_store::{self, TopicReportInput},
     dispatch,
-    legacy_import::{self, DEFAULT_PROJECT, LegacyDbPaths},
+    legacy_import::{self, DEFAULT_PROJECT, LegacyDbPaths, LegacySyncMode},
     owner_work_store::{self, OwnerWorkLinkInput, QueueLaunchInput},
     workflow_cli,
 };
-
-/// Whether dropped-work evaluation refreshes legacy `~/.rsh-coord/*.db` snapshots first.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum LegacySyncMode {
-    /// Import legacy `SQLite` DBs if present before evaluating `coord.sqlite`.
-    RefreshIfPresent,
-    /// Evaluate strictly what is already stored in `coord.sqlite`.
-    CoordSqliteOnly,
-}
 
 /// Evaluate DB-strict dropped owner work and overdue pending launches on `db_path`.
 pub async fn dropped_work_check(
@@ -545,7 +535,7 @@ async fn run_dropped_work_check(
     now_secs: i64,
 ) -> Result<CommandReply, AppError> {
     let effective_project = project.unwrap_or(DEFAULT_PROJECT);
-    if sync_mode == LegacySyncMode::RefreshIfPresent
+    if sync_mode.enforced() == LegacySyncMode::RefreshIfPresent
         && let Some(paths) = LegacyDbPaths::from_home(Some(effective_project))
     {
         let _ = legacy_import::import_legacy_from_paths(db_path, &paths, now_secs).await?;
@@ -891,7 +881,7 @@ async fn feedback_checks(
         .cloned()
         .unwrap_or_default();
 
-    if !legacy_import::is_temp_db_path(db_path)
+    if legacy_import::legacy_sync_mode_for_db(db_path) == LegacySyncMode::RefreshIfPresent
         && let Some(now_ms) = now_secs.checked_mul(1_000).filter(|&ms| ms > 0)
     {
         items.extend(legacy_import::read_fresh_legacy_briefing_items(db_path, now_ms).await);

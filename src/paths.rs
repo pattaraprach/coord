@@ -76,7 +76,12 @@ where
 
 /// Resolve the default `coord.sqlite` location from environment overrides or OS defaults.
 pub(crate) fn default_db_path() -> Option<PathBuf> {
-    resolve_db_path_with(env_var, platform_default_db_path)
+    default_db_path_with(env_var)
+}
+
+/// [`default_db_path`] with an injected environment lookup.
+pub(crate) fn default_db_path_with(lookup_env: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
+    resolve_db_path_with(lookup_env, platform_default_db_path)
 }
 
 /// Resolve an existing `coord.sqlite` path for commands that accept `_` as a placeholder DB argument.
