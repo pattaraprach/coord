@@ -466,6 +466,19 @@ fn resolve_staff_snapshot(m: &ArgMatches) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
+fn collect_allowed_tailscale_users() -> Vec<String> {
+    let mut users = Vec::new();
+    if let Ok(raw_env) = std::env::var("COORD_ALLOW_TAILSCALE_USER") {
+        for item in raw_env.split(',') {
+            let trimmed = item.trim().to_ascii_lowercase();
+            if !trimmed.is_empty() && !users.contains(&trimmed) {
+                users.push(trimmed);
+            }
+        }
+    }
+    users
+}
+
 fn build_serve_config(db_path: &str, m: &ArgMatches) -> http_server::ServeConfig {
     let port = m
         .get_one::<u16>("port")
@@ -487,6 +500,7 @@ fn build_serve_config(db_path: &str, m: &ArgMatches) -> http_server::ServeConfig
         owner_key_path,
         board_html_path: m.get_one::<String>("board-html").cloned(),
         allowed_hosts: collect_allowed_hosts(m),
+        allowed_tailscale_users: collect_allowed_tailscale_users(),
     }
 }
 

@@ -5,7 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import { BadgeCheck, FileCode, Image, X, RefreshCw, Search, FolderOpen } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { api } from "./Owner";
+import { api, authHeaders } from "./Owner";
 
 type Catalog = {
   references: Record<string, string[]>;
@@ -30,7 +30,7 @@ function usePreview(file: Item, token: string, enabled: boolean) {
     let src: string | undefined;
     async function load() {
       const res = await fetch("./api/files/" + file.id, {
-        headers: { Authorization: "Bearer " + token },
+        headers: authHeaders(token),
         signal: controller.signal,
         cache: "no-store",
         redirect: "error",

@@ -44,10 +44,16 @@ export function OwnerButton({ action, children }: { action: Action; children: Re
   );
 }
 
+export const PROXY_AUTH_TOKEN = "__tailscale__";
+
+export function authHeaders(key: string): Record<string, string> {
+  return key && key !== PROXY_AUTH_TOKEN ? { Authorization: "Bearer " + key } : {};
+}
+
 export async function api<T>(key: string, path: string, input?: object): Promise<T> {
   const response = await fetch("./api/" + path, {
     method: input ? "POST" : "GET",
-    headers: { Authorization: "Bearer " + key, "Content-Type": "application/json" },
+    headers: { ...authHeaders(key), "Content-Type": "application/json" },
     body: input && JSON.stringify(input),
     cache: "no-store",
     redirect: "error",

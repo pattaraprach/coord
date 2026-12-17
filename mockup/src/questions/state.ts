@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useRef, useState } from "react";
-import { api } from "@/components/Owner";
+import { api, authHeaders } from "@/components/Owner";
 import type { Navigate } from "@/components/Briefing";
 import type { Item } from "@/lib/inventory";
 
@@ -119,7 +119,7 @@ export function useAnswers(token: string, go: Navigate) {
     async function listen() {
       try {
         const response = await fetch("./api/question-events", {
-          headers: { Authorization: "Bearer " + token },
+          headers: authHeaders(token),
           signal: controller.signal,
           cache: "no-store",
           redirect: "error",

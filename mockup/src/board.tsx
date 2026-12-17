@@ -19,7 +19,7 @@ import { DetailDialog } from "./components/DetailDialog";
 import { Suggestions } from "@/components/Suggestions";
 import { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { OwnerContext, OwnerDialog, api, editor, type Action, type Editor } from "@/components/Owner";
+import { OwnerContext, OwnerDialog, PROXY_AUTH_TOKEN, api, editor, type Action, type Editor } from "@/components/Owner";
 import { Input } from "@/components/ui/input";
 import {
   LayoutDashboard,
@@ -130,7 +130,7 @@ function Board() {
   const desk=useAnswers(enabled?key:"",go)
   const queued = enabled && desk.queue.length > 0;
   const latest = useRef(0);
-  const load = async (token: string) => {
+  const load = async (token: string, silentOnUnauthorized = false) => {
     const request = ++latest.current;
     try {
       const fresh = await api<Snapshot>(token, "board");
@@ -138,6 +138,7 @@ function Board() {
       const route = location.pathname.match(/^\/p\/([a-z][a-z0-9-]*)\/$/);
       if (route && fresh.workspace?.current !== route[1]) throw new Error("Project mismatch. Reopen the workspace.");
       sessionStorage.setItem("owner", token);
+      if (token !== key) setKey(token);
       setData(fresh);
       setError("");
     } catch (e) {
@@ -146,12 +147,22 @@ function Board() {
         sessionStorage.removeItem("owner");
         setKey("");
         setData(null);
+        if (silentOnUnauthorized) {
+          setError("");
+          return;
+        }
       }
       setError(e instanceof Error ? e.message : "Refresh failed.");
     }
   };
+  const probedProxy = useRef(false);
   useEffect(() => {
-    if (key) void load(key);
+    if (key) {
+      void load(key);
+    } else if (online && !probedProxy.current) {
+      probedProxy.current = true;
+      void load(PROXY_AUTH_TOKEN, true);
+    }
   }, [key]);
   const staticOverview = !online && view.page === "overview";
   useEffect(() => {

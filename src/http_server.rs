@@ -40,6 +40,7 @@ pub(crate) struct ServeConfig {
     pub(crate) owner_key_path: String,
     pub(crate) board_html_path: Option<String>,
     pub(crate) allowed_hosts: Vec<String>,
+    pub(crate) allowed_tailscale_users: Vec<String>,
 }
 
 struct AppState {
@@ -48,6 +49,8 @@ struct AppState {
     owner_key: String,
     board_html: Option<String>,
     allowed_hosts: Vec<String>,
+    allowed_tailscale_hosts: Vec<String>,
+    allowed_tailscale_users: Vec<String>,
     train: TrainReader,
     artifacts: ArtifactStore,
     question_events: QuestionEventBus,
@@ -141,6 +144,8 @@ where
     let local_addr = listener.local_addr()?;
     let port = local_addr.port();
     let allowed_hosts = build_allowed_hosts(local_addr, &config.allowed_hosts);
+    let allowed_tailscale_hosts = build_remote_allowed_hosts(port, &config.allowed_hosts);
+    let allowed_tailscale_users = normalize_tailscale_users(&config.allowed_tailscale_users);
     writeln!(
         io::stdout().lock(),
         "{}",
@@ -157,6 +162,8 @@ where
         owner_key,
         board_html,
         allowed_hosts,
+        allowed_tailscale_hosts,
+        allowed_tailscale_users,
         train: TrainReader::from_env(),
         artifacts: ArtifactStore::from_env(),
         question_events,
@@ -225,11 +232,11 @@ fn check_request_security(state: &AppState, req: &Request) -> Option<Response> {
     }
 
     let mut hosts = headers.get_all(header::HOST).iter();
-    let host_ok = hosts
+    let host_header = hosts
         .next()
         .and_then(|v| v.to_str().ok())
-        .is_some_and(|h| is_allowed_host(&state.allowed_hosts, h))
-        && hosts.next().is_none();
+        .filter(|_| hosts.next().is_none());
+    let host_ok = host_header.is_some_and(|h| is_allowed_host(&state.allowed_hosts, h));
     let mut origin_count = 0usize;
     let mut origin_ok = true;
     for val in headers.get_all(header::ORIGIN) {
@@ -257,7 +264,9 @@ fn check_request_security(state: &AppState, req: &Request) -> Option<Response> {
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
-    if !coord_intake::verify_owner_bearer(auth, &state.owner_key) {
+    let auth_ok = coord_intake::verify_owner_bearer(auth, &state.owner_key)
+        || host_header.is_some_and(|h| has_valid_tailscale_user(state, headers, h));
+    if !auth_ok {
         return Some(json_response(StatusCode::UNAUTHORIZED, json!({})));
     }
 
@@ -295,9 +304,17 @@ fn build_allowed_hosts(local_addr: SocketAddr, configured: &[String]) -> Vec<Str
             push_unique(&mut allowed, bare.to_owned());
         }
     }
+    for host in build_remote_allowed_hosts(port, configured) {
+        push_unique(&mut allowed, host);
+    }
+    allowed
+}
+
+fn build_remote_allowed_hosts(port: u16, configured: &[String]) -> Vec<String> {
+    let mut allowed = Vec::new();
     for raw in configured {
         let normalized = raw.trim().to_ascii_lowercase();
-        if normalized.is_empty() {
+        if normalized.is_empty() || is_loopback_host(&normalized) {
             continue;
         }
         if !has_explicit_port(&normalized) {
@@ -308,6 +325,49 @@ fn build_allowed_hosts(local_addr: SocketAddr, configured: &[String]) -> Vec<Str
         push_unique(&mut allowed, normalized);
     }
     allowed
+}
+
+fn is_loopback_host(normalized: &str) -> bool {
+    let bare = normalized
+        .strip_prefix('[')
+        .and_then(|rest| rest.split(']').next())
+        .unwrap_or_else(|| normalized.split(':').next().unwrap_or(normalized));
+    matches!(bare, "127.0.0.1" | "localhost" | "::1")
+}
+
+fn normalize_tailscale_users(configured: &[String]) -> Vec<String> {
+    let mut users = Vec::new();
+    for raw in configured {
+        let normalized = raw.trim().to_ascii_lowercase();
+        if !normalized.is_empty() {
+            push_unique(&mut users, normalized);
+        }
+    }
+    users
+}
+
+fn has_valid_tailscale_user(state: &AppState, headers: &axum::http::HeaderMap, host: &str) -> bool {
+    if state.allowed_tailscale_users.is_empty()
+        || !is_allowed_host(&state.allowed_tailscale_hosts, host)
+    {
+        return false;
+    }
+    let mut logins = headers.get_all("tailscale-user-login").iter();
+    let Some(login) = logins
+        .next()
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return false;
+    };
+    if logins.next().is_some() {
+        return false;
+    }
+    state
+        .allowed_tailscale_users
+        .iter()
+        .any(|allowed| allowed.eq_ignore_ascii_case(login))
 }
 
 fn push_unique(list: &mut Vec<String>, value: String) {
@@ -1099,5 +1159,78 @@ mod tests {
         let err = load_board_shell(missing.to_str().expect("path")).unwrap_err();
         assert!(err.to_string().contains("failed to load --board-html"));
         assert!(load_board_shell("   ").is_err());
+    }
+
+    #[test]
+    fn tailscale_user_auth_requires_allowlisted_user_single_header_and_remote_host() {
+        let local_addr: SocketAddr = "127.0.0.1:7840".parse().expect("addr");
+        let configured = vec!["rsh-coord-vps.taila732f9.ts.net".to_owned()];
+        let state = AppState {
+            db_path: ":memory:".to_owned(),
+            monitor_json_path: None,
+            owner_key: "a".repeat(64),
+            board_html: None,
+            allowed_hosts: build_allowed_hosts(local_addr, &configured),
+            allowed_tailscale_hosts: build_remote_allowed_hosts(7840, &configured),
+            allowed_tailscale_users: normalize_tailscale_users(&["Pattaraprach@GitHub".to_owned()]),
+            train: TrainReader::from_env(),
+            artifacts: ArtifactStore::from_env(),
+            question_events: QuestionEventBus::new(),
+        };
+
+        let make_req = |host: &str, ts_users: &[&str]| {
+            let mut builder = Request::builder()
+                .method(Method::GET)
+                .uri("/api/board")
+                .header(header::HOST, host);
+            for user in ts_users {
+                builder = builder.header("Tailscale-User-Login", *user);
+            }
+            builder.body(axum::body::Body::empty()).expect("req")
+        };
+
+        assert!(
+            check_request_security(
+                &state,
+                &make_req("rsh-coord-vps.taila732f9.ts.net", &["pattaraprach@github"])
+            )
+            .is_none()
+        );
+        assert_eq!(
+            check_request_security(
+                &state,
+                &make_req("rsh-coord-vps.taila732f9.ts.net", &["other@github"])
+            )
+            .expect("wrong user rejected")
+            .status(),
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            check_request_security(
+                &state,
+                &make_req(
+                    "rsh-coord-vps.taila732f9.ts.net",
+                    &["pattaraprach@github", "pattaraprach@github"]
+                )
+            )
+            .expect("duplicate header rejected")
+            .status(),
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            check_request_security(
+                &state,
+                &make_req("127.0.0.1:7840", &["pattaraprach@github"])
+            )
+            .expect("loopback host cannot bypass bearer auth")
+            .status(),
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            check_request_security(&state, &make_req("rsh-coord-vps.taila732f9.ts.net", &[]))
+                .expect("missing header rejected")
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
     }
 }
