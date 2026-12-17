@@ -115,9 +115,9 @@ const historyColumns: ColumnDef<DataGridFeatures, Deploy>[] = [
   {
     id: "at",
     accessorKey: "at",
-    header: sortable<Deploy>("Last merge"),
+    header: sortable<Deploy>("Date"),
     size: 150,
-    cell: ({ row }) => <span className="tabular-nums">{time(row.original.at)}</span>,
+    cell: ({ row }) => <span className="tabular-nums">{row.original.at ? time(row.original.at) : "—"}</span>,
   },
   {
     id: "sha",
@@ -188,7 +188,7 @@ function History({ deploys, now }: { deploys: Deploy[]; now: number }) {
             {picked && (
               <>
                 <p className="text-xs text-muted-foreground tabular-nums">
-                  Commit {picked.sha} · newest merge {time(picked.at)} Bangkok
+                  Commit {picked.sha}{picked.at ? " · " + time(picked.at) + " Bangkok" : ""}
                 </p>
                 <Changelog items={picked.items} now={now} />
               </>
@@ -233,7 +233,8 @@ export function ReleaseCockpit({
           <p className="text-3xl font-semibold tracking-tight tabular-nums">{view.liveVersion ?? "Unknown"}</p>
           <p className="text-xs text-muted-foreground tabular-nums">
             {current
-              ? "Commit " + current.sha.slice(0, 8) + " · " + current.items.length + " PRs · newest merge " + time(current.at)
+              ? "Commit " + current.sha.slice(0, 8) + " · " + (current.items.length ? current.items.length + " PRs" : "No linked PRs") +
+                (current.at ? " · " + time(current.at) : "")
               : "No deployment recorded"}
           </p>
         </div>

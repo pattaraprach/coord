@@ -43,7 +43,7 @@ import { Appearance, restoreTheme } from "@/appearance/Appearance";
 restoreTheme();
 
 const current = () => Math.floor(Date.now() / 1000);
-const stale = (at: number | null, now: number) => at === null || at > now || now - at > 180;
+const stale = (at: number | null, now: number) => at === null || at - now > 30 || now - at > 240;
 function Session({ feed, now, main }: { feed: Feed; now: number; main: boolean }) {
   const signal = stale(feed.observed_at, now) ? "stale" : feed.signal;
   const active = signal === "running" || signal === "idle";
@@ -107,12 +107,50 @@ function initialKey() {
   if (!online) return "";
   const key = location.hash.slice(1);
   if (key) history.replaceState(null, "", location.pathname);
-  return key || sessionStorage.getItem("owner") || "";
+  try {
+    return key || sessionStorage.getItem("owner") || "";
+  } catch {
+    return key;
+  }
+}
+
+const cachePrefix = "coord:board:v1:";
+const cachePath = cachePrefix + location.pathname;
+
+function cachedSnapshot(key: string): Snapshot | null {
+  if (!key) return null;
+  try {
+    if (sessionStorage.getItem("owner") !== key) return null;
+    const cached: Snapshot | null = JSON.parse(sessionStorage.getItem(cachePath) ?? "null");
+    if (!cached) return null;
+    const lists = [cached.feeds, cached.messages, cached.requests, cached.work, cached.relays, cached.suggestions, cached.links];
+    return lists.every(Array.isArray) ? cached : null;
+  } catch {
+    return null;
+  }
+}
+
+function remember(owner: string, data: Snapshot | null) {
+  try {
+    if (!data || sessionStorage.getItem("owner") !== owner) {
+      for (const path of Object.keys(sessionStorage)) {
+        if (path.startsWith(cachePrefix)) sessionStorage.removeItem(path);
+      }
+    }
+    if (!data) {
+      sessionStorage.removeItem("owner");
+      return;
+    }
+    sessionStorage.setItem("owner", owner);
+    sessionStorage.removeItem(cachePath);
+    sessionStorage.setItem(cachePath, JSON.stringify(data));
+  } catch {}
 }
 
 function Board() {
-  const [data, setData] = useState(typeof snapshot === "object" ? snapshot : null);
   const [key, setKey] = useState(initialKey);
+  const [data, setData] = useState(() => (typeof snapshot === "string" ? null : snapshot ?? cachedSnapshot(key)));
+  const [loading, setLoading] = useState(online);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   useEffect(() => {
@@ -133,19 +171,21 @@ function Board() {
   const latest = useRef(0);
   const load = async (token: string, silentOnUnauthorized = false) => {
     const request = ++latest.current;
+    setLoading(true);
     try {
       const fresh = await api<Snapshot>(token, "board");
       if (request !== latest.current) return;
       const route = location.pathname.match(/^\/p\/([a-z][a-z0-9-]*)\/$/);
       if (route && fresh.workspace?.current !== route[1]) throw new Error("Project mismatch. Reopen the workspace.");
-      sessionStorage.setItem("owner", token);
+      remember(token, fresh);
       if (token !== key) setKey(token);
+      setNow(current());
       setData(fresh);
       setError("");
     } catch (e) {
       if (request !== latest.current) return;
       if (e instanceof Error && e.message === "Owner key required") {
-        sessionStorage.removeItem("owner");
+        remember("", null);
         setKey("");
         setData(null);
         if (silentOnUnauthorized) {
@@ -154,13 +194,15 @@ function Board() {
         }
       }
       setError(e instanceof Error ? e.message : "Refresh failed.");
+    } finally {
+      if (request === latest.current) setLoading(false);
     }
   };
   const probedProxy = useRef(false);
   useEffect(() => {
-    if (key) {
+    if (key && !latest.current) {
       void load(key);
-    } else if (online && !probedProxy.current) {
+    } else if (online && !key && !probedProxy.current) {
       probedProxy.current = true;
       void load(PROXY_AUTH_TOKEN, true);
     }
@@ -201,19 +243,28 @@ function Board() {
     if (project) document.title = project.name + " · Coord";
   }, [project]);
   if (typeof snapshot === "string") return <p>Build a private snapshot with scripts/watch and the --board option.</p>;
+  if (!data && loading)
+    return (
+      <main className="grid min-h-[60vh] place-items-center">
+        <p role="status" className="flex items-center gap-3 text-sm font-medium text-muted-foreground">
+          <RefreshCw className="size-4 animate-spin" /> Loading workspace…
+        </p>
+      </main>
+    );
   if (!data)
     return (
       <main className="mx-auto mt-[20vh] max-w-sm space-y-5 p-5">
         <h1 className="text-2xl font-semibold">Coord</h1>
         {error && <p role="alert">{error}</p>}
-        {key ? (
-          <Button onClick={() => void load(key)}>Reload workspace</Button>
-        ) : (
+        {(error || !probedProxy.current) && (
+          <Button onClick={() => void load(key || PROXY_AUTH_TOKEN, !key)}>Reload workspace</Button>
+        )}
+        {!key && (
           <form
             className="space-y-3"
             onSubmit={(e) => {
               e.preventDefault();
-              setKey(String(new FormData(e.currentTarget).get("key")).trim());
+              void load(String(new FormData(e.currentTarget).get("key")).trim());
             }}
           >
             <p className="text-sm text-muted-foreground">
@@ -270,6 +321,12 @@ function Board() {
   const navigation = pages.filter(([id]) => id !== "questions" || enabled);
   const monitor = data.monitor;
   const watching = monitor?.watching ?? feeds.map((f) => f.source);
+  const configured = feeds.find((feed) => feed.source === monitor?.coordinator);
+  const live = (feed: Feed) => !stale(feed.observed_at, now) && (feed.signal === "running" || feed.signal === "idle");
+  const coordinator = configured && live(configured)
+    ? configured
+    : feeds.find((feed) => watching.includes(feed.source) && live(feed)) ?? feeds.find(live) ?? configured;
+  const coordinatorSignal = coordinator && (stale(coordinator.observed_at, now) ? "stale" : coordinator.signal);
   const previous = feeds.filter((f) => !watching.includes(f.source));
   const sessions = (
     <>
@@ -277,7 +334,7 @@ function Board() {
         {watching.map((source) => {
           const feed = feeds.find((f) => f.source === source);
           return feed ? (
-            <Session key={source} feed={feed} now={now} main={source === monitor?.coordinator} />
+            <Session key={source} feed={feed} now={now} main={feed === coordinator} />
           ) : (
             <li key={source} className="py-2 text-xs text-attention-ink">
               {sourceName(source)} · Awaiting first check
@@ -365,17 +422,14 @@ function Board() {
             </DetailDialog>
           </nav>
           <div className="mt-auto hidden px-4 pb-5 md:block">
-            {feeds.filter(feed => feed.source === monitor?.coordinator).map(feed => {
-              const signal = stale(feed.observed_at, now) ? "stale" : feed.signal;
-              return (
-                <button key={feed.source} onClick={() => go("operations")} className="flex w-full items-center gap-2 border-b py-3 text-left">
-                  {signal === "running" || signal === "idle"
-                    ? <CoordinatorIcon signal={signal} />
-                    : <Radio size={18}/>}
-                  <span className="text-xs font-medium">Coordinator<span className="block capitalize text-muted-foreground">{words(signal)}</span></span>
-                </button>
-              );
-            })}
+            {coordinatorSignal && (
+              <button onClick={() => go("operations")} className="flex w-full items-center gap-2 border-b py-3 text-left">
+                {coordinatorSignal === "running" || coordinatorSignal === "idle"
+                  ? <CoordinatorIcon signal={coordinatorSignal} />
+                  : <Radio size={18}/>}
+                <span className="text-xs font-medium">Coordinator<span className="block capitalize text-muted-foreground">{words(coordinatorSignal)}</span></span>
+              </button>
+            )}
             <p className="mt-4 text-xs text-muted-foreground">{key ? "Private workspace" : "Read-only snapshot"}</p>
           </div>
         </aside>
@@ -411,9 +465,11 @@ function Board() {
                 size="icon-sm"
                 variant="ghost"
                 aria-label="Refresh board"
+                aria-busy={loading}
+                disabled={loading}
                 onClick={() => (key ? void load(key) : location.reload())}
               >
-                <RefreshCw />
+                <RefreshCw className={loading ? "animate-spin" : undefined} />
               </Button>
               <Appearance />
             </div>
