@@ -94,3 +94,58 @@ test('a cross-session receipt or changed shadow preview cannot stand in for the 
     assert.equal(report.unverified, 1)
   }
 })
+
+test('late insertion of an older line requires exact post-start proof in the selected session', async t => {
+  const old = '2026-12-11T01:00:00Z\twork->main\tSTALLED W31'
+  const saved = { ...receipt, text: '[ledger] ' + old }
+  const path = fixture(t, { body: '', message: saved })
+  const samples = ['local', 'host'].map(host => ({ body: old, host, hash: 'new' }))
+  recordTrial(path + '.relay/shadow.sqlite', {
+    start, at: start + 700000, samples, target: source, messages: [saved], healthy: true
+  })
+  const audit = (ms, value = saved.text) => latencyAudit(path, 6767, timeline([user(1,'one'), user(2,value,ms)]))
+  const report = await audit(650000)
+  assert.equal(report.unreceived, 1)
+  assert.equal(report.onTime, 0)
+  assert.deepEqual(report.preTrialLinesReceived, [{ id: 1, receipt: 12, part: 0, at: start + 650000 }])
+  for (const ms of [-5000,701000]) assert.deepEqual((await audit(ms)).preTrialLinesReceived, [])
+  assert.deepEqual((await audit(650000, saved.text + '!')).preTrialLinesReceived, [])
+  assert.doesNotMatch(JSON.stringify(report), /W31|successor/)
+})
+
+test('a shared clipped prefix cannot prove either distinct line, even with two timeline receipts', async t => {
+  const prefix = (line + 'a'.repeat(240)).slice(0,240)
+  const body = prefix + 'first\n' + prefix + 'second'
+  const message = { ...receipt, text: '[ledger] ' + prefix }
+  const path = fixture(t, { body, message })
+  const other = { ...message, id: 13, text: 'later\n' + message.text }
+  const db = new DatabaseSync(path)
+  db.prepare('INSERT INTO receipts VALUES(?,?,3,?)').run(other.id, source, other.text)
+  db.close()
+  recordTrial(path + '.relay/shadow.sqlite', {
+    start, at: start + 700000, samples: ['local','host'].map(host => ({ body, host, hash:'same' })),
+    target: source, messages: [message,other], healthy: true
+  })
+  const audit = third => latencyAudit(path, 6767, timeline([user(1,'one'),user(2,message.text),user(3,third)]))
+  const report = await audit(other.text)
+  assert.deepEqual([report.unreceived,report.unmatchedPreviews,report.matchedParts,report.onTime], [2,2,0,0])
+  assert.deepEqual(report.ambiguousParts.map(p => [p.receipt, p.candidates]), [[12,[1,2]],[13,[1,2]]])
+  assert.equal((await audit('changed')).ambiguousParts.length, 1)
+  assert.doesNotMatch(JSON.stringify(report), /private detail|successor/)
+})
+
+test('minute precision only proves a deadline when the entire possible interval agrees', async t => {
+  const body = line.replace('00:00:00Z', '00:00Z')
+  const message = { ...receipt, text: '[ledger] ' + body }
+  const path = fixture(t, { body: '', message: { ...receipt, id: 11, text: 'hello' }, saved: message })
+  recordTrial(path + '.relay/shadow.sqlite', {
+    start, at: start + 700000, samples: ['local','host'].map(host => ({ body, host, hash:'new' })),
+    target: source, messages: [message], healthy: true
+  })
+  for (const [ms, expected] of [[300000,[1,0,0]],[300001,[0,0,1]],[360000,[0,1,0]]]) {
+    const report = await latencyAudit(path,6767,timeline([user(1,'one'), user(2,message.text,ms)]))
+    assert.deepEqual([report.onTime,report.late,report.unverified], expected)
+    assert.deepEqual(report.minuteBounds, [{id:1,receipt:12,lowerMs:ms-59999,upperMs:ms}])
+    assert.equal(report.maxTransportMs, null)
+  }
+})

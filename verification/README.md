@@ -90,4 +90,6 @@ The regular Node tests exercise priority delivery during slow reads and checks, 
 
 Run `node verification/relay-latency.mjs "$DB"` on the Mac. The command compares local Paseo timestamps with the shadow database. Require a complete window, check coverage and exclusions with `coord-feedback relay`, then examine any unmatched or late records. A recorded delay and a delivery delay are separate measurements. Keep the existing relay active during comparison.
 
+The audit preserves the raw comparison counts. For an unmatched line dated before the window, `preTrialLinesReceived` requires the full line in the selected session during the trial. For a clipped prefix shared by multiple lines, `ambiguousParts` lists possible IDs. Even equal numbers of lines and receipts cannot establish one-to-one delivery. When a timestamp omits seconds, `minuteBounds` records the possible delay range. Only a range entirely within five minutes counts as on time. The maximum exact delay excludes those ranges.
+
 Run `node verification/worker-recovery-trial.mjs /absolute/private/new-proof.json` for a local contention and restart trial. The test uses a separate database and two real local workers. It interrupts only its own child processes. The proof excludes customer data and grants no new work.
