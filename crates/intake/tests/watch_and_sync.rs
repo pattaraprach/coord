@@ -77,6 +77,7 @@ fn sample_open_pr(number: i64, branch: &str) -> FetchedOpenPr {
         checks: "success".to_owned(),
         branch: branch.to_owned(),
         base: "main".to_owned(),
+        head_sha: format!("{number:040x}"),
         updated_at: "2026-12-17T03:00:00Z".to_owned(),
     }
 }

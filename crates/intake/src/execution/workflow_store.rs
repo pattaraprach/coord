@@ -250,16 +250,75 @@ pub(super) async fn upsert_playbook_runs(
     Ok(runs.len())
 }
 
-/// Load active or recently failed playbook runs from `playbook_runs` in 1 query.
+/// Replace active `held`/`queued` stack slots with a replayed snapshot in 2 O(1) SQL statements.
+pub(super) async fn seed_stack_slots(
+    conn: &mut SqliteConnection,
+    entries: &[StackSlotEntry],
+    now_secs: i64,
+) -> Result<Value, AppError> {
+    sqlx::query("DELETE FROM stack_slots WHERE status IN ('held', 'queued')")
+        .execute(&mut *conn)
+        .await?;
+    if !entries.is_empty() {
+        let encoded = serde_json::to_string(
+            &entries
+                .iter()
+                .map(|e| {
+                    let status = match e.status {
+                        StackSlotState::Held => "held",
+                        StackSlotState::Queued => "queued",
+                        _ => "released",
+                    };
+                    json!({
+                        "host": e.host,
+                        "worker": e.worker,
+                        "task_id": e.task_id,
+                        "priority": e.priority.as_str(),
+                        "status": status,
+                        "requested_at": e.requested_at,
+                        "granted_at": if status == "held" { Some(e.requested_at) } else { None }
+                    })
+                })
+                .collect::<Vec<_>>(),
+        )?;
+        sqlx::query(
+            "INSERT INTO stack_slots \
+             (host, worker, task_id, priority, status, requested_at, granted_at, updated_at) \
+             SELECT json_extract(j.value, '$.host'), json_extract(j.value, '$.worker'), \
+                    COALESCE(json_extract(j.value, '$.task_id'), ''), \
+                    json_extract(j.value, '$.priority'), json_extract(j.value, '$.status'), \
+                    CAST(json_extract(j.value, '$.requested_at') AS INTEGER), \
+                    json_extract(j.value, '$.granted_at'), ? \
+             FROM json_each(?) AS j \
+             WHERE true \
+             ON CONFLICT(host, worker) DO UPDATE SET \
+               task_id = excluded.task_id, priority = excluded.priority, status = excluded.status, \
+               requested_at = excluded.requested_at, granted_at = excluded.granted_at, \
+               updated_at = excluded.updated_at",
+        )
+        .bind(now_secs)
+        .bind(encoded)
+        .execute(&mut *conn)
+        .await?;
+    }
+    let slots = list_stack_slots_for_host(conn, None).await?;
+    Ok(json!({ "seeded": entries.len(), "slots": slots }))
+}
+
+/// Load active or recently failed playbook runs from `playbook_runs` in 1 query,
+/// preferring the authoritative GitHub `headRefOid` from `tracker_prs.head_sha`.
 pub(super) async fn load_active_playbook_runs(
     conn: &mut SqliteConnection,
 ) -> Result<Vec<PlaybookRunSnapshot>, AppError> {
     let rows = sqlx::query(
-        "SELECT run_id, host, playbook, worker, task_id, pr_number, status, current_step, \
-                head_sha, provider, model, waiting_question, failure_class, evidence_path \
-         FROM playbook_runs \
-         WHERE status IN ('running', 'waiting', 'failed') \
-         ORDER BY updated_at DESC",
+        "SELECT r.run_id, r.host, r.playbook, r.worker, r.task_id, r.pr_number, r.status, \
+                r.current_step, \
+                CASE WHEN COALESCE(p.head_sha, '') != '' THEN p.head_sha ELSE r.head_sha END AS head_sha, \
+                r.provider, r.model, r.waiting_question, r.failure_class, r.evidence_path \
+         FROM playbook_runs r \
+         LEFT JOIN tracker_prs p ON p.n = r.pr_number AND p.state = 'open' \
+         WHERE r.status IN ('running', 'waiting', 'failed') \
+         ORDER BY r.updated_at DESC",
     )
     .fetch_all(conn)
     .await?;

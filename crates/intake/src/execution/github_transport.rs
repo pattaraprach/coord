@@ -22,7 +22,7 @@ use super::{
 
 const MAX_CONCURRENT_GH_CALLS: usize = 6;
 
-const OPEN_PR_FIELDS: &str = "number,title,state,isDraft,mergeStateStatus,headRefName,baseRefName,updatedAt,statusCheckRollup";
+const OPEN_PR_FIELDS: &str = "number,title,state,isDraft,mergeStateStatus,headRefName,headRefOid,baseRefName,updatedAt,statusCheckRollup";
 
 const CLOSED_PR_FIELDS: &str = "state,title,mergeCommit,mergedAt,headRefName,baseRefName,updatedAt";
 
@@ -80,6 +80,8 @@ struct GhOpenPrJson {
     merge_state_status: String,
     #[serde(default, rename = "headRefName")]
     head_ref_name: String,
+    #[serde(default, rename = "headRefOid")]
+    head_ref_oid: String,
     #[serde(default, rename = "baseRefName")]
     base_ref_name: String,
     #[serde(default, rename = "updatedAt")]
@@ -202,6 +204,7 @@ impl GitHubClient for GhCliClient {
                     checks,
                     branch: pr.head_ref_name,
                     base: pr.base_ref_name,
+                    head_sha: pr.head_ref_oid,
                     updated_at: pr.updated_at,
                 }
             })
@@ -427,6 +430,7 @@ fn build_sync_batch(
                 branch: pr.branch,
                 base: pr.base,
                 pushed: pr.pushed,
+                head_sha: pr.head_sha,
                 merged_sha: pr.merged_sha,
                 merged_at: pr.merged_at,
                 live: pr.live,

@@ -238,7 +238,7 @@ pub fn check_dropped_owner_work(
     now_secs: i64,
 ) -> Vec<CoordinatorFinding> {
     let mut seen = BTreeSet::new();
-    let mut findings = Vec::new();
+    let mut scored: Vec<(i64, CoordinatorFinding)> = Vec::new();
     for item in items {
         if is_terminal_task_state(&item.state) || !seen.insert(item.task_id.clone()) {
             continue;
@@ -264,24 +264,48 @@ pub fn check_dropped_owner_work(
         if triggers.is_empty() {
             continue;
         }
+        let last_date = item.last_activity_secs.map_or_else(
+            || "unknown".to_owned(),
+            |ts| crate::format_unix_iso_utc(ts).chars().take(10).collect(),
+        );
+        let title = compact_short_title(&item.title);
         let excerpt = compact_last_line(&item.last_line, &item.title);
-        findings.push(CoordinatorFinding {
-            id: format!("dropped-owner-work/{}", item.task_id),
-            category: "dropped-owner-work".to_owned(),
-            severity: FindingSeverity::High,
-            reason: format!(
-                "Dropped owner work {} ({}) — last line: {}",
-                item.task_id,
-                triggers.join("; "),
-                excerpt
-            ),
-            action: format!(
-                "Staff {} (coord-feedback queue-launch), open an oq item if genuinely waiting on owner, or update/close the task.",
-                item.task_id
-            ),
-        });
+        let sort_ts = item.last_activity_secs.unwrap_or(0);
+        scored.push((
+            sort_ts,
+            CoordinatorFinding {
+                id: format!("dropped-owner-work/{}", item.task_id),
+                category: "dropped-owner-work".to_owned(),
+                severity: FindingSeverity::High,
+                reason: format!(
+                    "Dropped owner work {} \"{}\" [last {}] ({}) — last line: {}",
+                    item.task_id,
+                    title,
+                    last_date,
+                    triggers.join("; "),
+                    excerpt
+                ),
+                action: format!(
+                    "Staff {} (coord-feedback queue-launch), open an oq item if genuinely waiting on owner, or update/close the task.",
+                    item.task_id
+                ),
+            },
+        ));
     }
-    findings
+    scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.id.cmp(&b.1.id)));
+    scored.into_iter().map(|(_, f)| f).collect()
+}
+
+fn compact_short_title(title: &str) -> String {
+    let trimmed = title.split_whitespace().collect::<Vec<_>>().join(" ");
+    if trimmed.is_empty() {
+        return "untitled".to_owned();
+    }
+    let mut out: String = trimmed.chars().take(52).collect();
+    if trimmed.chars().count() > 52 {
+        out.push_str("...");
+    }
+    out
 }
 
 /// Flag structured pending launches that have not started within their deadline (default 30 min).

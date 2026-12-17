@@ -89,5 +89,6 @@ pub use workflow_automation::{
     ALLOWED_PLAYBOOK_PROVIDERS, EnqueueDecision, EnqueueGateInput, GateCheck, LedgerTriageClass,
     MAX_PASS_BRIEF_BYTES, OwnerHoldState, PassBriefRow, PlaybookRunSnapshot, StackPriority,
     StackSlotEntry, StackSlotState, check_playbook_runs, classify_ledger_row,
-    evaluate_enqueue_gates, format_compact_pass_brief, pick_next_stack_grant,
+    evaluate_enqueue_gates, format_compact_pass_brief, host_stack_slot_capacity,
+    pick_next_stack_grant, replay_stack_slots_from_ledger,
 };

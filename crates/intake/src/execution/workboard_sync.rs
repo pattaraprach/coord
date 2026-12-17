@@ -49,6 +49,8 @@ pub(super) struct PrSyncRow {
     #[serde(default)]
     pub(super) pushed: String,
     #[serde(default)]
+    pub(super) head_sha: String,
+    #[serde(default)]
     pub(super) merged_sha: String,
     #[serde(default)]
     pub(super) merged_at: String,
@@ -102,6 +104,7 @@ struct PrBatchPayload<'a> {
     branch: &'a str,
     base: &'a str,
     pushed: &'a str,
+    head_sha: &'a str,
     merged_sha: &'a str,
     merged_at: &'a str,
     live: &'a str,
@@ -133,6 +136,7 @@ struct StoredPrRow {
     branch: String,
     base: String,
     pushed: String,
+    head_sha: String,
     merged_sha: String,
     merged_at: String,
     live: String,
@@ -213,6 +217,7 @@ async fn upsert_prs_batch(
             branch: &pr.branch,
             base: &pr.base,
             pushed: &pr.pushed,
+            head_sha: &pr.head_sha,
             merged_sha: &pr.merged_sha,
             merged_at: &pr.merged_at,
             live: &pr.live,
@@ -221,7 +226,7 @@ async fn upsert_prs_batch(
     let encoded = serde_json::to_string(&payload)?;
     sqlx::query(
         "INSERT INTO tracker_prs \
-         (project, n, task, title, state, draft, merge_state, checks, branch, base, pushed, merged_sha, merged_at, live) \
+         (project, n, task, title, state, draft, merge_state, checks, branch, base, pushed, head_sha, merged_sha, merged_at, live) \
          SELECT \
              ?, \
              CAST(json_extract(value, '$.n') AS INTEGER), \
@@ -234,6 +239,7 @@ async fn upsert_prs_batch(
              COALESCE(json_extract(value, '$.branch'), ''), \
              COALESCE(json_extract(value, '$.base'), ''), \
              COALESCE(json_extract(value, '$.pushed'), ''), \
+             COALESCE(json_extract(value, '$.head_sha'), ''), \
              COALESCE(json_extract(value, '$.merged_sha'), ''), \
              COALESCE(json_extract(value, '$.merged_at'), ''), \
              COALESCE(json_extract(value, '$.live'), '') \
@@ -249,6 +255,7 @@ async fn upsert_prs_batch(
              branch = excluded.branch, \
              base = excluded.base, \
              pushed = excluded.pushed, \
+             head_sha = CASE WHEN excluded.head_sha != '' THEN excluded.head_sha ELSE tracker_prs.head_sha END, \
              merged_sha = excluded.merged_sha, \
              merged_at = excluded.merged_at, \
              live = CASE WHEN excluded.live != '' THEN excluded.live ELSE tracker_prs.live END",
@@ -431,7 +438,7 @@ pub(super) async fn load_workboard_snapshots(
     .fetch_all(&mut *db)
     .await?;
     let prs: Vec<StoredPrRow> = sqlx::query_as(
-        "SELECT n, task, title, state, draft, merge_state, checks, branch, base, pushed, merged_sha, merged_at, live \
+        "SELECT n, task, title, state, draft, merge_state, checks, branch, base, pushed, head_sha, merged_sha, merged_at, live \
          FROM tracker_prs \
          WHERE project = ? \
          ORDER BY n",
@@ -467,6 +474,7 @@ pub(super) async fn load_workboard_snapshots(
             branch: row.branch,
             base: row.base,
             pushed: row.pushed,
+            head_sha: row.head_sha,
             merged_sha: row.merged_sha,
             merged_at: row.merged_at,
             live: row.live,
@@ -518,7 +526,7 @@ pub(super) async fn load_workboard(
     .fetch_all(&mut *db)
     .await?;
     let prs: Vec<StoredPrRow> = sqlx::query_as(
-        "SELECT n, task, title, state, draft, merge_state, checks, branch, base, pushed, merged_sha, merged_at, live \
+        "SELECT n, task, title, state, draft, merge_state, checks, branch, base, pushed, head_sha, merged_sha, merged_at, live \
          FROM tracker_prs \
          WHERE project = ? \
          ORDER BY n",

@@ -227,15 +227,26 @@ pub fn classify_ledger_row(row: &LedgerRow) -> LedgerTriageClass {
 
 /// Pick the next worker to receive a host's dev-stack slot using bug-first FIFO order.
 ///
-/// Returns `None` if the host already has a `Held` holder or has no `Queued` waiters.
+/// Number of concurrent local dev-stack slots supported per worker host.
+pub fn host_stack_slot_capacity(host: &str) -> usize {
+    match host.trim() {
+        "pat-dev3" | "pat-dev3-ts" => 2,
+        _ => 1,
+    }
+}
+
+/// Pick the next worker to receive a host's dev-stack slot using bug-first FIFO order.
+///
+/// Returns `None` if the host is already at [`host_stack_slot_capacity`] or has no `Queued` waiters.
 pub fn pick_next_stack_grant<'a>(
     host: &str,
     entries: &'a [StackSlotEntry],
 ) -> Option<&'a StackSlotEntry> {
-    let already_held = entries
+    let held_count = entries
         .iter()
-        .any(|e| e.host == host && e.status == StackSlotState::Held);
-    if already_held {
+        .filter(|e| e.host == host && e.status == StackSlotState::Held)
+        .count();
+    if held_count >= host_stack_slot_capacity(host) {
         return None;
     }
     entries
@@ -247,6 +258,142 @@ pub fn pick_next_stack_grant<'a>(
                 .then_with(|| a.requested_at.cmp(&b.requested_at))
                 .then_with(|| a.worker.cmp(&b.worker))
         })
+}
+
+/// Replay `STACK-GRANT`, `STACK-TAKEN`, `STACK-FREE`, and `STACK-WANTED` ledger lines
+/// to seed active `held` and `queued` dev-stack slots per host.
+pub fn replay_stack_slots_from_ledger(rows: &[LedgerRow], now_secs: i64) -> Vec<StackSlotEntry> {
+    let mut state: BTreeMap<(String, String), StackSlotEntry> = BTreeMap::new();
+    for row in rows {
+        if let Some(host) = extract_stack_host(&row.text) {
+            apply_stack_ledger_row(&mut state, row, host, now_secs);
+        }
+    }
+    state
+        .into_values()
+        .filter(|e| now_secs.saturating_sub(e.requested_at) <= 86_400)
+        .collect()
+}
+
+fn apply_stack_ledger_row(
+    state: &mut BTreeMap<(String, String), StackSlotEntry>,
+    row: &LedgerRow,
+    host: &str,
+    now_secs: i64,
+) {
+    match row.status.as_str() {
+        "STACK-GRANT" => {
+            for worker in &row.recipients {
+                if worker != "all" && worker != "main" {
+                    upsert_stack_hold(state, host, worker, row);
+                }
+            }
+        }
+        "STACK-TAKEN" if row.sender != "main" => upsert_stack_hold(state, host, &row.sender, row),
+        "STACK-FREE" => {
+            state.remove(&(host.to_owned(), row.sender.clone()));
+            if row.recipients.iter().any(|r| r == "pp") {
+                let pp_key = (host.to_owned(), "pp".to_owned());
+                if state
+                    .get(&pp_key)
+                    .is_some_and(|e| e.status == StackSlotState::Held)
+                {
+                    state.remove(&pp_key);
+                }
+            }
+        }
+        "STACK-WANTED"
+            if row.sender != "main" && now_secs.saturating_sub(row.at_secs) <= 43_200 =>
+        {
+            let key = (host.to_owned(), row.sender.clone());
+            state.insert(
+                key,
+                StackSlotEntry {
+                    host: host.to_owned(),
+                    worker: row.sender.clone(),
+                    task_id: extract_work_or_pr_id(&row.text),
+                    priority: infer_stack_priority(&row.text),
+                    status: StackSlotState::Queued,
+                    requested_at: row.at_secs,
+                },
+            );
+        }
+        _ => {}
+    }
+}
+
+fn upsert_stack_hold(
+    state: &mut BTreeMap<(String, String), StackSlotEntry>,
+    host: &str,
+    worker: &str,
+    row: &LedgerRow,
+) {
+    let key = (host.to_owned(), worker.to_owned());
+    let existing_pri = state
+        .get(&key)
+        .map_or(infer_stack_priority(&row.text), |e| e.priority);
+    state.insert(
+        key,
+        StackSlotEntry {
+            host: host.to_owned(),
+            worker: worker.to_owned(),
+            task_id: extract_work_or_pr_id(&row.text),
+            priority: existing_pri,
+            status: StackSlotState::Held,
+            requested_at: row.at_secs,
+        },
+    );
+    // Evict oldest un-freed holds beyond host_stack_slot_capacity(host).
+    let cap = host_stack_slot_capacity(host);
+    let mut held_keys: Vec<((String, String), i64)> = state
+        .iter()
+        .filter(|((h, _), e)| h == host && e.status == StackSlotState::Held)
+        .map(|(k, e)| (k.clone(), e.requested_at))
+        .collect();
+    if held_keys.len() > cap {
+        held_keys.sort_by_key(|(_, ts)| *ts);
+        let to_evict = held_keys.len().saturating_sub(cap);
+        for (evict_key, _) in held_keys.into_iter().take(to_evict) {
+            state.remove(&evict_key);
+        }
+    }
+}
+
+fn extract_stack_host(text: &str) -> Option<&'static str> {
+    if text.contains("pat-dev3") {
+        Some("pat-dev3")
+    } else if text.contains("pat-dev2") {
+        Some("pat-dev2")
+    } else if text.contains("pat-dev") {
+        Some("pat-dev")
+    } else {
+        None
+    }
+}
+
+fn infer_stack_priority(text: &str) -> StackPriority {
+    let lower = text.to_ascii_lowercase();
+    if lower.contains("bug-first")
+        || lower.contains("prod bug")
+        || lower.contains("prod incident")
+        || lower.contains("hot fix")
+    {
+        StackPriority::Bug
+    } else {
+        StackPriority::Normal
+    }
+}
+
+fn extract_work_or_pr_id(text: &str) -> String {
+    for tok in text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '#')) {
+        if tok.starts_with('#') && tok.len() >= 2 && tok[1..].bytes().all(|b| b.is_ascii_digit()) {
+            return tok.to_owned();
+        }
+        if tok.starts_with('W') && tok.len() >= 2 && tok[1..].bytes().all(|b| b.is_ascii_digit()) {
+            return tok.to_owned();
+        }
+    }
+    String::new()
 }
 
 /// Evaluate all 6 exact-head merge-enqueue gates deterministically.

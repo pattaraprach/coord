@@ -28,6 +28,8 @@ pub struct StoredPrSnapshot {
     pub base: String,
     /// Last updated ISO-8601 timestamp.
     pub pushed: String,
+    /// Current PR head commit SHA (`headRefOid`) when open.
+    pub head_sha: String,
     /// Merge commit SHA when merged.
     pub merged_sha: String,
     /// Merge ISO-8601 timestamp when merged.
@@ -106,6 +108,8 @@ pub struct FetchedOpenPr {
     pub branch: String,
     /// Base branch name.
     pub base: String,
+    /// Current PR head commit SHA (`headRefOid`).
+    pub head_sha: String,
     /// GitHub `updatedAt` ISO-8601 string.
     pub updated_at: String,
 }
@@ -485,6 +489,7 @@ fn apply_open_prs(
             branch: open.branch.clone(),
             base: open.base.clone(),
             pushed: open.updated_at.clone(),
+            head_sha: open.head_sha.clone(),
             merged_sha: existing.map_or_else(String::new, |p| p.merged_sha.clone()),
             merged_at: existing.map_or_else(String::new, |p| p.merged_at.clone()),
             live: existing.map_or_else(String::new, |p| p.live.clone()),
@@ -516,6 +521,7 @@ fn apply_closed_prs(
             branch: closed.branch.clone(),
             base: closed.base.clone(),
             pushed: closed.updated_at.clone(),
+            head_sha: existing.map_or_else(String::new, |p| p.head_sha.clone()),
             merged_sha: closed.merged_sha.clone(),
             merged_at: closed.merged_at.clone(),
             live: existing.map_or_else(String::new, |p| p.live.clone()),
@@ -648,6 +654,7 @@ mod tests {
             branch: "main-fix".to_owned(),
             base: "main".to_owned(),
             pushed: "2026-12-16T01:00:00Z".to_owned(),
+            head_sha: String::new(),
             merged_sha: String::new(),
             merged_at: String::new(),
             live: String::new(),
@@ -660,6 +667,7 @@ mod tests {
             checks: "failure".to_owned(),
             branch: "pp/fast-return".to_owned(),
             base: "main".to_owned(),
+            head_sha: "2201ef9d1234567890abcdef1234567890abcdef".to_owned(),
             updated_at: "2026-12-17T03:00:00Z".to_owned(),
         }];
 
@@ -712,6 +720,7 @@ mod tests {
                 checks: String::new(),
                 branch: "main-a".to_owned(),
                 base: "main".to_owned(),
+                head_sha: String::new(),
                 updated_at: "2026-12-17T03:00:00Z".to_owned(),
             },
             FetchedOpenPr {
@@ -722,6 +731,7 @@ mod tests {
                 checks: String::new(),
                 branch: "main-b".to_owned(),
                 base: "main".to_owned(),
+                head_sha: String::new(),
                 updated_at: "2026-12-17T03:00:00Z".to_owned(),
             },
         ];

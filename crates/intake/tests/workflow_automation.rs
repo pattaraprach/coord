@@ -456,3 +456,62 @@ async fn send_fails_closed_when_host_placement_is_missing() {
     assert!(!fail_closed.succeeded(), "{}", fail_closed.json());
     assert_eq!(parse(&fail_closed)["refused_wake"], true);
 }
+
+#[tokio::test]
+async fn stack_seed_replays_multi_slot_holds_and_pr_head_sha_joins_into_playbooks() {
+    let dir = tempdir().unwrap();
+    let db_path = dir.path().join("coord.sqlite");
+    let db = db_path.to_str().unwrap();
+    let now = 1_797_490_000_i64; // 2026-12-17T06:46:40Z
+    let tsv = dir.path().join("waiting.tsv");
+    fs::write(
+        &tsv,
+        "2026-12-17T05:19:32Z\tmain->WTRR1\tSTACK-GRANT\tpat-dev3 app slot freed\t-\n\
+         2026-12-17T05:39:03Z\tpp->main\tSTACK-WANTED\t#2989 pat-dev2 app slot after WSUP1\t-\n\
+         2026-12-17T05:48:51Z\tWCNS1->main,pp,WTRR1\tSTACK-FREE\tpat-dev3 app slot freed\t-\n\
+         2026-12-17T05:50:24Z\tmain->WDBL1\tSTACK-GRANT\tpat-dev3 app slot bug-first\t-\n\
+         2026-12-17T06:07:01Z\tVPP4->main,pp\tSTACK-FREE\tpat-dev2 app slot free\t-\n\
+         2026-12-17T06:08:19Z\tmain->WSUP1\tSTACK-GRANT\tpat-dev2 app slot is yours\t-\n\
+         2026-12-17T06:16:42Z\tWREP1->main\tSTACK-FREE\tpat-dev dev:local slot released\t-\n\
+         2026-12-17T06:17:43Z\tmain->V2837b\tSTACK-GRANT\tpat-dev app slot is yours\t-\n",
+    )
+    .unwrap();
+
+    let seeded = fb(db, &["stack-seed", tsv.to_str().unwrap()], None, now).await;
+    assert!(seeded.succeeded(), "{}", seeded.json());
+    let sj = parse(&seeded);
+    let dev3 = sj["slots"]["pat-dev3"].as_array().unwrap();
+    assert_eq!(dev3.len(), 2);
+    let dev2 = sj["slots"]["pat-dev2"].as_array().unwrap();
+    assert_eq!(dev2.len(), 2);
+    assert_eq!(dev2[0]["worker"], "WSUP1");
+    assert_eq!(dev2[0]["status"], "held");
+    assert_eq!(dev2[1]["worker"], "pp");
+    assert_eq!(dev2[1]["status"], "queued");
+    let dev1 = sj["slots"]["pat-dev"].as_array().unwrap();
+    assert_eq!(dev1.len(), 1);
+    assert_eq!(dev1[0]["worker"], "V2837b");
+
+    // Sync PR #2926 with its real GitHub headRefOid so tracker_prs holds head_sha.
+    admin(
+        db,
+        json!({
+            "kind": "sync_workboard",
+            "project": "royalsilkholidays/rsh-erp",
+            "attempt_at": now * 1000,
+            "completed_at": now * 1000,
+            "prs": [{
+                "n": 2926,
+                "task": "W1499",
+                "title": "Mail compose",
+                "state": "open",
+                "head_sha": "2201ef9d11111111111111111111111111111111"
+            }],
+            "tasks": []
+        }),
+    )
+    .await;
+    let pb = parse(&fb(db, &["pass-brief"], None, now).await);
+    assert!(pb["brief"].as_str().unwrap().contains("STACK SLOTS:"));
+    assert!(pb["brief"].as_str().unwrap().contains("pat-dev3:"));
+}

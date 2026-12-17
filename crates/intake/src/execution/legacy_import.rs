@@ -331,6 +331,7 @@ fn read_legacy_work_db(path: &Path) -> Result<LegacyWorkData, AppError> {
             branch: row.branch.unwrap_or_default(),
             base: row.base.unwrap_or_default(),
             pushed: row.pushed.unwrap_or_default(),
+            head_sha: String::new(),
             merged_sha: row.merged_sha.unwrap_or_default(),
             merged_at: row.merged_at.unwrap_or_default(),
             live: row.live.unwrap_or_default(),

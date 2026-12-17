@@ -98,9 +98,9 @@ for p in sorted(glob.glob(root+"/*.json"))[-20:]:
                 sha=str(outs.get("head_sha") or outs.get("checked_sha") or "")
                 break
         if not sha:
-            for src in ("push_draft","review","preflight"):
+            for src in ("push_draft","review"):
                 so=(steps.get(src) or {}).get("outputs") or {}
-                cand=str(so.get("head_sha") or so.get("checked_sha") or so.get("base_sha") or "")
+                cand=str(so.get("head_sha") or so.get("checked_sha") or "")
                 if cand: sha=cand; break
         gates=d.get("gates") or []
         wq=""

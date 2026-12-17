@@ -17,6 +17,7 @@ use coord_domain::{
     EnqueueDecision, EnqueueGateInput, GateCheck, LaunchQueueState, LedgerTriageClass,
     OwnerHoldState, PassBriefRow, StackPriority, check_playbook_runs, classify_ledger_row,
     format_compact_pass_brief, last_main_pass_secs, parse_waiting_tsv,
+    replay_stack_slots_from_ledger,
 };
 use serde_json::{Value, json};
 
@@ -281,6 +282,25 @@ pub(super) async fn feedback_stack_free(
     let mut conn = db::open_writer(db_path).await?;
     db::begin_immediate(&mut conn).await?;
     let res = workflow_store::release_stack_slot(&mut conn, host, worker, now_secs).await;
+    finish_tx(&mut conn, res).await
+}
+
+/// Seed active `held`/`queued` dev-stack slots from `STACK-GRANT`/`STACK-TAKEN`/`STACK-FREE`/`STACK-WANTED` lines.
+pub(super) async fn feedback_stack_seed(
+    db_path: &str,
+    rest: &[String],
+    now_secs: i64,
+) -> Result<CommandReply, AppError> {
+    let path = rest.first().cloned().unwrap_or_else(|| {
+        let home = std::env::var("HOME").unwrap_or_default();
+        format!("{home}/coord/waiting.tsv")
+    });
+    let raw = fs::read_to_string(&path)?;
+    let rows = parse_waiting_tsv(&raw);
+    let entries = replay_stack_slots_from_ledger(&rows, now_secs);
+    let mut conn = db::open_writer(db_path).await?;
+    db::begin_immediate(&mut conn).await?;
+    let res = workflow_store::seed_stack_slots(&mut conn, &entries, now_secs).await;
     finish_tx(&mut conn, res).await
 }
 
@@ -664,7 +684,7 @@ pub(super) async fn feedback_pass_brief(
             evidence: run.evidence_path.clone(),
         });
     }
-    for f in dw.findings.iter().take(8) {
+    for f in dw.findings.iter().take(7) {
         let task_id = f.id.split('/').nth(1).unwrap_or(&f.id).to_owned();
         let trimmed = f
             .reason
@@ -676,7 +696,7 @@ pub(super) async fn feedback_pass_brief(
             sha8: "-".to_owned(),
             gate: f.category.clone(),
             who: "-".to_owned(),
-            delta: trimmed.chars().take(64).collect(),
+            delta: trimmed.chars().take(78).collect(),
             decision: "yes: staff/oq/close".to_owned(),
             evidence: "-".to_owned(),
         });
