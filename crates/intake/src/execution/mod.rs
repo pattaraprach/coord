@@ -25,6 +25,7 @@ pub use github_transport::{
 mod handoffs;
 mod host_observer;
 pub use host_observer::{FleetObserverConfig, observe_fleet};
+pub mod ledger_bus;
 mod legacy_import;
 pub use legacy_import::{
     DEFAULT_PROJECT, LegacyDbPaths, LegacySyncMode, SQLITE_ONLY_ENV, migrate_legacy_dbs,

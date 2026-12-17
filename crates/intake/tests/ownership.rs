@@ -45,6 +45,10 @@ const OWNERS: &[(&str, &str)] = &[
     ("playbook_runs", "execution"),
     ("launch_retry_specs", "execution"),
     ("staff_copy", "execution"),
+    ("ledger_entries", "execution"),
+    ("pr_owners", "execution"),
+    ("train_queue", "execution"),
+    ("owner_holds", "execution"),
     ("suggestions", "requests"),
     ("due_snapshot", "work"),
     ("feed_checkpoints", "messaging"),
@@ -164,6 +168,14 @@ fn permitted_execution(file: &str, table: &str, stmt: &Statement) -> bool {
             ) =>
         {
             file == "execution/workflow_store.rs"
+        }
+        Statement::Insert(_) | Statement::Update(_) | Statement::Delete(_)
+            if matches!(
+                table,
+                "ledger_entries" | "pr_owners" | "train_queue" | "owner_holds"
+            ) =>
+        {
+            file == "execution/ledger_bus.rs"
         }
         Statement::Insert(_) | Statement::Update(_) | Statement::Delete(_)
             if table == "staff_copy" =>
@@ -467,6 +479,35 @@ fn only_admission_creates_attempts_and_only_the_attempt_owner_moves_them() {
         .is_err()
     );
     assert!(check_sql("execution/tracker.rs", "SELECT * FROM tasks").is_err());
+}
+
+#[test]
+fn only_the_ledger_bus_writes_ledger_tables() {
+    for (file, sql) in [
+        (
+            "execution/workflow_store.rs",
+            "INSERT INTO ledger_entries(ts, ts_epoch, from_agent, to_agent, route, status, text) VALUES('t', 1, 'a', 'b', 'a->b', 'ACK', '')",
+        ),
+        (
+            "execution/workflow_store.rs",
+            "UPDATE pr_owners SET owner='x' WHERE pr=1",
+        ),
+        ("execution/tracker.rs", "DELETE FROM train_queue WHERE pr=1"),
+        (
+            "execution/owner_work_store.rs",
+            "INSERT INTO owner_holds(pr, created_at) VALUES(1, 1)",
+        ),
+        ("work/items.rs", "SELECT * FROM ledger_entries"),
+        (
+            "execution/ledger_bus.rs",
+            "UPDATE stack_slots SET status='held'",
+        ),
+    ] {
+        assert!(
+            check_sql(file, sql).unwrap_err().contains("no authority"),
+            "expected ownership failure for {sql}"
+        );
+    }
 }
 
 #[test]
