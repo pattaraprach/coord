@@ -439,60 +439,7 @@
     box-shadow: none;
   }
 
-  /* Theme Segmented Toggle */
-  .theme-switch-box {
-    width: 100%;
-    padding: 4px;
-    border-radius: 13px;
-    background: rgba(20, 64, 90, 0.08);
-    border: 1px solid rgba(182, 131, 60, 0.35);
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 4px;
-    margin-bottom: 10px;
-  }
-
-  html[data-theme="simple"] .theme-switch-box {
-    background: #f3f2ee;
-    border: 1px solid #e7e5e0;
-    border-radius: 10px;
-    margin-top: auto;
-    margin-bottom: 0;
-  }
-
-  .theme-opt {
-    border: none;
-    border-radius: 9px;
-    padding: 6px 8px;
-    font-size: 12px;
-    font-weight: 700;
-    background: transparent;
-    color: var(--ink-soft);
-    cursor: pointer;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: 5px;
-    transition: background-color 0.16s ease, color 0.16s ease, box-shadow 0.16s ease;
-  }
-
-  .theme-opt:hover {
-    color: var(--ink);
-  }
-
-  .theme-opt.is-active {
-    background: linear-gradient(180deg, #1b6f84 0%, #0f4d60 100%);
-    color: #fffaf0;
-    box-shadow: 0 2px 6px rgba(10, 48, 66, 0.26);
-  }
-
-  html[data-theme="simple"] .theme-opt.is-active {
-    background: #ffffff;
-    color: #18181b;
-    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.09);
-  }
-
-  /* Hanging Banner + Glowing Lantern Ornament */
+  /* Hanging banner */
   .sidebar-ornaments {
     position: relative;
     width: 100%;
@@ -510,133 +457,11 @@
     filter: drop-shadow(0 3px 5px rgba(17, 47, 74, 0.22));
   }
 
-  .lantern-wrap {
-    position: absolute;
-    right: 6px;
-    top: -4px;
-    width: 44px;
-    height: 66px;
-    transform-origin: 50% 4px;
-    animation: lanternSway 5.4s ease-in-out infinite;
-  }
-
-  .lantern-halo {
-    position: absolute;
-    left: 50%;
-    top: 38px;
-    width: 46px;
-    height: 46px;
-    transform: translate(-50%, -50%);
-    border-radius: 50%;
-    background: radial-gradient(circle, rgba(255, 211, 98, 0.62) 0%, rgba(255, 185, 58, 0.18) 52%, rgba(255, 185, 58, 0) 75%);
-    animation: lanternFlicker 3.2s ease-in-out infinite;
-  }
-
-  .lantern-svg {
-    position: relative;
-    width: 44px;
-    height: 66px;
-  }
-
   html[data-theme="simple"] .sidebar-ornaments,
   html[data-theme="simple"] .artisan-stage,
   html[data-theme="simple"] .sidebar-plaque {
     display: none;
   }
-
-  /* Animated Bluebird Artisan at Anvil */
-  .artisan-stage {
-    position: relative;
-    width: 204px;
-    aspect-ratio: 590 / 838;
-    margin: 2px auto 4px;
-    user-select: none;
-    pointer-events: none;
-  }
-
-  .artisan-body-wrap {
-    position: relative;
-    width: 100%;
-    height: 100%;
-    transform-origin: 48% 62%;
-    animation: artisanBreathe 1.8s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
-  }
-
-  .artisan-img {
-    position: absolute;
-    inset: 0;
-    width: 100%;
-    height: 100%;
-    object-fit: contain;
-    display: block;
-  }
-
-  .artisan-body {
-    filter: drop-shadow(0 6px 10px rgba(17, 49, 76, 0.22));
-  }
-
-  .artisan-hammer {
-    transform-origin: 59.5% 32.5%;
-    animation: artisanHammerSwing 1.8s cubic-bezier(0.4, 0, 0.2, 1) infinite;
-    filter: drop-shadow(0 3px 4px rgba(17, 49, 76, 0.2));
-  }
-
-  /* Blinking eyelids aligned to bluebird eyes */
-  .artisan-blink-svg {
-    position: absolute;
-    inset: 0;
-    width: 100%;
-    height: 100%;
-    pointer-events: none;
-  }
-
-  .bird-eyelid {
-    opacity: 0;
-    animation: birdBlink 4.2s ease-in-out infinite;
-  }
-
-  /* Forge Impact Glow + Flying Sparks */
-  .artisan-forge-glow {
-    position: absolute;
-    left: 71%;
-    top: 39.2%;
-    width: 56px;
-    height: 36px;
-    transform: translate(-50%, -50%);
-    border-radius: 50%;
-    background: radial-gradient(ellipse at center, rgba(255, 250, 210, 0.95) 0%, rgba(255, 198, 66, 0.72) 42%, rgba(255, 146, 36, 0) 76%);
-    mix-blend-mode: screen;
-    animation: anvilGlowPulse 1.8s ease-out infinite;
-  }
-
-  .artisan-sparks {
-    position: absolute;
-    left: 71%;
-    top: 39.2%;
-    width: 1px;
-    height: 1px;
-    pointer-events: none;
-  }
-
-  .artisan-spark {
-    position: absolute;
-    width: 5px;
-    height: 5px;
-    border-radius: 50%;
-    background: radial-gradient(circle, #fffdf0 0%, #ffd557 55%, #ff8c1a 100%);
-    box-shadow: 0 0 6px rgba(255, 206, 72, 0.9);
-    opacity: 0;
-    animation: sparkBurst 1.8s cubic-bezier(0.16, 0.88, 0.34, 1) infinite;
-  }
-
-  .artisan-spark:nth-child(1) { --sx: -24px; --sy: -32px; --sc: 1.0; animation-delay: 0s; }
-  .artisan-spark:nth-child(2) { --sx: 22px;  --sy: -38px; --sc: 1.1; animation-delay: 0.02s; }
-  .artisan-spark:nth-child(3) { --sx: -34px; --sy: -16px; --sc: 0.8; animation-delay: 0.03s; }
-  .artisan-spark:nth-child(4) { --sx: 32px;  --sy: -20px; --sc: 0.85; animation-delay: 0.01s; }
-  .artisan-spark:nth-child(5) { --sx: 6px;   --sy: -44px; --sc: 0.95; animation-delay: 0.04s; }
-  .artisan-spark:nth-child(6) { --sx: -12px; --sy: -40px; --sc: 0.75; animation-delay: 0.02s; }
-  .artisan-spark:nth-child(7) { --sx: 15px;  --sy: -26px; --sc: 0.7; animation-delay: 0.05s; }
-  .artisan-spark:nth-child(8) { --sx: -28px; --sy: -26px; --sc: 0.65; animation-delay: 0.04s; }
 
   .sidebar-plaque {
     width: 100%;
@@ -907,7 +732,7 @@
   }
 
   /* ==========================================================================
-     6. Ornate 5-Pill Status Filter Bar (Hand-Painted 9-Slice Gold Filigree!)
+     6. Ornate 6-Pill Status Filter Bar (Hand-Painted 9-Slice Gold Filigree!)
      ========================================================================== */
   .status-bar {
     position: relative;
@@ -926,7 +751,7 @@
 
   html[data-theme="simple"] .status-bar {
     display: grid;
-    grid-template-columns: repeat(5, minmax(0, 1fr));
+    grid-template-columns: repeat(6, minmax(0, 1fr));
     padding: 5px;
     border-radius: 14px;
     background: #f1efe9;
@@ -1328,132 +1153,6 @@
     padding: 6px 11px;
   }
 
-  .worker-avatar-box {
-    position: relative;
-    width: 44px;
-    height: 44px;
-    flex-shrink: 0;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-  }
-
-  .worker-sprite {
-    width: 44px;
-    height: 44px;
-    object-fit: contain;
-    display: block;
-    filter: drop-shadow(0 2px 3px rgba(17, 47, 74, 0.18));
-  }
-
-  .worker-chip--fixer .worker-sprite {
-    transform-origin: 50% 85%;
-    animation: workerHammerBob 1.35s ease-in-out infinite;
-  }
-
-  .worker-chip--checker .worker-sprite {
-    transform-origin: 50% 82%;
-    animation: workerInspectSway 2.4s ease-in-out infinite;
-  }
-
-  .worker-chip--idle .worker-sprite {
-    transform-origin: 50% 85%;
-    animation: workerRestFloat 3.4s ease-in-out infinite;
-  }
-
-  /* Tiny looping animated effects on guild workers */
-  .worker-fx-spark {
-    position: absolute;
-    right: 2px;
-    top: 6px;
-    width: 5px;
-    height: 5px;
-    border-radius: 50%;
-    background: #ffcf48;
-    box-shadow: 0 0 5px #ff9e1b;
-    opacity: 0;
-    animation: miniSparkPop 1.35s ease-out infinite;
-  }
-
-  .worker-fx-spark.is-s2 {
-    right: 9px;
-    top: 3px;
-    width: 4px;
-    height: 4px;
-    animation-delay: 0.14s;
-  }
-
-  .worker-fx-glint {
-    position: absolute;
-    left: 16px;
-    top: 13px;
-    width: 10px;
-    height: 10px;
-    pointer-events: none;
-    animation: spectacleGlint 2.4s ease-in-out infinite;
-  }
-
-  .worker-fx-steam {
-    position: absolute;
-    left: 11px;
-    top: 14px;
-    width: 5px;
-    height: 9px;
-    border-radius: 999px;
-    background: rgba(255, 255, 255, 0.85);
-    filter: blur(1px);
-    opacity: 0;
-    animation: steamRise 2.8s ease-in-out infinite;
-  }
-
-  .worker-fx-steam.is-s2 {
-    left: 16px;
-    animation-delay: 1.2s;
-  }
-
-  /* Simple mode minimal worker dot */
-  .worker-simple-dot {
-    display: none;
-  }
-
-  html[data-theme="simple"] .worker-avatar-box {
-    display: none;
-  }
-
-  html[data-theme="simple"] .worker-simple-dot {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 24px;
-    height: 24px;
-    border-radius: 8px;
-    flex-shrink: 0;
-    position: relative;
-  }
-
-  html[data-theme="simple"] .worker-chip--fixer .worker-simple-dot {
-    background: #fef3c7;
-    color: #b45309;
-  }
-
-  html[data-theme="simple"] .worker-chip--checker .worker-simple-dot {
-    background: #dbeafe;
-    color: #1d4ed8;
-  }
-
-  html[data-theme="simple"] .worker-chip--idle .worker-simple-dot {
-    background: #d1fae5;
-    color: #047857;
-  }
-
-  .worker-simple-pulse {
-    width: 8px;
-    height: 8px;
-    border-radius: 50%;
-    background: currentColor;
-    animation: simpleWorkerPulse 1.9s ease-in-out infinite;
-  }
-
   .worker-meta {
     min-width: 0;
     display: flex;
@@ -1654,36 +1353,6 @@
     font-size: 12.5px;
     font-weight: 600;
     color: var(--ink-soft);
-  }
-
-  .card-stage-dot {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    padding: 1px 7px;
-    border-radius: 999px;
-    font-size: 11px;
-    font-weight: 750;
-  }
-
-  .card-stage-dot.stage-received {
-    background: rgba(199, 139, 46, 0.15);
-    color: #8a5a10;
-  }
-
-  .card-stage-dot.stage-working {
-    background: rgba(19, 104, 127, 0.14);
-    color: #0e5266;
-  }
-
-  .card-stage-dot.stage-checking {
-    background: rgba(45, 102, 168, 0.14);
-    color: #1d4e89;
-  }
-
-  .card-stage-dot.stage-ready {
-    background: rgba(31, 138, 82, 0.15);
-    color: #146c3e;
   }
 
   /* Empty & Loading States */
@@ -1897,48 +1566,6 @@
     border: 1px solid #e7e5e0;
     filter: none;
     box-shadow: var(--shadow-modal);
-  }
-
-  .modal-close {
-    position: absolute;
-    top: 22px;
-    right: 26px;
-    z-index: 4;
-    width: 36px;
-    height: 36px;
-    border-radius: 10px;
-    border: 2.5px solid #8a5612;
-    background: linear-gradient(180deg, #ffeaad 0%, #ebb54b 58%, #cf8f26 100%);
-    color: #2c1904;
-    font-size: 21px;
-    font-weight: 800;
-    line-height: 1;
-    cursor: pointer;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    box-shadow: 0 4px 10px rgba(42, 24, 4, 0.34), inset 0 1px 0 rgba(255, 251, 232, 0.95);
-    transition: transform 0.14s ease;
-  }
-
-  .modal-close:hover {
-    transform: scale(1.07);
-  }
-
-  html[data-theme="simple"] .modal-close {
-    top: 18px;
-    right: 18px;
-    border-radius: 9px;
-    border: 1px solid #e7e5e0;
-    background: #f8f7f4;
-    color: #57534e;
-    box-shadow: none;
-  }
-
-  html[data-theme="simple"] .modal-close:hover {
-    background: #efede8;
-    color: #18181b;
-    transform: none;
   }
 
   .modal-header-banner {
@@ -2344,89 +1971,6 @@
     display: none;
   }
 
-  .timeline-badge {
-    position: relative;
-    width: 72px;
-    height: 52px;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    border-radius: 999px;
-    transition: transform 0.2s ease;
-  }
-
-  .timeline-badge img {
-    max-width: 70px;
-    max-height: 48px;
-    width: auto;
-    height: auto;
-    object-fit: contain;
-    display: block;
-    filter: drop-shadow(0 3px 5px rgba(24, 38, 58, 0.24));
-  }
-
-  .timeline-badge svg {
-    width: 62px;
-    height: 42px;
-    overflow: visible;
-  }
-
-  .timeline-done-check {
-    position: absolute;
-    right: 6px;
-    bottom: 2px;
-    width: 20px;
-    height: 20px;
-    border-radius: 50%;
-    background: linear-gradient(180deg, #32c26b 0%, #1b8c47 100%);
-    border: 2px solid #ffffff;
-    box-shadow: 0 2px 5px rgba(10, 56, 28, 0.35);
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    color: #ffffff;
-  }
-
-  html[data-theme="simple"] .timeline-done-check {
-    display: none;
-  }
-
-  .timeline-step.is-active .timeline-badge {
-    background: radial-gradient(circle, rgba(44, 184, 212, 0.42) 0%, rgba(16, 114, 138, 0.22) 55%, rgba(16, 114, 138, 0) 74%);
-    filter: drop-shadow(0 0 11px rgba(42, 189, 224, 0.65));
-    transform: scale(1.1);
-  }
-
-  .timeline-step.is-pending .timeline-badge {
-    opacity: 0.62;
-    filter: saturate(0.7);
-  }
-
-  html[data-theme="simple"] .timeline-badge {
-    width: 34px;
-    height: 34px;
-    background: #ffffff;
-    border: 2px solid #dcd8cf;
-    border-radius: 50%;
-  }
-
-  html[data-theme="simple"] .timeline-badge svg {
-    width: 18px;
-    height: 18px;
-  }
-
-  html[data-theme="simple"] .timeline-step.is-done .timeline-badge {
-    border-color: #16a34a;
-    background: #dcfce7;
-  }
-
-  html[data-theme="simple"] .timeline-step.is-active .timeline-badge {
-    border-color: #0284c7;
-    background: #e0f2fe;
-    filter: none;
-    transform: none;
-  }
-
   .timeline-pill {
     display: inline-flex;
     flex-direction: column;
@@ -2502,61 +2046,9 @@
   /* ==========================================================================
      12. Keyframes (All GPU-Composited & Reduced-Motion Safe)
      ========================================================================== */
-  @keyframes artisanHammerSwing {
-    0%   { transform: rotate(0deg); }
-    24%  { transform: rotate(-16deg); }
-    43%  { transform: rotate(34deg); }
-    51%  { transform: rotate(23deg); }
-    64%  { transform: rotate(6deg); }
-    100% { transform: rotate(0deg); }
-  }
-
-  @keyframes artisanBreathe {
-    0%, 100% { transform: translateY(0) scaleY(1); }
-    24%      { transform: translateY(-2.5px) scaleY(1.014); }
-    44%      { transform: translateY(1.5px) scaleY(0.986); }
-    62%      { transform: translateY(0) scaleY(1); }
-  }
-
-  @keyframes anvilGlowPulse {
-    0%, 38%  { opacity: 0.26; transform: translate(-50%, -50%) scale(0.82); }
-    45%      { opacity: 1;    transform: translate(-50%, -50%) scale(1.26); }
-    64%      { opacity: 0.42; transform: translate(-50%, -50%) scale(0.95); }
-    100%     { opacity: 0.26; transform: translate(-50%, -50%) scale(0.82); }
-  }
-
-  @keyframes sparkBurst {
-    0%, 42% {
-      opacity: 0;
-      transform: translate(0, 0) scale(0.3);
-    }
-    46% {
-      opacity: 1;
-      transform: translate(calc(var(--sx) * 0.25), calc(var(--sy) * 0.28)) scale(var(--sc));
-    }
-    76% {
-      opacity: 0.9;
-      transform: translate(calc(var(--sx) * 0.92), calc(var(--sy) * 0.96)) scale(calc(var(--sc) * 0.72));
-    }
-    92%, 100% {
-      opacity: 0;
-      transform: translate(var(--sx), calc(var(--sy) + 12px)) scale(0.15);
-    }
-  }
-
   @keyframes birdBlink {
     0%, 91%, 100% { opacity: 0; }
     93.5%, 96.5%  { opacity: 1; }
-  }
-
-  @keyframes lanternSway {
-    0%, 100% { transform: rotate(-2.8deg); }
-    50%      { transform: rotate(2.8deg); }
-  }
-
-  @keyframes lanternFlicker {
-    0%, 100% { opacity: 0.72; transform: translate(-50%, -50%) scale(0.96); }
-    50%      { opacity: 1;    transform: translate(-50%, -50%) scale(1.08); }
   }
 
   @keyframes peekerBob {
@@ -2567,45 +2059,6 @@
   @keyframes twinkleStar {
     0%, 100% { opacity: 0.35; transform: scale(0.78) rotate(0deg); }
     50%      { opacity: 1;    transform: scale(1.15) rotate(18deg); }
-  }
-
-  @keyframes workerHammerBob {
-    0%, 100% { transform: translateY(0) rotate(0deg); }
-    30%      { transform: translateY(-3px) rotate(-6deg); }
-    52%      { transform: translateY(1px) rotate(8deg); }
-    72%      { transform: translateY(0) rotate(1deg); }
-  }
-
-  @keyframes workerInspectSway {
-    0%, 100% { transform: translateY(0) rotate(-3deg); }
-    50%      { transform: translateY(-2.5px) rotate(3.5deg); }
-  }
-
-  @keyframes workerRestFloat {
-    0%, 100% { transform: translateY(0); }
-    50%      { transform: translateY(-3px); }
-  }
-
-  @keyframes miniSparkPop {
-    0%, 44% { opacity: 0; transform: translate(0, 0) scale(0.4); }
-    54%     { opacity: 1; transform: translate(4px, -7px) scale(1); }
-    85%, 100% { opacity: 0; transform: translate(9px, -13px) scale(0.2); }
-  }
-
-  @keyframes spectacleGlint {
-    0%, 35%, 100% { opacity: 0; transform: scale(0.5) rotate(0deg); }
-    55%           { opacity: 1; transform: scale(1.15) rotate(24deg); }
-  }
-
-  @keyframes steamRise {
-    0%   { opacity: 0; transform: translateY(4px) scale(0.7); }
-    40%  { opacity: 0.72; transform: translateY(-3px) scale(1); }
-    100% { opacity: 0; transform: translateY(-12px) scale(1.25); }
-  }
-
-  @keyframes simpleWorkerPulse {
-    0%, 100% { opacity: 1; transform: scale(1); }
-    50%      { opacity: 0.45; transform: scale(0.8); }
   }
 
   @keyframes cloudDriftA {
@@ -2742,13 +2195,7 @@
       font-size: 18px;
     }
 
-    .theme-switch-box,
-    html[data-theme="simple"] .theme-switch-box {
-      order: 2;
-      width: auto;
-      margin: 0;
-    }
-
+    #appearance { order: 2; width: auto; }
     .side-nav {
       order: 3;
       width: 100%;
@@ -2872,26 +2319,7 @@
       align-items: flex-end;
     }
 
-    .modal-frame {
-      min-height: auto;
-      padding: 18px 16px 22px;
-      border-radius: 22px;
-      max-height: 90vh;
-      background:
-        linear-gradient(180deg, rgba(255, 253, 247, 0.85) 0%, rgba(244, 230, 200, 0.9) 100%),
-        url("{{ASSET:parchment-tex}}") center / 240px 240px repeat;
-      border: 3px solid #c99442;
-      filter: none;
-      box-shadow: var(--shadow-modal), inset 0 0 0 3px rgba(255, 249, 232, 0.88);
-    }
-
-    .modal-close {
-      top: 12px;
-      right: 12px;
-      width: 32px;
-      height: 32px;
-    }
-
+    .modal-frame { min-height:auto; padding:36px 24px 46px; max-height:90vh; }
     .modal-header-banner {
       margin: 2px 38px 10px 2px;
       padding: 10px 12px;
@@ -2956,13 +2384,50 @@
      ========================================================================== */
   @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after {
-      animation-play-state: paused !important;
-      animation-duration: 0.01ms !important;
-      animation-iteration-count: 1 !important;
-      transition-duration: 0.01ms !important;
+      animation: none !important;
+      transition: none !important;
       scroll-behavior: auto !important;
     }
   }
+[data-theme] {
+  --ink: #162f45;
+  --wall: linear-gradient(#9ddafa,#fff5d5);
+  --paper: #fff6df;
+  --edge: #b98139;
+  --brand: #105568;
+  --font: Georgia, serif;
+  --panel: #fffbef;
+  --radius: 17px;
+}
+[data-theme="simple"] {
+  --wall: #f0f4f8;
+  --paper: white;
+  --edge: #c7d3e0;
+  --brand: #1554a2;
+  --font: system-ui;
+  --panel: white;
+  --radius: 9px;
+}
+[data-theme="starlight"] {
+  --wall: radial-gradient(ellipse at top, #494578, #111634) ;
+  --paper: #222444;
+  --edge: #a698d2;
+  --ink: #fff2dc;
+  --panel: #242847;
+  --brand: #6247a2;
+}
+[data-theme="paper"] {
+  --wall: #e7ddc9;
+  --paper: #fffaf0;
+  --panel: #fffaf0;
+  --brand: #793724;
+  --edge: #bd966a;
+  --ink: #452e26;
+  --radius: 4px;
+}
+{{SHARED:appearance.css}}
+{{SHARED:polish.css}}
+{{STAFF:crew.css}}
 </style>
 </head>
 <body>
@@ -3009,19 +2474,25 @@
         </button>
       </nav>
 
-      <!-- 1-Click Theme Toggle (Sky Guild / Simple) -->
-      <div class="theme-switch-box" role="group" aria-label="Display theme">
-        <button type="button" class="theme-opt is-active" id="theme-sky-guild" data-set-theme="sky-guild" aria-pressed="true">
-          <span>Sky Guild</span>
-        </button>
-        <button type="button" class="theme-opt" id="theme-simple" data-set-theme="simple" aria-pressed="false">
-          <span>Simple</span>
-        </button>
-      </div>
-
+      <button id="appearance" class="nav-btn" aria-haspopup="dialog">
+      <svg
+        width="19"
+        height="19"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="2"
+      >
+        <path d="M12 2a10 10 0 1 0 0 20c4 0-2-7 4-7 10 0 6-13-4-13Z" />
+        <circle cx="7" cy="11" r="1" />
+        <circle cx="11" cy="7" r="1" />
+        <circle cx="16" cy="9" r="1" />
+      </svg>
+      Appearance
+    </button>
       <p class="simple-sidebar-note">Read-only live view of reported bugs and improvements.</p>
 
-      <!-- Hanging Tapestry & Swaying Lantern -->
+      <!-- Hanging tapestry -->
       <div class="sidebar-ornaments" aria-hidden="true">
         <svg class="feather-tapestry-svg" viewBox="0 0 64 80" fill="none">
           <path d="M8 6h48v48L32 74 8 54z" fill="#136a7f" stroke="#e4ba60" stroke-width="3.5" stroke-linejoin="round"/>
@@ -3030,46 +2501,9 @@
           <path d="M39 22L23 48" stroke="#b98739" stroke-width="1.4" stroke-linecap="round"/>
         </svg>
 
-        <div class="lantern-wrap">
-          <div class="lantern-halo"></div>
-          <svg class="lantern-svg" viewBox="0 0 48 72" fill="none">
-            <path d="M24 2v14" stroke="#9e6d24" stroke-width="2.2" stroke-linecap="round"/>
-            <path d="M15 20h18l3 6H12z" fill="#d9a44b" stroke="#7c4f13" stroke-width="1.6"/>
-            <path d="M13 26h22l-2 22H15z" fill="#ffdf82" stroke="#8d5d1a" stroke-width="1.8"/>
-            <ellipse cx="24" cy="37" rx="5.5" ry="7.5" fill="#fff9e2"/>
-            <path d="M13 48h22l-4 5H17z" fill="#c9933b" stroke="#7c4f13" stroke-width="1.6"/>
-            <circle cx="24" cy="56" r="2.5" fill="#d9a44b" stroke="#7c4f13" stroke-width="1.2"/>
-          </svg>
-        </div>
       </div>
 
-      <!-- Looping Animated Sky Guild Bluebird Artisan at Golden Anvil -->
-      <div class="artisan-stage" aria-hidden="true">
-        <div class="artisan-body-wrap">
-          <img class="artisan-img artisan-body" src="{{ASSET:bluebird-body}}" alt="">
-          <img class="artisan-img artisan-hammer" src="{{ASSET:bluebird-hammer}}" alt="">
-          <svg class="artisan-blink-svg" viewBox="0 0 100 142" fill="none">
-            <g class="bird-eyelid">
-              <ellipse cx="41.4" cy="20.6" rx="4.4" ry="4.4" fill="#f2f7fb"/>
-              <path d="M37.5 21.1c2.4 2 5.4 2 7.8-.2" stroke="#1b2b42" stroke-width="1.25" stroke-linecap="round"/>
-              <ellipse cx="53.1" cy="18.0" rx="2.9" ry="3.4" fill="#f2f7fb"/>
-              <path d="M50.6 18.4c1.6 1.5 3.6 1.5 5.1-.2" stroke="#1b2b42" stroke-width="1.1" stroke-linecap="round"/>
-            </g>
-          </svg>
-        </div>
-        <div class="artisan-forge-glow"></div>
-        <div class="artisan-sparks">
-          <span class="artisan-spark"></span>
-          <span class="artisan-spark"></span>
-          <span class="artisan-spark"></span>
-          <span class="artisan-spark"></span>
-          <span class="artisan-spark"></span>
-          <span class="artisan-spark"></span>
-          <span class="artisan-spark"></span>
-          <span class="artisan-spark"></span>
-        </div>
-      </div>
-
+      <canvas class="artisan-stage" id="coordinator" tabindex="0" role="button" aria-label="Coordinator reaction"></canvas>
       <div class="sidebar-plaque">The Sky Guild</div>
     </aside>
 
@@ -3143,7 +2577,7 @@
         </div>
       </header>
 
-      <!-- 5 Status Filter Pills -->
+      <!-- 6 Status Filter Pills -->
       <section class="status-bar" id="status-bar" aria-label="Filter by status">
         <button type="button" class="status-pill is-active" data-stage="all" aria-pressed="true">
           <span class="status-pill-icon" data-stage-icon="all" aria-hidden="true"></span>
@@ -3167,6 +2601,12 @@
           <span class="status-pill-icon" data-stage-icon="checking" aria-hidden="true"></span>
           <span class="status-pill-label">Being checked</span>
           <span class="status-pill-count" id="count-checking">0</span>
+        </button>
+
+        <button type="button" class="status-pill" data-stage="almost_ready" aria-pressed="false">
+          <span class="status-pill-icon" data-stage-icon="almost_ready" aria-hidden="true"></span>
+          <span class="status-pill-label">Almost ready</span>
+          <span class="status-pill-count" id="count-almost_ready">0</span>
         </button>
 
         <button type="button" class="status-pill" data-stage="ready" aria-pressed="false">
@@ -3258,7 +2698,7 @@
   <!-- Report Details Modal (Read-Only) -->
   <div class="modal-backdrop" id="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="modal-title" aria-hidden="true">
     <div class="modal-frame" id="modal-frame">
-      <button type="button" class="modal-close" id="modal-close" aria-label="Close report details">×</button>
+      <button type="button" class="guild-close" id="modal-close" aria-label="Close report details">×</button>
 
       <div class="modal-header-banner">
         <h2 class="modal-title" id="modal-title"></h2>
@@ -3312,7 +2752,18 @@
     </div>
   </div>
 
-<script>
+  <dialog id="themes" aria-labelledby="title">
+    <button class="close guild-close" aria-label="Close appearance">×</button>
+    <h2 id="title">Appearance</h2>
+    <p>Choose a theme for your report board.</p>
+    <div id="choices" role="group" aria-label="Themes"></div>
+    <p role="status"></p>
+  </dialog>
+
+<script type="module">
+{{SHARED:appearance.js}}
+{{SHARED:stamps.js}}
+{{SHARED:sky-guild-player.mjs}}
 (function () {
   "use strict";
 
@@ -3320,21 +2771,28 @@
   var CLOCK_MS = 15000;
   var THEME_STORAGE_KEY = "coord.staff.theme";
 
-  var WORKER_SPRITES = {
-    fixer: "{{ASSET:worker-fixer}}",
-    checker: "{{ASSET:worker-checker}}",
-    idle: "{{ASSET:worker-idle}}"
+  const spritesReady = loadSprites({
+    coordinator:"{{ASSET:coordinator-sheet}}", fixer:"{{ASSET:fixer-sheet}}",
+    checker:"{{ASSET:checker-sheet}}", builder:"{{ASSET:builder-sheet}}",
+    plinth:"{{ASSET:plinth}}", lantern:"{{ASSET:lantern}}"
+  });
+  const seals = {
+    received: ["{{ASSET:received}}","{{ASSET:received-outline}}"],
+    working: ["{{ASSET:working}}","{{ASSET:working-outline}}"],
+    checking: ["{{ASSET:checking}}","{{ASSET:checking-outline}}"],
+    almost_ready: ["{{ASSET:almost-ready}}","{{ASSET:almost-ready-outline}}"],
+    ready: ["{{ASSET:ready}}","{{ASSET:ready-outline}}"],
   };
+  function sealImage(key,kind) {
+    const image=buildPaintedImg(seals[key][kind==="pending"?1:0]);
+    image.className="seal "+kind;
+    return image;
+  }
 
   var PAINTED_ICONS = {
     bug: "{{ASSET:icon-bug}}",
     improvement: "{{ASSET:icon-idea}}",
     all: "{{ASSET:icon-all}}",
-    received: "{{ASSET:icon-received}}",
-    working: "{{ASSET:icon-working}}",
-    checking: "{{ASSET:icon-checking}}",
-    ready: "{{ASSET:icon-ready}}",
-    seal: "{{ASSET:icon-seal}}"
   };
 
   var STAGE_ORDER = [
@@ -3354,7 +2812,7 @@
   var state = {
     theme: "sky-guild",
     view: "progress",       // "progress" | "whats-new"
-    stageFilter: "all",     // "all" | "received" | "working" | "checking" | "ready"
+    stageFilter: "all",
     typeFilter: "all",      // "all" | "bug" | "improvement" | "area:<Name>"
     searchQuery: "",
     items: [],
@@ -3380,8 +2838,7 @@
     navWhatsNew: document.getElementById("nav-whats-new"),
     navProgressCount: document.getElementById("nav-progress-count"),
     navReadyCount: document.getElementById("nav-ready-count"),
-    themeSkyBtn: document.getElementById("theme-sky-guild"),
-    themeSimpleBtn: document.getElementById("theme-simple"),
+
     statusBar: document.getElementById("status-bar"),
     whatsNewBanner: document.getElementById("whats-new-banner"),
     searchInput: document.getElementById("search-input"),
@@ -3404,7 +2861,7 @@
   };
 
   /* ==========================================================================
-     Safe SVG Builders (Zero innerHTML!)
+     Safe SVG Builders
      ========================================================================== */
   function svgEl(tag, attrs) {
     var node = document.createElementNS("http://www.w3.org/2000/svg", tag);
@@ -3480,60 +2937,15 @@
     return kind === "bug" ? buildLadybugIcon() : buildLightbulbIcon();
   }
 
-  function buildCheckmarkBadge() {
-    var badge = document.createElement("span");
-    badge.className = "timeline-done-check";
-    badge.setAttribute("aria-hidden", "true");
-    var svg = svgEl("svg", { viewBox: "0 0 16 16", width: "12", height: "12", fill: "none", stroke: "currentColor", "stroke-width": "2.6", "stroke-linecap": "round", "stroke-linejoin": "round" });
-    svg.appendChild(svgEl("path", { d: "M3.2 8.4l3 3.1 6.6-6.8" }));
-    badge.appendChild(svg);
-    return badge;
-  }
-
-  function buildWingedStageIcon(stageKey, opts) {
-    var simpleMode = state.theme === "simple";
-    var useSeal = opts && opts.useSeal;
-
-    if (!simpleMode) {
-      var spriteKey = (useSeal && stageKey === "ready") ? "seal" : stageKey;
-      var src = PAINTED_ICONS[spriteKey] || PAINTED_ICONS.working;
-      return buildPaintedImg(src);
-    }
-
+  function buildStageIcon(stageKey) {
+    if (stageKey !== "all") return sealImage(stageKey,"badge");
+    if (state.theme !== "simple") return buildPaintedImg(PAINTED_ICONS.all);
     var s = svgEl("svg", { viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", "stroke-width": "2.1", "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true" });
-    if (stageKey === "all") {
-      appendShapes(s, [
-        ["rect", { x: "3", y: "5", width: "18", height: "14", rx: "2.5" }],
-        ["path", { d: "M3 7.5l9 6 9-6" }]
-      ]);
-    } else if (stageKey === "received") {
-      appendShapes(s, [
-        ["rect", { x: "3", y: "5", width: "18", height: "14", rx: "2.5" }],
-        ["path", { d: "M3 8l9 5.5L21 8" }]
-      ]);
-    } else if (stageKey === "working") {
-      appendShapes(s, [
-        ["path", { d: "M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.2-3.2a5.5 5.5 0 0 1-7.4 7.4l-6.6 6.6a2.1 2.1 0 0 1-3-3l6.6-6.6a5.5 5.5 0 0 1 7.4-7.4l-3.2 3.2z" }]
-      ]);
-    } else if (stageKey === "checking") {
-      appendShapes(s, [
-        ["circle", { cx: "7.5", cy: "13", r: "4" }],
-        ["circle", { cx: "16.5", cy: "13", r: "4" }],
-        ["path", { d: "M11.5 13h1" }]
-      ]);
-    } else {
-      appendShapes(s, [
-        ["circle", { cx: "12", cy: "12", r: "9" }],
-        ["path", { d: "M8.5 12.2l2.4 2.5 4.8-5.2" }]
-      ]);
-    }
+    appendShapes(s, [
+      ["rect", { x: "3", y: "5", width: "18", height: "14", rx: "2.5" }],
+      ["path", { d: "M3 7.5l9 6 9-6" }]
+    ]);
     return s;
-  }
-
-  function buildGlintSvg() {
-    var svg = svgEl("svg", { viewBox: "0 0 16 16", fill: "none", "aria-hidden": "true" });
-    svg.appendChild(svgEl("path", { d: "M8 1l1.5 5.2L15 8l-5.5 1.8L8 15l-1.5-5.2L1 8l5.5-1.8z", fill: "#fff7c8", stroke: "#d99d2b", "stroke-width": "0.8" }));
-    return svg;
   }
 
   /* ==========================================================================
@@ -3559,7 +2971,8 @@
     if (v === "ready" || v === "live" || v === "live_recently" || v === "fixed" || v === "fixed_live" || v === "fixed_and_live" || v === "done" || v === "deployed" || v === "shipped" || v === "merged") {
       return "ready";
     }
-    if (v === "checking" || v === "double_checking" || v === "almost_ready" || v === "review" || v === "reviewing" || v === "verifying" || v === "testing" || v === "shipping" || v === "merging" || v === "deploying") {
+    if (v === "almost_ready") return "almost_ready";
+    if (v === "checking" || v === "double_checking" || v === "review" || v === "reviewing" || v === "verifying" || v === "testing" || v === "shipping" || v === "merging" || v === "deploying") {
       return "checking";
     }
     if (v === "received" || v === "queued" || v === "new" || v === "triage" || v === "pending" || v === "open") {
@@ -3568,19 +2981,17 @@
     return "working";
   }
 
-  function stageLabelFor(stageKey, rawStageKey, rawStageLabel) {
-    var rawLower = String(rawStageKey || "").trim().toLowerCase();
-    if (rawLower === "almost_ready") {
-      return "Being checked";
-    }
+  function stageLabelFor(stageKey) {
+    if (stageKey === "almost_ready") return "Almost ready";
     if (stageKey === "received") return "Received";
     if (stageKey === "working")  return "Being worked on";
     if (stageKey === "checking") return "Being checked";
     if (stageKey === "ready")    return "Ready to use";
-    return sanitizePlainText(rawStageLabel) || "Being worked on";
+    return "Being worked on";
   }
 
   function stageIndexOf(stageKey) {
+    if (stageKey === "almost_ready") return 3;
     for (var i = 0; i < STAGE_ORDER.length; i++) {
       if (STAGE_ORDER[i].key === stageKey) {
         return i;
@@ -3683,8 +3094,8 @@
     }
     var rawStageKey = raw.stage_key || raw.stage || raw.status || raw.state;
     var stageKey = normalizeStageKey(rawStageKey);
-    var isAlmostReady = String(rawStageKey || "").trim().toLowerCase() === "almost_ready";
-    var stageLabel = stageLabelFor(stageKey, rawStageKey, raw.stage);
+    var isAlmostReady = stageKey === "almost_ready";
+    var stageLabel = stageLabelFor(stageKey);
     var kind = normalizeKind(raw.kind || raw.type || raw.category, raw.is_bug);
     var area = normalizeArea(raw.area || raw.module || raw.group);
     var tsMs = parseTimestampMs(raw.updated_at || raw.updated_at_secs || raw.updated_secs || raw.last_updated_at || raw.last_activity_secs);
@@ -3727,49 +3138,17 @@
     };
   }
 
-  function normalizeWorkerRole(rawRole, rawState) {
-    var r = String(rawRole || "").trim().toLowerCase();
-    var st = String(rawState || "").trim().toLowerCase();
-    if (st === "idle" || st === "resting" || st === "ready" || r === "idle" || r === "resting") {
-      return "idle";
-    }
-    if (r === "checker" || r === "reviewer" || r === "verifier" || st === "checking") {
-      return "checker";
-    }
-    return "fixer";
-  }
-
-  function parseWorkers(data, items) {
-    var out = [];
-    if (data && Array.isArray(data.workers) && data.workers.length > 0) {
-      for (var i = 0; i < data.workers.length && out.length < 6; i++) {
-        var w = data.workers[i];
-        if (!w || typeof w !== "object") continue;
-        var role = normalizeWorkerRole(w.role, w.state);
-        var activity = sanitizePlainText(w.activity || w.label || w.title || "");
-        if (!activity) {
-          activity = role === "checker"
-            ? "Double-checking an update"
-            : (role === "idle" ? "Ready for the next report" : "Working on an update");
-        }
-        out.push({ role: role, activity: activity });
-      }
-      return out;
-    }
-
-    // Graceful fallback when v1 API does not provide data.workers yet
-    for (var j = 0; j < items.length && out.length < 4; j++) {
-      if (items[j].stageKey === "working") {
-        out.push({ role: "fixer", activity: items[j].title });
-      } else if (items[j].stageKey === "checking") {
-        out.push({ role: "checker", activity: items[j].title });
-      }
-    }
-    return out;
+  function parseWorkers(data) {
+    if (!Array.isArray(data?.workers)) return [];
+    return data.workers.filter(w => w && roles.slice(1).includes(w.role)).map(w => ({
+      role: w.role,
+      working: w.state === "working",
+      activity: sanitizePlainText(w.activity || "") || (w.state === "working" ? "Working on an update" : "Ready for the next task")
+    }));
   }
 
   function computeStageCounts(items, summary) {
-    var counts = { all: items.length, received: 0, working: 0, checking: 0, ready: 0 };
+    var counts = { all: items.length, received: 0, working: 0, checking: 0, almost_ready: 0, ready: 0 };
     if (items.length > 0) {
       for (var i = 0; i < items.length; i++) {
         counts[items[i].stageKey] = (counts[items[i].stageKey] || 0) + 1;
@@ -3779,10 +3158,11 @@
     if (summary && typeof summary === "object") {
       var rec = Number(summary.received || 0);
       var wrk = Number(summary.working || 0);
-      var chk = Number(summary.checking || 0) + (typeof summary.received === "undefined" ? Number(summary.almost_ready || 0) : 0);
+      var chk = Number(summary.checking || 0);
+      var almost = Number(summary.almost_ready || 0);
       var rdy = Number(summary.ready !== undefined ? summary.ready : (summary.live_recently || summary.live || 0));
-      var total = typeof summary.all === "number" ? summary.all : (rec + wrk + chk + rdy);
-      return { all: total, received: rec, working: wrk, checking: chk, ready: rdy };
+      var total = typeof summary.all === "number" ? summary.all : (rec + wrk + chk + almost + rdy);
+      return { all: total, received: rec, working: wrk, checking: chk, almost_ready: almost, ready: rdy };
     }
     return counts;
   }
@@ -3790,33 +3170,9 @@
   /* ==========================================================================
      Theme Management (Sky Guild / Simple, saved in localStorage)
      ========================================================================== */
-  function readSavedTheme() {
-    try {
-      var saved = window.localStorage.getItem(THEME_STORAGE_KEY);
-      if (saved === "simple" || saved === "sky-guild") {
-        return saved;
-      }
-    } catch (_e) {
-      // ignore private-mode storage errors
-    }
-    return "sky-guild";
-  }
-
   function applyTheme(theme) {
-    state.theme = theme === "simple" ? "simple" : "sky-guild";
-    document.documentElement.setAttribute("data-theme", state.theme);
-    try {
-      window.localStorage.setItem(THEME_STORAGE_KEY, state.theme);
-    } catch (_e) {
-      // ignore storage errors
-    }
-
+    state.theme = theme;
     var isSky = state.theme === "sky-guild";
-    el.themeSkyBtn.classList.toggle("is-active", isSky);
-    el.themeSkyBtn.setAttribute("aria-pressed", isSky ? "true" : "false");
-    el.themeSimpleBtn.classList.toggle("is-active", !isSky);
-    el.themeSimpleBtn.setAttribute("aria-pressed", !isSky ? "true" : "false");
-
     el.pageHeading.textContent = state.view === "whats-new"
       ? (isSky ? "What's new in the Sky Guild" : "What's new")
       : (isSky ? "The Sky Guild" : "Staff status");
@@ -3835,14 +3191,14 @@
   }
 
   /* ==========================================================================
-     Rendering Functions (100% createElement + textContent, Zero innerHTML)
+     Rendering Functions (100% createElement + textContent)
      ========================================================================== */
   function renderStatusBarIcons() {
     var iconSlots = el.statusBar.querySelectorAll("[data-stage-icon]");
     for (var i = 0; i < iconSlots.length; i++) {
       var key = iconSlots[i].getAttribute("data-stage-icon");
       iconSlots[i].textContent = "";
-      iconSlots[i].appendChild(buildWingedStageIcon(key));
+      iconSlots[i].appendChild(buildStageIcon(key));
     }
   }
 
@@ -3851,6 +3207,7 @@
     document.getElementById("count-received").textContent = String(counts.received);
     document.getElementById("count-working").textContent = String(counts.working);
     document.getElementById("count-checking").textContent = String(counts.checking);
+    document.getElementById("count-almost_ready").textContent = String(counts.almost_ready);
     document.getElementById("count-ready").textContent = String(counts.ready);
 
     el.navProgressCount.textContent = String(counts.all);
@@ -3915,104 +3272,62 @@
     el.typeFilter.value = state.typeFilter;
   }
 
-  function renderWorkshop() {
-    el.workshopWorkers.textContent = "";
-    var workers = state.workers;
-    var activeCount = 0;
-    for (var i = 0; i < workers.length; i++) {
-      if (workers[i].role !== "idle") {
-        activeCount++;
+  const QUIET_MS = 5 * 60 * 1000;
+  let coordinator, quietSince, quietTimer;
+  const crew = new Map();
+
+  function mountBird(canvas, role, initial) {
+    const bird = player(canvas,role,initial);
+    canvas.onkeydown = event => {
+      if (event.key === "Enter" || event.key === " ") {
+        event.preventDefault();
+        bird.react();
       }
-    }
-    var reportedActive = typeof state.workersActive === "number" ? state.workersActive : activeCount;
-
-    var isSky = state.theme === "sky-guild";
-    if (workers.length === 0) {
-      el.workshopActiveLabel.textContent = "All quiet · Ready";
-      el.workshopWorkers.appendChild(buildWorkerChip({
-        role: "idle",
-        activity: "All caught up for now"
-      }));
-      return;
-    }
-
-    if (reportedActive > 0) {
-      el.workshopActiveLabel.textContent = isSky
-        ? (reportedActive === 1 ? "1 artisan active" : reportedActive + " artisans active")
-        : (reportedActive === 1 ? "1 active" : reportedActive + " active");
-    } else {
-      el.workshopActiveLabel.textContent = isSky ? "Workshop resting" : "Idle";
-    }
-
-    for (var j = 0; j < workers.length; j++) {
-      el.workshopWorkers.appendChild(buildWorkerChip(workers[j]));
-    }
+    };
+    return bird;
   }
 
-  function buildWorkerChip(worker) {
-    var role = worker.role;
-    var chip = document.createElement("div");
-    chip.className = "worker-chip worker-chip--" + role;
-
-    // Illustrated animated worker sprite (Sky Guild)
-    var avatarBox = document.createElement("div");
-    avatarBox.className = "worker-avatar-box";
-    avatarBox.setAttribute("aria-hidden", "true");
-
-    var img = document.createElement("img");
-    img.className = "worker-sprite";
-    img.src = WORKER_SPRITES[role] || WORKER_SPRITES.fixer;
-    img.alt = "";
-    avatarBox.appendChild(img);
-
-    if (role === "fixer") {
-      var sp1 = document.createElement("span");
-      sp1.className = "worker-fx-spark";
-      var sp2 = document.createElement("span");
-      sp2.className = "worker-fx-spark is-s2";
-      avatarBox.appendChild(sp1);
-      avatarBox.appendChild(sp2);
-    } else if (role === "checker") {
-      var glint = document.createElement("span");
-      glint.className = "worker-fx-glint";
-      glint.appendChild(buildGlintSvg());
-      avatarBox.appendChild(glint);
-    } else {
-      var st1 = document.createElement("span");
-      st1.className = "worker-fx-steam";
-      var st2 = document.createElement("span");
-      st2.className = "worker-fx-steam is-s2";
-      avatarBox.appendChild(st1);
-      avatarBox.appendChild(st2);
+  function renderWorkshop() {
+    if (!state.hasLoadedOnce) return;
+    const active = state.workersActive ?? state.workers.filter(w => w.working).length;
+    el.workshopActiveLabel.textContent = active ? active + (active === 1 ? " artisan active" : " artisans active") : "Workshop resting";
+    if (!coordinator) return;
+    clearTimeout(quietTimer);
+    quietSince = active ? null : quietSince ?? Date.now();
+    const remaining = active ? 0 : QUIET_MS - (Date.now() - quietSince);
+    coordinator.set(active ? "Working" : remaining > 0 ? "Idling" : "Slacking");
+    if (!active && remaining > 0) quietTimer = setTimeout(renderWorkshop, remaining);
+    const seen = new Set(), counts = {};
+    for (const worker of state.workers) {
+      const role = worker.role;
+      counts[role] = (counts[role] || 0) + 1;
+      const key = role + counts[role];
+      seen.add(key);
+      const mode = worker.working ? "Working" : "Idling";
+      if (!crew.has(key)) {
+        const chip = add(el.workshopWorkers,"div","","worker-chip");
+        const canvas = add(chip,"canvas");
+        canvas.tabIndex = 0;
+        canvas.setAttribute("role","button");
+        canvas.setAttribute("aria-label",role+" reaction");
+        const meta = add(chip,"div","","worker-meta");
+        const activity = add(meta,"span","","worker-activity");
+        const label = add(meta,"span","","worker-role");
+        crew.set(key,{chip,activity,label,bird:mountBird(canvas,role,mode)});
+      }
+      const entry = crew.get(key);
+      entry.chip.style.order = seen.size;
+      entry.bird.set(mode);
+      entry.activity.textContent = worker.activity;
+      entry.label.textContent = role[0].toUpperCase()+role.slice(1)+" · "+(worker.working?"Working":"Idle");
     }
-    chip.appendChild(avatarBox);
-
-    // Simple minimal animated worker indicator
-    var simpleDot = document.createElement("span");
-    simpleDot.className = "worker-simple-dot";
-    simpleDot.setAttribute("aria-hidden", "true");
-    var pulse = document.createElement("span");
-    pulse.className = "worker-simple-pulse";
-    simpleDot.appendChild(pulse);
-    chip.appendChild(simpleDot);
-
-    var meta = document.createElement("div");
-    meta.className = "worker-meta";
-
-    var act = document.createElement("span");
-    act.className = "worker-activity";
-    act.textContent = worker.activity;
-    meta.appendChild(act);
-
-    var roleTxt = document.createElement("span");
-    roleTxt.className = "worker-role";
-    roleTxt.textContent = role === "checker"
-      ? "Double-checking"
-      : (role === "idle" ? "Resting by the hearth" : "Working on a fix");
-    meta.appendChild(roleTxt);
-
-    chip.appendChild(meta);
-    return chip;
+    for (const [key,entry] of crew) {
+      if (!seen.has(key)) {
+        entry.bird.destroy();
+        entry.chip.remove();
+        crew.delete(key);
+      }
+    }
   }
 
   function getFilteredItems() {
@@ -4080,13 +3395,11 @@
     updated.textContent = formatUpdatedLabel(item.rawUpdatedLabel, item.updatedAtMs);
     meta.appendChild(updated);
 
-    var effectiveStage = state.view === "whats-new" ? "ready" : state.stageFilter;
-    if (effectiveStage === "all") {
-      var stChip = document.createElement("span");
-      stChip.className = "card-stage-dot stage-" + item.stageKey;
-      stChip.textContent = item.stageLabel;
-      meta.appendChild(stChip);
-    }
+    btn.dataset.stage = item.stageKey;
+    var stChip = document.createElement("span");
+    stChip.className = "card-stage-dot";
+    stChip.append(sealImage(item.stageKey,"mini"), item.stageLabel);
+    meta.appendChild(stChip);
 
     body.appendChild(meta);
     btn.appendChild(body);
@@ -4231,24 +3544,24 @@
       el.modalMetaRow.appendChild(recSpan);
     }
 
-    // Current stage winged banner
+    // Current stage banner
     el.modalStageIcon.textContent = "";
-    el.modalStageIcon.appendChild(buildWingedStageIcon(item.stageKey));
-    el.modalStageLabel.textContent = item.isAlmostReady ? "Being checked · Almost ready" : item.stageLabel;
+    el.modalStageIcon.appendChild(buildStageIcon(item.stageKey));
+    el.modalStageLabel.textContent = item.stageLabel;
 
     // Latest update section
     var relText = formatUpdatedLabel(item.rawUpdatedLabel, item.updatedAtMs);
     el.modalUpdateHeading.textContent = "Latest update · " + relText;
     el.modalUpdateText.textContent = item.latestUpdate;
 
-    // 4-Step Winged Progress Timeline
+    // Dispatch occupies the final milestone until launch.
     el.modalTimeline.textContent = "";
     var activeIdx = stageIndexOf(item.stageKey);
 
     for (var s = 0; s < STAGE_ORDER.length; s++) {
-      var st = STAGE_ORDER[s];
-      var isDone = s < activeIdx || (s === 3 && activeIdx === 3);
-      var isCurrent = s === activeIdx && activeIdx < 3;
+      var st = s === 3 && item.isAlmostReady ? {key:"almost_ready",label:item.stageLabel} : STAGE_ORDER[s];
+      var isDone = s < activeIdx || item.stageKey === "ready";
+      var isCurrent = s === activeIdx && !isDone;
       var isPending = s > activeIdx;
 
       var step = document.createElement("div");
@@ -4258,14 +3571,9 @@
         (isPending ? " is-pending" : "");
 
       var badge = document.createElement("div");
-      badge.className = "timeline-badge";
+      badge.className = "timeline-badge seal-socket";
       badge.setAttribute("aria-hidden", "true");
-      badge.appendChild(buildWingedStageIcon(st.key, {
-        useSeal: true
-      }));
-      if (isDone && st.key !== "ready") {
-        badge.appendChild(buildCheckmarkBadge());
-      }
+      badge.appendChild(sealImage(st.key,isDone?"done":isCurrent?"active":"pending"));
       step.appendChild(badge);
 
       var dateVal = item.timeline && item.timeline[st.key];
@@ -4387,6 +3695,7 @@
       el.modalFrame.scrollTop = 0;
     }
     focusWithoutScroll(el.modalClose);
+    press(el.modalTimeline);
   }
 
   function closeModal() {
@@ -4451,7 +3760,7 @@
 
         state.items = parsed;
         state.summary = (data && (data.summary || data.counts)) || null;
-        state.workers = parseWorkers(data, parsed);
+        state.workers = parseWorkers(data);
         state.workersActive = (data && typeof data.workers_active === "number") ? data.workers_active : null;
         state.serverUpdatedAtMs = parseTimestampMs(data && (data.generated_at || data.updated_at || data.as_of || data.now_secs));
         state.lastFetchedAtMs = Date.now();
@@ -4487,8 +3796,8 @@
   /* ==========================================================================
      Event Listeners
      ========================================================================== */
-  el.themeSkyBtn.addEventListener("click", function () { applyTheme("sky-guild"); });
-  el.themeSimpleBtn.addEventListener("click", function () { applyTheme("simple"); });
+
+
 
   el.navProgress.addEventListener("click", function () {
     state.view = "progress";
@@ -4552,7 +3861,12 @@
   });
 
   // Boot
-  applyTheme(readSavedTheme());
+  setupAppearance(THEME_STORAGE_KEY, applyTheme);
+  $("#themes .guild-close").onclick = () => $("#themes").close();
+  spritesReady.then(() => {
+    coordinator = mountBird($("#coordinator"),"coordinator","Idling");
+    renderWorkshop();
+  });
   fetchStatus();
   window.setInterval(fetchStatus, POLL_MS);
   window.setInterval(updateClockText, CLOCK_MS);

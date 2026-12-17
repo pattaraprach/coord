@@ -1,4 +1,6 @@
-import { roles, player, loaded } from "./sky-guild-player.mjs";
+import { setupAppearance } from "./appearance.js";
+import { press } from "./stamps.js";
+import { roles, player, loadSprites } from "./sky-guild-player.mjs";
 const $ = (s) => document.querySelector(s);
 function add(parent, tag, text = "", cls = "") {
   const el = document.createElement(tag);
@@ -7,47 +9,7 @@ function add(parent, tag, text = "", cls = "") {
   parent.append(el);
   return el;
 }
-const THEMES = {
-  "sky-guild": "Sky Guild",
-  simple: "Simple",
-  starlight: "Starlight Keep",
-  paper: "Parchment Clean",
-};
-const storage = "rsh.staff.preview.theme";
-function apply(id) {
-  document.documentElement.dataset.theme = id;
-  for (const b of $("#choices").children)
-    b.setAttribute("aria-pressed", b.dataset.pickTheme === id);
-}
-for (const [id, name] of Object.entries(THEMES)) {
-  const b = add($("#choices"), "button", "", "skin-choice");
-  b.dataset.pickTheme = id;
-  const scene = add(b, "span", "", "skin-scene");
-  scene.dataset.theme = id;
-  scene.ariaHidden = "true";
-  const rail = add(scene, "span", "", "skin-rail"),
-    sheet = add(scene, "span", "", "skin-sheet");
-  add(sheet, "b", "Aa");
-  for (let i = 0; i < 3; i++) {
-    add(rail, "i");
-    add(sheet, "i");
-  }
-  add(b, "span", name);
-  b.onclick = () => {
-    apply(id);
-    try {
-      localStorage.setItem(storage, id);
-    } catch {
-      $("[role=status]").textContent = "Your selection will reset on reload.";
-    }
-  };
-}
-let saved;
-try {
-  saved = localStorage.getItem(storage);
-} catch {}
-apply(Object.hasOwn(THEMES, saved) ? saved : "sky-guild");
-$("#appearance").onclick = () => $("#themes").showModal();
+setupAppearance("rsh.staff.preview.theme", () => {});
 for (const close of document.querySelectorAll(".close"))
   close.onclick = () => close.parentElement.close();
 const states = ["Working", "Idling", "Slacking"];
@@ -75,7 +37,9 @@ const stages = [
   "Ready to use",
 ];
 function seal(parent, i, kind = "done") {
-  const img = add(parent, "img", "", "seal " + kind);
+  const target =
+    kind === "active" ? add(parent, "div", "", "seal-socket") : parent;
+  const img = add(target, "img", "", "seal " + kind);
   img.alt = "";
   img.src =
     "assets/" +
@@ -91,27 +55,6 @@ for (const [j, label] of ["", "Stamped", "Active", "Pending"].entries()) {
       ? seal($("#strip"), i, ["", "done", "active", "pending"][j])
       : add($("#strip"), "b", s),
   );
-}
-matchMedia("(prefers-reduced-motion: reduce)").addEventListener(
-  "change",
-  (e) => {
-    if (e.matches) document.getAnimations().forEach((a) => a.cancel());
-  },
-);
-function press(parent) {
-  if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-  parent
-    .querySelectorAll(".done")
-    .forEach((el, i) =>
-      el.animate(
-        [
-          { transform: "scale(1.48) rotate(-17deg)", opacity: 0 },
-          { transform: "scale(.86)", offset: 0.68 },
-          { transform: "scale(1)" },
-        ],
-        { duration: 330, delay: i * 105, fill: "backwards" },
-      ),
-    );
 }
 $("#replay").onclick = () => press($("#strip"));
 const data = [
@@ -251,7 +194,13 @@ function render() {
 );
 $("[type=search]").oninput = render;
 render();
-await loaded;
+await loadSprites({
+  ...Object.fromEntries(
+    roles.map((role) => [role, "assets/sprites/" + role + "-sheet.webp"]),
+  ),
+  lantern: "assets/lantern.svg",
+  plinth: "assets/plinth.webp",
+});
 roles.forEach((role, i) => {
   const box = add($("#crew"), "div"),
     name = ["Coordinator", "Fixer", "Checker", "Builder"][i];

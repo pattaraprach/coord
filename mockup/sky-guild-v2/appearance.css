@@ -1,0 +1,58 @@
+#themes {
+  text-align: left;
+  width: min(94%, 780px);
+  padding: 32px;
+}
+#choices {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(140px, 100%), 1fr));
+  gap: 12px;
+}
+.skin-choice {
+  padding: 6px;
+  text-align: left;
+  border: 2px solid transparent;
+}
+.skin-choice[aria-pressed="true"] {
+  border-color: var(--edge);
+}
+.skin-choice[aria-pressed="true"]:after {
+  content: "✓";
+  float: right;
+}
+.skin-scene {
+  display: grid;
+  grid-template-columns: 23% 1fr;
+  height: 92px;
+  background: var(--wall);
+  background-attachment: scroll;
+  color: var(--ink);
+  border-radius: 6px;
+  overflow: hidden;
+  margin-bottom: 7px;
+}
+.skin-rail {
+  background: var(--brand);
+  color: white;
+  padding: 14px 5px;
+}
+.skin-sheet {
+  background: var(--paper);
+  border: 1px solid var(--edge);
+  border-radius: 6px;
+  margin: 10px;
+  padding: 5px 8px;
+  font: 700 24px var(--font);
+}
+.skin-scene i {
+  display: block;
+  width: 75%;
+  height: 3px;
+  background: currentColor;
+  opacity: 0.45;
+  margin: 5px 0;
+}
+.skin-scene i:last-child {
+  width: 48%;
+  opacity: 1;
+}

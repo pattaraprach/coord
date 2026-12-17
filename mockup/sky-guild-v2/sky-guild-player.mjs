@@ -1,20 +1,15 @@
 const motion = matchMedia("(prefers-reduced-motion: reduce)");
 export const roles = ["coordinator", "fixer", "checker", "builder"];
 const images = {};
-export const loaded = Promise.all(
-  [...roles, "plinth", "lantern"].map(async (name) => {
-    const image = (images[name] = new Image());
-    image.src =
-      "assets/" +
-      (roles.includes(name)
-        ? "sprites/" + name + "-sheet.webp"
-        : name === "plinth"
-          ? "plinth.webp"
-          : "lantern.svg");
-    await image.decode();
-  }),
-);
-
+export function loadSprites(sources) {
+  return Promise.all(
+    [...roles, "plinth", "lantern"].map(async (name) => {
+      const image = (images[name] = new Image());
+      image.src = sources[name];
+      await image.decode();
+    }),
+  );
+}
 // Each entry gives the atlas cell, exposure in milliseconds and optional cue.
 const clips = {
   Working: [
@@ -240,7 +235,7 @@ export function player(canvas, role, initial, readout) {
       (motion.matches ? "still" : fps + " fps") +
       " · f" +
       frame;
-    if (readout.textContent !== label) readout.textContent = label;
+    if (readout && readout.textContent !== label) readout.textContent = label;
   }
   function tick(now) {
     const dt = Math.max(0, Math.min(now - last, 120));
@@ -312,7 +307,7 @@ export function player(canvas, role, initial, readout) {
     if (!hover && !focus) simulate();
     else react();
   };
-  new ResizeObserver(() => {
+  const resize = new ResizeObserver(() => {
     const size = Math.round(canvas.clientWidth * devicePixelRatio);
     if (size > 0 && size !== canvas.width) {
       canvas.width = canvas.height = size;
@@ -320,19 +315,29 @@ export function player(canvas, role, initial, readout) {
       c.imageSmoothingQuality = "high";
       draw();
     }
-  }).observe(canvas);
-  new IntersectionObserver(([entry]) => {
+  });
+  resize.observe(canvas);
+  const observer = new IntersectionObserver(([entry]) => {
     visible = entry.isIntersecting;
     sync();
-  }).observe(canvas);
+  });
+  observer.observe(canvas);
   motion.addEventListener("change", sync);
   document.addEventListener("visibilitychange", sync);
   return {
+    destroy() {
+      cancelAnimationFrame(raf);
+      resize.disconnect();
+      observer.disconnect();
+      motion.removeEventListener("change", sync);
+      document.removeEventListener("visibilitychange", sync);
+    },
     react: simulate,
     impact() {
       emit("impact", true);
     },
     set(value) {
+      if (state === value) return;
       state = value;
       effects.length = 0;
       shock = Infinity;

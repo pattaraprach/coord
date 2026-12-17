@@ -217,15 +217,6 @@ dialog {
   display: block;
   filter: drop-shadow(0 3px 2px #47270744);
 }
-.active {
-  filter: drop-shadow(0 0 5px #ffba18) drop-shadow(0 0 10px #ffca4d);
-  animation: pulse 1.7s infinite alternate;
-}
-@keyframes pulse {
-  to {
-    transform: scale(1.08);
-  }
-}
 .pending {
   filter: sepia(1) contrast(0.8);
   opacity: 0.68;
@@ -318,15 +309,6 @@ dialog::backdrop {
   background: #081c35a8;
   backdrop-filter: blur(4px);
 }
-.close {
-  position: absolute;
-  top: 14px;
-  right: 16px;
-  border-radius: 50%;
-  font-size: 22px;
-  line-height: 1;
-  padding: 7px 11px;
-}
 #heading {
   margin: 16px auto;
 }
@@ -366,64 +348,6 @@ dialog::backdrop {
 }
 #note {
   font-weight: 700;
-}
-#themes {
-  text-align: left;
-  width: min(94%, 780px);
-  padding: 32px;
-}
-#choices {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(140px, 100%), 1fr));
-  gap: 12px;
-}
-.skin-choice {
-  padding: 6px;
-  text-align: left;
-  border: 2px solid transparent;
-}
-.skin-choice[aria-pressed="true"] {
-  border-color: var(--edge);
-}
-.skin-choice[aria-pressed="true"]:after {
-  content: "✓";
-  float: right;
-}
-.skin-scene {
-  display: grid;
-  grid-template-columns: 23% 1fr;
-  height: 92px;
-  background: var(--wall);
-  background-attachment: scroll;
-  color: var(--ink);
-  border-radius: 6px;
-  overflow: hidden;
-  margin-bottom: 7px;
-}
-.skin-rail {
-  background: var(--brand);
-  color: white;
-  padding: 14px 5px;
-}
-.skin-sheet {
-  background: var(--paper);
-  border: 1px solid var(--edge);
-  border-radius: 6px;
-  margin: 10px;
-  padding: 5px 8px;
-  font: 700 24px var(--font);
-}
-.skin-scene i {
-  display: block;
-  width: 75%;
-  height: 3px;
-  background: currentColor;
-  opacity: 0.45;
-  margin: 5px 0;
-}
-.skin-scene i:last-child {
-  width: 48%;
-  opacity: 1;
 }
 html[data-theme="simple"] :is(.brand img, .meta img),
 html[data-theme="simple"] #review:not([open]) ~ #crew {
@@ -519,11 +443,33 @@ html[data-theme="sky-guild"] body {
     linear-gradient(#a4dcffcc, #e4f7ff99 520px, transparent 800px), var(--wall);
 }
 html[data-theme="sky-guild"] dialog#report {
-  background:
-    url(assets/dialog-frame.webp) center/100% 100% no-repeat,
-    var(--paper);
+  background: transparent url(assets/dialog-frame.webp) center/100% 100%
+    no-repeat;
+  border: 0;
+  box-shadow: none;
+  border-radius: 0;
+  filter: drop-shadow(0 18px 26px #081a3380);
 }
 
 #crew canvas {
   aspect-ratio: 1;
+}
+
+#track .seal-socket {
+  width: min(100%, 100px);
+  margin: auto;
+}
+#track .seal-socket img {
+  width: 100%;
+}
+#strip .seal-socket {
+  width: min(100%, 70px);
+}
+.seal-socket img {
+  max-width: 100%;
+}
+@media (max-width: 570px) {
+  #track .seal-socket {
+    width: 65px;
+  }
 }

@@ -5,10 +5,12 @@
     content="width=device-width,initial-scale=1"
   />
   <title>Sky Guild · Staff reports</title>
+  <link rel="stylesheet" href="appearance.css" />
   <link rel="icon" href="assets/ready.svg" /><link
     rel="stylesheet"
     href="style.css"
   />
+  <link rel="stylesheet" href="polish.css" />
   <header>
     <strong>RSH ERP &nbsp; / &nbsp; Staff reports</strong>
     <button id="appearance">
@@ -72,7 +74,7 @@
     </section>
   </main>
   <dialog id="report" aria-labelledby="heading">
-    <button class="close" aria-label="Close report">×</button
+    <button class="close guild-close" aria-label="Close report">×</button
     ><small>REPORT DETAILS</small>
     <h2 id="heading"></h2>
     <p id="description"></p>
@@ -80,7 +82,7 @@
     <p id="note"></p>
   </dialog>
   <dialog id="themes" aria-labelledby="title">
-    <button class="close" aria-label="Close appearance">×</button>
+    <button class="close guild-close" aria-label="Close appearance">×</button>
     <h2 id="title">Appearance</h2>
     <p>Choose a theme for your report board.</p>
     <div id="choices" role="group" aria-label="Themes"></div>
