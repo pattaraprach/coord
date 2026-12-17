@@ -28,6 +28,12 @@ const OWNERS: &[(&str, &str)] = &[
     ("check_receipt", "execution"),
     ("check_followup", "execution"),
     ("topic_reports", "execution"),
+    ("answer_batches", "execution"),
+    ("answer_items", "execution"),
+    ("answer_events", "execution"),
+    ("answer_review_outcomes", "execution"),
+    ("answer_source_decisions", "execution"),
+    ("answer_source_reopened", "execution"),
     ("suggestions", "requests"),
     ("due_snapshot", "work"),
     ("feed_checkpoints", "messaging"),
@@ -51,18 +57,8 @@ const OWNERS: &[(&str, &str)] = &[
     ("resolution_conflicts", "requests"),
 ];
 
-fn permitted(file: &str, table: &str, stmt: &Statement) -> bool {
-    let Some((_, owner)) = OWNERS.iter().find(|(name, _)| *name == table) else {
-        return false;
-    };
-    if file.split('/').next() != Some(*owner) {
-        return false;
-    }
+fn permitted_execution(file: &str, table: &str, stmt: &Statement) -> bool {
     match stmt {
-        Statement::Query(_) => true,
-        _ if table == "project_binding" => {
-            matches!(stmt, Statement::Insert(_)) && file == "project/mod.rs"
-        }
         _ if table == "dispatch_control" => {
             matches!(stmt, Statement::Update(_)) && file == "execution/dispatch/control.rs"
         }
@@ -107,11 +103,38 @@ fn permitted(file: &str, table: &str, stmt: &Statement) -> bool {
         Statement::Delete(_) if matches!(table, "check_receipt" | "check_followup") => {
             file == "execution/digest_store.rs"
         }
-        Statement::Insert(_) if *owner == "execution" => file == "execution/handoffs.rs",
-        Statement::Update(_) if *owner == "execution" => {
-            table == "coordinator_terms" && file == "execution/handoffs.rs"
+        Statement::Insert(_) | Statement::Update(_) | Statement::Delete(_)
+            if matches!(
+                table,
+                "answer_batches"
+                    | "answer_items"
+                    | "answer_events"
+                    | "answer_review_outcomes"
+                    | "answer_source_decisions"
+                    | "answer_source_reopened"
+            ) =>
+        {
+            file == "execution/answer_store.rs"
         }
-        _ if *owner == "execution" => false,
+        Statement::Insert(_) => file == "execution/handoffs.rs",
+        Statement::Update(_) => table == "coordinator_terms" && file == "execution/handoffs.rs",
+        _ => false,
+    }
+}
+
+fn permitted(file: &str, table: &str, stmt: &Statement) -> bool {
+    let Some((_, owner)) = OWNERS.iter().find(|(name, _)| *name == table) else {
+        return false;
+    };
+    if file.split('/').next() != Some(*owner) {
+        return false;
+    }
+    match stmt {
+        Statement::Query(_) => true,
+        _ if table == "project_binding" => {
+            matches!(stmt, Statement::Insert(_)) && file == "project/mod.rs"
+        }
+        _ if *owner == "execution" => permitted_execution(file, table, stmt),
         _ if table == "suggestions" => {
             matches!(stmt, Statement::Insert(_)) && file == "requests/suggestions.rs"
         }
@@ -362,4 +385,12 @@ fn only_admission_creates_attempts_and_only_the_attempt_owner_moves_them() {
         )
         .is_err()
     );
+    assert!(
+        check_sql(
+            "execution/tracker.rs",
+            "INSERT INTO answer_batches(id) VALUES(?)"
+        )
+        .is_err()
+    );
+    assert!(check_sql("requests/mod.rs", "SELECT * FROM answer_items").is_err());
 }

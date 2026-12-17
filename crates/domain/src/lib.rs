@@ -1,4 +1,5 @@
 //! Pure rules shared by Coord intake operations.
+mod answers;
 mod check_digest;
 mod check_key;
 mod check_policy;
@@ -10,6 +11,12 @@ mod github_sync;
 mod launchd;
 mod passages;
 mod placement;
+pub use answers::{
+    AnswerFlag, AnswerRuleError, AnswerStage, MAX_ANSWER_NOTE_CHARS, MAX_ANSWERS_PER_BATCH,
+    MAX_REPORT_TEXT_CHARS, NO_ACK_THRESHOLD_MS, NO_PROGRESS_THRESHOLD_MS, ReceiptMode,
+    TRANSIENT_STAGE_THRESHOLD_MS, TransitionAction, constant_time_eq, evaluate_answer_flag,
+    is_valid_owner_key, is_valid_uuid, validate_stage_transition,
+};
 pub use check_digest::{
     DiffScope, DigestDiff, DigestItem, FEEDBACK_COMMAND, FOLLOWUP_ESCALATION_MS, FollowUpRecord,
     FollowUpUpdate, MAX_NOTICE_SUMMARY_CHARS, NoticeOutcome, PrProgress, RecipientScope,

@@ -15,7 +15,7 @@ mod evidence;
 mod execution;
 pub use execution::{
     CommitInclusion, Coordinator, GhCliClient, GitHubClient, WatchConfig, WatchMode, administer,
-    check_brief, check_rules, ci_health, dispatch, gh_deployed, gh_sync, launchd_plist,
+    check_brief, check_rules, ci_health, dispatch, feedback, gh_deployed, gh_sync, launchd_plist,
     mark_github_deployed_with_client, placement, rotation, run_watch_cycle_with_client,
     run_watch_loop_with_client, sync_github_workboard_with_client, watch,
 };
@@ -28,6 +28,22 @@ mod work;
 use error::{AppError, CommandReply};
 use serde_json::json;
 use std::path::Path;
+
+/// Constant-time check of an HTTP `Authorization` header against `Bearer <key>`.
+pub fn verify_owner_bearer(header: &str, owner_key: &str) -> bool {
+    let expected = format!("Bearer {owner_key}");
+    coord_domain::constant_time_eq(header.as_bytes(), expected.as_bytes())
+}
+
+/// Validate a 64-character lowercase hex owner key.
+pub fn is_valid_owner_key(raw: &str) -> bool {
+    coord_domain::is_valid_owner_key(raw)
+}
+
+/// Format Unix epoch seconds as an RFC 3339 UTC timestamp string.
+pub fn format_utc_iso(unix_secs: i64) -> String {
+    coord_domain::format_unix_iso_utc(unix_secs)
+}
 
 /// Result of an intake operation, including structured refusals.
 #[derive(Debug)]

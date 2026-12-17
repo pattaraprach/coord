@@ -1,6 +1,6 @@
 # Rust Port Notes (`.mjs` → `coord` Rust Monolith)
 
-Status: **`.mjs` frozen for new features.** Slices 1, 2, 3 (storage + batch sync), 3a (CI health, monitor-stopped check, and all Main deterministic coordinator checks), and 3b (native Rust GitHub sync/deploy, 60s monitor loop, and `LaunchAgent` supervision) are implemented in `coord-domain`, `coord-intake`, and `coord` CLI with full test, clippy (`-D warnings -F clippy::too_many_lines`), rustdoc, table-ownership, and zero-N+1 AST & latency proofs.
+Status: **Rust port complete (Slices 1, 2, 3, 3a, 3b, and 4). `.mjs` remains frozen.** All core monitor, sync, check-policy, check-digest, result-evidence, CI-health/monitor-stopped, Main deterministic checks, GitHub PR sync/deploy, 60s monitor loop, `LaunchAgent` supervision, single-DB answers store (`0011_answers.sql`), native Rust feedback CLI, and loopback HTTP/1.1 owner server live inside the single `coord` Rust binary with zero new Cargo dependencies and full test, clippy (`-D warnings -F clippy::too_many_lines`), rustdoc, architecture, ownership, and AST zero-N+1 proofs.
 
 ## Slice 1 · Freshness, Placement & Notice Safety
 
@@ -60,6 +60,11 @@ Status: **`.mjs` frozen for new features.** Slices 1, 2, 3 (storage + batch sync
 | `scripts/watch` 60s scheduler | `coord_intake::watch` (`coord <db> watch --repo <owner/repo> [--interval 60] [--once] [--monitor-json PATH] [--waiting-tsv PATH]`) | Runs native tick, GitHub batch sync, freshness check, CI-health/monitor-stopped evaluation, and ledger verdict checks on exact drift-free cadence; survives transient GitHub errors cleanly. |
 | Interactive `Terminal.app` `Coord.command` fragility | `coord_domain::launchd::render_launchd_plist` + `coord _ launchd-plist` + `scripts/launchagent-ctl` | Generates validated macOS `launchd` `LaunchAgent` XML (`KeepAlive`, `ThrottleInterval=10`, `Umask=63`, `ProcessType=Background`, verified with `plutil -lint`), isolating Coord from `Terminal.app` restarts. |
 
-## Remaining Port Roadmap
+## Slice 4 · Single-DB Answers Store, Native Feedback CLI & Loopback Owner HTTP Server
 
-- **Slice 4 (Axum Owner HTTP Server & Answers)**: Port `scripts/owner.mjs` and `scripts/answer-store.mjs` into Axum inside the single `coord` binary (eliminating `.answers.sqlite` and Node server runtime on VPS).
+| Legacy `.mjs` / Separate SQLite | Rust Equivalent | Notes |
+| --- | --- | --- |
+| `scripts/answer-store.mjs` + `.answers.sqlite` | `crates/domain/src/answers.rs` + `crates/intake/migrations/0011_answers.sql` + `crates/intake/src/execution/answer_store.rs` | Single-DB `coord.sqlite` (`PRAGMA user_version = 11`); 6 `STRICT` tables (`answer_batches`, `answer_items`, `answer_events`, `answer_review_outcomes`, `answer_source_decisions`, `answer_source_reopened`); O(1) `json_each(?)` batch SQL (AST-verified zero N+1). |
+| `scripts/answer-feedback.mjs` | `crates/intake/src/execution/feedback.rs` (`coord <db> feedback ...`) | Supports `admit [HOST]`, `ci [HOST]`, `list`, `show BATCH [REF]`, `ack`, `progress`, `proof`, `verified`, `seen`, and `queue` with named CI block signals and single loud `monitor/stopped` check. |
+| `scripts/owner.mjs` | `src/http_server.rs` (`coord <db> serve [--port 6767]`) | Loopback-only (`127.0.0.1`) HTTP/1.1 server with zero extra Cargo deps, constant-time Bearer owner-key auth (`0600` file check), `Host`/`Origin` enforcement, `128 KiB` body cap, security headers, and in-process `coord-intake` dispatch (no subprocess spawn per request). |
+| `~/bin/launch-worker` #3 host-file mismatch | Wired to `coord _ check-brief` | Refuses worker launch (`exit 3`) when any `~/handoff/...` path named in the brief is missing on the picked host, naming which other host holds it; zero SSH overhead for briefs without `~/handoff/` paths. |

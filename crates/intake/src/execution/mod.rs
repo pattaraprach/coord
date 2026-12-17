@@ -3,10 +3,13 @@ pub(crate) use submission::Submission;
 mod dispatch;
 pub use dispatch::dispatch;
 pub(crate) use dispatch::{overview, schedule};
+mod answer_store;
 mod checks_cli;
 pub use checks_cli::{check_brief, check_rules, ci_health};
 mod digest_store;
 mod exceptions;
+mod feedback;
+pub use feedback::feedback;
 mod github_transport;
 pub use github_transport::{
     CommitInclusion, GhCliClient, GitHubClient, gh_deployed, gh_sync, launchd_plist,
@@ -155,6 +158,14 @@ enum Admin {
     LoadTopicReports {
         digests: Vec<String>,
     },
+    EnqueueAnswers(answer_store::EnqueueBatchInput),
+    MoveAnswers(answer_store::MoveBatchInput),
+    ReportAnswer(answer_store::ReportAnswerInput),
+    RetargetAnswers(answer_store::RetargetBatchInput),
+    ListAnswers {
+        batch: Option<String>,
+        now_ms: i64,
+    },
 }
 
 enum Change<'a> {
@@ -249,6 +260,21 @@ async fn apply(conn: &mut SqliteConnection, change: Change<'_>) -> Result<Value,
         }
         Change::Owner(Admin::LoadTopicReports { digests }) => {
             return digest_store::load_topic_reports(conn, &digests).await;
+        }
+        Change::Owner(Admin::EnqueueAnswers(input)) => {
+            return answer_store::enqueue_batch(conn, input).await;
+        }
+        Change::Owner(Admin::MoveAnswers(input)) => {
+            return answer_store::move_batch(conn, input).await;
+        }
+        Change::Owner(Admin::ReportAnswer(input)) => {
+            return answer_store::report_answer(conn, input).await;
+        }
+        Change::Owner(Admin::RetargetAnswers(input)) => {
+            return answer_store::retarget_batch(conn, input).await;
+        }
+        Change::Owner(Admin::ListAnswers { batch, now_ms }) => {
+            return answer_store::list_answers(conn, batch.as_deref(), now_ms).await;
         }
         Change::Activate(binding, checkpoint) => {
             if terms.authorize(binding, now)? == handoffs::Access::Candidate {

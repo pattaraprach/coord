@@ -1,0 +1,517 @@
+use std::collections::BTreeMap;
+
+use coord_domain::{
+    AnswerFlag, AnswerStage, MAX_ANSWER_NOTE_CHARS, MAX_ANSWERS_PER_BATCH, ReceiptMode,
+    TransitionAction, evaluate_answer_flag, is_valid_uuid, validate_stage_transition,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+
+use super::{AppError, SqliteConnection};
+
+const SEVEN_DAYS_MS: i64 = 7 * 86_400_000;
+
+/// Payload to enqueue an owner answer batch atomically into `coord.sqlite`.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct EnqueueBatchInput {
+    pub(super) id: String,
+    pub(super) target: String,
+    pub(super) now_ms: i64,
+    pub(super) answers: Vec<EnqueueAnswerItem>,
+}
+
+/// One answer item inside an [`EnqueueBatchInput`].
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct EnqueueAnswerItem {
+    #[serde(rename = "ref")]
+    pub(super) item_ref: String,
+    pub(super) revision: String,
+    pub(super) question: Value,
+    pub(super) choice: String,
+    #[serde(default)]
+    pub(super) note: String,
+}
+
+/// Payload to advance all items in a batch from one delivery stage to another.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct MoveBatchInput {
+    pub(super) id: String,
+    pub(super) from: String,
+    pub(super) to: String,
+    pub(super) detail: String,
+    pub(super) now_ms: i64,
+}
+
+/// Payload for coordinator/owner stage reporting (`ack`, `progress`, `proof`, `verified`).
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ReportAnswerInput {
+    pub(super) batch: String,
+    #[serde(rename = "ref")]
+    pub(super) item_ref: String,
+    pub(super) stage: String,
+    #[serde(default)]
+    pub(super) text: String,
+    pub(super) now_ms: i64,
+}
+
+/// Payload to retarget a recorded or sent batch to a successor coordinator session.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct RetargetBatchInput {
+    pub(super) id: String,
+    pub(super) before: String,
+    pub(super) after: String,
+}
+
+#[derive(sqlx::FromRow)]
+struct BatchDigestRow {
+    digest: String,
+}
+
+#[derive(sqlx::FromRow)]
+struct StoredAnswerRow {
+    batch: String,
+    #[sqlx(rename = "ref")]
+    item_ref: String,
+    revision: String,
+    question: String,
+    choice: String,
+    note: String,
+    stage: String,
+    at: i64,
+    evidence: Option<String>,
+}
+
+#[derive(sqlx::FromRow)]
+struct StoredEventRow {
+    batch: String,
+    #[sqlx(rename = "ref")]
+    item_ref: String,
+    stage: String,
+    at: i64,
+    detail: String,
+}
+
+#[derive(Serialize)]
+struct BatchItemPayload<'a> {
+    #[serde(rename = "ref")]
+    item_ref: &'a str,
+    revision: &'a str,
+    question: String,
+    choice: &'a str,
+    note: &'a str,
+}
+
+#[derive(Serialize)]
+struct ReportUpdatePayload<'a> {
+    #[serde(rename = "ref")]
+    item_ref: &'a str,
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    let mut out = String::with_capacity(64);
+    for byte in digest {
+        use std::fmt::Write as _;
+        let _ = write!(&mut out, "{byte:02x}");
+    }
+    out
+}
+
+fn validate_enqueue(input: &EnqueueBatchInput) -> Result<String, AppError> {
+    if !is_valid_uuid(&input.id) {
+        return Err(AppError::Invalid("Invalid message ID".into()));
+    }
+    if !is_valid_uuid(&input.target)
+        || input.answers.is_empty()
+        || input.answers.len() > MAX_ANSWERS_PER_BATCH
+        || input.now_ms < 1
+    {
+        return Err(AppError::Invalid("Check recipient or count".into()));
+    }
+    for item in &input.answers {
+        if item.item_ref.trim().is_empty()
+            || item.revision.trim().is_empty()
+            || item.choice.trim().is_empty()
+            || item.note.len() > MAX_ANSWER_NOTE_CHARS
+            || item.note.contains('\0')
+        {
+            return Err(AppError::Invalid("Invalid answer".into()));
+        }
+    }
+    let canonical = serde_json::to_vec(input)?;
+    Ok(sha256_hex(&canonical))
+}
+
+/// Enqueue an owner answer batch in O(1) SQL statements with idempotent digest replay check.
+pub(super) async fn enqueue_batch(
+    db: &mut SqliteConnection,
+    input: EnqueueBatchInput,
+) -> Result<Value, AppError> {
+    let digest = validate_enqueue(&input)?;
+    let existing: Option<BatchDigestRow> =
+        sqlx::query_as("SELECT digest FROM answer_batches WHERE id = ?")
+            .bind(&input.id)
+            .fetch_optional(&mut *db)
+            .await?;
+    if let Some(prior) = existing {
+        if prior.digest != digest {
+            return Err(AppError::Conflict("Different answer on retry".into()));
+        }
+        return Ok(json!({
+            "batch": input.id,
+            "replayed": true,
+            "count": input.answers.len()
+        }));
+    }
+
+    sqlx::query(
+        "INSERT INTO answer_batches (id, digest, target, state, created) \
+         VALUES (?, ?, ?, 'recording', ?)",
+    )
+    .bind(&input.id)
+    .bind(&digest)
+    .bind(&input.target)
+    .bind(input.now_ms)
+    .execute(&mut *db)
+    .await?;
+
+    let payload: Vec<BatchItemPayload<'_>> = input
+        .answers
+        .iter()
+        .map(|item| {
+            Ok(BatchItemPayload {
+                item_ref: item.item_ref.trim(),
+                revision: item.revision.trim(),
+                question: serde_json::to_string(&item.question)?,
+                choice: item.choice.trim(),
+                note: item.note.trim(),
+            })
+        })
+        .collect::<Result<_, AppError>>()?;
+    let encoded = serde_json::to_string(&payload)?;
+
+    sqlx::query(
+        "INSERT INTO answer_items (batch, ref, revision, question, choice, note, stage, at) \
+         SELECT ?, \
+                json_extract(value, '$.ref'), \
+                json_extract(value, '$.revision'), \
+                json_extract(value, '$.question'), \
+                json_extract(value, '$.choice'), \
+                json_extract(value, '$.note'), \
+                'recording', \
+                ? \
+         FROM json_each(?)",
+    )
+    .bind(&input.id)
+    .bind(input.now_ms)
+    .bind(&encoded)
+    .execute(&mut *db)
+    .await?;
+
+    sqlx::query(
+        "INSERT INTO answer_events (batch, ref, stage, at, detail) \
+         SELECT ?, json_extract(value, '$.ref'), 'recording', ?, \
+                'Saved on this Mac. Checking the source revision.' \
+         FROM json_each(?)",
+    )
+    .bind(&input.id)
+    .bind(input.now_ms)
+    .bind(&encoded)
+    .execute(db)
+    .await?;
+
+    Ok(json!({
+        "batch": input.id,
+        "replayed": false,
+        "count": input.answers.len()
+    }))
+}
+
+/// Move all items in a batch from stage `from` to `to` in 3 O(1) SQL statements.
+pub(super) async fn move_batch(
+    db: &mut SqliteConnection,
+    input: MoveBatchInput,
+) -> Result<Value, AppError> {
+    let from = AnswerStage::parse_wire(&input.from)
+        .ok_or_else(|| AppError::Invalid("invalid source stage".into()))?;
+    let to = AnswerStage::parse_wire(&input.to)
+        .ok_or_else(|| AppError::Invalid("invalid destination stage".into()))?;
+    if input.now_ms < 1 {
+        return Err(AppError::Invalid("invalid timestamp".into()));
+    }
+    let updated = sqlx::query("UPDATE answer_batches SET state = ? WHERE id = ? AND state = ?")
+        .bind(to.as_str())
+        .bind(&input.id)
+        .bind(from.as_str())
+        .execute(&mut *db)
+        .await?;
+    if updated.rows_affected() == 0 {
+        return Ok(json!({ "moved": false, "batch": input.id }));
+    }
+    sqlx::query(
+        "INSERT INTO answer_events (batch, ref, stage, at, detail) \
+         SELECT batch, ref, ?, ?, ? \
+         FROM answer_items \
+         WHERE batch = ? AND stage = ?",
+    )
+    .bind(to.as_str())
+    .bind(input.now_ms)
+    .bind(&input.detail)
+    .bind(&input.id)
+    .bind(from.as_str())
+    .execute(&mut *db)
+    .await?;
+    let items =
+        sqlx::query("UPDATE answer_items SET stage = ?, at = ? WHERE batch = ? AND stage = ?")
+            .bind(to.as_str())
+            .bind(input.now_ms)
+            .bind(&input.id)
+            .bind(from.as_str())
+            .execute(db)
+            .await?;
+    Ok(json!({
+        "moved": true,
+        "batch": input.id,
+        "items_moved": items.rows_affected()
+    }))
+}
+
+/// Retarget a recorded or sent batch to a new coordinator UUID.
+pub(super) async fn retarget_batch(
+    db: &mut SqliteConnection,
+    input: RetargetBatchInput,
+) -> Result<Value, AppError> {
+    if !is_valid_uuid(&input.after) {
+        return Err(AppError::Invalid("Invalid coordinator".into()));
+    }
+    let res = sqlx::query(
+        "UPDATE answer_batches \
+         SET target = ? \
+         WHERE id = ? AND target = ? AND state IN ('recorded', 'sent')",
+    )
+    .bind(&input.after)
+    .bind(&input.id)
+    .bind(&input.before)
+    .execute(db)
+    .await?;
+    Ok(json!({
+        "retargeted": res.rows_affected() > 0,
+        "batch": input.id
+    }))
+}
+
+/// List either one batch's answers or all active/recent answers in 2 SQL statements (zero N+1).
+pub(super) async fn list_answers(
+    db: &mut SqliteConnection,
+    batch_filter: Option<&str>,
+    now_ms: i64,
+) -> Result<Value, AppError> {
+    let (rows, events) = load_answer_rows_and_events(db, batch_filter, now_ms).await?;
+    let mut history_by_key: BTreeMap<(String, String), Vec<Value>> = BTreeMap::new();
+    for ev in events {
+        history_by_key
+            .entry((ev.batch, ev.item_ref))
+            .or_default()
+            .push(json!({
+                "at": ev.at,
+                "stage": ev.stage,
+                "detail": ev.detail
+            }));
+    }
+
+    let items: Vec<Value> = rows
+        .iter()
+        .map(|row| build_answer_view(row, &mut history_by_key, now_ms))
+        .collect();
+    Ok(json!({ "answers": items }))
+}
+
+/// Record coordinator/owner stage feedback (`ack`, `progress`, `proof`, `verified`) in O(1) SQL.
+pub(super) async fn report_answer(
+    db: &mut SqliteConnection,
+    input: ReportAnswerInput,
+) -> Result<Value, AppError> {
+    let next_stage = AnswerStage::parse_wire(&input.stage)
+        .ok_or_else(|| AppError::Invalid("Unexpected stage".into()))?;
+    if input.now_ms < 1 {
+        return Err(AppError::Invalid("invalid timestamp".into()));
+    }
+
+    let (rows, events) = load_answer_rows_and_events(db, Some(&input.batch), input.now_ms).await?;
+    let mut last_detail_by_ref: BTreeMap<String, String> = BTreeMap::new();
+    for ev in events {
+        last_detail_by_ref.insert(ev.item_ref, ev.detail);
+    }
+
+    let targets: Vec<&StoredAnswerRow> = rows
+        .iter()
+        .filter(|row| {
+            row.item_ref == input.item_ref
+                || (next_stage == AnswerStage::Ack && input.item_ref == "all")
+        })
+        .collect();
+    if targets.is_empty() {
+        return Err(AppError::NotFound("Unknown decision".into()));
+    }
+
+    let mut to_apply: Vec<ReportUpdatePayload<'_>> = Vec::new();
+    for row in targets {
+        let current = AnswerStage::parse_wire(&row.stage)
+            .ok_or_else(|| AppError::Invalid("corrupt stored answer stage".into()))?;
+        let question: Value = serde_json::from_str(&row.question).unwrap_or(Value::Null);
+        let receipt_mode = receipt_mode_for(row, &question);
+        let last_detail = last_detail_by_ref.get(&row.item_ref).map(String::as_str);
+        let action =
+            validate_stage_transition(current, last_detail, next_stage, &input.text, receipt_mode)
+                .map_err(|err| AppError::Invalid(err.to_string()))?;
+        if action == TransitionAction::Apply {
+            to_apply.push(ReportUpdatePayload {
+                item_ref: &row.item_ref,
+            });
+        }
+    }
+
+    if !to_apply.is_empty() {
+        let encoded = serde_json::to_string(&to_apply)?;
+        sqlx::query(
+            "INSERT INTO answer_events (batch, ref, stage, at, detail) \
+             SELECT ?, json_extract(value, '$.ref'), ?, ?, ? \
+             FROM json_each(?)",
+        )
+        .bind(&input.batch)
+        .bind(next_stage.as_str())
+        .bind(input.now_ms)
+        .bind(&input.text)
+        .bind(&encoded)
+        .execute(&mut *db)
+        .await?;
+
+        sqlx::query(
+            "UPDATE answer_items \
+             SET stage = ?, at = ? \
+             WHERE batch = ? \
+               AND ref IN (SELECT json_extract(value, '$.ref') FROM json_each(?))",
+        )
+        .bind(next_stage.as_str())
+        .bind(input.now_ms)
+        .bind(&input.batch)
+        .bind(&encoded)
+        .execute(db)
+        .await?;
+    }
+
+    Ok(json!({
+        "batch": input.batch,
+        "stage": next_stage.as_str(),
+        "updated": to_apply.len()
+    }))
+}
+
+async fn load_answer_rows_and_events(
+    db: &mut SqliteConnection,
+    batch_filter: Option<&str>,
+    now_ms: i64,
+) -> Result<(Vec<StoredAnswerRow>, Vec<StoredEventRow>), AppError> {
+    if let Some(batch_id) = batch_filter {
+        let rows: Vec<StoredAnswerRow> = sqlx::query_as(
+            "SELECT a.batch, a.ref, a.revision, a.question, a.choice, a.note, a.stage, a.at, o.evidence \
+             FROM answer_items a \
+             LEFT JOIN answer_review_outcomes o \
+               ON o.batch = a.batch AND o.ref = a.ref AND o.revision = a.revision \
+             WHERE a.batch = ? \
+             ORDER BY a.ref",
+        )
+        .bind(batch_id)
+        .fetch_all(&mut *db)
+        .await?;
+        let events: Vec<StoredEventRow> = sqlx::query_as(
+            "SELECT e.batch, e.ref, e.stage, e.at, e.detail \
+             FROM answer_events e \
+             WHERE e.batch = ? \
+             ORDER BY e.id",
+        )
+        .bind(batch_id)
+        .fetch_all(db)
+        .await?;
+        return Ok((rows, events));
+    }
+
+    let cutoff = now_ms.saturating_sub(SEVEN_DAYS_MS);
+    let rows: Vec<StoredAnswerRow> = sqlx::query_as(
+        "SELECT a.batch, a.ref, a.revision, a.question, a.choice, a.note, a.stage, a.at, o.evidence \
+         FROM answer_items a \
+         LEFT JOIN answer_review_outcomes o \
+           ON o.batch = a.batch AND o.ref = a.ref AND o.revision = a.revision \
+         WHERE a.stage <> 'verified' OR a.at > ? \
+         ORDER BY a.at DESC, a.batch, a.ref",
+    )
+    .bind(cutoff)
+    .fetch_all(&mut *db)
+    .await?;
+    let events: Vec<StoredEventRow> = sqlx::query_as(
+        "SELECT e.batch, e.ref, e.stage, e.at, e.detail \
+         FROM answer_events e \
+         JOIN answer_items a ON a.batch = e.batch AND a.ref = e.ref \
+         WHERE a.stage <> 'verified' OR a.at > ? \
+         ORDER BY e.id",
+    )
+    .bind(cutoff)
+    .fetch_all(db)
+    .await?;
+    Ok((rows, events))
+}
+
+fn receipt_mode_for(row: &StoredAnswerRow, question: &Value) -> ReceiptMode {
+    let has_outcome = row.evidence.is_some();
+    let look_proof_without_external = row.stage == "proof"
+        && question.get("kind").and_then(Value::as_str) == Some("look")
+        && question.get("external").is_none_or(Value::is_null);
+    if has_outcome || look_proof_without_external {
+        ReceiptMode::ReceiptOnly
+    } else {
+        ReceiptMode::FullLifecycle
+    }
+}
+
+fn build_answer_view(
+    row: &StoredAnswerRow,
+    history_by_key: &mut BTreeMap<(String, String), Vec<Value>>,
+    now_ms: i64,
+) -> Value {
+    let question: Value = serde_json::from_str(&row.question).unwrap_or(Value::Null);
+    let review_outcome: Option<Value> = row
+        .evidence
+        .as_deref()
+        .and_then(|raw| serde_json::from_str(raw).ok());
+    let receipt_only = receipt_mode_for(row, &question) == ReceiptMode::ReceiptOnly;
+    let flag = if review_outcome.is_some() {
+        None
+    } else {
+        AnswerStage::parse_wire(&row.stage)
+            .and_then(|stage| evaluate_answer_flag(stage, row.at, now_ms))
+            .map(AnswerFlag::as_str)
+    };
+    let history = history_by_key
+        .remove(&(row.batch.clone(), row.item_ref.clone()))
+        .unwrap_or_default();
+    json!({
+        "batch": row.batch,
+        "ref": row.item_ref,
+        "revision": row.revision,
+        "question": question,
+        "choice": row.choice,
+        "note": row.note,
+        "stage": row.stage,
+        "at": row.at,
+        "reviewOutcome": review_outcome,
+        "receiptOnly": receipt_only,
+        "flag": flag,
+        "history": history
+    })
+}

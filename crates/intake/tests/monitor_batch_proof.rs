@@ -65,6 +65,7 @@ fn zero_n_plus_one_sql_queries_in_batch_sync_and_digest_modules() {
     for file in [
         "workboard_sync.rs",
         "digest_store.rs",
+        "answer_store.rs",
         "github_transport.rs",
         "monitor_loop.rs",
     ] {

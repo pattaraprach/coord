@@ -1,4 +1,5 @@
 //! Local CLI and MCP host. The intake crate owns validation, transactions and all decisions.
+mod http_server;
 mod mcp;
 use std::io::{self, Write};
 use std::process::ExitCode;
@@ -13,6 +14,16 @@ async fn main() -> io::Result<ExitCode> {
         && cmd == "watch"
     {
         return run_watch(path, rest).await;
+    }
+    if let [path, cmd, rest @ ..] = args.as_slice()
+        && cmd == "serve"
+    {
+        return run_serve(path, rest).await;
+    }
+    if let [path, cmd, rest @ ..] = args.as_slice()
+        && cmd == "feedback"
+    {
+        return run_feedback(path, rest).await;
     }
     let reply = dispatch_command(args.as_slice()).await?;
     writeln!(io::stdout().lock(), "{}", reply.json())?;
@@ -208,6 +219,65 @@ fn next_flag_value(flags: &[String], index: &mut usize, name: &str) -> io::Resul
         .get(*index)
         .cloned()
         .ok_or_else(|| io::Error::other(format!("missing value for {name}")))
+}
+
+async fn run_serve(db_path: &str, flags: &[String]) -> io::Result<ExitCode> {
+    let mut port = 6767_u16;
+    let mut monitor_json_path = None;
+    let mut owner_key_path = format!("{db_path}.owner-key");
+    let mut board_html_path = None;
+    let mut i = 0_usize;
+    while i < flags.len() {
+        match flags[i].as_str() {
+            "--port" => {
+                let raw = next_flag_value(flags, &mut i, "--port")?;
+                port = raw.parse().map_err(io::Error::other)?;
+            }
+            "--monitor-json" => {
+                monitor_json_path = Some(next_flag_value(flags, &mut i, "--monitor-json")?);
+            }
+            "--owner-key-file" => {
+                owner_key_path = next_flag_value(flags, &mut i, "--owner-key-file")?;
+            }
+            "--board-html" => {
+                board_html_path = Some(next_flag_value(flags, &mut i, "--board-html")?);
+            }
+            other => {
+                return Err(io::Error::other(format!("unknown serve option: {other}")));
+            }
+        }
+        i += 1;
+    }
+    http_server::serve(http_server::ServeConfig {
+        db_path: db_path.to_owned(),
+        port,
+        monitor_json_path,
+        owner_key_path,
+        board_html_path,
+    })
+    .await
+}
+
+async fn run_feedback(db_path: &str, flags: &[String]) -> io::Result<ExitCode> {
+    let mut monitor_json_path = Some(format!("{db_path}.monitor.json"));
+    let mut positional = Vec::new();
+    let mut i = 0_usize;
+    while i < flags.len() {
+        if flags[i] == "--monitor-json" {
+            monitor_json_path = Some(next_flag_value(flags, &mut i, "--monitor-json")?);
+        } else {
+            positional.push(flags[i].clone());
+        }
+        i += 1;
+    }
+    let reply =
+        coord_intake::feedback(db_path, &positional, monitor_json_path.as_deref(), now()?).await;
+    writeln!(io::stdout().lock(), "{}", reply.json())?;
+    Ok(if reply.succeeded() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    })
 }
 
 fn now() -> io::Result<i64> {
