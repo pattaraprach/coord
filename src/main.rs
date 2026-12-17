@@ -86,23 +86,7 @@ async fn dispatch_command(args: &[String]) -> io::Result<coord_intake::Reply> {
         [_, cmd] if cmd == "check-brief" => {
             coord_intake::check_brief(&io::read_to_string(io::stdin().lock())?)
         }
-        [_, cmd] if cmd == "check-rules" => {
-            let payload = read_check_rules_input(None)?;
-            coord_intake::check_rules(&payload, now()?)
-        }
-        [_, cmd, arg] if cmd == "check-rules" => {
-            if let Ok(ts) = arg.parse::<i64>() {
-                let payload = read_check_rules_input(None)?;
-                coord_intake::check_rules(&payload, ts)
-            } else {
-                let payload = read_check_rules_input(Some(arg))?;
-                coord_intake::check_rules(&payload, now()?)
-            }
-        }
-        [_, cmd, flag, path] if cmd == "check-rules" && flag == "--waiting-tsv" => {
-            let payload = read_check_rules_input(Some(path))?;
-            coord_intake::check_rules(&payload, now()?)
-        }
+        [_, cmd, rest @ ..] if cmd == "check-rules" => run_check_rules(rest)?,
         [_, cmd] if cmd == "launchd-plist" => {
             coord_intake::launchd_plist(&io::read_to_string(io::stdin().lock())?)
         }
@@ -290,10 +274,54 @@ async fn run_feedback(db_path: &str, flags: &[String]) -> io::Result<ExitCode> {
     })
 }
 
-fn read_check_rules_input(explicit_tsv: Option<&str>) -> io::Result<String> {
+#[derive(Clone, Copy)]
+enum RulesScopeFlag {
+    Active,
+    Full,
+}
+
+fn run_check_rules(flags: &[String]) -> io::Result<coord_intake::Reply> {
+    let mut explicit_tsv: Option<&str> = None;
+    let mut at_secs: Option<i64> = None;
+    let mut scope_flag = RulesScopeFlag::Active;
+    let mut i = 0_usize;
+    while i < flags.len() {
+        match flags[i].as_str() {
+            "--all" | "--full" => scope_flag = RulesScopeFlag::Full,
+            "--waiting-tsv" => {
+                i += 1;
+                explicit_tsv = Some(
+                    flags
+                        .get(i)
+                        .map(String::as_str)
+                        .ok_or_else(|| io::Error::other("missing value for --waiting-tsv"))?,
+                );
+            }
+            raw => {
+                if let Ok(ts) = raw.parse::<i64>() {
+                    at_secs = Some(ts);
+                } else {
+                    explicit_tsv = Some(raw);
+                }
+            }
+        }
+        i += 1;
+    }
+    let payload = read_check_rules_input(explicit_tsv, scope_flag)?;
+    let ts = match at_secs {
+        Some(v) => v,
+        None => now()?,
+    };
+    Ok(coord_intake::check_rules(&payload, ts))
+}
+
+fn read_check_rules_input(
+    explicit_tsv: Option<&str>,
+    scope_flag: RulesScopeFlag,
+) -> io::Result<String> {
     if let Some(path) = explicit_tsv {
         let raw = std::fs::read_to_string(path)?;
-        return Ok(serde_json::json!({ "waiting_tsv": raw }).to_string());
+        return Ok(build_waiting_tsv_payload(&raw, scope_flag));
     }
     if !io::stdin().is_terminal() {
         let stdin_text = io::read_to_string(io::stdin().lock())?;
@@ -303,16 +331,57 @@ fn read_check_rules_input(explicit_tsv: Option<&str>) -> io::Result<String> {
     }
     let home = std::env::var("HOME").map_err(|_| {
         io::Error::other(
-            "usage: coord _ check-rules [--waiting-tsv PATH | unix-seconds] (or pipe JSON on stdin)",
+            "usage: coord _ check-rules [--all] [--waiting-tsv PATH] [unix-seconds] (or pipe JSON on stdin)",
         )
     })?;
     let default_path = format!("{home}/coord/waiting.tsv");
     let raw = std::fs::read_to_string(&default_path).map_err(|_| {
         io::Error::other(format!(
-            "no stdin JSON and default ledger missing at {default_path}; usage: coord _ check-rules [--waiting-tsv PATH]"
+            "no stdin JSON and default ledger missing at {default_path}; usage: coord _ check-rules [--all] [--waiting-tsv PATH]"
         ))
     })?;
-    Ok(serde_json::json!({ "waiting_tsv": raw }).to_string())
+    Ok(build_waiting_tsv_payload(&raw, scope_flag))
+}
+
+fn build_waiting_tsv_payload(raw: &str, scope_flag: RulesScopeFlag) -> String {
+    let mut obj = serde_json::json!({ "waiting_tsv": raw });
+    match scope_flag {
+        RulesScopeFlag::Full => {
+            obj["scope"] = serde_json::json!("full");
+        }
+        RulesScopeFlag::Active => {
+            obj["scope"] = serde_json::json!("active");
+            if let Some(open_prs) = load_local_open_prs() {
+                obj["open_prs"] = serde_json::json!(open_prs);
+            }
+        }
+    }
+    obj.to_string()
+}
+
+fn load_local_open_prs() -> Option<Vec<u64>> {
+    let home = std::env::var("HOME").ok()?;
+    let db_path = format!("{home}/.rsh-coord/work.db");
+    if !std::path::Path::new(&db_path).exists() {
+        return None;
+    }
+    let output = std::process::Command::new("sqlite3")
+        .args([
+            "-readonly",
+            &db_path,
+            "SELECT n FROM prs WHERE state='open'",
+        ])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8(output.stdout).ok()?;
+    let prs: Vec<u64> = text
+        .lines()
+        .filter_map(|line| line.trim().parse::<u64>().ok())
+        .collect();
+    Some(prs)
 }
 
 fn now() -> io::Result<i64> {

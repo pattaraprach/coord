@@ -243,6 +243,10 @@ fn feedback_ci(
                 obj.insert("blockers".to_owned(), unified_entry["blockers"].clone());
             }
             health["hosts"] = json!({ host: row });
+            if let Some(map) = health.as_object_mut() {
+                map.remove("unified_admissible");
+                map.remove("unified_hosts");
+            }
             CommandReply::ok(&health)
         }
         _ => Err(AppError::Invalid("Use ci [HOST]".into())),

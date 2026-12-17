@@ -3,11 +3,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use coord_domain::{
     ActiveCiRun, AdmitBlockSignal, BriefHandoffDecision, CiFlag, CiHistoryEntry, CiHostReading,
     CiHostState, CiKillBaseline, CiRunStatus, CiSliceSample, CiSnapshot, CiSuiteSample,
-    CoordinatorFinding, HostPlacementSnapshot, HostStatus, MonitorLiveness, PostedEta, PrSurface,
-    ReadyPrContext, ReleaseApprovalWait, ReviewLaunch, VerifyPassInput, WorkerStartObservation,
-    check_brief_handoff_paths, check_late_owner_approvals, check_ledger_verdicts,
-    check_ready_sql_budgets, check_release_ci_starvation, check_sla_stalls, check_ui_verify_pass,
-    evaluate_ci_fleet, evaluate_unified_admission, format_utc_hhmm, parse_waiting_tsv,
+    CoordinatorFinding, HostPlacementSnapshot, HostStatus, LedgerScope, MonitorLiveness, PostedEta,
+    PrSurface, ReadyPrContext, ReleaseApprovalWait, ReviewLaunch, VerifyPassInput,
+    WorkerStartObservation, check_brief_handoff_paths, check_late_owner_approvals,
+    check_ledger_verdicts_scoped, check_ready_sql_budgets, check_release_ci_starvation,
+    check_sla_stalls_scoped, check_ui_verify_pass, evaluate_ci_fleet, evaluate_unified_admission,
+    format_utc_hhmm, last_main_pass_secs, parse_waiting_tsv,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -129,6 +130,12 @@ struct BriefCheckInput {
 struct RulesCheckInput {
     #[serde(default)]
     waiting_tsv: Option<String>,
+    #[serde(default)]
+    scope: Option<String>,
+    #[serde(default)]
+    since_secs: Option<i64>,
+    #[serde(default)]
+    open_prs: Option<Vec<u64>>,
     #[serde(default)]
     release_runs: Vec<CiRunInput>,
     #[serde(default)]
@@ -321,6 +328,7 @@ fn evaluate_ci_health(input: &str, now_secs: i64) -> Result<CommandReply, AppErr
         "checks": checks
     });
     if let Some((admissible_aliases, unified_hosts)) = unified {
+        response["admissible_hosts"] = json!(admissible_aliases);
         response["unified_admissible"] = json!(admissible_aliases);
         response["unified_hosts"] = json!(unified_hosts);
     }
@@ -484,8 +492,16 @@ fn evaluate_rules(input: &str, now_secs: i64) -> Result<CommandReply, AppError> 
         })
         .collect();
 
+    let (scope_label, scope, effective_since) = resolve_ledger_scope(
+        req.scope.as_deref(),
+        req.since_secs,
+        req.open_prs,
+        &ledger,
+        now_secs,
+    )?;
+
     let mut findings = Vec::new();
-    findings.extend(check_ledger_verdicts(&ledger));
+    findings.extend(check_ledger_verdicts_scoped(&ledger, &scope));
     findings.extend(check_release_ci_starvation(
         &release_runs,
         &pr_runs,
@@ -494,14 +510,47 @@ fn evaluate_rules(input: &str, now_secs: i64) -> Result<CommandReply, AppError> 
     findings.extend(check_ready_sql_budgets(&ready_prs));
     findings.extend(check_ui_verify_pass(&verify_passes));
     findings.extend(check_late_owner_approvals(&approvals));
-    findings.extend(check_sla_stalls(&ledger, &launches, &workers, now_secs));
+    findings.extend(check_sla_stalls_scoped(
+        &ledger, &launches, &workers, now_secs, &scope,
+    ));
 
     let finding_json: Vec<Value> = findings.iter().map(finding_to_json).collect();
     CommandReply::ok(&json!({
+        "scope": scope_label,
+        "since_secs": effective_since,
         "parsed_ledger_rows": ledger.len(),
         "count": finding_json.len(),
         "findings": finding_json
     }))
+}
+
+fn resolve_ledger_scope(
+    raw_scope: Option<&str>,
+    since_secs: Option<i64>,
+    open_prs: Option<Vec<u64>>,
+    ledger: &[coord_domain::LedgerRow],
+    now_secs: i64,
+) -> Result<(&'static str, LedgerScope, Option<i64>), AppError> {
+    match raw_scope {
+        None | Some("active") => {
+            let effective_since = since_secs
+                .or_else(|| last_main_pass_secs(ledger))
+                .unwrap_or_else(|| now_secs.saturating_sub(86_400));
+            let open_set = open_prs.map(|list| list.into_iter().collect::<BTreeSet<u64>>());
+            Ok((
+                "active",
+                LedgerScope::Active {
+                    since_secs: Some(effective_since),
+                    open_prs: open_set,
+                },
+                Some(effective_since),
+            ))
+        }
+        Some("all" | "full") => Ok(("full", LedgerScope::FullHistory, None)),
+        Some(other) => Err(AppError::Invalid(format!(
+            "unknown check-rules scope: {other} (expected 'active' or 'full')"
+        ))),
+    }
 }
 
 fn to_host_reading(row: CiHostInput) -> Result<CiHostReading, AppError> {

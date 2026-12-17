@@ -181,3 +181,72 @@ fn check_rules_combines_all_deterministic_coordinator_checks() {
         );
     }
 }
+
+#[test]
+fn ci_health_unified_admissible_hosts_matches_admit_and_check_rules_defaults_to_active() {
+    let snapshot = json!({
+        "at": 1_797_479_459_i64,
+        "ci": {
+            "at": 1_797_479_459_i64,
+            "hosts": {
+                "pat-ci": { "at": 1_797_479_459_i64, "state": "clear", "flags": [], "suites": [] },
+                "pat-dev-ts": { "at": 1_797_479_459_i64, "state": "clear", "flags": [], "suites": [] },
+                "pat-dev3-ts": { "at": 1_797_479_459_i64, "state": "clear", "flags": [], "suites": [] },
+                "pat-dev4": { "at": 1_797_479_459_i64, "state": "clear", "flags": [], "suites": [] }
+            },
+            "history": []
+        },
+        "observers": {
+            "workers": [
+                {
+                    "host": "pat-dev-ts",
+                    "at": 1_797_479_459_i64,
+                    "status": "ok",
+                    "placement": { "name": "pat-dev", "reasons": [] }
+                },
+                {
+                    "host": "pat-dev3-ts",
+                    "at": 1_797_479_459_i64,
+                    "status": "ok",
+                    "placement": { "name": "pat-dev3", "reasons": ["worker cap 7/5"] }
+                },
+                {
+                    "host": "pat-dev4",
+                    "at": 1_797_479_459_i64,
+                    "status": "no-cli",
+                    "placement": null
+                }
+            ]
+        }
+    })
+    .to_string();
+
+    let reply = coord_intake::ci_health(&snapshot, 1_797_479_500);
+    assert!(reply.succeeded());
+    let parsed: Value = serde_json::from_str(reply.json()).expect("valid json");
+    assert_eq!(parsed["admissible_hosts"], json!(["pat-dev"]));
+
+    let ledger = "\
+2026-11-15T10:00:00Z\tR2477->main\tVERDICT APPROVE\t#2477 old november noise\t-
+2026-12-17T03:52:29Z\tmain->all\tPASS\tmain pass\t-
+2026-12-17T04:00:00Z\tWNEW->main\tQUESTION\tneed reply\t-
+";
+    let active_reply = coord_intake::check_rules(
+        &json!({ "waiting_tsv": ledger, "open_prs": [3001] }).to_string(),
+        1_797_481_200,
+    );
+    assert!(active_reply.succeeded());
+    let active: Value = serde_json::from_str(active_reply.json()).expect("valid json");
+    assert_eq!(active["scope"], "active");
+    assert_eq!(active["count"], 1);
+    assert_eq!(active["findings"][0]["category"], "sla-reply");
+
+    let full_reply = coord_intake::check_rules(
+        &json!({ "waiting_tsv": ledger, "scope": "full" }).to_string(),
+        1_797_481_200,
+    );
+    assert!(full_reply.succeeded());
+    let full: Value = serde_json::from_str(full_reply.json()).expect("valid json");
+    assert_eq!(full["scope"], "full");
+    assert_eq!(full["count"], 2);
+}

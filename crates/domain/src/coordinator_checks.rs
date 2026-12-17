@@ -227,7 +227,8 @@ pub fn parse_waiting_tsv(content: &str) -> Vec<LedgerRow> {
         if fields.len() < 4 {
             continue;
         }
-        let Some(at_ms) = parse_iso_utc_millis(fields[0].trim()) else {
+        let raw_ts = fields[0].trim();
+        let Some(at_ms) = parse_ledger_timestamp_millis(raw_ts) else {
             continue;
         };
         let Some((sender, raw_recipients)) = fields[1].trim().split_once("->") else {
@@ -252,7 +253,7 @@ pub fn parse_waiting_tsv(content: &str) -> Vec<LedgerRow> {
             .filter(|value| !value.is_empty() && *value != "-")
             .map(str::to_owned);
         rows.push(LedgerRow {
-            timestamp: fields[0].trim().to_owned(),
+            timestamp: raw_ts.to_owned(),
             at_secs: at_ms / 1_000,
             sender: sender.to_owned(),
             recipients,
@@ -264,89 +265,190 @@ pub fn parse_waiting_tsv(content: &str) -> Vec<LedgerRow> {
     rows
 }
 
+/// Scoping policy for ledger-based checks (`verdict-format` and response SLAs).
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum LedgerScope {
+    /// Limit findings to active/open work: open PRs and unanswered lines since the last `main` `PASS`.
+    Active {
+        /// Optional explicit lower bound in Unix seconds (defaults to latest `main->* PASS` or `now - 24h`).
+        since_secs: Option<i64>,
+        /// Optional set of currently open PR numbers; closed/merged PRs are excluded when provided.
+        open_prs: Option<BTreeSet<u64>>,
+    },
+    /// Inspect every row in the ledger without filtering by recency or open PR state.
+    FullHistory,
+}
+
+/// Return the timestamp (Unix seconds) of the newest `main->* PASS` ledger row, if present.
+pub fn last_main_pass_secs(rows: &[LedgerRow]) -> Option<i64> {
+    rows.iter()
+        .filter(|row| row.sender == "main" && row.status == "PASS")
+        .map(|row| row.at_secs)
+        .max()
+}
+
 /// Flag malformed reviewer/verifier ledger verdict lines that `review_verdict.py` would skip.
 pub fn check_ledger_verdicts(rows: &[LedgerRow]) -> Vec<CoordinatorFinding> {
+    check_ledger_verdicts_scoped(rows, &LedgerScope::FullHistory)
+}
+
+/// Flag malformed reviewer/verifier ledger verdict lines within `scope`.
+///
+/// In [`LedgerScope::Active`], historical rows before `since_secs` for non-open PRs are skipped,
+/// malformed lines already superseded by a later valid verdict for the same PR are cleared,
+/// and duplicate findings with the same `id` are deduplicated.
+pub fn check_ledger_verdicts_scoped(
+    rows: &[LedgerRow],
+    scope: &LedgerScope,
+) -> Vec<CoordinatorFinding> {
+    let latest_valid_by_pr = collect_latest_valid_verdicts(rows);
+    let cutoff = match scope {
+        LedgerScope::Active { since_secs, .. } => since_secs.or_else(|| last_main_pass_secs(rows)),
+        LedgerScope::FullHistory => None,
+    };
+    let open_prs = match scope {
+        LedgerScope::Active { open_prs, .. } => open_prs.as_ref(),
+        LedgerScope::FullHistory => None,
+    };
+
+    let mut seen_ids = BTreeSet::new();
     let mut findings = Vec::new();
     for row in rows {
-        let status = row.status.as_str();
-        let role = classify_sender(&row.sender);
-
-        if is_malformed_verdict_column(status, role) {
-            findings.push(CoordinatorFinding {
-                id: format!("verdict-format/{}/{}", row.sender, row.at_secs),
-                category: "verdict-format".to_owned(),
-                severity: FindingSeverity::High,
-                reason: format!(
-                    "{} wrote invalid column 3 '{}' (review_verdict.py only accepts VERDICT or REVIEW)",
-                    row.sender, status
-                ),
-                action: "Rewrite column 3 as VERDICT and place 'APPROVE #<PR> <sha>' or 'CHANGES #<PR> <sha>' in column 4.".to_owned(),
-            });
-            continue;
-        }
-
-        if status != "VERDICT" && status != "REVIEW" {
-            continue;
-        }
-
-        if is_non_verdict_note(&row.text) {
-            continue;
-        }
-
-        if status == "REVIEW" && role != SenderRole::Reviewer {
-            continue;
-        }
-
-        let body = strip_leading_verdict_word(&row.text);
-        let head = body.split_once(": ").map_or(body, |(prefix, _)| prefix);
-        let pr_number = extract_pr_number(head).or_else(|| extract_reviewer_pr(&row.sender));
-
-        let Some(pr_num) = pr_number else {
-            if role == SenderRole::Reviewer {
-                findings.push(CoordinatorFinding {
-                    id: format!("verdict-format/{}/{}", row.sender, row.at_secs),
-                    category: "verdict-format".to_owned(),
-                    severity: FindingSeverity::High,
-                    reason: format!(
-                        "{} {status} line is missing #<PR> before ': '",
-                        row.sender
-                    ),
-                    action: "Include #<PR>, APPROVE/CHANGES, and an 8-40 hex commit SHA before ': ' in column 4.".to_owned(),
-                });
-            }
+        let Some(finding) = inspect_verdict_row(row) else {
             continue;
         };
-
-        let segment = select_pr_segment(head, pr_num);
-        let has_word = has_verdict_word(segment, pr_num, role);
-        let has_sha = extract_verdict_sha(segment, pr_num).is_some();
-
-        if !has_word || !has_sha {
-            let expected_words = match role {
-                SenderRole::Verifier => "PASS/FAIL/ISSUES word",
-                SenderRole::Reviewer | SenderRole::Other => "APPROVE/CHANGES word",
-            };
-            let missing = match (has_word, has_sha) {
-                (false, false) => format!("{expected_words} and commit SHA"),
-                (false, true) => expected_words.to_owned(),
-                (true, false) => "8-40 hex commit SHA".to_owned(),
-                (true, true) => unreachable!(),
-            };
-            findings.push(CoordinatorFinding {
-                id: format!("verdict-format/{}/{}", row.sender, row.at_secs),
-                category: "verdict-format".to_owned(),
-                severity: FindingSeverity::High,
-                reason: format!(
-                    "{} {status} for #{pr_num} is missing {missing} (ignored by review_verdict.py)",
-                    row.sender
-                ),
-                action: format!(
-                    "Post a corrected VERDICT line: 'APPROVE #{pr_num} <sha>: ...' or 'CHANGES #{pr_num} <sha>: ...'."
-                ),
-            });
+        if matches!(scope, LedgerScope::Active { .. }) {
+            if cutoff.is_some_and(|since| row.at_secs < since) {
+                continue;
+            }
+            let pr_num = extract_pr_number(&row.text).or_else(|| extract_reviewer_pr(&row.sender));
+            if let Some(pr) = pr_num {
+                if latest_valid_by_pr
+                    .get(&pr)
+                    .is_some_and(|&valid_at| valid_at >= row.at_secs)
+                {
+                    continue;
+                }
+                if let Some(open) = open_prs
+                    && !open.contains(&pr)
+                {
+                    continue;
+                }
+            }
+        }
+        if seen_ids.insert(finding.id.clone()) {
+            findings.push(finding);
         }
     }
     findings
+}
+
+fn collect_latest_valid_verdicts(rows: &[LedgerRow]) -> BTreeMap<u64, i64> {
+    let mut latest = BTreeMap::new();
+    for row in rows {
+        let status = row.status.as_str();
+        if status != "VERDICT" && status != "REVIEW" {
+            continue;
+        }
+        if is_non_verdict_note(&row.text) {
+            continue;
+        }
+        let role = classify_sender(&row.sender);
+        if status == "REVIEW" && role != SenderRole::Reviewer {
+            continue;
+        }
+        let body = strip_leading_verdict_word(&row.text);
+        let head = body.split_once(": ").map_or(body, |(prefix, _)| prefix);
+        let Some(pr_num) = extract_pr_number(head).or_else(|| extract_reviewer_pr(&row.sender))
+        else {
+            continue;
+        };
+        let segment = select_pr_segment(head, pr_num);
+        if has_verdict_word(segment, pr_num, role) && extract_verdict_sha(segment, pr_num).is_some()
+        {
+            latest
+                .entry(pr_num)
+                .and_modify(|prev: &mut i64| *prev = (*prev).max(row.at_secs))
+                .or_insert(row.at_secs);
+        }
+    }
+    latest
+}
+
+fn inspect_verdict_row(row: &LedgerRow) -> Option<CoordinatorFinding> {
+    if row.sender == "main" {
+        return None;
+    }
+    let status = row.status.as_str();
+    let role = classify_sender(&row.sender);
+
+    if is_malformed_verdict_column(status, role) {
+        return Some(CoordinatorFinding {
+            id: format!("verdict-format/{}/{}", row.sender, row.at_secs),
+            category: "verdict-format".to_owned(),
+            severity: FindingSeverity::High,
+            reason: format!(
+                "{} wrote invalid column 3 '{}' (review_verdict.py only accepts VERDICT or REVIEW)",
+                row.sender, status
+            ),
+            action: "Rewrite column 3 as VERDICT and place 'APPROVE #<PR> <sha>' or 'CHANGES #<PR> <sha>' in column 4.".to_owned(),
+        });
+    }
+
+    if (status != "VERDICT" && status != "REVIEW")
+        || is_non_verdict_note(&row.text)
+        || (status == "REVIEW" && role != SenderRole::Reviewer)
+    {
+        return None;
+    }
+
+    let body = strip_leading_verdict_word(&row.text);
+    let head = body.split_once(": ").map_or(body, |(prefix, _)| prefix);
+    let pr_number = extract_pr_number(head).or_else(|| extract_reviewer_pr(&row.sender));
+
+    let Some(pr_num) = pr_number else {
+        if role == SenderRole::Reviewer {
+            return Some(CoordinatorFinding {
+                id: format!("verdict-format/{}/{}", row.sender, row.at_secs),
+                category: "verdict-format".to_owned(),
+                severity: FindingSeverity::High,
+                reason: format!("{} {status} line is missing #<PR> before ': '", row.sender),
+                action: "Include #<PR>, APPROVE/CHANGES, and an 8-40 hex commit SHA before ': ' in column 4.".to_owned(),
+            });
+        }
+        return None;
+    };
+
+    let segment = select_pr_segment(head, pr_num);
+    let has_word = has_verdict_word(segment, pr_num, role);
+    let has_sha = extract_verdict_sha(segment, pr_num).is_some();
+
+    if has_word && has_sha {
+        return None;
+    }
+    let expected_words = match role {
+        SenderRole::Verifier => "PASS/FAIL/ISSUES word",
+        SenderRole::Reviewer | SenderRole::Other => "APPROVE/CHANGES word",
+    };
+    let missing = match (has_word, has_sha) {
+        (false, false) => format!("{expected_words} and commit SHA"),
+        (false, true) => expected_words.to_owned(),
+        (true, false) => "8-40 hex commit SHA".to_owned(),
+        (true, true) => unreachable!(),
+    };
+    Some(CoordinatorFinding {
+        id: format!("verdict-format/{}/{}", row.sender, row.at_secs),
+        category: "verdict-format".to_owned(),
+        severity: FindingSeverity::High,
+        reason: format!(
+            "{} {status} for #{pr_num} is missing {missing} (ignored by review_verdict.py)",
+            row.sender
+        ),
+        action: format!(
+            "Post a corrected VERDICT line: 'APPROVE #{pr_num} <sha>: ...' or 'CHANGES #{pr_num} <sha>: ...'."
+        ),
+    })
 }
 
 /// Extract normalized `~/handoff/<subpath>` references and any unsafe traversal paths from brief text.
@@ -598,9 +700,33 @@ pub fn check_sla_stalls(
     workers: &[WorkerStartObservation],
     now_secs: i64,
 ) -> Vec<CoordinatorFinding> {
+    check_sla_stalls_scoped(
+        ledger,
+        review_launches,
+        workers,
+        now_secs,
+        &LedgerScope::FullHistory,
+    )
+}
+
+/// Evaluate the three operational response SLAs within `scope`.
+///
+/// In [`LedgerScope::Active`]:
+/// - `*->main` reply checks only inspect rows at or after `since_secs` (defaulting to the latest
+///   `main->* PASS` row, or `now_secs - 24h` when no `PASS` exists).
+/// - `READY` review-launch checks restrict to `open_prs` when supplied, only inspect rows within
+///   the active window, and treat reviewer/verifier ledger activity (`R<pr>`, `V<pr>`,
+///   `main->R<pr>`, `VERDICT`/`REVIEW`, or `LAUNCH` referencing `#<pr>`) as review activity.
+pub fn check_sla_stalls_scoped(
+    ledger: &[LedgerRow],
+    review_launches: &[ReviewLaunch],
+    workers: &[WorkerStartObservation],
+    now_secs: i64,
+    scope: &LedgerScope,
+) -> Vec<CoordinatorFinding> {
     let mut findings = Vec::new();
-    check_unreplied_main_lines(ledger, now_secs, &mut findings);
-    check_unreviewed_ready_lines(ledger, review_launches, now_secs, &mut findings);
+    check_unreplied_main_lines(ledger, now_secs, scope, &mut findings);
+    check_unreviewed_ready_lines(ledger, review_launches, now_secs, scope, &mut findings);
     check_silent_launched_workers(workers, now_secs, &mut findings);
     findings
 }
@@ -608,8 +734,24 @@ pub fn check_sla_stalls(
 fn check_unreplied_main_lines(
     ledger: &[LedgerRow],
     now_secs: i64,
+    scope: &LedgerScope,
     findings: &mut Vec<CoordinatorFinding>,
 ) {
+    let (reply_cutoff, open_prs) = match scope {
+        LedgerScope::Active {
+            since_secs,
+            open_prs,
+        } => (
+            Some(
+                since_secs
+                    .or_else(|| last_main_pass_secs(ledger))
+                    .unwrap_or_else(|| now_secs.saturating_sub(86_400)),
+            ),
+            open_prs.as_ref(),
+        ),
+        LedgerScope::FullHistory => (None, None),
+    };
+
     let mut main_replies_by_target: BTreeMap<&str, Vec<i64>> = BTreeMap::new();
     for row in ledger {
         if row.sender == "main" {
@@ -625,11 +767,23 @@ fn check_unreplied_main_lines(
         times.sort_unstable();
     }
 
+    let mut seen_ids = BTreeSet::new();
     for row in ledger {
+        if reply_cutoff.is_some_and(|cutoff| row.at_secs < cutoff) {
+            continue;
+        }
         if row.sender == "main"
             || !row.recipients.iter().any(|r| r == "main")
             || is_synthetic_pr(&row.text)
             || !requires_main_reply(&row.status)
+        {
+            continue;
+        }
+        if let Some(open) = open_prs
+            && let Some(pr_num) = extract_pr_number(&row.text)
+                .or_else(|| extract_reviewer_pr(&row.sender))
+                .or_else(|| extract_verifier_pr(&row.sender))
+            && !open.contains(&pr_num)
         {
             continue;
         }
@@ -644,23 +798,26 @@ fn check_unreplied_main_lines(
                 idx < times.len()
             });
         if !replied {
-            findings.push(CoordinatorFinding {
-                id: format!("sla-reply/{}/{}", row.sender, row.at_secs),
-                category: "sla-reply".to_owned(),
-                severity: FindingSeverity::Medium,
-                reason: format!(
-                    "{}->main {} at {} has no main->{} reply after {} min",
-                    row.sender,
-                    row.status,
-                    row.timestamp,
-                    row.sender,
-                    age / 60
-                ),
-                action: format!(
-                    "Reply to {} on the ledger (ACK/DECISION/route).",
-                    row.sender
-                ),
-            });
+            let id = format!("sla-reply/{}/{}", row.sender, row.at_secs);
+            if seen_ids.insert(id.clone()) {
+                findings.push(CoordinatorFinding {
+                    id,
+                    category: "sla-reply".to_owned(),
+                    severity: FindingSeverity::Medium,
+                    reason: format!(
+                        "{}->main {} at {} has no main->{} reply after {} min",
+                        row.sender,
+                        row.status,
+                        row.timestamp,
+                        row.sender,
+                        age / 60
+                    ),
+                    action: format!(
+                        "Reply to {} on the ledger (ACK/DECISION/route).",
+                        row.sender
+                    ),
+                });
+            }
         }
     }
 }
@@ -669,14 +826,37 @@ fn check_unreviewed_ready_lines(
     ledger: &[LedgerRow],
     review_launches: &[ReviewLaunch],
     now_secs: i64,
+    scope: &LedgerScope,
     findings: &mut Vec<CoordinatorFinding>,
 ) {
+    let (ready_cutoff, open_prs) = match scope {
+        LedgerScope::Active {
+            since_secs,
+            open_prs,
+        } => {
+            let cutoff = since_secs
+                .or_else(|| {
+                    if open_prs.is_some() {
+                        Some(now_secs.saturating_sub(86_400))
+                    } else {
+                        last_main_pass_secs(ledger)
+                    }
+                })
+                .unwrap_or_else(|| now_secs.saturating_sub(86_400));
+            (Some(cutoff), open_prs.as_ref())
+        }
+        LedgerScope::FullHistory => (None, None),
+    };
+
     let mut launches_by_pr: BTreeMap<u64, Vec<i64>> = BTreeMap::new();
     for launch in review_launches {
         launches_by_pr
             .entry(launch.pr_number)
             .or_default()
             .push(launch.launched_at_secs);
+    }
+    if matches!(scope, LedgerScope::Active { .. }) {
+        collect_ledger_review_activity(ledger, &mut launches_by_pr);
     }
     for times in launches_by_pr.values_mut() {
         times.sort_unstable();
@@ -700,6 +880,14 @@ fn check_unreviewed_ready_lines(
     }
 
     for (pr_num, row) in latest_ready_by_pr {
+        if let Some(open) = open_prs
+            && !open.contains(&pr_num)
+        {
+            continue;
+        }
+        if ready_cutoff.is_some_and(|cutoff| row.at_secs < cutoff) {
+            continue;
+        }
         let age = now_secs.saturating_sub(row.at_secs);
         if age < REVIEW_LAUNCH_SLA_SECS {
             continue;
@@ -725,6 +913,57 @@ fn check_unreviewed_ready_lines(
             });
         }
     }
+}
+
+fn collect_ledger_review_activity(ledger: &[LedgerRow], by_pr: &mut BTreeMap<u64, Vec<i64>>) {
+    for row in ledger {
+        if let Some(pr) =
+            extract_reviewer_pr(&row.sender).or_else(|| extract_verifier_pr(&row.sender))
+        {
+            by_pr.entry(pr).or_default().push(row.at_secs);
+        }
+        if row.sender == "main" {
+            for recip in &row.recipients {
+                if let Some(pr) = extract_reviewer_pr(recip).or_else(|| extract_verifier_pr(recip))
+                {
+                    by_pr.entry(pr).or_default().push(row.at_secs);
+                }
+            }
+            if matches!(row.status.as_str(), "LAUNCH" | "DELTA" | "ACK")
+                && let Some(pr) = extract_pr_number(&row.text)
+                && (row.status == "LAUNCH"
+                    || row.status == "DELTA"
+                    || mentions_review_queue(&row.text))
+            {
+                by_pr.entry(pr).or_default().push(row.at_secs);
+            }
+        } else if matches!(row.status.as_str(), "VERDICT" | "REVIEW")
+            && let Some(pr) = extract_pr_number(&row.text)
+        {
+            by_pr.entry(pr).or_default().push(row.at_secs);
+        }
+    }
+}
+
+fn mentions_review_queue(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    lower.contains("queued for a host slot")
+        || lower.contains("review queued")
+        || lower.contains("waiting for host")
+        || lower.contains("delta review")
+}
+
+fn parse_ledger_timestamp_millis(raw: &str) -> Option<i64> {
+    if let Some(ms) = parse_iso_utc_millis(raw) {
+        return Some(ms);
+    }
+    if raw.len() == 17 && raw.ends_with('Z') {
+        let mut normalized = String::with_capacity(20);
+        normalized.push_str(&raw[..16]);
+        normalized.push_str(":00Z");
+        return parse_iso_utc_millis(&normalized);
+    }
+    None
 }
 
 fn check_silent_launched_workers(
@@ -790,6 +1029,15 @@ fn is_malformed_verdict_column(status: &str, role: SenderRole) -> bool {
 
 fn extract_reviewer_pr(sender: &str) -> Option<u64> {
     let rest = sender.strip_prefix('R')?;
+    let digits_len = rest.bytes().take_while(u8::is_ascii_digit).count();
+    if digits_len == 0 {
+        return None;
+    }
+    rest[..digits_len].parse().ok()
+}
+
+fn extract_verifier_pr(sender: &str) -> Option<u64> {
+    let rest = sender.strip_prefix('V')?;
     let digits_len = rest.bytes().take_while(u8::is_ascii_digit).count();
     if digits_len == 0 {
         return None;
@@ -1290,5 +1538,41 @@ mod tests {
         assert_eq!(findings[0].category, "sla-reply");
         assert_eq!(findings[1].category, "sla-review-launch");
         assert_eq!(findings[2].category, "sla-first-tool");
+    }
+
+    #[test]
+    fn active_scope_filters_historical_verdicts_and_pre_pass_slas() {
+        let tsv = "\
+2026-11-15T10:00:00Z\tR2477->main\tVERDICT APPROVE\t#2477 old november verdict\t-
+2026-12-17T03:28:00Z\tR3003->main\tVERDICT APPROVE\t#3003 a1b2c3d4: bad col 3\t-
+2026-12-17T03:30:00Z\tR3003->main\tVERDICT\tAPPROVE #3003 a1b2c3d4: corrected\t-
+2026-12-17T03:40:00Z\tWOLD->main\tQUESTION\told unanswered before pass\t-
+2026-12-17T03:52:29Z\tmain->all\tPASS\tmain pass 03:53Z\t-
+2026-12-17T03:55:00Z\tmain->WGEO1\tCHANGES\tcoordinator instruction not a reviewer verdict\t-
+2026-12-17T03:56:00Z\tR3002c->main\tVERDICT\tAPPROVE #3002 153789fe: already merged pr\t-
+2026-12-17T04:00:00Z\tR3001->main\tVERDICT APPROVE\t#3001 1eeb65ce: still malformed on open pr\t-
+2026-12-17T04:05:00Z\tWOPEN->main\tREADY\t#3004 READY at 5b3c09ac\t-
+2026-12-17T04:06:00Z\tWDONE->main\tREADY\t#3001 READY at 1eeb65ce\t-
+2026-12-17T04:07:00Z\tmain->R3001,WDONE\tDELTA\t#3001 review active\t-
+2026-12-17T04:10:00Z\tWNEW->main\tQUESTION\tunanswered after pass\t-
+";
+        let rows = parse_waiting_tsv(tsv);
+        let now = parse_iso_utc_millis("2026-12-17T04:30:00Z").expect("ts") / 1_000;
+        let scope = LedgerScope::Active {
+            since_secs: None,
+            open_prs: Some(BTreeSet::from([3001_u64, 3004_u64])),
+        };
+
+        let verdicts = check_ledger_verdicts_scoped(&rows, &scope);
+        assert_eq!(verdicts.len(), 1);
+        assert!(verdicts[0].reason.contains("R3001"));
+
+        let slas = check_sla_stalls_scoped(&rows, &[], &[], now, &scope);
+        let ids: Vec<&str> = slas.iter().map(|f| f.id.as_str()).collect();
+        assert!(ids.iter().any(|id| id.starts_with("sla-reply/WNEW/")));
+        assert!(ids.iter().any(|id| id.starts_with("sla-reply/WOPEN/")));
+        assert!(!ids.iter().any(|id| id.contains("WOLD")));
+        assert!(ids.contains(&"sla-review-launch/pr-3004"));
+        assert!(!ids.contains(&"sla-review-launch/pr-3001"));
     }
 }
