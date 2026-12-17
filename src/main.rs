@@ -502,6 +502,31 @@ fn resolve_run_repo(m: &ArgMatches) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
+fn build_unified_watch_config(
+    db_path: &str,
+    repo: String,
+    m: &ArgMatches,
+) -> io::Result<coord_intake::WatchConfig> {
+    let mut watch_config = coord_intake::WatchConfig::from_env_for_db(
+        db_path.to_owned(),
+        repo,
+        coord_intake::WatchMode::Continuous { max_cycles: None },
+    )
+    .map_err(|err| io::Error::new(io::ErrorKind::InvalidInput, err))?;
+    watch_config.interval_secs = m.get_one::<u64>("interval").copied().unwrap_or(60);
+    watch_config.monitor_json_path = m.get_one::<String>("monitor-json").cloned();
+    watch_config.waiting_tsv_path = m.get_one::<String>("waiting-tsv").cloned().or_else(|| {
+        std::env::var("COORD_WAITING_TSV")
+            .ok()
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+    });
+    if let Some(snapshot) = resolve_staff_snapshot(m) {
+        watch_config.staff_snapshot_path = Some(snapshot);
+    }
+    Ok(watch_config)
+}
+
 async fn run_unified(db_path: &str, m: &ArgMatches) -> io::Result<ExitCode> {
     let serve_config = build_serve_config(db_path, m);
     if let Some(path) = serve_config.board_html_path.as_deref() {
@@ -517,16 +542,7 @@ async fn run_unified(db_path: &str, m: &ArgMatches) -> io::Result<ExitCode> {
         .await;
     };
 
-    let mut watch_config = coord_intake::WatchConfig::new(
-        db_path.to_owned(),
-        repo,
-        coord_intake::WatchMode::Continuous { max_cycles: None },
-    );
-    watch_config.interval_secs = m.get_one::<u64>("interval").copied().unwrap_or(60);
-    watch_config.monitor_json_path = m.get_one::<String>("monitor-json").cloned();
-    watch_config.waiting_tsv_path = m.get_one::<String>("waiting-tsv").cloned();
-    watch_config.staff_snapshot_path = resolve_staff_snapshot(m);
-
+    let watch_config = build_unified_watch_config(db_path, repo, m)?;
     run_unified_with_watch(listener, serve_config, watch_config).await
 }
 
