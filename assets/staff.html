@@ -665,7 +665,7 @@
   html[data-theme="simple"] .live-simple-dot::after {
     content: "";
     position: absolute;
-    inset: -4px;
+    inset: -2px;
     border-radius: 50%;
     background: #1ca661;
     opacity: 0.35;
@@ -751,8 +751,7 @@
   }
 
   html[data-theme="simple"] .status-bar {
-    display: grid;
-    grid-template-columns: repeat(6, minmax(0, 1fr));
+    display: flex;
     padding: 5px;
     border-radius: 14px;
     background: #f1efe9;
@@ -862,6 +861,7 @@
   }
 
   html[data-theme="simple"] .status-pill {
+    flex: 1 0 max-content;
     border-radius: 10px;
     padding: 8px 10px;
     font-size: 13.5px;
@@ -2100,7 +2100,7 @@
 
   @keyframes livePulse {
     0%        { transform: scale(0.8); opacity: 0.55; }
-    80%, 100% { transform: scale(2.1); opacity: 0; }
+    80%, 100% { transform: scale(1.6); opacity: 0; }
   }
 
   @keyframes liveGemGlow {
@@ -2683,6 +2683,12 @@ html:has(dialog[open]) {
 .status-pill .status-pill-icon {
   width: 27px;
 }
+.status-pill .status-pill-icon img {
+  max-width: 100%;
+}
+.status-pill .status-pill-label {
+  margin-inline-start: 2px;
+}
 .report-card[data-stage="received"] {
   --stage: #196789;
 }
@@ -2834,16 +2840,36 @@ html[data-theme="starlight"]
   :is(
     .live-pill,
     .sidebar-plaque,
-    .filter-select,
-    .search-input,
     .empty-state,
     .status-pill.is-active .status-pill-count
   ) {
   --ink: #17273d;
   color: var(--ink);
 }
-html[data-theme="starlight"] .nav-btn.is-active .nav-count {
-  color: white;
+html[data-theme="starlight"] :is(.filter-select, .search-input, .filter-select option) {
+  color-scheme: dark;
+  color: #f1f5ff;
+  background-color: var(--panel);
+}
+html[data-theme="starlight"] .filter-select {
+  appearance: auto;
+}
+html[data-theme="starlight"] .search-input::placeholder,
+html[data-theme="starlight"] .search-icon {
+  color: #bccbf0;
+  opacity: 1;
+}
+html[data-theme="starlight"] :is(.filter-select, .search-input):focus {
+  outline: 2px solid #f1f5ff;
+  outline-offset: 2px;
+}
+html:is([data-theme="paper"], [data-theme="starlight"]) .nav-btn.is-active .nav-count {
+  color: inherit;
+  background: var(--brand);
+}
+html[data-theme="paper"] .status-pill.is-active .status-pill-count {
+  color: var(--brand);
+  background: white;
 }
 html[data-theme="paper"] .toolbar-count {
   color: var(--ink);
@@ -4221,8 +4247,8 @@ export function player(canvas, role, initial, readout) {
     return data.workers.filter(w => w && roles.slice(1).includes(w.role)).map(w => ({
       role: w.role,
       working: w.state === "working",
-      activity: sanitizePlainText(w.activity || "") || (w.state === "working" ? "Working on an update" : "Ready for the next task")
-    }));
+      activity: sanitizePlainText(w.activity || "") || (w.state === "working" ? "Working on an update" : "")
+    })).sort((a, b) => Number(b.working) - Number(a.working));
   }
 
   function computeStageCounts(items, summary) {
@@ -4431,19 +4457,22 @@ export function player(canvas, role, initial, readout) {
         const canvas = add(chip,"canvas");
         canvas.tabIndex = 0;
         canvas.setAttribute("role","button");
-        canvas.setAttribute("aria-label",role+" reaction");
         const meta = add(chip,"div","","worker-meta");
         const activity = add(meta,"span","","worker-activity");
         const label = add(meta,"span","","worker-role");
-        entries.set(key,{chip,activity,label,bird:mountBird(canvas,role,mode)});
+        entries.set(key,{chip,canvas,activity,label,bird:mountBird(canvas,role,mode)});
       }
       const entry = entries.get(key);
       entry.chip.style.order = seen.size;
       entry.chip.classList.toggle("is-working", Boolean(worker.working));
       entry.bird.set(mode);
-      entry.activity.textContent = worker.activity;
-      entry.activity.title = worker.activity;
-      entry.label.textContent = role[0].toUpperCase()+role.slice(1)+" · "+(worker.working?"Working":"Idle");
+      const suffix = counts[role] > 1 ? " " + counts[role] : "";
+      const name = role[0].toUpperCase() + role.slice(1) + suffix;
+      entry.canvas.setAttribute("aria-label", name + " reaction");
+      const ready = !worker.working && (!worker.activity || /^ready for (the )?next task[.!]?$/i.test(worker.activity));
+      entry.activity.textContent = ready ? name : worker.activity;
+      entry.activity.title = entry.activity.textContent;
+      entry.label.textContent = ready ? "Idle" : name + (worker.working ? " · Working" : " · Idle");
     }
     for (const [key,entry] of entries) {
       if (!seen.has(key)) {

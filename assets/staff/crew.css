@@ -66,6 +66,12 @@ html:has(dialog[open]) {
 .status-pill .status-pill-icon {
   width: 27px;
 }
+.status-pill .status-pill-icon img {
+  max-width: 100%;
+}
+.status-pill .status-pill-label {
+  margin-inline-start: 2px;
+}
 .report-card[data-stage="received"] {
   --stage: #196789;
 }
@@ -217,16 +223,36 @@ html[data-theme="starlight"]
   :is(
     .live-pill,
     .sidebar-plaque,
-    .filter-select,
-    .search-input,
     .empty-state,
     .status-pill.is-active .status-pill-count
   ) {
   --ink: #17273d;
   color: var(--ink);
 }
-html[data-theme="starlight"] .nav-btn.is-active .nav-count {
-  color: white;
+html[data-theme="starlight"] :is(.filter-select, .search-input, .filter-select option) {
+  color-scheme: dark;
+  color: #f1f5ff;
+  background-color: var(--panel);
+}
+html[data-theme="starlight"] .filter-select {
+  appearance: auto;
+}
+html[data-theme="starlight"] .search-input::placeholder,
+html[data-theme="starlight"] .search-icon {
+  color: #bccbf0;
+  opacity: 1;
+}
+html[data-theme="starlight"] :is(.filter-select, .search-input):focus {
+  outline: 2px solid #f1f5ff;
+  outline-offset: 2px;
+}
+html:is([data-theme="paper"], [data-theme="starlight"]) .nav-btn.is-active .nav-count {
+  color: inherit;
+  background: var(--brand);
+}
+html[data-theme="paper"] .status-pill.is-active .status-pill-count {
+  color: var(--brand);
+  background: white;
 }
 html[data-theme="paper"] .toolbar-count {
   color: var(--ink);
