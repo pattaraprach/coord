@@ -14,7 +14,10 @@ mod error;
 mod evidence;
 mod execution;
 pub use execution::{
-    Coordinator, administer, check_brief, check_rules, ci_health, dispatch, placement, rotation,
+    CommitInclusion, Coordinator, GhCliClient, GitHubClient, WatchConfig, WatchMode, administer,
+    check_brief, check_rules, ci_health, dispatch, gh_deployed, gh_sync, launchd_plist,
+    mark_github_deployed_with_client, placement, rotation, run_watch_cycle_with_client,
+    run_watch_loop_with_client, sync_github_workboard_with_client, watch,
 };
 mod fault;
 mod messaging;

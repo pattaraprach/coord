@@ -6,14 +6,48 @@ use std::process::ExitCode;
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> io::Result<ExitCode> {
     let args: Vec<_> = std::env::args().skip(1).collect();
-    let reply = match args.as_slice() {
-        [path, cmd] if cmd == "mcp" => return mcp::serve(path, None, None, None).await,
+    if let Some(code) = try_run_mcp(args.as_slice()).await? {
+        return Ok(code);
+    }
+    if let [path, cmd, rest @ ..] = args.as_slice()
+        && cmd == "watch"
+    {
+        return run_watch(path, rest).await;
+    }
+    let reply = dispatch_command(args.as_slice()).await?;
+    writeln!(io::stdout().lock(), "{}", reply.json())?;
+    Ok(if reply.succeeded() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    })
+}
+
+async fn try_run_mcp(args: &[String]) -> io::Result<Option<ExitCode>> {
+    match args {
+        [path, cmd] if cmd == "mcp" => Ok(Some(mcp::serve(path, None, None, None).await?)),
         [path, cmd, option, worker, attempt, generation]
             if cmd == "mcp" && option == "--attempt" =>
         {
             let binding = mcp::Assignment::new(worker, attempt, generation)?;
-            return mcp::serve(path, None, None, Some(binding)).await;
+            Ok(Some(mcp::serve(path, None, None, Some(binding)).await?))
         }
+        [path, cmd, option, worker] if cmd == "mcp" && option == "--reporter" => {
+            Ok(Some(mcp::serve(path, Some(worker), None, None).await?))
+        }
+        [path, cmd, option, session, generation] if cmd == "mcp" && option == "--coordinator" => {
+            let binding = coord_intake::Coordinator::bind(
+                session.clone(),
+                generation.parse().map_err(io::Error::other)?,
+            );
+            Ok(Some(mcp::serve(path, None, Some(binding), None).await?))
+        }
+        _ => Ok(None),
+    }
+}
+
+async fn dispatch_command(args: &[String]) -> io::Result<coord_intake::Reply> {
+    Ok(match args {
         [path, cmd] if cmd == "dispatch" => {
             coord_intake::dispatch(path, now()?, &io::read_to_string(io::stdin().lock())?).await
         }
@@ -24,16 +58,6 @@ async fn main() -> io::Result<ExitCode> {
                 &io::read_to_string(io::stdin().lock())?,
             )
             .await
-        }
-        [path, cmd, option, worker] if cmd == "mcp" && option == "--reporter" => {
-            return mcp::serve(path, Some(worker), None, None).await;
-        }
-        [path, cmd, option, session, generation] if cmd == "mcp" && option == "--coordinator" => {
-            let binding = coord_intake::Coordinator::bind(
-                session.clone(),
-                generation.parse().map_err(io::Error::other)?,
-            );
-            return mcp::serve(path, None, Some(binding), None).await;
         }
         [path, cmd] if cmd == "admin" => {
             coord_intake::administer(path, &io::read_to_string(io::stdin().lock())?).await
@@ -58,6 +82,19 @@ async fn main() -> io::Result<ExitCode> {
             &io::read_to_string(io::stdin().lock())?,
             at.parse().map_err(io::Error::other)?,
         ),
+        [_, cmd] if cmd == "launchd-plist" => {
+            coord_intake::launchd_plist(&io::read_to_string(io::stdin().lock())?)
+        }
+        [path, cmd, repo] if cmd == "gh-sync" => coord_intake::gh_sync(path, repo, now()?).await,
+        [path, cmd, repo, sha] if cmd == "gh-deployed" => {
+            coord_intake::gh_deployed(path, repo, sha, now()?).await
+        }
+        _ => dispatch_core_command(args).await?,
+    })
+}
+
+async fn dispatch_core_command(args: &[String]) -> io::Result<coord_intake::Reply> {
+    Ok(match args {
         [path, cmd] if cmd == "rotation" => coord_intake::rotation(path).await,
         [path, cmd] if cmd == "suggest" => {
             coord_intake::suggest(path, &io::read_to_string(io::stdin().lock())?).await
@@ -91,16 +128,86 @@ async fn main() -> io::Result<ExitCode> {
         }
         _ => {
             return Err(io::Error::other(
-                "usage: coord <db> capture|resolve|inbox|inspect <receipt>|review|track|waits <unix-seconds>|tick <unix-seconds>|status|board|suggest|sync|admin|placement|ci-health [unix-seconds]|check-brief|check-rules [unix-seconds]|rotation|dispatch [unix-seconds]|mcp [--reporter ID | --coordinator SESSION GENERATION | --attempt WORKER NUMBER GENERATION]",
+                "usage: coord <db> capture|resolve|inbox|inspect <receipt>|review|track|waits <unix-seconds>|tick <unix-seconds>|status|board|suggest|sync|admin|placement|ci-health [unix-seconds]|check-brief|check-rules [unix-seconds]|launchd-plist|gh-sync <owner/repo>|gh-deployed <owner/repo> <sha>|watch --repo <owner/repo> [--interval 60] [--once] [--max-cycles N] [--monitor-json PATH] [--waiting-tsv PATH]|rotation|dispatch [unix-seconds]|mcp [--reporter ID | --coordinator SESSION GENERATION | --attempt WORKER NUMBER GENERATION]",
             ));
         }
-    };
-    writeln!(io::stdout().lock(), "{}", reply.json())?;
+    })
+}
+
+async fn run_watch(db_path: &str, flags: &[String]) -> io::Result<ExitCode> {
+    let config = parse_watch_flags(db_path, flags)?;
+    let continuous = !matches!(config.mode, coord_intake::WatchMode::Once);
+    let reply = coord_intake::watch(config, |cycle| {
+        if continuous {
+            let _ = writeln!(io::stdout().lock(), "{cycle}");
+        }
+    })
+    .await;
+    if !continuous || !reply.succeeded() {
+        writeln!(io::stdout().lock(), "{}", reply.json())?;
+    }
     Ok(if reply.succeeded() {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
     })
+}
+
+fn parse_watch_flags(db_path: &str, flags: &[String]) -> io::Result<coord_intake::WatchConfig> {
+    let mut repo = None;
+    let mut interval_secs = 60_u64;
+    let mut once = false;
+    let mut max_cycles = None;
+    let mut monitor_json_path = None;
+    let mut waiting_tsv_path = None;
+    let mut i = 0_usize;
+    while i < flags.len() {
+        match flags[i].as_str() {
+            "--repo" => {
+                repo = Some(next_flag_value(flags, &mut i, "--repo")?);
+            }
+            "--interval" => {
+                let raw = next_flag_value(flags, &mut i, "--interval")?;
+                interval_secs = raw.parse().map_err(io::Error::other)?;
+            }
+            "--once" => {
+                once = true;
+            }
+            "--max-cycles" => {
+                let raw = next_flag_value(flags, &mut i, "--max-cycles")?;
+                max_cycles = Some(raw.parse().map_err(io::Error::other)?);
+            }
+            "--monitor-json" => {
+                monitor_json_path = Some(next_flag_value(flags, &mut i, "--monitor-json")?);
+            }
+            "--waiting-tsv" => {
+                waiting_tsv_path = Some(next_flag_value(flags, &mut i, "--waiting-tsv")?);
+            }
+            other => {
+                return Err(io::Error::other(format!("unknown watch option: {other}")));
+            }
+        }
+        i += 1;
+    }
+    let repo = repo.ok_or_else(|| io::Error::other("watch requires --repo <owner/repo>"))?;
+    let mode = if once {
+        coord_intake::WatchMode::Once
+    } else {
+        coord_intake::WatchMode::Continuous { max_cycles }
+    };
+    let mut config = coord_intake::WatchConfig::new(db_path.to_owned(), repo, mode);
+    config.interval_secs = interval_secs;
+    config.monitor_json_path = monitor_json_path;
+    config.waiting_tsv_path = waiting_tsv_path;
+    Ok(config)
+}
+
+fn next_flag_value(flags: &[String], index: &mut usize, name: &str) -> io::Result<String> {
+    *index += 1;
+    flags
+        .get(*index)
+        .cloned()
+        .ok_or_else(|| io::Error::other(format!("missing value for {name}")))
 }
 
 fn now() -> io::Result<i64> {

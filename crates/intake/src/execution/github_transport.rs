@@ -1,0 +1,610 @@
+use std::collections::BTreeMap;
+use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use coord_domain::{
+    DEFAULT_OPEN_PR_LIMIT, DraftStatus, FetchedClosedPr, FetchedOpenPr, LaunchAgentSpec,
+    format_unix_iso_utc, missing_open_prs, reconcile_workboard_sync, render_launchd_plist,
+    validate_github_repo,
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use crate::{
+    Reply, db,
+    error::{AppError, CommandReply},
+};
+
+use super::{
+    tracker::{self, SyncInput, SyncOutcome},
+    workboard_sync::{self, DeployMarkInput, PrSyncRow, TaskSyncRow, WorkboardSyncBatch},
+};
+
+const MAX_CONCURRENT_GH_CALLS: usize = 6;
+
+const OPEN_PR_FIELDS: &str = "number,title,state,isDraft,mergeStateStatus,headRefName,baseRefName,updatedAt,statusCheckRollup";
+
+const CLOSED_PR_FIELDS: &str = "state,title,mergeCommit,mergedAt,headRefName,baseRefName,updatedAt";
+
+/// Whether a merged PR's commit is included in a deployed release commit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum CommitInclusion {
+    /// Merge commit is an ancestor of (or identical to) the deployed SHA.
+    Included,
+    /// Merge commit is not yet included in the deployed SHA.
+    NotIncluded,
+}
+
+/// Transport boundary for fetching GitHub pull requests and commit-compare results.
+pub trait GitHubClient: Send + Sync {
+    /// List open pull requests up to `limit` items.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error string when the transport fails or returns invalid data.
+    fn list_open_prs(&self, repo: &str, limit: usize) -> Result<Vec<FetchedOpenPr>, String>;
+
+    /// Fetch details for one pull request that is no longer open.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error string when the transport fails or returns invalid data.
+    fn view_pr(&self, repo: &str, number: i64) -> Result<FetchedClosedPr, String>;
+
+    /// Check whether `merged_sha` is already included in `deploy_sha`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error string when the transport fails or returns invalid data.
+    fn compare_commit_included(
+        &self,
+        repo: &str,
+        merged_sha: &str,
+        deploy_sha: &str,
+    ) -> Result<CommitInclusion, String>;
+}
+
+/// Production [`GitHubClient`] backed by the locally authenticated `gh` CLI.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct GhCliClient;
+
+#[derive(Deserialize)]
+struct GhOpenPrJson {
+    number: i64,
+    #[serde(default)]
+    title: String,
+    #[serde(default, rename = "isDraft")]
+    is_draft: bool,
+    #[serde(default, rename = "mergeStateStatus")]
+    merge_state_status: String,
+    #[serde(default, rename = "headRefName")]
+    head_ref_name: String,
+    #[serde(default, rename = "baseRefName")]
+    base_ref_name: String,
+    #[serde(default, rename = "updatedAt")]
+    updated_at: String,
+    #[serde(default, rename = "statusCheckRollup")]
+    status_check_rollup: Option<Vec<GhCheckRollupItem>>,
+}
+
+#[derive(Deserialize)]
+struct GhCheckRollupItem {
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    conclusion: Option<String>,
+    #[serde(default)]
+    status: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct GhClosedPrJson {
+    state: String,
+    #[serde(default)]
+    title: String,
+    #[serde(default, rename = "mergeCommit")]
+    merge_commit: Option<GhMergeCommit>,
+    #[serde(default, rename = "mergedAt")]
+    merged_at: Option<String>,
+    #[serde(default, rename = "headRefName")]
+    head_ref_name: String,
+    #[serde(default, rename = "baseRefName")]
+    base_ref_name: String,
+    #[serde(default, rename = "updatedAt")]
+    updated_at: String,
+}
+
+#[derive(Deserialize)]
+struct GhMergeCommit {
+    #[serde(default)]
+    oid: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LaunchAgentRequest {
+    label: String,
+    coord_bin: String,
+    db_path: String,
+    repo: String,
+    interval_secs: u64,
+    #[serde(default)]
+    monitor_json_path: Option<String>,
+    #[serde(default)]
+    waiting_tsv_path: Option<String>,
+    working_directory: String,
+    stdout_log_path: String,
+    stderr_log_path: String,
+    #[serde(default)]
+    environment: BTreeMap<String, String>,
+}
+
+impl GhCliClient {
+    fn run_gh(args: &[&str]) -> Result<String, String> {
+        let output = Command::new("gh")
+            .args(args)
+            .output()
+            .map_err(|err| format!("failed to invoke gh: {err}"))?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let compact: String = stderr
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .chars()
+                .take(200)
+                .collect();
+            return Err(format!("gh {} failed: {compact}", args.join(" ")));
+        }
+        String::from_utf8(output.stdout).map_err(|err| format!("gh stdout invalid utf-8: {err}"))
+    }
+}
+
+impl GitHubClient for GhCliClient {
+    fn list_open_prs(&self, repo: &str, limit: usize) -> Result<Vec<FetchedOpenPr>, String> {
+        let limit_str = limit.to_string();
+        let stdout = Self::run_gh(&[
+            "pr",
+            "list",
+            "-R",
+            repo,
+            "-L",
+            &limit_str,
+            "--json",
+            OPEN_PR_FIELDS,
+        ])?;
+        let parsed: Vec<GhOpenPrJson> = serde_json::from_str(&stdout)
+            .map_err(|err| format!("invalid gh pr list json: {err}"))?;
+        Ok(parsed
+            .into_iter()
+            .map(|pr| {
+                let checks = pr
+                    .status_check_rollup
+                    .unwrap_or_default()
+                    .into_iter()
+                    .find(|item| item.name.as_deref() == Some("ci-required"))
+                    .and_then(|item| item.conclusion.or(item.status))
+                    .map_or_else(String::new, |raw| raw.to_ascii_lowercase());
+                FetchedOpenPr {
+                    number: pr.number,
+                    title: pr.title,
+                    draft: DraftStatus::from(pr.is_draft),
+                    merge_state: pr.merge_state_status,
+                    checks,
+                    branch: pr.head_ref_name,
+                    base: pr.base_ref_name,
+                    updated_at: pr.updated_at,
+                }
+            })
+            .collect())
+    }
+
+    fn view_pr(&self, repo: &str, number: i64) -> Result<FetchedClosedPr, String> {
+        let num_str = number.to_string();
+        let stdout = Self::run_gh(&[
+            "pr",
+            "view",
+            &num_str,
+            "-R",
+            repo,
+            "--json",
+            CLOSED_PR_FIELDS,
+        ])?;
+        let parsed: GhClosedPrJson = serde_json::from_str(&stdout)
+            .map_err(|err| format!("invalid gh pr view {number} json: {err}"))?;
+        Ok(FetchedClosedPr {
+            number,
+            state: parsed.state.to_ascii_lowercase(),
+            title: parsed.title,
+            merged_sha: parsed.merge_commit.map_or_else(String::new, |c| c.oid),
+            merged_at: parsed.merged_at.unwrap_or_default(),
+            branch: parsed.head_ref_name,
+            base: parsed.base_ref_name,
+            updated_at: parsed.updated_at,
+        })
+    }
+
+    fn compare_commit_included(
+        &self,
+        repo: &str,
+        merged_sha: &str,
+        deploy_sha: &str,
+    ) -> Result<CommitInclusion, String> {
+        let endpoint = format!("repos/{repo}/compare/{merged_sha}...{deploy_sha}");
+        let stdout = Self::run_gh(&["api", &endpoint, "-q", ".status"])?;
+        match stdout.trim() {
+            "ahead" | "identical" => Ok(CommitInclusion::Included),
+            _ => Ok(CommitInclusion::NotIncluded),
+        }
+    }
+}
+
+/// Run one native GitHub PR sync into `coord.sqlite` using the local `gh` CLI.
+pub async fn gh_sync(path: &str, repo: &str, now_secs: i64) -> Reply {
+    let client = GhCliClient;
+    match sync_github_workboard_inner(path, repo, DEFAULT_OPEN_PR_LIMIT, now_secs, &client).await {
+        Ok(value) => CommandReply::ok(&value).into(),
+        Err(err) => Err(err).into(),
+    }
+}
+
+/// Mark merged PRs live in `coord.sqlite` by running concurrent `gh api compare` calls outside `SQLite`.
+pub async fn gh_deployed(path: &str, repo: &str, sha: &str, now_secs: i64) -> Reply {
+    let client = GhCliClient;
+    match mark_github_deployed_inner(path, repo, sha, now_secs, &client).await {
+        Ok(value) => CommandReply::ok(&value).into(),
+        Err(err) => Err(err).into(),
+    }
+}
+
+/// Validate a `LaunchAgent` JSON spec and render a macOS `launchd` XML plist.
+pub fn launchd_plist(input: &str) -> Reply {
+    render_plist_reply(input).into()
+}
+
+fn render_plist_reply(input: &str) -> Result<CommandReply, AppError> {
+    let req: LaunchAgentRequest = serde_json::from_str(input)?;
+    let spec = LaunchAgentSpec {
+        label: req.label,
+        coord_bin: req.coord_bin,
+        db_path: req.db_path,
+        repo: req.repo,
+        interval_secs: req.interval_secs,
+        monitor_json_path: req.monitor_json_path,
+        waiting_tsv_path: req.waiting_tsv_path,
+        working_directory: req.working_directory,
+        stdout_log_path: req.stdout_log_path,
+        stderr_log_path: req.stderr_log_path,
+        environment: req.environment,
+    };
+    let plist_xml =
+        render_launchd_plist(&spec).map_err(|err| AppError::Invalid(err.to_string()))?;
+    CommandReply::ok(&json!({
+        "label": spec.label,
+        "plist_xml": plist_xml
+    }))
+}
+
+/// Sync GitHub PRs into `coord.sqlite` using a supplied [`GitHubClient`], keeping all network I/O
+/// outside `SQLite` transactions and recording failures without advancing `last_success_at`.
+///
+/// # Errors
+///
+/// Returns an error message when repository validation, `gh` transport, truncation checks, or `SQLite` I/O fail.
+pub async fn sync_github_workboard_with_client<C: GitHubClient>(
+    path: &str,
+    raw_repo: &str,
+    open_pr_limit: usize,
+    now_secs: i64,
+    client: &C,
+) -> Result<Value, String> {
+    sync_github_workboard_inner(path, raw_repo, open_pr_limit, now_secs, client)
+        .await
+        .map_err(|err| err.message())
+}
+
+pub(super) async fn sync_github_workboard_inner<C: GitHubClient>(
+    path: &str,
+    raw_repo: &str,
+    open_pr_limit: usize,
+    now_secs: i64,
+    client: &C,
+) -> Result<Value, AppError> {
+    let repo = validate_github_repo(raw_repo).map_err(|err| AppError::Invalid(err.to_string()))?;
+    if now_secs < 1 {
+        return Err(AppError::Invalid("now_secs must be positive".into()));
+    }
+    let attempt_at_ms = now_secs
+        .checked_mul(1_000)
+        .ok_or_else(|| AppError::Invalid("timestamp overflow".into()))?;
+    let now_iso = format_unix_iso_utc(now_secs);
+
+    let (existing_tasks, existing_prs) = {
+        let mut conn = db::open_writer(path).await?;
+        workboard_sync::load_workboard_snapshots(&mut conn, &repo).await?
+    };
+
+    let (open_prs, closed_prs) =
+        match fetch_github_delta(&repo, open_pr_limit, &existing_prs, client) {
+            Ok(fetched) => fetched,
+            Err(reason) => {
+                record_sync_failure_tx(path, &repo, attempt_at_ms, &reason).await?;
+                return Err(AppError::Invalid(reason));
+            }
+        };
+
+    let reconciled = match reconcile_workboard_sync(
+        &existing_tasks,
+        &existing_prs,
+        &open_prs,
+        &closed_prs,
+        open_pr_limit,
+        &now_iso,
+    ) {
+        Ok(batch) => batch,
+        Err(err) => {
+            let msg = err.to_string();
+            record_sync_failure_tx(path, &repo, attempt_at_ms, &msg).await?;
+            return Err(AppError::Invalid(msg));
+        }
+    };
+
+    let new_tasks_created = reconciled.new_tasks_created;
+    let tasks_promoted_merged = reconciled.tasks_promoted_merged;
+    let tasks_marked_closed_pr = reconciled.tasks_marked_closed_pr;
+    let batch = build_sync_batch(repo, attempt_at_ms, open_pr_limit, reconciled)?;
+
+    let mut conn = db::open_writer(path).await?;
+    db::begin_immediate(&mut conn).await?;
+    match workboard_sync::sync_workboard(&mut conn, batch).await {
+        Ok(mut summary) => {
+            db::commit(&mut conn).await?;
+            summary["closed_prs_checked"] = json!(closed_prs.len());
+            summary["new_tasks_created"] = json!(new_tasks_created);
+            summary["tasks_promoted_merged"] = json!(tasks_promoted_merged);
+            summary["tasks_marked_closed_pr"] = json!(tasks_marked_closed_pr);
+            Ok(summary)
+        }
+        Err(err) => {
+            db::rollback(&mut conn).await?;
+            Err(err)
+        }
+    }
+}
+
+fn fetch_github_delta<C: GitHubClient>(
+    repo: &str,
+    open_pr_limit: usize,
+    existing_prs: &[coord_domain::StoredPrSnapshot],
+    client: &C,
+) -> Result<(Vec<FetchedOpenPr>, Vec<FetchedClosedPr>), String> {
+    let open_prs = client.list_open_prs(repo, open_pr_limit)?;
+    if open_prs.len() >= open_pr_limit {
+        return Err(format!(
+            "gh pr list reached limit {open_pr_limit}; refusing partial sync"
+        ));
+    }
+    let missing = missing_open_prs(existing_prs, &open_prs);
+    let closed_prs = map_bounded_concurrent(&missing, MAX_CONCURRENT_GH_CALLS, |&pr_num| {
+        client.view_pr(repo, pr_num)
+    })?;
+    Ok((open_prs, closed_prs))
+}
+
+fn build_sync_batch(
+    project: String,
+    attempt_at_ms: i64,
+    open_pr_limit: usize,
+    reconciled: coord_domain::ReconciledSyncBatch,
+) -> Result<WorkboardSyncBatch, AppError> {
+    let limit_i64 = i64::try_from(open_pr_limit)
+        .map_err(|_| AppError::Invalid("open_pr_limit exceeds i64".into()))?;
+    Ok(WorkboardSyncBatch {
+        project,
+        attempt_at: attempt_at_ms,
+        completed_at: attempt_at_ms,
+        open_pr_limit: limit_i64,
+        prs: reconciled
+            .prs
+            .into_iter()
+            .map(|pr| PrSyncRow {
+                n: pr.n,
+                task: pr.task,
+                title: pr.title,
+                state: pr.state,
+                draft: pr.draft.is_draft(),
+                merge_state: pr.merge_state,
+                checks: pr.checks,
+                branch: pr.branch,
+                base: pr.base,
+                pushed: pr.pushed,
+                merged_sha: pr.merged_sha,
+                merged_at: pr.merged_at,
+                live: pr.live,
+            })
+            .collect(),
+        tasks: reconciled
+            .tasks
+            .into_iter()
+            .map(|task| TaskSyncRow {
+                id: task.id,
+                title: task.title,
+                lane: task.lane,
+                who: task.who,
+                next: task.next,
+                waits: task.waits,
+                state: task.state,
+                eta: task.eta,
+                created: task.created,
+                touched: task.touched,
+            })
+            .collect(),
+    })
+}
+
+/// Compare unpromoted merged PRs against `sha` concurrently outside `SQLite`, then mark deployed
+/// PRs and promote fully deployed merged tasks in one 2-statement transaction.
+///
+/// # Errors
+///
+/// Returns an error message when repository/SHA validation, `gh` comparison, or `SQLite` writes fail.
+pub async fn mark_github_deployed_with_client<C: GitHubClient>(
+    path: &str,
+    raw_repo: &str,
+    raw_sha: &str,
+    now_secs: i64,
+    client: &C,
+) -> Result<Value, String> {
+    mark_github_deployed_inner(path, raw_repo, raw_sha, now_secs, client)
+        .await
+        .map_err(|err| err.message())
+}
+
+async fn mark_github_deployed_inner<C: GitHubClient>(
+    path: &str,
+    raw_repo: &str,
+    raw_sha: &str,
+    now_secs: i64,
+    client: &C,
+) -> Result<Value, AppError> {
+    let repo = validate_github_repo(raw_repo).map_err(|err| AppError::Invalid(err.to_string()))?;
+    let sha = raw_sha.trim();
+    if !(7..=64).contains(&sha.len()) || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(AppError::Invalid("invalid deploy commit sha".into()));
+    }
+    if now_secs < 1 {
+        return Err(AppError::Invalid("now_secs must be positive".into()));
+    }
+
+    let candidates = {
+        let mut conn = db::open_writer(path).await?;
+        workboard_sync::load_unpromoted_merged_prs(&mut conn, &repo).await?
+    };
+
+    let matched = map_bounded_concurrent(&candidates, MAX_CONCURRENT_GH_CALLS, |(pr_num, msha)| {
+        let included = client.compare_commit_included(&repo, msha, sha)?;
+        Ok(match included {
+            CommitInclusion::Included => Some(*pr_num),
+            CommitInclusion::NotIncluded => None,
+        })
+    })
+    .map_err(AppError::Invalid)?;
+
+    let live_prs: Vec<i64> = matched.into_iter().flatten().collect();
+    if live_prs.is_empty() {
+        return Ok(json!({
+            "project": repo,
+            "sha": sha.to_ascii_lowercase(),
+            "checked_candidates": candidates.len(),
+            "prs_updated": 0,
+            "tasks_marked_live": 0
+        }));
+    }
+
+    let short_sha: String = sha.to_ascii_lowercase().chars().take(8).collect();
+    let input = DeployMarkInput {
+        project: repo,
+        sha: short_sha,
+        pr_numbers: live_prs,
+        at_iso: format_unix_iso_utc(now_secs),
+    };
+
+    let mut conn = db::open_writer(path).await?;
+    db::begin_immediate(&mut conn).await?;
+    let outcome = workboard_sync::mark_deployed(&mut conn, input).await;
+    match outcome {
+        Ok(mut summary) => {
+            db::commit(&mut conn).await?;
+            summary["checked_candidates"] = json!(candidates.len());
+            Ok(summary)
+        }
+        Err(err) => {
+            db::rollback(&mut conn).await?;
+            Err(err)
+        }
+    }
+}
+
+async fn record_sync_failure_tx(
+    path: &str,
+    project: &str,
+    attempt_at_ms: i64,
+    error: &str,
+) -> Result<(), AppError> {
+    let mut conn = db::open_writer(path).await?;
+    db::begin_immediate(&mut conn).await?;
+    let res = tracker::record_sync(
+        &mut conn,
+        SyncInput {
+            project: project.to_owned(),
+            outcome: SyncOutcome::Failed,
+            attempt_at: attempt_at_ms,
+            completed_at: Some(attempt_at_ms),
+            open_pr_count: None,
+            error: Some(error.to_owned()),
+        },
+    )
+    .await;
+    match res {
+        Ok(_) => {
+            db::commit(&mut conn).await?;
+            Ok(())
+        }
+        Err(err) => {
+            db::rollback(&mut conn).await?;
+            Err(err)
+        }
+    }
+}
+
+fn map_bounded_concurrent<T, U, F>(
+    items: &[T],
+    max_workers: usize,
+    work: F,
+) -> Result<Vec<U>, String>
+where
+    T: Sync,
+    U: Send,
+    F: Fn(&T) -> Result<U, String> + Sync,
+{
+    if items.is_empty() {
+        return Ok(Vec::new());
+    }
+    let worker_count = max_workers.max(1).min(items.len());
+    if worker_count == 1 {
+        return items.iter().map(work).collect();
+    }
+    let next_idx = AtomicUsize::new(0);
+    let mut slots: Vec<std::sync::Mutex<Option<Result<U, String>>>> = (0..items.len())
+        .map(|_| std::sync::Mutex::new(None))
+        .collect();
+
+    std::thread::scope(|scope| {
+        for _ in 0..worker_count {
+            scope.spawn(|| {
+                loop {
+                    let idx = next_idx.fetch_add(1, Ordering::Relaxed);
+                    if idx >= items.len() {
+                        break;
+                    }
+                    let result = work(&items[idx]);
+                    if let Ok(mut guard) = slots[idx].lock() {
+                        *guard = Some(result);
+                    }
+                }
+            });
+        }
+    });
+
+    let mut results = Vec::with_capacity(items.len());
+    for slot in &mut slots {
+        let item = slot
+            .get_mut()
+            .map_err(|_| "concurrent gh worker panicked".to_owned())?
+            .take()
+            .ok_or_else(|| "missing concurrent gh result".to_owned())?;
+        results.push(item?);
+    }
+    Ok(results)
+}

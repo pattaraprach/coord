@@ -62,7 +62,12 @@ impl<'ast> Visit<'ast> for NoQueryInLoops<'_> {
 #[test]
 fn zero_n_plus_one_sql_queries_in_batch_sync_and_digest_modules() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/execution");
-    for file in ["workboard_sync.rs", "digest_store.rs"] {
+    for file in [
+        "workboard_sync.rs",
+        "digest_store.rs",
+        "github_transport.rs",
+        "monitor_loop.rs",
+    ] {
         let source = fs::read_to_string(root.join(file)).expect("read execution module");
         let syntax = syn::parse_file(&source).expect("parse execution module");
         let mut checker = NoQueryInLoops {

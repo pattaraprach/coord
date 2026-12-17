@@ -1,0 +1,96 @@
+#!/bin/zsh
+set -euo pipefail
+umask 077
+
+# Manage the macOS LaunchAgent for the native Rust Coord monitor (`coord <db> watch`),
+# keeping monitoring supervised by launchd instead of an interactive Terminal.app window.
+#
+# Usage:
+#   scripts/launchagent-ctl render
+#   scripts/launchagent-ctl install
+#   scripts/launchagent-ctl status
+#   scripts/launchagent-ctl uninstall
+
+cmd="${1:-render}"
+root="${0:A:h:h}"
+label="${COORD_LAUNCHD_LABEL:-com.rsh.coord.watch}"
+coord_bin="${COORD_BIN:-$root/target/release/coord}"
+if [[ ! -x "$coord_bin" && -x "$root/target/debug/coord" ]]; then
+  coord_bin="$root/target/debug/coord"
+fi
+data_dir="${COORD_DATA_DIR:-$HOME/Library/Application Support/Coord}"
+log_dir="${COORD_LOG_DIR:-$HOME/Library/Logs/Coord}"
+db_path="${COORD_DB_PATH:-$data_dir/coord.sqlite}"
+repo="${COORD_TRACKER_REPO:-royalsilkholidays/rsh-erp}"
+interval="${COORD_WATCH_INTERVAL:-60}"
+monitor_json="${COORD_MONITOR_JSON:-$data_dir/coord.sqlite.monitor.json}"
+waiting_tsv="${COORD_WAITING_TSV:-$HOME/coord/waiting.tsv}"
+plist_path="$HOME/Library/LaunchAgents/$label.plist"
+domain="gui/$(id -u)"
+
+render_plist() {
+  if [[ ! -x "$coord_bin" ]]; then
+    print -u2 "coord binary not found at $coord_bin (run cargo build --locked --release --bin coord)"
+    exit 1
+  fi
+  local reply
+  if ! reply="$(python3 - "$label" "$coord_bin" "$db_path" "$repo" "$interval" "$monitor_json" "$waiting_tsv" "$data_dir" "$log_dir" "$HOME" <<'PY' | "$coord_bin" _ launchd-plist
+import json, sys
+label, coord_bin, db_path, repo, interval, monitor_json, waiting_tsv, data_dir, log_dir, home = sys.argv[1:]
+spec = {
+    "label": label,
+    "coord_bin": coord_bin,
+    "db_path": db_path,
+    "repo": repo,
+    "interval_secs": int(interval),
+    "monitor_json_path": monitor_json,
+    "waiting_tsv_path": waiting_tsv,
+    "working_directory": data_dir,
+    "stdout_log_path": f"{log_dir}/watch.out.log",
+    "stderr_log_path": f"{log_dir}/watch.err.log",
+    "environment": {
+        "HOME": home,
+        "PATH": f"{home}/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin",
+    },
+}
+print(json.dumps(spec))
+PY
+  )"; then
+    print -u2 "coord binary at $coord_bin failed launchd-plist (rebuild with: cargo build --locked --release --bin coord)"
+    exit 1
+  fi
+  printf '%s' "$reply" | python3 -c 'import json, sys; out=json.load(sys.stdin); print(out["plist_xml"], end="")'
+}
+
+case "$cmd" in
+  render)
+    xml="$(render_plist)"
+    printf '%s' "$xml" | /usr/bin/plutil -lint - >/dev/null
+    printf '%s' "$xml"
+    ;;
+  install)
+    mkdir -p "$HOME/Library/LaunchAgents" "$log_dir"
+    chmod 700 "$log_dir"
+    tmp="$(mktemp)"
+    trap 'rm -f "$tmp"' EXIT
+    render_plist > "$tmp"
+    /usr/bin/plutil -lint "$tmp" >/dev/null
+    install -m 600 "$tmp" "$plist_path"
+    /bin/launchctl bootout "$domain/$label" 2>/dev/null || true
+    /bin/launchctl bootstrap "$domain" "$plist_path"
+    /bin/launchctl kickstart -k "$domain/$label"
+    print "Installed and started $domain/$label ($plist_path)"
+    ;;
+  status)
+    /bin/launchctl print "$domain/$label"
+    ;;
+  uninstall)
+    /bin/launchctl bootout "$domain/$label" 2>/dev/null || true
+    rm -f "$plist_path"
+    print "Stopped and removed $plist_path"
+    ;;
+  *)
+    print -u2 "usage: $0 render|install|status|uninstall"
+    exit 2
+    ;;
+esac

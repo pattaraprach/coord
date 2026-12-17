@@ -6,6 +6,8 @@ mod ci_health;
 mod coordinator_checks;
 mod coverage;
 mod freshness;
+mod github_sync;
+mod launchd;
 mod passages;
 mod placement;
 pub use check_digest::{
@@ -45,6 +47,15 @@ pub use freshness::{
     DEFAULT_CLOCK_SKEW_MS, DEFAULT_MAX_AGE_MS, FreshnessPolicy, FreshnessReport, FreshnessSource,
     FreshnessState, SyncRecord, SyncStatus, evaluate_mtime, evaluate_sync_state, is_stale,
     parse_iso_utc_millis,
+};
+pub use github_sync::{
+    DEFAULT_OPEN_PR_LIMIT, DraftStatus, FetchedClosedPr, FetchedOpenPr, ReconciledSyncBatch,
+    StoredPrSnapshot, StoredTaskSnapshot, SyncReconcileError, format_unix_iso_utc, lane_of_branch,
+    missing_open_prs, reconcile_workboard_sync, validate_github_repo,
+};
+pub use launchd::{
+    DEFAULT_LAUNCHD_LABEL, LaunchAgentSpec, LaunchdError, MAX_WATCH_INTERVAL_SECS,
+    MIN_WATCH_INTERVAL_SECS, render_launchd_plist, validate_launchd_spec,
 };
 pub use passages::{ByteRange, match_passages, unresolved_segments};
 pub use placement::{

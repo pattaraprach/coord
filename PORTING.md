@@ -1,6 +1,6 @@
 # Rust Port Notes (`.mjs` → `coord` Rust Monolith)
 
-Status: **`.mjs` frozen for new features.** Slices 1, 2, 3 (storage + batch sync), and 3a (CI health, monitor-stopped check, and all Main deterministic coordinator checks) are ported into `coord-domain`, `coord-intake`, and `coord` CLI with full test, clippy (`-D warnings -F clippy::too_many_lines`), rustdoc, table-ownership, and zero-N+1 AST & latency proofs.
+Status: **`.mjs` frozen for new features.** Slices 1, 2, 3 (storage + batch sync), 3a (CI health, monitor-stopped check, and all Main deterministic coordinator checks), and 3b (native Rust GitHub sync/deploy, 60s monitor loop, and `LaunchAgent` supervision) are implemented in `coord-domain`, `coord-intake`, and `coord` CLI with full test, clippy (`-D warnings -F clippy::too_many_lines`), rustdoc, table-ownership, and zero-N+1 AST & latency proofs.
 
 ## Slice 1 · Freshness, Placement & Notice Safety
 
@@ -51,7 +51,15 @@ Status: **`.mjs` frozen for new features.** Slices 1, 2, 3 (storage + batch sync
 | Reviewer malformed `VERDICT` column (`R3003` `VERDICT APPROVE`) | `coord_domain::coordinator_checks::{parse_waiting_tsv, check_ledger_verdicts}` + `coord_intake::check_rules` | Flags invalid column 3 tokens (`VERDICT APPROVE`, `APPROVE`, etc.) and missing verdict words or 8–40 hex SHAs that `review_verdict.py` silently skips. |
 | Main #1/#2/#5/#6/#7 deterministic checks | `coord_domain::coordinator_checks::{check_release_ci_starvation, check_ready_sql_budgets, check_ui_verify_pass, check_late_owner_approvals, check_sla_stalls}` + `coord_intake::check_rules` (`coord <db> check-rules [unix-secs]`) | Covers self-hosted runner starvation (`ci-full`, `ci-backend`, `ci-light`), queue-wait ETA quoting, SQL budget `existing/budget/after` counts on `READY`, UI `/verify PASS` mockup + geometry evidence, late owner approvals, and O(N log N) 10m reply / 15m review-launch / 2m first-tool SLAs (500-row benchmarked). |
 
+## Slice 3b · Native Rust GitHub Sync, 60s Monitor Loop & `LaunchAgent` Supervision
+
+| Legacy Script / Gap | Rust Equivalent | Notes |
+| --- | --- | --- |
+| `~/.rsh-coord/work.py sync` | `coord_domain::github_sync::reconcile_workboard_sync` + `coord_intake::gh_sync` (`coord <db> gh-sync <owner/repo>`) | Fetches open PRs (`gh pr list`) + missing closed/merged PR views concurrently (max 6 workers) outside `SQLite`, refuses truncation at limit (500), promotes merged tasks, and writes via O(1) `json_each(?)` batch SQL. Records failures in `tracker_sync_state` without advancing `last_success_at`. |
+| `~/.rsh-coord/work.py deployed <sha>` | `coord_intake::gh_deployed` (`coord <db> gh-deployed <owner/repo> <sha>`) | Runs `gh api repos/<repo>/compare/<msha>...<sha>` concurrently (max 6 workers) outside `SQLite`, then marks live PRs + promotes `merged -> live` tasks in 2 SQL statements without touching `tracker_sync_state`. |
+| `scripts/watch` 60s scheduler | `coord_intake::watch` (`coord <db> watch --repo <owner/repo> [--interval 60] [--once] [--monitor-json PATH] [--waiting-tsv PATH]`) | Runs native tick, GitHub batch sync, freshness check, CI-health/monitor-stopped evaluation, and ledger verdict checks on exact drift-free cadence; survives transient GitHub errors cleanly. |
+| Interactive `Terminal.app` `Coord.command` fragility | `coord_domain::launchd::render_launchd_plist` + `coord _ launchd-plist` + `scripts/launchagent-ctl` | Generates validated macOS `launchd` `LaunchAgent` XML (`KeepAlive`, `ThrottleInterval=10`, `Umask=63`, `ProcessType=Background`, verified with `plutil -lint`), isolating Coord from `Terminal.app` restarts. |
+
 ## Remaining Port Roadmap
 
-- **Slice 3b (Rust Monitor Loop & GitHub Transport)**: Add the native Rust `watch` scheduler + `gh` PR fetcher feeding `sync_workboard` directly (retiring `scripts/watch` and `~/.rsh-coord/work.py`), plus LaunchAgent supervision off interactive Terminal.app.
 - **Slice 4 (Axum Owner HTTP Server & Answers)**: Port `scripts/owner.mjs` and `scripts/answer-store.mjs` into Axum inside the single `coord` binary (eliminating `.answers.sqlite` and Node server runtime on VPS).

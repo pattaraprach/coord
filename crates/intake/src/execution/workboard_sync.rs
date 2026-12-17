@@ -1,5 +1,7 @@
 use std::collections::BTreeMap;
 
+use coord_domain::{DraftStatus, StoredPrSnapshot, StoredTaskSnapshot};
+
 use super::{AppError, SqliteConnection, Value, json};
 
 const DEFAULT_OPEN_PR_LIMIT: i64 = 500;
@@ -411,6 +413,93 @@ fn pr_row_json(pr: &StoredPrRow) -> Value {
         "merged_at": pr.merged_at,
         "live": pr.live,
     })
+}
+
+/// Load stored task and PR snapshots for a project in 2 queries for pure reconciliation.
+pub(super) async fn load_workboard_snapshots(
+    db: &mut SqliteConnection,
+    project: &str,
+) -> Result<(Vec<StoredTaskSnapshot>, Vec<StoredPrSnapshot>), AppError> {
+    let project = validate_project(project)?;
+    let tasks: Vec<StoredTaskRow> = sqlx::query_as(
+        "SELECT id, title, lane, who, \"next\", waits, state, eta, created, touched \
+         FROM tracker_tasks \
+         WHERE project = ? \
+         ORDER BY id",
+    )
+    .bind(project)
+    .fetch_all(&mut *db)
+    .await?;
+    let prs: Vec<StoredPrRow> = sqlx::query_as(
+        "SELECT n, task, title, state, draft, merge_state, checks, branch, base, pushed, merged_sha, merged_at, live \
+         FROM tracker_prs \
+         WHERE project = ? \
+         ORDER BY n",
+    )
+    .bind(project)
+    .fetch_all(db)
+    .await?;
+    let task_snapshots = tasks
+        .into_iter()
+        .map(|row| StoredTaskSnapshot {
+            id: row.id,
+            title: row.title,
+            lane: row.lane,
+            who: row.who,
+            next: row.next,
+            waits: row.waits,
+            state: row.state,
+            eta: row.eta,
+            created: row.created,
+            touched: row.touched,
+        })
+        .collect();
+    let pr_snapshots = prs
+        .into_iter()
+        .map(|row| StoredPrSnapshot {
+            n: row.n,
+            task: row.task,
+            title: row.title,
+            state: row.state,
+            draft: DraftStatus::from_sqlite_int(row.draft),
+            merge_state: row.merge_state,
+            checks: row.checks,
+            branch: row.branch,
+            base: row.base,
+            pushed: row.pushed,
+            merged_sha: row.merged_sha,
+            merged_at: row.merged_at,
+            live: row.live,
+        })
+        .collect();
+    Ok((task_snapshots, pr_snapshots))
+}
+
+#[derive(sqlx::FromRow)]
+struct MergedCandidateRow {
+    n: i64,
+    merged_sha: String,
+}
+
+/// Load merged PRs not yet marked live for concurrent deploy comparison outside `SQLite`.
+pub(super) async fn load_unpromoted_merged_prs(
+    db: &mut SqliteConnection,
+    project: &str,
+) -> Result<Vec<(i64, String)>, AppError> {
+    let project = validate_project(project)?;
+    let rows: Vec<MergedCandidateRow> = sqlx::query_as(
+        "SELECT n, merged_sha \
+         FROM tracker_prs \
+         WHERE project = ? AND state = 'merged' AND live = '' AND merged_sha != '' \
+         ORDER BY n",
+    )
+    .bind(project)
+    .fetch_all(db)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|row| (row.n, row.merged_sha))
+        .collect())
 }
 
 /// Load all tasks and PRs for a project in 2 queries and join PRs onto tasks in memory.

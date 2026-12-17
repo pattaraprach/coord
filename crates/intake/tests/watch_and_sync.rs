@@ -1,0 +1,308 @@
+//! Integration tests for native Rust GitHub sync, deploy promotion, 60s monitor loop, and `LaunchAgent` plist rendering.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+use coord_domain::{DraftStatus, FetchedClosedPr, FetchedOpenPr};
+use coord_intake::{
+    CommitInclusion, GitHubClient, WatchConfig, WatchMode, administer, launchd_plist,
+    mark_github_deployed_with_client, run_watch_loop_with_client,
+    sync_github_workboard_with_client,
+};
+use serde_json::{Value, json};
+use tempfile::tempdir;
+
+struct ScriptedGitHub {
+    open_batches: Mutex<Vec<Result<Vec<FetchedOpenPr>, String>>>,
+    closed_views: BTreeMap<i64, FetchedClosedPr>,
+    included_shas: Vec<String>,
+    compare_calls: AtomicUsize,
+}
+
+impl ScriptedGitHub {
+    fn new(
+        open_batches: Vec<Result<Vec<FetchedOpenPr>, String>>,
+        closed_views: BTreeMap<i64, FetchedClosedPr>,
+        included_shas: Vec<String>,
+    ) -> Self {
+        Self {
+            open_batches: Mutex::new(open_batches),
+            closed_views,
+            included_shas,
+            compare_calls: AtomicUsize::new(0),
+        }
+    }
+}
+
+impl GitHubClient for ScriptedGitHub {
+    fn list_open_prs(&self, _repo: &str, _limit: usize) -> Result<Vec<FetchedOpenPr>, String> {
+        let mut guard = self.open_batches.lock().expect("lock batches");
+        if guard.is_empty() {
+            return Ok(Vec::new());
+        }
+        guard.remove(0)
+    }
+
+    fn view_pr(&self, _repo: &str, number: i64) -> Result<FetchedClosedPr, String> {
+        self.closed_views
+            .get(&number)
+            .cloned()
+            .ok_or_else(|| format!("unexpected view_pr({number})"))
+    }
+
+    fn compare_commit_included(
+        &self,
+        _repo: &str,
+        merged_sha: &str,
+        _deploy_sha: &str,
+    ) -> Result<CommitInclusion, String> {
+        self.compare_calls.fetch_add(1, Ordering::Relaxed);
+        if self.included_shas.iter().any(|sha| sha == merged_sha) {
+            Ok(CommitInclusion::Included)
+        } else {
+            Ok(CommitInclusion::NotIncluded)
+        }
+    }
+}
+
+fn sample_open_pr(number: i64, branch: &str) -> FetchedOpenPr {
+    FetchedOpenPr {
+        number,
+        title: format!("PR #{number}"),
+        draft: DraftStatus::Ready,
+        merge_state: "CLEAN".to_owned(),
+        checks: "success".to_owned(),
+        branch: branch.to_owned(),
+        base: "main".to_owned(),
+        updated_at: "2026-12-17T03:00:00Z".to_owned(),
+    }
+}
+
+#[tokio::test]
+async fn github_sync_reconciles_merges_refuses_truncation_and_marks_deployed_concurrently() {
+    let dir = tempdir().expect("tempdir");
+    let db = dir.path().join("coord.sqlite");
+    let db_str = db.to_str().expect("utf8 path");
+    let repo = "royalsilkholidays/rsh-erp";
+
+    let mut closed_views = BTreeMap::new();
+    let mut included = Vec::new();
+    let mut initial_open = Vec::new();
+    for n in 101_i64..=112_i64 {
+        initial_open.push(sample_open_pr(n, "main-batch"));
+        let sha = format!("{n:040x}");
+        if n <= 108 {
+            included.push(sha.clone());
+        }
+        closed_views.insert(
+            n,
+            FetchedClosedPr {
+                number: n,
+                state: "merged".to_owned(),
+                title: format!("PR #{n}"),
+                merged_sha: sha,
+                merged_at: "2026-12-17T03:05:00Z".to_owned(),
+                branch: "main-batch".to_owned(),
+                base: "main".to_owned(),
+                updated_at: "2026-12-17T03:05:00Z".to_owned(),
+            },
+        );
+    }
+
+    let client = ScriptedGitHub::new(
+        vec![
+            Ok(initial_open),
+            Ok(vec![sample_open_pr(113, "pp/perf")]),
+            Ok(vec![
+                sample_open_pr(113, "pp/perf"),
+                sample_open_pr(114, "main-extra"),
+            ]),
+        ],
+        closed_views,
+        included,
+    );
+
+    let first = sync_github_workboard_with_client(db_str, repo, 500, 1_797_479_000, &client)
+        .await
+        .expect("initial sync");
+    assert_eq!(first["open_pr_count"], 12);
+    assert_eq!(first["new_tasks_created"], 12);
+
+    let second = sync_github_workboard_with_client(db_str, repo, 500, 1_797_479_100, &client)
+        .await
+        .expect("merge sync");
+    assert_eq!(second["closed_prs_checked"], 12);
+    assert_eq!(second["tasks_promoted_merged"], 12);
+    assert_eq!(second["new_tasks_created"], 1);
+
+    let trunc_err = sync_github_workboard_with_client(db_str, repo, 2, 1_797_479_200, &client)
+        .await
+        .expect_err("must refuse truncated open list");
+    assert!(format!("{trunc_err:?}").contains("refusing partial sync"));
+
+    let freshness_reply = administer(
+        db_str,
+        &json!({
+            "kind": "tracker_freshness",
+            "project": repo,
+            "now_ms": 1_797_479_250_000_i64
+        })
+        .to_string(),
+    )
+    .await;
+    assert!(freshness_reply.succeeded());
+    let freshness: Value = serde_json::from_str(freshness_reply.json()).expect("json");
+    assert_eq!(freshness["state"], "degraded");
+    assert_eq!(freshness["lastSuccessAt"], 1_797_479_100_000_i64);
+
+    let deployed = mark_github_deployed_with_client(
+        db_str,
+        repo,
+        "36bc962a1234567890abcdef",
+        1_797_479_300,
+        &client,
+    )
+    .await
+    .expect("deployed promotion");
+    assert_eq!(client.compare_calls.load(Ordering::Relaxed), 12);
+    assert_eq!(deployed["checked_candidates"], 12);
+    assert_eq!(deployed["prs_updated"], 8);
+    assert_eq!(deployed["tasks_marked_live"], 8);
+
+    let freshness_after_deploy = administer(
+        db_str,
+        &json!({
+            "kind": "tracker_freshness",
+            "project": repo,
+            "now_ms": 1_797_479_350_000_i64
+        })
+        .to_string(),
+    )
+    .await;
+    let parsed_after: Value = serde_json::from_str(freshness_after_deploy.json()).expect("json");
+    assert_eq!(parsed_after["lastSuccessAt"], 1_797_479_100_000_i64);
+}
+
+#[tokio::test]
+async fn watch_loop_survives_transient_github_error_and_reports_ci_and_ledger() {
+    let dir = tempdir().expect("tempdir");
+    let db = dir.path().join("coord.sqlite");
+    let monitor_json = dir.path().join("monitor.json");
+    let waiting_tsv = dir.path().join("waiting.tsv");
+
+    fs::write(
+        &monitor_json,
+        json!({
+            "at": 1_797_478_600_i64,
+            "ci": {
+                "at": 1_797_478_600_i64,
+                "hosts": {
+                    "pat-dev-ts": {
+                        "at": 1_797_478_600_i64,
+                        "state": "clear",
+                        "flags": []
+                    }
+                },
+                "history": []
+            }
+        })
+        .to_string(),
+    )
+    .expect("write monitor.json");
+    fs::write(
+        &waiting_tsv,
+        "2026-12-17T03:28:00Z\tR3003->main\tVERDICT APPROVE\t#3003 a1b2c3d4: ok\t-\n",
+    )
+    .expect("write waiting.tsv");
+
+    let client = ScriptedGitHub::new(
+        vec![
+            Ok(vec![sample_open_pr(3003, "main-notes")]),
+            Err("gh api transient 502".to_owned()),
+            Ok(vec![sample_open_pr(3003, "main-notes")]),
+        ],
+        BTreeMap::new(),
+        Vec::new(),
+    );
+
+    let mut config = WatchConfig::new(
+        db.to_str().expect("db path").to_owned(),
+        "royalsilkholidays/rsh-erp".to_owned(),
+        WatchMode::Continuous {
+            max_cycles: Some(3),
+        },
+    );
+    config.interval_secs = 60;
+    config.monitor_json_path = Some(monitor_json.to_str().expect("monitor path").to_owned());
+    config.waiting_tsv_path = Some(waiting_tsv.to_str().expect("tsv path").to_owned());
+
+    let mut ticks = vec![1_797_479_100_i64, 1_797_479_160, 1_797_479_220].into_iter();
+    let mut sleeps: Vec<Duration> = Vec::new();
+    let mut cycles: Vec<Value> = Vec::new();
+
+    let summary = run_watch_loop_with_client(
+        &config,
+        &client,
+        || Ok(ticks.next().expect("tick")),
+        |d| sleeps.push(d),
+        |report| cycles.push(report.clone()),
+    )
+    .await
+    .expect("watch loop completes 3 cycles");
+
+    assert_eq!(summary["cycles_completed"], 3);
+    assert_eq!(cycles.len(), 3);
+    assert_eq!(sleeps.len(), 2);
+    assert!(sleeps.iter().all(|d| *d <= Duration::from_secs(60)));
+    assert_eq!(cycles[0]["github_sync"]["ok"], true);
+    assert_eq!(cycles[0]["freshness"]["state"], "fresh");
+    assert_eq!(cycles[0]["ci_health"]["liveness"], "stopped");
+    assert_eq!(cycles[0]["ledger_checks"]["verdict_format_findings"], 1);
+    assert_eq!(cycles[1]["github_sync"]["ok"], false);
+    assert_eq!(cycles[1]["freshness"]["state"], "degraded");
+    assert_eq!(cycles[2]["github_sync"]["ok"], true);
+    assert_eq!(cycles[2]["freshness"]["state"], "fresh");
+}
+
+#[test]
+fn launchd_plist_endpoint_renders_and_validates_spec() {
+    let valid = json!({
+        "label": "com.rsh.coord.watch",
+        "coord_bin": "/Users/boon/App/coord/target/release/coord",
+        "db_path": "/Users/boon/Library/Application Support/Coord/coord.sqlite",
+        "repo": "royalsilkholidays/rsh-erp",
+        "interval_secs": 60,
+        "monitor_json_path": "/Users/boon/Library/Application Support/Coord/coord.sqlite.monitor.json",
+        "waiting_tsv_path": "/Users/boon/coord/waiting.tsv",
+        "working_directory": "/Users/boon/Library/Application Support/Coord",
+        "stdout_log_path": "/Users/boon/Library/Logs/Coord/watch.out.log",
+        "stderr_log_path": "/Users/boon/Library/Logs/Coord/watch.err.log",
+        "environment": {
+            "HOME": "/Users/boon",
+            "PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+        }
+    })
+    .to_string();
+    let reply = launchd_plist(&valid);
+    assert!(reply.succeeded(), "{}", reply.json());
+    let parsed: Value = serde_json::from_str(reply.json()).expect("json");
+    let xml = parsed["plist_xml"].as_str().expect("plist xml");
+    assert!(xml.contains("<key>KeepAlive</key>"));
+    assert!(xml.contains("royalsilkholidays/rsh-erp"));
+
+    let bad = json!({
+        "label": "com.rsh.coord.watch",
+        "coord_bin": "relative/coord",
+        "db_path": "/tmp/coord.sqlite",
+        "repo": "royalsilkholidays/rsh-erp",
+        "interval_secs": 60,
+        "working_directory": "/tmp",
+        "stdout_log_path": "/tmp/out.log",
+        "stderr_log_path": "/tmp/err.log"
+    })
+    .to_string();
+    assert!(!launchd_plist(&bad).succeeded());
+}

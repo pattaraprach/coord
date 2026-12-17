@@ -7,7 +7,16 @@ mod checks_cli;
 pub use checks_cli::{check_brief, check_rules, ci_health};
 mod digest_store;
 mod exceptions;
+mod github_transport;
+pub use github_transport::{
+    CommitInclusion, GhCliClient, GitHubClient, gh_deployed, gh_sync, launchd_plist,
+    mark_github_deployed_with_client, sync_github_workboard_with_client,
+};
 mod handoffs;
+mod monitor_loop;
+pub use monitor_loop::{
+    WatchConfig, WatchMode, run_watch_cycle_with_client, run_watch_loop_with_client, watch,
+};
 mod placement;
 pub use placement::placement;
 mod resume;
