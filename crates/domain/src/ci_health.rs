@@ -598,6 +598,9 @@ fn build_host_ci_check(
     })
 }
 
+/// Swap usage percentage at or above which new launches and idle-worker wakes are blocked.
+pub const SWAP_BUSY_THRESHOLD_PCT: u64 = 50;
+
 /// Observed worker-host placement snapshot from `monitor.json` (`observers.workers`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostPlacementSnapshot {
@@ -611,6 +614,18 @@ pub struct HostPlacementSnapshot {
     pub status: HostStatus,
     /// Capacity/placement blockers (for example `worker cap`, `heavy slots busy`, `CPU busy`).
     pub reasons: Vec<String>,
+    /// Effective active worker count (running + active-idle) reported by placement.
+    pub active: Option<u64>,
+    /// Configured worker cap for this host.
+    pub cap: Option<u64>,
+    /// Observed running `rsh-heavy` process count.
+    pub heavy: Option<u64>,
+    /// Configured `RSH_HEAVY_SLOTS` cap.
+    pub slots: Option<u64>,
+    /// Count of non-closed `idle` agents on this host.
+    pub idle_count: u64,
+    /// Observed swap usage percentage (`0..=100`) when reported.
+    pub swap_pct: Option<u64>,
 }
 
 /// Combined CI + capacity admission verdict for one launcher host.
@@ -690,6 +705,26 @@ pub fn evaluate_unified_admission(
                 blockers.push(reason.clone());
             }
         }
+        if let (Some(active), Some(cap)) = (obs.active, obs.cap)
+            && cap > 0
+            && active >= cap
+            && !blockers.iter().any(|b| b == "worker cap")
+        {
+            blockers.push("worker cap".to_owned());
+        }
+        if let (Some(heavy), Some(slots)) = (obs.heavy, obs.slots)
+            && slots > 0
+            && heavy >= slots
+            && !blockers.iter().any(|b| b == "heavy slots busy")
+        {
+            blockers.push("heavy slots busy".to_owned());
+        }
+        if let Some(swap_pct) = obs.swap_pct
+            && swap_pct >= SWAP_BUSY_THRESHOLD_PCT
+            && !blockers.iter().any(|b| b.starts_with("swap busy"))
+        {
+            blockers.push(format!("swap busy ({swap_pct}%)"));
+        }
         if blockers.is_empty() {
             admissible_aliases.push(alias.to_owned());
         }
@@ -708,6 +743,51 @@ pub fn evaluate_unified_admission(
         admissible_aliases,
         hosts,
     }
+}
+
+/// Emit deterministic `host-overcap/<alias>` checks whenever a host exceeds worker cap,
+/// exceeds `rsh-heavy` slot cap, or hits swap pressure (`>= 50%`).
+pub fn check_host_overcap(observers: &[HostPlacementSnapshot]) -> Vec<PlacementCheck> {
+    let mut out = Vec::new();
+    for obs in observers {
+        let Some(alias) = obs.alias.as_deref() else {
+            continue;
+        };
+        let mut breaches = Vec::new();
+        if let (Some(active), Some(cap)) = (obs.active, obs.cap)
+            && cap > 0
+            && active > cap
+        {
+            breaches.push(format!("workers {active}/{cap}"));
+        }
+        if let (Some(heavy), Some(slots)) = (obs.heavy, obs.slots)
+            && slots > 0
+            && heavy > slots
+        {
+            breaches.push(format!("heavy {heavy}/{slots}"));
+        }
+        if let Some(swap_pct) = obs.swap_pct
+            && swap_pct >= SWAP_BUSY_THRESHOLD_PCT
+        {
+            breaches.push(format!("swap {swap_pct}%"));
+        }
+        if breaches.is_empty() {
+            continue;
+        }
+        let idle_note = if obs.idle_count > 0 {
+            format!(" ({} idle open)", obs.idle_count)
+        } else {
+            String::new()
+        };
+        out.push(PlacementCheck {
+            id: format!("host-overcap/{alias}"),
+            reason: format!("Host overcap {alias}: {}{idle_note}", breaches.join(", ")),
+            action: format!(
+                "Do not launch or wake idle workers on {alias} until load clears; archive finished idle sessions on {alias}."
+            ),
+        });
+    }
+    out
 }
 
 fn format_ci_pressure_signal(
@@ -947,6 +1027,12 @@ mod tests {
                 at: fresh,
                 status: HostStatus::Ok,
                 reasons: vec!["CPU busy".to_owned()],
+                active: Some(3),
+                cap: Some(4),
+                heavy: Some(2),
+                slots: Some(4),
+                idle_count: 1,
+                swap_pct: Some(5),
             },
             HostPlacementSnapshot {
                 host: "pat-dev2-ts".to_owned(),
@@ -954,6 +1040,12 @@ mod tests {
                 at: fresh,
                 status: HostStatus::Ok,
                 reasons: vec!["worker cap".to_owned(), "heavy slots busy".to_owned()],
+                active: Some(2),
+                cap: Some(2),
+                heavy: Some(2),
+                slots: Some(2),
+                idle_count: 0,
+                swap_pct: Some(0),
             },
             HostPlacementSnapshot {
                 host: "pat-dev3-ts".to_owned(),
@@ -961,6 +1053,12 @@ mod tests {
                 at: fresh,
                 status: HostStatus::Ok,
                 reasons: Vec::new(),
+                active: Some(2),
+                cap: Some(5),
+                heavy: Some(1),
+                slots: Some(5),
+                idle_count: 0,
+                swap_pct: Some(0),
             },
         ];
 
@@ -970,5 +1068,50 @@ mod tests {
             unified.hosts.get("pat-dev2").expect("pat-dev2").blockers,
             vec!["worker cap".to_owned(), "heavy slots busy".to_owned()]
         );
+        assert!(check_host_overcap(&observers).is_empty());
+    }
+
+    #[test]
+    fn overcap_and_swap_pressure_block_admission_and_emit_host_overcap_check() {
+        let now = 1_797_458_000;
+        let fresh = now - 20;
+        let mut ci_hosts = BTreeMap::new();
+        ci_hosts.insert("pat-dev3-ts".to_owned(), clear_reading(fresh));
+        let ci = evaluate_ci_fleet(
+            &CiSnapshot {
+                monitor_at: fresh,
+                hosts: ci_hosts,
+                history: Vec::new(),
+            },
+            now,
+        );
+        let observers = vec![HostPlacementSnapshot {
+            host: "pat-dev3-ts".to_owned(),
+            alias: Some("pat-dev3".to_owned()),
+            at: fresh,
+            status: HostStatus::Ok,
+            reasons: Vec::new(),
+            active: Some(6),
+            cap: Some(5),
+            heavy: Some(6),
+            slots: Some(5),
+            idle_count: 4,
+            swap_pct: Some(100),
+        }];
+
+        let unified = evaluate_unified_admission(&ci, &observers, now);
+        assert!(unified.admissible_aliases.is_empty());
+        let blockers = &unified.hosts.get("pat-dev3").expect("pat-dev3").blockers;
+        assert!(blockers.contains(&"worker cap".to_owned()));
+        assert!(blockers.contains(&"heavy slots busy".to_owned()));
+        assert!(blockers.contains(&"swap busy (100%)".to_owned()));
+
+        let checks = check_host_overcap(&observers);
+        assert_eq!(checks.len(), 1);
+        assert_eq!(checks[0].id, "host-overcap/pat-dev3");
+        assert!(checks[0].reason.contains("workers 6/5"));
+        assert!(checks[0].reason.contains("heavy 6/5"));
+        assert!(checks[0].reason.contains("swap 100%"));
+        assert!(checks[0].reason.contains("4 idle open"));
     }
 }

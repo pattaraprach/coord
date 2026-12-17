@@ -32,23 +32,28 @@ use super::{
     workflow_store::{self, LaunchRetrySpec},
 };
 
-/// Resolve worker `NAME` (label or 8-char UUID prefix) from live `monitor.json` and send a Paseo message.
+/// Resolve worker `NAME` (label or 6+ char UUID prefix) from live `monitor.json` and send a Paseo message.
+///
+/// Refuses to wake an `idle` worker when its host fails unified `admit` (worker cap, heavy slots,
+/// CPU busy, RAM < 14, swap >= 50%, or CI pressure) unless `--force` is passed.
 pub(super) fn feedback_send(
     rest: &[String],
     monitor_json_path: Option<&str>,
+    now_secs: i64,
 ) -> Result<CommandReply, AppError> {
     let mut dry_run = false;
+    let mut force = false;
     let mut positional = Vec::new();
     for arg in rest {
-        if arg == "--dry-run" {
-            dry_run = true;
-        } else {
-            positional.push(arg.as_str());
+        match arg.as_str() {
+            "--dry-run" => dry_run = true,
+            "--force" => force = true,
+            _ => positional.push(arg.as_str()),
         }
     }
     let [name, words @ ..] = positional.as_slice() else {
         return Err(AppError::Invalid(
-            "Use send NAME \"message text\" [--dry-run]".into(),
+            "Use send NAME \"message text\" [--dry-run] [--force]".into(),
         ));
     };
     if words.is_empty() {
@@ -74,6 +79,27 @@ pub(super) fn feedback_send(
         )));
     }
     let target = &matches[0];
+    if !force
+        && target.status != "running"
+        && target.status != "initializing"
+        && let Some(blockers) = check_wake_blockers(&raw, &target.host, now_secs)
+    {
+        return CommandReply::rejected(&json!({
+            "allowed": false,
+            "refused_wake": true,
+            "host": target.host,
+            "id": target.id,
+            "label": target.label,
+            "status": target.status,
+            "blockers": blockers,
+            "reason": format!(
+                "Refusing to wake idle worker {} on {}: {}. Wait for capacity or pass --force for an emergency stop/cleanup.",
+                target.label,
+                target.host,
+                blockers.join(", ")
+            )
+        }));
+    }
     let message = words.join(" ");
     if dry_run {
         return CommandReply::ok(&json!({
@@ -82,9 +108,52 @@ pub(super) fn feedback_send(
             "id": target.id,
             "label": target.label,
             "status": target.status,
+            "forced": force,
             "message": message
         }));
     }
+    send_via_ssh(target, &message)
+}
+
+fn check_wake_blockers(raw_monitor: &str, ssh_host: &str, now_secs: i64) -> Option<Vec<String>> {
+    let reply = checks_cli::ci_health(raw_monitor, now_secs);
+    let Ok(health) = serde_json::from_str::<Value>(reply.json()) else {
+        return Some(vec!["capacity status unavailable".to_owned()]);
+    };
+    if health.get("liveness").and_then(Value::as_str) != Some("live") {
+        return Some(vec!["monitor stopped or stale".to_owned()]);
+    }
+    let Some(unified) = health.get("unified_hosts").and_then(Value::as_object) else {
+        return Some(vec!["host placement unavailable".to_owned()]);
+    };
+    let Some(entry) = unified
+        .values()
+        .find(|row| row.get("host").and_then(Value::as_str) == Some(ssh_host))
+    else {
+        return Some(vec![format!("host placement unavailable for {ssh_host}")]);
+    };
+    if entry.get("eligible").and_then(Value::as_bool) == Some(true) {
+        return None;
+    }
+    let blockers: Vec<String> = entry
+        .get("blockers")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    if blockers.is_empty() {
+        Some(vec!["host not eligible".to_owned()])
+    } else {
+        Some(blockers)
+    }
+}
+
+fn send_via_ssh(target: &ResolvedWorker, message: &str) -> Result<CommandReply, AppError> {
     let output = Command::new("ssh")
         .args([
             "-T",
@@ -100,7 +169,7 @@ pub(super) fn feedback_send(
             "paseo",
             "send",
             &target.id,
-            &message,
+            message,
         ])
         .output()
         .map_err(|err| AppError::Invalid(format!("failed to invoke ssh paseo send: {err}")))?;
@@ -629,7 +698,11 @@ pub(super) async fn feedback_pass_brief(
         stack_queues.insert(host, labels);
     }
 
-    let blocking_hosts = extract_blocking_hosts(monitor_json_path, now_secs, dw.queued_launches);
+    let (blocking_hosts, overcap_rows) =
+        extract_host_alerts(monitor_json_path, now_secs, dw.queued_launches);
+    for row in overcap_rows {
+        rows.insert(0, row);
+    }
     let text = format_compact_pass_brief(&rows, &[], &stack_queues, &blocking_hosts);
     CommandReply::ok(&json!({
         "bytes": text.len(),
@@ -640,38 +713,61 @@ pub(super) async fn feedback_pass_brief(
     }))
 }
 
-fn extract_blocking_hosts(
+fn extract_host_alerts(
     monitor_json_path: Option<&str>,
     now_secs: i64,
     queued_launches: usize,
-) -> Vec<String> {
-    if queued_launches == 0 {
-        return Vec::new();
-    }
+) -> (Vec<String>, Vec<PassBriefRow>) {
     let Some(path) = monitor_json_path else {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     };
     let Ok(raw) = fs::read_to_string(path) else {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     };
     let reply = checks_cli::ci_health(&raw, now_secs);
     let Ok(health) = serde_json::from_str::<Value>(reply.json()) else {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     };
-    let mut out = Vec::new();
-    if let Some(unified) = health.get("unified_hosts").and_then(Value::as_object) {
+    let mut blocking = Vec::new();
+    if queued_launches > 0
+        && let Some(unified) = health.get("unified_hosts").and_then(Value::as_object)
+    {
         for (alias, row) in unified {
             if row.get("eligible").and_then(Value::as_bool) == Some(false)
                 && let Some(blockers) = row.get("blockers").and_then(Value::as_array)
             {
                 let text: Vec<&str> = blockers.iter().filter_map(Value::as_str).collect();
                 if !text.is_empty() {
-                    out.push(format!("{alias}: {}", text.join(", ")));
+                    blocking.push(format!("{alias}: {}", text.join(", ")));
                 }
             }
         }
     }
-    out
+    let mut overcap_rows = Vec::new();
+    if let Some(checks) = health.get("checks").and_then(Value::as_array) {
+        for c in checks {
+            let id = c.get("id").and_then(Value::as_str).unwrap_or("");
+            if let Some(alias) = id.strip_prefix("host-overcap/") {
+                overcap_rows.push(PassBriefRow {
+                    task_id: alias.to_owned(),
+                    pr_number: None,
+                    sha8: "-".to_owned(),
+                    gate: "host-overcap".to_owned(),
+                    who: alias.to_owned(),
+                    delta: c
+                        .get("reason")
+                        .and_then(Value::as_str)
+                        .unwrap_or("overcap")
+                        .chars()
+                        .take(72)
+                        .collect(),
+                    decision: "yes: no wakes/archive idle".to_owned(),
+                    evidence: "-".to_owned(),
+                });
+            }
+        }
+    }
+    (blocking, overcap_rows)
 }
 
 async fn finish_tx(

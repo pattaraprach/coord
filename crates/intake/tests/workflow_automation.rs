@@ -322,3 +322,137 @@ async fn queue_launch_saves_retry_spec_and_pass_brief_stays_compact() {
     assert!(pl.succeeded(), "{}", pl.json());
     assert_eq!(parse(&pl)["count"], 0);
 }
+
+#[tokio::test]
+async fn send_refuses_waking_idle_worker_on_overcapped_host_and_surfaces_host_overcap() {
+    let dir = tempdir().unwrap();
+    let db_path = dir.path().join("coord.sqlite");
+    let db = db_path.to_str().unwrap();
+    let now = 1_800_000_000_i64;
+    let monitor_path = dir.path().join("monitor.json");
+    fs::write(
+        &monitor_path,
+        json!({
+            "at": now - 10,
+            "ci": {
+                "at": now - 10,
+                "hosts": {
+                    "pat-dev3-ts": {"at": now - 10, "state": "clear", "flags": []}
+                },
+                "history": []
+            },
+            "observers": {
+                "workers": [
+                    {
+                        "host": "pat-dev3-ts",
+                        "at": now - 10,
+                        "status": "ok",
+                        "placement": {
+                            "name": "pat-dev3",
+                            "active": 5,
+                            "cap": 5,
+                            "heavy": 6,
+                            "slots": 5,
+                            "swap_pct": 100,
+                            "reasons": ["worker cap", "heavy slots busy"]
+                        },
+                        "agents": [
+                            {"id": "11111111-aaaa-4444-bbbb-111111111111", "label": "WRUN1", "status": "running"},
+                            {"id": "22222222-aaaa-4444-bbbb-222222222222", "label": "WIDLE1", "status": "idle"}
+                        ]
+                    }
+                ]
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let mon = monitor_path.to_str().unwrap();
+
+    // Waking an idle worker on a blocked/overcapped host MUST be refused.
+    let refused = fb(
+        db,
+        &["send", "WIDLE1", "continue work", "--dry-run"],
+        Some(mon),
+        now,
+    )
+    .await;
+    assert!(!refused.succeeded(), "{}", refused.json());
+    let rjson = parse(&refused);
+    assert_eq!(rjson["refused_wake"], true);
+    assert!(
+        rjson["blockers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|b| b == "swap busy (100%)")
+    );
+
+    // --force allows emergency stop/cleanup messages even when blocked.
+    let forced = fb(
+        db,
+        &["send", "WIDLE1", "stop stack", "--dry-run", "--force"],
+        Some(mon),
+        now,
+    )
+    .await;
+    assert!(forced.succeeded(), "{}", forced.json());
+    assert_eq!(parse(&forced)["forced"], true);
+
+    // Already-running worker can still receive messages without --force.
+    let running_ok = fb(
+        db,
+        &["send", "WRUN1", "status check", "--dry-run"],
+        Some(mon),
+        now,
+    )
+    .await;
+    assert!(running_ok.succeeded(), "{}", running_ok.json());
+
+    // host-overcap/pat-dev3 must surface in ci, checks, and pass-brief.
+    let ci_json = parse(&fb(db, &["ci"], Some(mon), now).await);
+    assert!(
+        ci_json["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["id"] == "host-overcap/pat-dev3")
+    );
+    // Initialize coord.sqlite schema before read-only pass-brief.
+    let _ = fb(db, &["list"], None, now).await;
+    let pb_reply = fb(db, &["pass-brief"], Some(mon), now).await;
+    assert!(pb_reply.succeeded(), "{}", pb_reply.json());
+    let pb_json = parse(&pb_reply);
+    assert!(pb_json["brief"].as_str().unwrap().contains("host-overcap"));
+    assert!(pb_json["bytes"].as_u64().unwrap() < 2048);
+}
+
+#[tokio::test]
+async fn send_fails_closed_when_host_placement_is_missing() {
+    let dir = tempdir().unwrap();
+    let db_path = dir.path().join("coord.sqlite");
+    let db = db_path.to_str().unwrap();
+    let now = 1_800_000_000_i64;
+    let no_place = dir.path().join("no-placement.json");
+    fs::write(
+        &no_place,
+        json!({
+            "at": now - 10,
+            "ci": {"at": now - 10, "hosts": {"pat-dev3-ts": {"at": now - 10, "state": "clear", "flags": []}}, "history": []},
+            "observers": {"workers": [{"host": "pat-dev3-ts", "at": now - 10, "status": "ok", "agents": [
+                {"id": "22222222-aaaa-4444-bbbb-222222222222", "label": "WIDLE1", "status": "idle"}
+            ]}]}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let fail_closed = fb(
+        db,
+        &["send", "WIDLE1", "wake attempt", "--dry-run"],
+        Some(no_place.to_str().unwrap()),
+        now,
+    )
+    .await;
+    assert!(!fail_closed.succeeded(), "{}", fail_closed.json());
+    assert_eq!(parse(&fail_closed)["refused_wake"], true);
+}

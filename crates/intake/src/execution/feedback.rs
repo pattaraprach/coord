@@ -75,7 +75,7 @@ async fn run_feedback(
                 "cancel-launch WORKER",
                 "link-owner TASK_ID SOURCE_REF [SUMMARY...]",
                 "migrate-legacy [PROJECT]",
-                "send NAME TEXT [--dry-run]",
+                "send NAME TEXT [--dry-run] [--force]",
                 "stack-want HOST WORKER [TASK_ID] [--bug]",
                 "stack-free HOST WORKER",
                 "stack-ls [HOST]",
@@ -115,7 +115,7 @@ async fn run_feedback(
         }
         "link-owner" => feedback_link_owner(db_path, rest, now_secs).await,
         "migrate-legacy" => feedback_migrate_legacy(db_path, rest, now_secs).await,
-        "send" => workflow_cli::feedback_send(rest, monitor_json_path),
+        "send" => workflow_cli::feedback_send(rest, monitor_json_path, now_secs),
         "stack-want" => workflow_cli::feedback_stack_want(db_path, rest, now_secs).await,
         "stack-free" => workflow_cli::feedback_stack_free(db_path, rest, now_secs).await,
         "stack-ls" => workflow_cli::feedback_stack_ls(db_path, rest).await,
@@ -897,10 +897,15 @@ async fn feedback_checks(
         }
     }
     if let Ok(health) = read_ci_assessment(monitor_json_path, now_secs)
-        && health.get("liveness").and_then(Value::as_str) == Some("stopped")
         && let Some(checks) = health.get("checks").and_then(Value::as_array)
     {
-        items.extend(checks.iter().cloned());
+        let stopped = health.get("liveness").and_then(Value::as_str) == Some("stopped");
+        for check in checks {
+            let id = check.get("id").and_then(Value::as_str).unwrap_or("");
+            if stopped || id.starts_with("host-overcap/") {
+                items.push(check.clone());
+            }
+        }
     }
 
     let filtered: Vec<Value> = match filter {
@@ -913,8 +918,10 @@ async fn feedback_checks(
                 reason.contains("Still blocked")
                     || reason.contains("Dropped owner work")
                     || reason.contains("Owner work not picked")
+                    || reason.contains("Host overcap")
                     || id.starts_with("dropped-owner-work/")
                     || id.starts_with("owner-work-not-picked/")
+                    || id.starts_with("host-overcap/")
             })
             .collect(),
         Some(wanted) => items

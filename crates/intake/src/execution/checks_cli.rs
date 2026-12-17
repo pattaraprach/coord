@@ -5,10 +5,10 @@ use coord_domain::{
     CiHostState, CiKillBaseline, CiRunStatus, CiSliceSample, CiSnapshot, CiSuiteSample,
     CoordinatorFinding, HostPlacementSnapshot, HostStatus, LedgerScope, MonitorLiveness, PostedEta,
     PrSurface, ReadyPrContext, ReleaseApprovalWait, ReviewLaunch, VerifyPassInput,
-    WorkerStartObservation, check_brief_handoff_paths, check_late_owner_approvals,
-    check_ledger_verdicts_scoped, check_ready_sql_budgets, check_release_ci_starvation,
-    check_sla_stalls_scoped, check_ui_verify_pass, evaluate_ci_fleet, evaluate_unified_admission,
-    format_utc_hhmm, last_main_pass_secs, parse_waiting_tsv,
+    WorkerStartObservation, check_brief_handoff_paths, check_host_overcap,
+    check_late_owner_approvals, check_ledger_verdicts_scoped, check_ready_sql_budgets,
+    check_release_ci_starvation, check_sla_stalls_scoped, check_ui_verify_pass, evaluate_ci_fleet,
+    evaluate_unified_admission, format_utc_hhmm, last_main_pass_secs, parse_waiting_tsv,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -46,7 +46,15 @@ struct ObserverWorkerInput {
     #[serde(default)]
     status: String,
     #[serde(default)]
+    agents: Vec<ObserverAgentInput>,
+    #[serde(default)]
     placement: Option<ObserverPlacementInput>,
+}
+
+#[derive(Deserialize)]
+struct ObserverAgentInput {
+    #[serde(default)]
+    status: String,
 }
 
 #[derive(Deserialize)]
@@ -55,6 +63,16 @@ struct ObserverPlacementInput {
     name: Option<String>,
     #[serde(default)]
     reasons: Vec<String>,
+    #[serde(default)]
+    active: Option<u64>,
+    #[serde(default)]
+    cap: Option<u64>,
+    #[serde(default)]
+    heavy: Option<u64>,
+    #[serde(default)]
+    slots: Option<u64>,
+    #[serde(default)]
+    swap_pct: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -307,7 +325,7 @@ fn evaluate_ci_health(input: &str, now_secs: i64) -> Result<CommandReply, AppErr
         })
         .collect();
 
-    let checks: Vec<Value> = assessment
+    let mut checks: Vec<Value> = assessment
         .checks
         .into_iter()
         .map(|c| {
@@ -327,7 +345,15 @@ fn evaluate_ci_health(input: &str, now_secs: i64) -> Result<CommandReply, AppErr
         "hosts": host_map,
         "checks": checks
     });
-    if let Some((admissible_aliases, unified_hosts)) = unified {
+    if let Some((admissible_aliases, unified_hosts, overcap_checks)) = unified {
+        for c in overcap_checks {
+            checks.push(json!({
+                "id": c.id,
+                "reason": c.reason,
+                "action": c.action
+            }));
+        }
+        response["checks"] = json!(checks);
         response["admissible_hosts"] = json!(admissible_aliases);
         response["unified_admissible"] = json!(admissible_aliases);
         response["unified_hosts"] = json!(unified_hosts);
@@ -339,7 +365,11 @@ fn build_unified_admission(
     assessment: &coord_domain::CiFleetAssessment,
     workers: Vec<ObserverWorkerInput>,
     now_secs: i64,
-) -> (Vec<String>, BTreeMap<String, Value>) {
+) -> (
+    Vec<String>,
+    BTreeMap<String, Value>,
+    Vec<coord_domain::PlacementCheck>,
+) {
     let snapshots: Vec<HostPlacementSnapshot> = workers
         .into_iter()
         .map(|w| {
@@ -349,9 +379,13 @@ fn build_unified_admission(
                 "no-cli" => HostStatus::NoCli,
                 _ => HostStatus::Unknown,
             };
-            let (alias, reasons) = match w.placement {
-                Some(p) => (p.name, p.reasons),
-                None => (None, Vec::new()),
+            let idle_count =
+                u64::try_from(w.agents.iter().filter(|a| a.status == "idle").count()).unwrap_or(0);
+            let (alias, reasons, active, cap, heavy, slots, swap_pct) = match w.placement {
+                Some(p) => (
+                    p.name, p.reasons, p.active, p.cap, p.heavy, p.slots, p.swap_pct,
+                ),
+                None => (None, Vec::new(), None, None, None, None, None),
             };
             HostPlacementSnapshot {
                 host: w.host,
@@ -359,9 +393,16 @@ fn build_unified_admission(
                 at: w.at,
                 status,
                 reasons,
+                active,
+                cap,
+                heavy,
+                slots,
+                idle_count,
+                swap_pct,
             }
         })
         .collect();
+    let overcap = check_host_overcap(&snapshots);
     let report = evaluate_unified_admission(assessment, &snapshots, now_secs);
     let hosts: BTreeMap<String, Value> = report
         .hosts
@@ -377,7 +418,7 @@ fn build_unified_admission(
             )
         })
         .collect();
-    (report.admissible_aliases, hosts)
+    (report.admissible_aliases, hosts, overcap)
 }
 
 fn evaluate_brief(input: &str) -> Result<CommandReply, AppError> {

@@ -41,8 +41,9 @@ pub use ci_health::{
     CiHostState, CiKillBaseline, CiSliceSample, CiSnapshot, CiSuiteSample, DEFER_HEAVY_ACTIVE_MIB,
     HEAVY_SUITE_MIB, HIGH_TOTAL_TEST_MIB, HostCiAssessment, HostEligibility, HostPlacementSnapshot,
     MIN_FREE_FLOOR_MIB, MonitorLiveness, OBSERVER_STALE_LIMIT_SECS, OOM_KILL_WINDOW_SECS,
-    OVERLAP_SUITE_MIB, RECENT_INCIDENT_WINDOW_SECS, STALE_CI_LIMIT_SECS, UnifiedAdmissionReport,
-    evaluate_ci_fleet, evaluate_unified_admission, format_utc_hhmm, summarize_ci_sample,
+    OVERLAP_SUITE_MIB, RECENT_INCIDENT_WINDOW_SECS, STALE_CI_LIMIT_SECS, SWAP_BUSY_THRESHOLD_PCT,
+    UnifiedAdmissionReport, check_host_overcap, evaluate_ci_fleet, evaluate_unified_admission,
+    format_utc_hhmm, summarize_ci_sample,
 };
 pub use coordinator_checks::{
     ActiveCiRun, BriefHandoffDecision, CiRunStatus, CoordinatorFinding, FIRST_TOOL_CALL_SLA_SECS,
