@@ -19,10 +19,11 @@ pub use answers::{
 };
 pub use check_digest::{
     DiffScope, DigestDiff, DigestItem, FEEDBACK_COMMAND, FOLLOWUP_ESCALATION_MS, FollowUpRecord,
-    FollowUpUpdate, MAX_NOTICE_SUMMARY_CHARS, NoticeOutcome, PrProgress, RecipientScope,
-    ResultEvidenceEntry, ResultEvidencePacket, ResultPrInput, ResultRequestInput, ResultTaskInput,
-    apply_followups, build_check_notice, build_result_evidence_packet, compare_key, diff_digest,
-    format_check_notice, has_opportunity_change,
+    FollowUpUpdate, FollowupLinkRow, MAX_NOTICE_SUMMARY_CHARS, NoticeOutcome, PrProgress,
+    RecipientScope, ResultEvidenceEntry, ResultEvidencePacket, ResultPrInput, ResultRequestInput,
+    ResultTaskInput, apply_followups, build_check_notice, build_result_evidence_packet,
+    compare_key, diff_digest, extract_work_ids_from_text, filter_cleared_message_checks,
+    format_check_notice, has_opportunity_change, is_valid_work_id,
 };
 pub use check_key::{
     is_safe_notice_id, is_safe_notice_reason, is_urgent_check_id, normalize_message_action,
@@ -36,9 +37,10 @@ pub use check_policy::{
 pub use ci_health::{
     AdmitBlockSignal, CiFlag, CiFleetAssessment, CiHistoryEntry, CiHostReading, CiHostSample,
     CiHostState, CiKillBaseline, CiSliceSample, CiSnapshot, CiSuiteSample, DEFER_HEAVY_ACTIVE_MIB,
-    HEAVY_SUITE_MIB, HIGH_TOTAL_TEST_MIB, HostCiAssessment, MIN_FREE_FLOOR_MIB, MonitorLiveness,
-    OOM_KILL_WINDOW_SECS, OVERLAP_SUITE_MIB, RECENT_INCIDENT_WINDOW_SECS, STALE_CI_LIMIT_SECS,
-    evaluate_ci_fleet, format_utc_hhmm, summarize_ci_sample,
+    HEAVY_SUITE_MIB, HIGH_TOTAL_TEST_MIB, HostCiAssessment, HostEligibility, HostPlacementSnapshot,
+    MIN_FREE_FLOOR_MIB, MonitorLiveness, OBSERVER_STALE_LIMIT_SECS, OOM_KILL_WINDOW_SECS,
+    OVERLAP_SUITE_MIB, RECENT_INCIDENT_WINDOW_SECS, STALE_CI_LIMIT_SECS, UnifiedAdmissionReport,
+    evaluate_ci_fleet, evaluate_unified_admission, format_utc_hhmm, summarize_ci_sample,
 };
 pub use coordinator_checks::{
     ActiveCiRun, BriefHandoffDecision, CiRunStatus, CoordinatorFinding, FIRST_TOOL_CALL_SLA_SECS,

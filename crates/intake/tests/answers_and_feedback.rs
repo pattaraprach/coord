@@ -195,3 +195,113 @@ async fn feedback_admit_and_ci_surface_named_block_signal_and_monitor_stopped() 
     assert!(stopped.succeeded());
     assert_eq!(parse(&stopped), json!([]));
 }
+
+#[tokio::test]
+async fn unified_admit_excludes_capacity_blocked_hosts_and_reported_accepts_work_id_without_topic()
+{
+    let dir = tempdir().expect("tempdir");
+    let db = dir.path().join("coord.sqlite");
+    let db_str = db.to_str().expect("db");
+    let monitor = dir.path().join("coord.sqlite.monitor.json");
+    fs::write(
+        &monitor,
+        json!({
+            "at": 1_797_482_627_i64,
+            "ci": {
+                "at": 1_797_482_627_i64,
+                "hosts": {
+                    "pat-dev-ts": { "at": 1_797_482_627_i64, "state": "clear", "flags": [] },
+                    "pat-dev2-ts": { "at": 1_797_482_627_i64, "state": "clear", "flags": [] },
+                    "pat-dev3-ts": { "at": 1_797_482_627_i64, "state": "clear", "flags": [] }
+                },
+                "history": []
+            },
+            "observers": {
+                "workers": [
+                    { "host": "pat-dev-ts", "at": 1_797_482_627_i64, "status": "ok", "placement": { "name": "pat-dev", "reasons": ["CPU busy"] } },
+                    { "host": "pat-dev2-ts", "at": 1_797_482_627_i64, "status": "ok", "placement": { "name": "pat-dev2", "reasons": ["worker cap", "heavy slots busy"] } },
+                    { "host": "pat-dev3-ts", "at": 1_797_482_627_i64, "status": "ok", "placement": { "name": "pat-dev3", "reasons": [] } }
+                ]
+            }
+        })
+        .to_string(),
+    )
+    .expect("write monitor");
+
+    let unified = feedback(
+        db_str,
+        &["admit".to_owned()],
+        monitor.to_str(),
+        1_797_482_640,
+    )
+    .await;
+    assert!(unified.succeeded());
+    assert_eq!(parse(&unified), json!(["pat-dev3"]));
+
+    let ci_only = feedback(
+        db_str,
+        &["admit".to_owned(), "--ci-only".to_owned()],
+        monitor.to_str(),
+        1_797_482_640,
+    )
+    .await;
+    assert!(ci_only.succeeded());
+    assert_eq!(parse(&ci_only), json!(["pat-dev", "pat-dev2", "pat-dev3"]));
+
+    let refused = feedback(
+        db_str,
+        &["admit".to_owned(), "pat-dev2".to_owned()],
+        monitor.to_str(),
+        1_797_482_640,
+    )
+    .await;
+    assert!(!refused.succeeded());
+    assert_eq!(parse(&refused)["reason"], "worker cap, heavy slots busy");
+
+    let rep = feedback(
+        db_str,
+        &[
+            "reported".to_owned(),
+            "message/2659".to_owned(),
+            "W1532".to_owned(),
+            "Linked to W1532 transfer report bug (WTRR1)".to_owned(),
+        ],
+        None,
+        1_797_482_640,
+    )
+    .await;
+    assert!(rep.succeeded(), "{}", rep.json());
+    assert_eq!(parse(&rep)["message"], "message/2659");
+    assert_eq!(parse(&rep)["work_id"], "W1532");
+}
+
+#[test]
+fn clears_message_checks_from_receipt_reports_or_linked_followup_work_ids() {
+    let cleared = coord_domain::filter_cleared_message_checks(
+        &[
+            coord_domain::DigestItem::new(
+                "message/2659",
+                "Multiple outcomes",
+                Some("Check".to_owned()),
+            ),
+            coord_domain::DigestItem::new(
+                "message/2667",
+                "Unclassified message",
+                Some("Check".to_owned()),
+            ),
+            coord_domain::DigestItem::new(
+                "message/9999",
+                "Unclassified message",
+                Some("Check".to_owned()),
+            ),
+        ],
+        &std::collections::BTreeSet::from(["message/2659".to_owned()]),
+        &[coord_domain::FollowupLinkRow {
+            receipt_id: 2667,
+            state: "linked".to_owned(),
+            evidence: "W1419: owner approved itinerary rev 10:59".to_owned(),
+        }],
+    );
+    assert_eq!(cleared.len(), 1);
+    assert_eq!(cleared[0].id, "message/9999");
+}

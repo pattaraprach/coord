@@ -2,7 +2,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::PlacementCheck;
+use crate::{HostStatus, PlacementCheck};
+
+/// Maximum tolerated age in seconds for a worker-host observer reading (2 minutes).
+pub const OBSERVER_STALE_LIMIT_SECS: i64 = 120;
 
 /// Maximum tolerated age in seconds for a CI host reading before admission fails closed (3 minutes).
 pub const STALE_CI_LIMIT_SECS: i64 = 180;
@@ -595,6 +598,118 @@ fn build_host_ci_check(
     })
 }
 
+/// Observed worker-host placement snapshot from `monitor.json` (`observers.workers`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostPlacementSnapshot {
+    /// SSH host alias (for example `pat-dev3-ts`).
+    pub host: String,
+    /// Launcher alias (for example `pat-dev3`) when the host accepts launches.
+    pub alias: Option<String>,
+    /// Observation timestamp in Unix epoch seconds.
+    pub at: i64,
+    /// Inventory status (`ok`, `stale`, `unknown`, `no-cli`).
+    pub status: HostStatus,
+    /// Capacity/placement blockers (for example `worker cap`, `heavy slots busy`, `CPU busy`).
+    pub reasons: Vec<String>,
+}
+
+/// Combined CI + capacity admission verdict for one launcher host.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostEligibility {
+    /// SSH host alias (for example `pat-dev3-ts`).
+    pub host: String,
+    /// Launcher alias (for example `pat-dev3`).
+    pub alias: String,
+    /// Ordered combined blockers (empty when eligible for launch).
+    pub blockers: Vec<String>,
+}
+
+/// Unified admission report shared by `admit` and `launch-worker`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnifiedAdmissionReport {
+    /// Monitor liveness from the CI assessment.
+    pub liveness: MonitorLiveness,
+    /// Sorted launcher aliases eligible under BOTH CI pressure and host capacity rules.
+    pub admissible_aliases: Vec<String>,
+    /// Per-host combined eligibility details keyed by launcher alias.
+    pub hosts: BTreeMap<String, HostEligibility>,
+}
+
+/// Evaluate unified host admission combining CI health and host capacity/slot blockers.
+///
+/// A host is admissible only when the monitor is live, its CI state is `clear`, its observer
+/// inventory is fresh (`< 120s`) with status `ok`, and it has zero capacity blockers
+/// (`worker cap`, `heavy slots busy`, `RAM below 14`, `disk below 40`, `CPU busy`).
+pub fn evaluate_unified_admission(
+    ci: &CiFleetAssessment,
+    observers: &[HostPlacementSnapshot],
+    now_secs: i64,
+) -> UnifiedAdmissionReport {
+    let mut hosts = BTreeMap::new();
+    let mut admissible_aliases = Vec::new();
+    let monitor_stopped_reason = match ci.liveness {
+        MonitorLiveness::Stopped { since_secs } => Some(format!(
+            "Coord monitor stopped since {}",
+            format_utc_hhmm(since_secs)
+        )),
+        MonitorLiveness::Live => None,
+    };
+
+    for obs in observers {
+        let Some(alias) = obs.alias.as_deref() else {
+            continue;
+        };
+        let mut blockers = Vec::new();
+        if let Some(stopped) = &monitor_stopped_reason {
+            blockers.push(stopped.clone());
+        } else {
+            match ci.hosts.get(&obs.host) {
+                Some(row) if row.state == CiHostState::Clear => {}
+                Some(row) => {
+                    blockers.push(
+                        row.block_signal
+                            .as_ref()
+                            .map_or_else(|| "CI pressure".to_owned(), AdmitBlockSignal::describe),
+                    );
+                }
+                None => blockers.push("CI readings unavailable".to_owned()),
+            }
+        }
+        let inventory_fresh = obs.status == HostStatus::Ok
+            && obs.at > 0
+            && now_secs >= obs.at
+            && now_secs.saturating_sub(obs.at) < OBSERVER_STALE_LIMIT_SECS;
+        if !inventory_fresh {
+            blockers.push("No fresh worker inventory".to_owned());
+        }
+        for reason in &obs.reasons {
+            if reason == crate::ADMIT_ONLY_REASON {
+                continue;
+            }
+            if !blockers.contains(reason) {
+                blockers.push(reason.clone());
+            }
+        }
+        if blockers.is_empty() {
+            admissible_aliases.push(alias.to_owned());
+        }
+        hosts.insert(
+            alias.to_owned(),
+            HostEligibility {
+                host: obs.host.clone(),
+                alias: alias.to_owned(),
+                blockers,
+            },
+        );
+    }
+    admissible_aliases.sort();
+    UnifiedAdmissionReport {
+        liveness: ci.liveness,
+        admissible_aliases,
+        hosts,
+    }
+}
+
 fn format_ci_pressure_signal(
     flags: &[CiFlag],
     active_test_mib: u64,
@@ -807,5 +922,53 @@ mod tests {
         assert_eq!(missing.state, CiHostState::Unknown);
         assert_eq!(missing.flags, vec![CiFlag::CiReadingsUnavailable]);
         assert_eq!(missing.kill_at, Some(1_060));
+    }
+
+    #[test]
+    fn unified_admission_blocks_hosts_with_worker_cap_or_heavy_slots_even_when_ci_clear() {
+        let now = 1_797_482_640_i64;
+        let fresh = now - 15;
+        let mut ci_hosts = BTreeMap::new();
+        ci_hosts.insert("pat-dev-ts".to_owned(), clear_reading(fresh));
+        ci_hosts.insert("pat-dev2-ts".to_owned(), clear_reading(fresh));
+        ci_hosts.insert("pat-dev3-ts".to_owned(), clear_reading(fresh));
+        let ci = evaluate_ci_fleet(
+            &CiSnapshot {
+                monitor_at: fresh,
+                hosts: ci_hosts,
+                history: Vec::new(),
+            },
+            now,
+        );
+        let observers = vec![
+            HostPlacementSnapshot {
+                host: "pat-dev-ts".to_owned(),
+                alias: Some("pat-dev".to_owned()),
+                at: fresh,
+                status: HostStatus::Ok,
+                reasons: vec!["CPU busy".to_owned()],
+            },
+            HostPlacementSnapshot {
+                host: "pat-dev2-ts".to_owned(),
+                alias: Some("pat-dev2".to_owned()),
+                at: fresh,
+                status: HostStatus::Ok,
+                reasons: vec!["worker cap".to_owned(), "heavy slots busy".to_owned()],
+            },
+            HostPlacementSnapshot {
+                host: "pat-dev3-ts".to_owned(),
+                alias: Some("pat-dev3".to_owned()),
+                at: fresh,
+                status: HostStatus::Ok,
+                reasons: Vec::new(),
+            },
+        ];
+
+        let unified = evaluate_unified_admission(&ci, &observers, now);
+        assert_eq!(unified.admissible_aliases, vec!["pat-dev3".to_owned()]);
+        assert_eq!(
+            unified.hosts.get("pat-dev2").expect("pat-dev2").blockers,
+            vec!["worker cap".to_owned(), "heavy slots busy".to_owned()]
+        );
     }
 }

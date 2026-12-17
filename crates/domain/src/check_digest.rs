@@ -755,6 +755,75 @@ fn encode_progress(out: &mut String, progress: &[PrProgress]) {
     }
 }
 
+/// One linked row from `followup.db` associated with a captured message receipt.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FollowupLinkRow {
+    /// Captured receipt ID (`message/<receipt_id>`).
+    pub receipt_id: i64,
+    /// Follow-up state (`linked`, `reported`, `open`, etc.).
+    pub state: String,
+    /// Follow-up evidence string that may name a `W<digits>` work item.
+    pub evidence: String,
+}
+
+/// Validate a tracker work identifier (`W<1..=6 digits>`, for example `W1532`).
+pub fn is_valid_work_id(raw: &str) -> bool {
+    let Some(digits) = raw.strip_prefix('W') else {
+        return false;
+    };
+    (1..=6).contains(&digits.len()) && digits.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// Extract sorted unique `W<digits>` work identifiers mentioned in a text or evidence string.
+pub fn extract_work_ids_from_text(text: &str) -> Vec<String> {
+    let mut found = BTreeSet::new();
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'W' && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric()) {
+            let start = i + 1;
+            let mut end = start;
+            while end < bytes.len() && bytes[end].is_ascii_digit() {
+                end += 1;
+            }
+            let len = end - start;
+            let right_ok = end == bytes.len() || !bytes[end].is_ascii_alphanumeric();
+            if (1..=6).contains(&len) && right_ok {
+                found.insert(text[i..end].to_owned());
+            }
+            i = end;
+        } else {
+            i += 1;
+        }
+    }
+    found.into_iter().collect()
+}
+
+/// Filter out `message/<id>` checks that are already cleared either by a receipt-level
+/// `reported` entry or by a `followup.db` row with `state == "linked"` naming a `W` work ID.
+pub fn filter_cleared_message_checks(
+    items: &[DigestItem],
+    cleared_message_ids: &BTreeSet<String>,
+    followup_links: &[FollowupLinkRow],
+) -> Vec<DigestItem> {
+    let mut linked_receipts = BTreeSet::new();
+    for row in followup_links {
+        if row.state == "linked" && !extract_work_ids_from_text(&row.evidence).is_empty() {
+            linked_receipts.insert(format!("message/{}", row.receipt_id));
+        }
+    }
+    items
+        .iter()
+        .filter(|item| {
+            if !item.id.starts_with("message/") {
+                return true;
+            }
+            !cleared_message_ids.contains(&item.id) && !linked_receipts.contains(&item.id)
+        })
+        .cloned()
+        .collect()
+}
+
 fn encode_normalized_results(out: &mut String, results: &[ResultEvidenceEntry]) {
     let mut normalized: Vec<(String, &[String])> = results
         .iter()

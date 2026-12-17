@@ -2,6 +2,18 @@
 set -eu
 umask 077
 dir="$HOME/Library/Application Support/Coord"
+rust_bin="${COORD_BIN:-$HOME/App/coord/target/release/coord}"
+if [[ -x "$rust_bin" ]]; then
+  if [[ "${1:-}" == "admit" ]]; then
+    exec "$rust_bin" "$dir/coord.sqlite" feedback "$@"
+  fi
+  if [[ "${1:-}" == "reported" && "${2:-}" == message/<-> && "${3:-}" == W<-> ]]; then
+    exec "$rust_bin" "$dir/coord.sqlite" feedback "$@"
+  fi
+  if [[ "${1:-}" == "reported" && "${2:-}" == message/<-> && ( "${3:-}" == "none" || "${3:-}" == "-" ) && ( "${4:-}" == "0" || "${4:-}" == "-" ) && "${5:-}" == W<-> ]]; then
+    exec "$rust_bin" "$dir/coord.sqlite" feedback "$@"
+  fi
+fi
 for candidate in "${commands[node]:-}" "$HOME"/.nvm/versions/node/v*/bin/node(NOn) /opt/homebrew/bin/node /usr/local/bin/node; do
   if [[ -x "$candidate" ]] && "$candidate" -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 24 ? 0 : 1)' 2>/dev/null; then
     exec "$candidate" --disable-warning=ExperimentalWarning "${0:A:h}/answer-feedback.mjs" "$dir/coord.sqlite.answers.sqlite" "$@"

@@ -1,6 +1,8 @@
 use std::fs;
 
+use coord_domain::is_valid_work_id;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 use crate::{
     Reply, db,
@@ -9,7 +11,9 @@ use crate::{
 
 use super::{
     answer_store::{self, ReportAnswerInput},
-    checks_cli, digest_store, dispatch,
+    checks_cli,
+    digest_store::{self, TopicReportInput},
+    dispatch,
 };
 
 /// Native Rust equivalent of `coord-feedback` for `admit`, `ci`, `list`, `show`,
@@ -60,6 +64,7 @@ async fn run_feedback(
         "ack" | "progress" | "proof" | "verified" => {
             feedback_report(db_path, cmd, rest, now_ms).await
         }
+        "reported" => feedback_reported_work(db_path, rest, now_ms).await,
         "seen" => feedback_seen(db_path, rest, now_ms).await,
         "queue" => feedback_queue(db_path, now_secs).await,
         other => Err(AppError::Invalid(format!(
@@ -86,33 +91,130 @@ fn feedback_admit(
 ) -> Result<CommandReply, AppError> {
     let health = read_ci_assessment(monitor_json_path, now_secs)?;
     match rest {
-        [] => CommandReply::ok(&health["admissible_hosts"]),
-        [host] => {
-            let entry = health["hosts"].get(host);
-            let allowed = entry
-                .and_then(|row| row.get("state"))
-                .and_then(Value::as_str)
-                == Some("clear");
-            if allowed {
-                CommandReply::ok(&json!({
-                    "allowed": true,
-                    "host": host,
-                    "liveness": health["liveness"]
-                }))
+        [] => {
+            if let Some(unified) = health.get("unified_admissible") {
+                CommandReply::ok(unified)
             } else {
-                let reason = entry
-                    .and_then(|row| row.get("block_signal"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("Host unknown or not configured");
-                CommandReply::rejected(&json!({
-                    "allowed": false,
-                    "host": host,
-                    "liveness": health["liveness"],
-                    "reason": reason
-                }))
+                CommandReply::ok(&health["admissible_hosts"])
             }
         }
-        _ => Err(AppError::Invalid("Use admit [HOST]".into())),
+        [flag] if flag == "--ci-only" => admit_ci_only_list(&health),
+        [flag, host] if flag == "--ci-only" => admit_ci_only_host(&health, host),
+        [host] => admit_single_host(&health, host),
+        _ => Err(AppError::Invalid(
+            "Use admit [--ci-only [HOST] | HOST]".into(),
+        )),
+    }
+}
+
+fn admit_ci_only_list(health: &Value) -> Result<CommandReply, AppError> {
+    if let Some(unified_map) = health.get("unified_hosts").and_then(Value::as_object) {
+        let ci_clear: Vec<String> = unified_map
+            .iter()
+            .filter(|(_, entry)| {
+                let ssh_host = entry.get("host").and_then(Value::as_str);
+                ssh_host.is_some_and(|h| {
+                    health["hosts"]
+                        .get(h)
+                        .and_then(|r| r.get("state"))
+                        .and_then(Value::as_str)
+                        == Some("clear")
+                })
+            })
+            .map(|(alias, _)| alias.clone())
+            .collect();
+        return CommandReply::ok(&json!(ci_clear));
+    }
+    CommandReply::ok(&health["admissible_hosts"])
+}
+
+fn admit_ci_only_host(health: &Value, host: &str) -> Result<CommandReply, AppError> {
+    let resolved = health
+        .get("unified_hosts")
+        .and_then(|map| map.get(host))
+        .and_then(|row| row.get("host"))
+        .and_then(Value::as_str)
+        .unwrap_or(host);
+    let entry = health["hosts"].get(resolved);
+    let allowed = entry
+        .and_then(|row| row.get("state"))
+        .and_then(Value::as_str)
+        == Some("clear");
+    if allowed {
+        CommandReply::ok(&json!({
+            "allowed": true,
+            "host": host,
+            "liveness": health["liveness"]
+        }))
+    } else {
+        let reason = entry
+            .and_then(|row| row.get("block_signal"))
+            .and_then(Value::as_str)
+            .unwrap_or("CI readings unavailable");
+        CommandReply::rejected(&json!({
+            "allowed": false,
+            "host": host,
+            "liveness": health["liveness"],
+            "reason": reason
+        }))
+    }
+}
+
+fn admit_single_host(health: &Value, host: &str) -> Result<CommandReply, AppError> {
+    if let Some(unified_map) = health.get("unified_hosts").and_then(Value::as_object)
+        && let Some((alias, entry)) = unified_map.iter().find(|(alias, row)| {
+            alias.as_str() == host || row.get("host").and_then(Value::as_str) == Some(host)
+        })
+    {
+        let blockers: Vec<String> = entry
+            .get("blockers")
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default();
+        if blockers.is_empty() {
+            return CommandReply::ok(&json!({
+                "allowed": true,
+                "host": alias,
+                "liveness": health["liveness"]
+            }));
+        }
+        return CommandReply::rejected(&json!({
+            "allowed": false,
+            "host": alias,
+            "liveness": health["liveness"],
+            "blockers": blockers,
+            "reason": blockers.join(", ")
+        }));
+    }
+
+    let entry = health["hosts"].get(host);
+    let allowed = entry
+        .and_then(|row| row.get("state"))
+        .and_then(Value::as_str)
+        == Some("clear");
+    if allowed {
+        CommandReply::ok(&json!({
+            "allowed": true,
+            "host": host,
+            "liveness": health["liveness"]
+        }))
+    } else {
+        let reason = entry
+            .and_then(|row| row.get("block_signal"))
+            .and_then(Value::as_str)
+            .unwrap_or("Host unknown or not configured");
+        CommandReply::rejected(&json!({
+            "allowed": false,
+            "host": host,
+            "liveness": health["liveness"],
+            "reason": reason
+        }))
     }
 }
 
@@ -200,6 +302,82 @@ async fn feedback_report(
             Err(err)
         }
     }
+}
+
+async fn feedback_reported_work(
+    db_path: &str,
+    rest: &[String],
+    now_ms: i64,
+) -> Result<CommandReply, AppError> {
+    let (message_id, work_id, summary) = match rest {
+        [msg, work, tail @ ..] if !tail.is_empty() && is_valid_work_id(work) => {
+            (msg.as_str(), work.as_str(), tail.join(" "))
+        }
+        [msg, topic, rev, work, tail @ ..]
+            if !tail.is_empty()
+                && (topic == "none" || topic == "-")
+                && (rev == "0" || rev == "-")
+                && is_valid_work_id(work) =>
+        {
+            (msg.as_str(), work.as_str(), tail.join(" "))
+        }
+        _ => {
+            return Err(AppError::Invalid(
+                "Use reported message/ID WORK_ID \"result summary\" (or message/ID none 0 WORK_ID \"summary\")"
+                    .into(),
+            ));
+        }
+    };
+    let Some(digits) = message_id.strip_prefix("message/") else {
+        return Err(AppError::Invalid("Expected message/<id> reference".into()));
+    };
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(AppError::Invalid("Invalid message/<id> reference".into()));
+    }
+    let summary = summary.trim();
+    if summary.is_empty() || summary.len() > 500 {
+        return Err(AppError::Invalid("Supply a non-empty short summary".into()));
+    }
+    let digest = sha256_hex(message_id.as_bytes());
+    let mut conn = db::open_writer(db_path).await?;
+    db::begin_immediate(&mut conn).await?;
+    let res = digest_store::record_topic_report(
+        &mut conn,
+        TopicReportInput {
+            digest: digest.clone(),
+            source: "work-link".to_owned(),
+            topic: message_id.to_owned(),
+            revision: 1,
+            actor: "coordinator".to_owned(),
+            reference: work_id.to_owned(),
+            summary: summary.to_owned(),
+            at: now_ms,
+            linked: false,
+        },
+    )
+    .await;
+    match res {
+        Ok(mut value) => {
+            db::commit(&mut conn).await?;
+            value["message"] = json!(message_id);
+            value["work_id"] = json!(work_id);
+            CommandReply::ok(&value)
+        }
+        Err(err) => {
+            db::rollback(&mut conn).await?;
+            Err(err)
+        }
+    }
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    let mut out = String::with_capacity(64);
+    for byte in digest {
+        use std::fmt::Write as _;
+        let _ = write!(&mut out, "{byte:02x}");
+    }
+    out
 }
 
 async fn feedback_seen(

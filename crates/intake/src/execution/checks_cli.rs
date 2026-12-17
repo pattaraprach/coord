@@ -3,11 +3,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use coord_domain::{
     ActiveCiRun, AdmitBlockSignal, BriefHandoffDecision, CiFlag, CiHistoryEntry, CiHostReading,
     CiHostState, CiKillBaseline, CiRunStatus, CiSliceSample, CiSnapshot, CiSuiteSample,
-    CoordinatorFinding, MonitorLiveness, PostedEta, PrSurface, ReadyPrContext, ReleaseApprovalWait,
-    ReviewLaunch, VerifyPassInput, WorkerStartObservation, check_brief_handoff_paths,
-    check_late_owner_approvals, check_ledger_verdicts, check_ready_sql_budgets,
-    check_release_ci_starvation, check_sla_stalls, check_ui_verify_pass, evaluate_ci_fleet,
-    format_utc_hhmm, parse_waiting_tsv,
+    CoordinatorFinding, HostPlacementSnapshot, HostStatus, MonitorLiveness, PostedEta, PrSurface,
+    ReadyPrContext, ReleaseApprovalWait, ReviewLaunch, VerifyPassInput, WorkerStartObservation,
+    check_brief_handoff_paths, check_late_owner_approvals, check_ledger_verdicts,
+    check_ready_sql_budgets, check_release_ci_starvation, check_sla_stalls, check_ui_verify_pass,
+    evaluate_ci_fleet, evaluate_unified_admission, format_utc_hhmm, parse_waiting_tsv,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -24,9 +24,36 @@ struct MonitorOrCiInput {
     #[serde(default)]
     ci: Option<CiBlockInput>,
     #[serde(default)]
+    observers: Option<ObserversBlockInput>,
+    #[serde(default)]
     hosts: Option<BTreeMap<String, CiHostInput>>,
     #[serde(default)]
     history: Vec<CiHistoryInput>,
+}
+
+#[derive(Deserialize)]
+struct ObserversBlockInput {
+    #[serde(default)]
+    workers: Vec<ObserverWorkerInput>,
+}
+
+#[derive(Deserialize)]
+struct ObserverWorkerInput {
+    host: String,
+    #[serde(default)]
+    at: i64,
+    #[serde(default)]
+    status: String,
+    #[serde(default)]
+    placement: Option<ObserverPlacementInput>,
+}
+
+#[derive(Deserialize)]
+struct ObserverPlacementInput {
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    reasons: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -242,6 +269,9 @@ fn evaluate_ci_health(input: &str, now_secs: i64) -> Result<CommandReply, AppErr
         history,
     };
     let assessment = evaluate_ci_fleet(&snapshot, now_secs);
+    let unified = parsed
+        .observers
+        .map(|obs| build_unified_admission(&assessment, obs.workers, now_secs));
 
     let (liveness, stopped_since, stopped_since_utc) = match assessment.liveness {
         MonitorLiveness::Live => ("live", None, None),
@@ -282,14 +312,64 @@ fn evaluate_ci_health(input: &str, now_secs: i64) -> Result<CommandReply, AppErr
         })
         .collect();
 
-    CommandReply::ok(&json!({
+    let mut response = json!({
         "liveness": liveness,
         "stopped_since": stopped_since,
         "stopped_since_utc": stopped_since_utc,
         "admissible_hosts": assessment.admissible_hosts,
         "hosts": host_map,
         "checks": checks
-    }))
+    });
+    if let Some((admissible_aliases, unified_hosts)) = unified {
+        response["unified_admissible"] = json!(admissible_aliases);
+        response["unified_hosts"] = json!(unified_hosts);
+    }
+    CommandReply::ok(&response)
+}
+
+fn build_unified_admission(
+    assessment: &coord_domain::CiFleetAssessment,
+    workers: Vec<ObserverWorkerInput>,
+    now_secs: i64,
+) -> (Vec<String>, BTreeMap<String, Value>) {
+    let snapshots: Vec<HostPlacementSnapshot> = workers
+        .into_iter()
+        .map(|w| {
+            let status = match w.status.as_str() {
+                "ok" => HostStatus::Ok,
+                "stale" => HostStatus::Stale,
+                "no-cli" => HostStatus::NoCli,
+                _ => HostStatus::Unknown,
+            };
+            let (alias, reasons) = match w.placement {
+                Some(p) => (p.name, p.reasons),
+                None => (None, Vec::new()),
+            };
+            HostPlacementSnapshot {
+                host: w.host,
+                alias,
+                at: w.at,
+                status,
+                reasons,
+            }
+        })
+        .collect();
+    let report = evaluate_unified_admission(assessment, &snapshots, now_secs);
+    let hosts: BTreeMap<String, Value> = report
+        .hosts
+        .into_iter()
+        .map(|(alias, row)| {
+            (
+                alias,
+                json!({
+                    "host": row.host,
+                    "eligible": row.blockers.is_empty(),
+                    "blockers": row.blockers
+                }),
+            )
+        })
+        .collect();
+    (report.admissible_aliases, hosts)
 }
 
 fn evaluate_brief(input: &str) -> Result<CommandReply, AppError> {
