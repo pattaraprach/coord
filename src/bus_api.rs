@@ -1,0 +1,266 @@
+//! Bearer-token JSON API over the `SQLite` ledger bus (`/api/bus/*`).
+//!
+//! Remote workers on the tailnet call it with `Authorization: Bearer <COORD_BUS_TOKEN>`.
+//! Every route refuses with 401 unless the header matches a configured token; with no
+//! token configured, every request is refused. Merge it after the owner router's layers
+//! (`build_router(state).merge(bus_api::bus_router(bus))`) so the browser-only Origin
+//! checks of the owner middleware do not apply to it.
+
+use std::fmt;
+use std::sync::Arc;
+
+use axum::extract::rejection::{JsonRejection, PathRejection, QueryRejection};
+use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
+use axum::http::{StatusCode, header};
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{delete, get, post};
+use axum::{Json, Router};
+use coord_intake::Reply;
+use coord_intake::ledger_bus::{
+    self, LedgerAddInput, LedgerTailQuery, OwnerHoldInput, PrOwnerInput, StackInput, TrainInput,
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+/// Environment variable holding the shared bus token for remote workers.
+pub(crate) const BUS_TOKEN_ENV: &str = "COORD_BUS_TOKEN";
+/// Tokens shorter than this are ignored, so a weak token cannot open the bus.
+const MIN_TOKEN_CHARS: usize = 32;
+const MAX_BODY_BYTES: usize = 64 * 1024;
+
+/// Database path and accepted bearer tokens for the bus routes.
+#[derive(Clone)]
+pub(crate) struct BusState(Arc<Inner>);
+
+struct Inner {
+    db_path: String,
+    tokens: Vec<String>,
+}
+
+impl BusState {
+    /// Accept the given tokens; blank tokens and tokens under 32 characters are dropped.
+    pub(crate) fn new(db_path: String, tokens: Vec<String>) -> Self {
+        let tokens = tokens
+            .into_iter()
+            .map(|t| t.trim().to_owned())
+            .filter(|t| t.chars().count() >= MIN_TOKEN_CHARS)
+            .collect();
+        Self(Arc::new(Inner { db_path, tokens }))
+    }
+
+    /// Accept `COORD_BUS_TOKEN` and, when given, the owner key.
+    pub(crate) fn from_env(db_path: String, owner_key: Option<String>) -> Self {
+        let env_token = std::env::var(BUS_TOKEN_ENV).ok();
+        Self::new(db_path, env_token.into_iter().chain(owner_key).collect())
+    }
+
+    fn db(&self) -> &str {
+        &self.0.db_path
+    }
+
+    /// Compare against every token without stopping early, each comparison constant-time.
+    fn accepts(&self, header: &str) -> bool {
+        self.0
+            .tokens
+            .iter()
+            .map(|token| coord_intake::verify_owner_bearer(header, token))
+            .fold(false, |any, hit| any | hit)
+    }
+}
+
+impl fmt::Debug for BusState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("BusState")
+            .field("db_path", &self.0.db_path)
+            .field("tokens", &self.0.tokens.len())
+            .finish()
+    }
+}
+
+/// Routes for the ledger, PR owners, dev-stack slots, merge train and owner holds.
+///
+/// The router sets no fallback, so it can be merged into a router that has one.
+pub(crate) fn bus_router(state: BusState) -> Router {
+    Router::new()
+        .route("/api/bus/ledger", get(tail).post(add))
+        .route("/api/bus/review-verdict", get(verdict))
+        .route("/api/bus/pr-owners", get(owners).post(set_owner))
+        .route("/api/bus/pr-owners/{pr}", delete(remove_owner))
+        .route("/api/bus/stack", get(stack))
+        .route("/api/bus/stack/take", post(take))
+        .route("/api/bus/stack/free", post(free))
+        .route("/api/bus/train", get(train))
+        .route("/api/bus/train/enqueue", post(enqueue))
+        .route("/api/bus/train/drop", post(drop_from_train))
+        .route("/api/bus/holds", get(holds).post(set_hold))
+        .route("/api/bus/holds/{pr}", delete(clear_hold))
+        .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
+        .route_layer(middleware::from_fn_with_state(state.clone(), require_token))
+        .with_state(state)
+}
+
+async fn require_token(State(bus): State<BusState>, req: Request, next: Next) -> Response {
+    let presented = req
+        .headers()
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    if bus.accepts(presented) {
+        next.run(req).await
+    } else {
+        refusal(
+            StatusCode::UNAUTHORIZED,
+            "unauthorized",
+            "send Authorization: Bearer <COORD_BUS_TOKEN>",
+        )
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct VerdictQuery {
+    pr: i64,
+    head_sha: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HostQuery {
+    host: Option<String>,
+}
+
+type JsonBody<T> = Result<Json<T>, JsonRejection>;
+type QueryArgs<T> = Result<Query<T>, QueryRejection>;
+type PrPath = Result<Path<i64>, PathRejection>;
+
+async fn add(State(bus): State<BusState>, body: JsonBody<LedgerAddInput>) -> Response {
+    match body {
+        Ok(Json(mut input)) => {
+            input.source.get_or_insert_with(|| "http".to_owned());
+            respond(&ledger_bus::ledger_add(bus.db(), &input).await)
+        }
+        Err(e) => invalid(&e.body_text()),
+    }
+}
+
+async fn tail(State(bus): State<BusState>, query: QueryArgs<LedgerTailQuery>) -> Response {
+    match query {
+        Ok(Query(query)) => respond(&ledger_bus::ledger_tail(bus.db(), &query).await),
+        Err(e) => invalid(&e.body_text()),
+    }
+}
+
+async fn verdict(State(bus): State<BusState>, query: QueryArgs<VerdictQuery>) -> Response {
+    match query {
+        Ok(Query(q)) => {
+            respond(&ledger_bus::review_verdict(bus.db(), q.pr, q.head_sha.as_deref()).await)
+        }
+        Err(e) => invalid(&e.body_text()),
+    }
+}
+
+async fn owners(State(bus): State<BusState>) -> Response {
+    respond(&ledger_bus::pr_owner_list(bus.db()).await)
+}
+
+async fn set_owner(State(bus): State<BusState>, body: JsonBody<PrOwnerInput>) -> Response {
+    match body {
+        Ok(Json(input)) => respond(&ledger_bus::pr_owner_set(bus.db(), &input).await),
+        Err(e) => invalid(&e.body_text()),
+    }
+}
+
+async fn remove_owner(State(bus): State<BusState>, pr: PrPath) -> Response {
+    match pr {
+        Ok(Path(pr)) => respond(&ledger_bus::pr_owner_remove(bus.db(), pr).await),
+        Err(e) => invalid(&e.body_text()),
+    }
+}
+
+async fn stack(State(bus): State<BusState>, query: QueryArgs<HostQuery>) -> Response {
+    match query {
+        Ok(Query(q)) => respond(&ledger_bus::stack_list(bus.db(), q.host.as_deref()).await),
+        Err(e) => invalid(&e.body_text()),
+    }
+}
+
+async fn take(State(bus): State<BusState>, body: JsonBody<StackInput>) -> Response {
+    match body {
+        Ok(Json(input)) => respond(&ledger_bus::stack_take(bus.db(), &input).await),
+        Err(e) => invalid(&e.body_text()),
+    }
+}
+
+async fn free(State(bus): State<BusState>, body: JsonBody<StackInput>) -> Response {
+    match body {
+        Ok(Json(input)) => respond(&ledger_bus::stack_free(bus.db(), &input).await),
+        Err(e) => invalid(&e.body_text()),
+    }
+}
+
+async fn train(State(bus): State<BusState>) -> Response {
+    respond(&ledger_bus::train_list(bus.db()).await)
+}
+
+async fn enqueue(State(bus): State<BusState>, body: JsonBody<TrainInput>) -> Response {
+    match body {
+        Ok(Json(input)) => respond(&ledger_bus::train_enqueue(bus.db(), &input).await),
+        Err(e) => invalid(&e.body_text()),
+    }
+}
+
+async fn drop_from_train(State(bus): State<BusState>, body: JsonBody<TrainInput>) -> Response {
+    match body {
+        Ok(Json(input)) => respond(&ledger_bus::train_drop(bus.db(), &input).await),
+        Err(e) => invalid(&e.body_text()),
+    }
+}
+
+async fn holds(State(bus): State<BusState>) -> Response {
+    respond(&ledger_bus::owner_hold_list(bus.db()).await)
+}
+
+async fn set_hold(State(bus): State<BusState>, body: JsonBody<OwnerHoldInput>) -> Response {
+    match body {
+        Ok(Json(input)) => respond(&ledger_bus::owner_hold_set(bus.db(), &input).await),
+        Err(e) => invalid(&e.body_text()),
+    }
+}
+
+async fn clear_hold(State(bus): State<BusState>, pr: PrPath) -> Response {
+    match pr {
+        Ok(Path(pr)) => respond(&ledger_bus::owner_hold_clear(bus.db(), pr).await),
+        Err(e) => invalid(&e.body_text()),
+    }
+}
+
+/// Pass the engine's JSON through, mapping its error code to an HTTP status.
+fn respond(reply: &Reply) -> Response {
+    let status = if reply.succeeded() {
+        StatusCode::OK
+    } else {
+        let parsed: Option<Value> = serde_json::from_str(reply.json()).ok();
+        match parsed.as_ref().and_then(|v| v["error"].as_str()) {
+            Some("invalid_input" | "invalid_json") => StatusCode::BAD_REQUEST,
+            Some("not_found") => StatusCode::NOT_FOUND,
+            Some("conflict" | "change_id_conflict") => StatusCode::CONFLICT,
+            Some("denied") => StatusCode::FORBIDDEN,
+            _ => StatusCode::INTERNAL_SERVER_ERROR,
+        }
+    };
+    (
+        status,
+        [(header::CONTENT_TYPE, "application/json")],
+        reply.json().to_owned(),
+    )
+        .into_response()
+}
+
+fn invalid(message: &str) -> Response {
+    refusal(StatusCode::BAD_REQUEST, "invalid_input", message)
+}
+
+fn refusal(status: StatusCode, code: &str, message: &str) -> Response {
+    (status, Json(json!({"error": code, "message": message}))).into_response()
+}
