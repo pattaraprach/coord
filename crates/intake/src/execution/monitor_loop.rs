@@ -21,10 +21,10 @@ use crate::{Reply, db, error::AppError, error::CommandReply};
 use super::{
     checks_cli,
     digest_store::{self, PublishDigestInput},
-    feedback::{LegacySyncMode, dropped_work_check},
+    feedback::dropped_work_check,
     github_transport::{GhCliClient, GitHubClient, sync_github_workboard_inner},
     host_observer::{FleetObserverConfig, parse_observed_playbooks, run_observe_fleet},
-    legacy_import::{self, LiveFleetAgents},
+    legacy_import::{self, LegacySyncMode, LiveFleetAgents},
     tracker, workflow_cli, workflow_store,
 };
 
@@ -406,11 +406,7 @@ async fn evaluate_watch_dropped_work(
     monitor_json_path: Option<&str>,
     now_secs: i64,
 ) -> Value {
-    let sync_mode = if legacy_import::is_temp_db_path(db_path) {
-        LegacySyncMode::CoordSqliteOnly
-    } else {
-        LegacySyncMode::RefreshIfPresent
-    };
+    let sync_mode = legacy_import::legacy_sync_mode_for_db(db_path);
     let reply =
         dropped_work_check(db_path, Some(repo), monitor_json_path, sync_mode, now_secs).await;
     serde_json::from_str::<Value>(reply.json())
@@ -786,10 +782,11 @@ async fn publish_watch_digest_tx(
     ledger_findings: &[Value],
     now_ms: i64,
 ) -> Result<Value, AppError> {
-    let legacy_items = if legacy_import::is_temp_db_path(db_path) {
-        Vec::new()
-    } else {
-        legacy_import::read_fresh_legacy_briefing_items(db_path, now_ms).await
+    let legacy_items = match legacy_import::legacy_sync_mode_for_db(db_path) {
+        LegacySyncMode::RefreshIfPresent => {
+            legacy_import::read_fresh_legacy_briefing_items(db_path, now_ms).await
+        }
+        LegacySyncMode::CoordSqliteOnly => Vec::new(),
     };
     let mut conn = db::open_writer(db_path).await?;
     db::begin_immediate(&mut conn).await?;

@@ -611,18 +611,17 @@ async fn mark_github_deployed_inner<C: GitHubClient>(
     };
 
     let repo_ref = repo.as_str();
-    let matched: Vec<Option<i64>> = stream::iter(&candidates)
-        .map(|(pr_num, msha)| {
-            let pr_num = *pr_num;
-            async move {
-                let included = client
-                    .compare_commit_included_async(repo_ref, msha, sha)
-                    .await?;
-                Ok::<_, String>(match included {
-                    CommitInclusion::Included => Some(pr_num),
-                    CommitInclusion::NotIncluded => None,
-                })
-            }
+    // Owned items keep the per-candidate future free of a higher-ranked borrow, so callers
+    // such as the MCP host can require `Send`.
+    let matched: Vec<Option<i64>> = stream::iter(candidates.iter().cloned())
+        .map(|(pr_num, msha)| async move {
+            let included = client
+                .compare_commit_included_async(repo_ref, &msha, sha)
+                .await?;
+            Ok::<_, String>(match included {
+                CommitInclusion::Included => Some(pr_num),
+                CommitInclusion::NotIncluded => None,
+            })
         })
         .buffer_unordered(MAX_CONCURRENT_GH_CALLS)
         .try_collect()

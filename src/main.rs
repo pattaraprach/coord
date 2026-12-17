@@ -6,6 +6,7 @@ mod paths;
 mod staff_server;
 
 use std::collections::BTreeSet;
+use std::ffi::OsString;
 use std::io::{self, IsTerminal as _, Write};
 use std::process::ExitCode;
 
@@ -13,7 +14,8 @@ use clap::{Arg, ArgAction, ArgGroup, ArgMatches, Command as ClapCommand, value_p
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> io::Result<ExitCode> {
-    let matches = build_cli().get_matches();
+    let argv = with_default_db(std::env::args_os(), |name| std::env::var(name).ok())?;
+    let matches = build_cli().get_matches_from(argv);
     let db = req_str(&matches, "db")?;
     let (name, sub) = matches
         .subcommand()
@@ -57,6 +59,26 @@ const PASSTHROUGH_COMMANDS: &[(&str, &str)] = &[
     ("oq", "Manage open owner questions"),
     ("followup", "Manage follow-up links"),
 ];
+
+/// Insert the default database when the first argument is a subcommand name, so
+/// `coord work ls` runs as `coord "$COORD_DB" work ls`. `COORD_DB` wins, then the
+/// platform default from [`paths::default_db_path`]. An explicit `DB` or `_` is kept.
+fn with_default_db(
+    argv: impl IntoIterator<Item = OsString>,
+    lookup_env: impl Fn(&str) -> Option<String>,
+) -> io::Result<Vec<OsString>> {
+    let mut argv: Vec<OsString> = argv.into_iter().collect();
+    let first_is_subcommand = argv
+        .get(1)
+        .and_then(|arg| arg.to_str())
+        .is_some_and(|arg| build_cli().find_subcommand(arg).is_some());
+    if first_is_subcommand {
+        let db = paths::default_db_path_with(lookup_env)
+            .ok_or_else(|| io::Error::other("no database path: pass DB or set COORD_DB"))?;
+        argv.insert(1, db.into_os_string());
+    }
+    Ok(argv)
+}
 
 fn build_cli() -> ClapCommand {
     ClapCommand::new("coord")
@@ -132,8 +154,9 @@ fn mcp_subcommand() -> ClapCommand {
         .arg(
             Arg::new("coordinator")
                 .long("coordinator")
-                .num_args(2)
+                .num_args(1..=2)
                 .value_names(["SESSION", "GENERATION"])
+                .help("Coordinator binding; omit GENERATION for board workflows without a handoff term")
                 .allow_negative_numbers(true),
         )
         .group(ArgGroup::new("binding").args(["attempt", "reporter", "coordinator"]))
@@ -346,15 +369,20 @@ async fn run_mcp(db_path: &str, m: &ArgMatches) -> io::Result<ExitCode> {
     }
     if let Some(vals) = m.get_many::<String>("coordinator") {
         let parts: Vec<&str> = vals.map(String::as_str).collect();
-        let [session, generation] = parts.as_slice() else {
-            return Err(io::Error::other(
-                "expected --coordinator SESSION GENERATION",
-            ));
+        let binding = match parts.as_slice() {
+            [_session] => mcp::CoordinatorBinding::Board,
+            [session, generation] => {
+                mcp::CoordinatorBinding::Term(coord_intake::Coordinator::bind(
+                    (*session).to_owned(),
+                    generation.parse().map_err(io::Error::other)?,
+                ))
+            }
+            _ => {
+                return Err(io::Error::other(
+                    "expected --coordinator SESSION [GENERATION]",
+                ));
+            }
         };
-        let binding = coord_intake::Coordinator::bind(
-            (*session).to_owned(),
-            generation.parse().map_err(io::Error::other)?,
-        );
         return mcp::serve(db_path, None, Some(binding), None).await;
     }
     mcp::serve(db_path, None, None, None).await
@@ -925,7 +953,83 @@ async fn run_staff_copy(db_path: &str, m: &ArgMatches) -> io::Result<coord_intak
 
 #[cfg(test)]
 mod tests {
-    use super::{build_cli, extract_feedback_args, req_i64, req_str, var_args};
+    use std::ffi::OsString;
+
+    use super::{build_cli, extract_feedback_args, req_i64, req_str, var_args, with_default_db};
+
+    fn os_args(args: &[&str]) -> Vec<OsString> {
+        args.iter().map(OsString::from).collect()
+    }
+
+    fn coord_db_env(name: &str) -> Option<String> {
+        (name == "COORD_DB").then(|| "/path/db".to_owned())
+    }
+
+    #[test]
+    fn omitted_db_resolves_from_coord_db_and_parses_like_explicit_db() {
+        let tails: &[&[&str]] = &[
+            &["work", "set", "W1", "--state", "done"],
+            &["oq", "ls", "--all"],
+            &["followup", "link", "W1", "message/1", "summary"],
+            &["staff-copy", "set", "W1", "--title", "T", "--update", "U"],
+            &["gh-deployed", "org/repo", "abc1234"],
+            &["feedback", "seen", "latest"],
+            &["mcp", "--coordinator", "main"],
+            &["board"],
+            &["status"],
+            &["backup", "/tmp/coord.bak.sqlite"],
+        ];
+        for tail in tails {
+            let explicit: Vec<&str> = ["coord", "/path/db"].iter().chain(*tail).copied().collect();
+            let omitted: Vec<&str> = std::iter::once("coord")
+                .chain(tail.iter().copied())
+                .collect();
+            let resolved = with_default_db(os_args(&omitted), coord_db_env).unwrap();
+            assert_eq!(resolved, os_args(&explicit), "argv for {tail:?}");
+            let from_env = build_cli().try_get_matches_from(resolved).unwrap();
+            let from_arg = build_cli().try_get_matches_from(explicit).unwrap();
+            assert_eq!(from_env, from_arg, "parse for {tail:?}");
+            assert_eq!(req_str(&from_env, "db").unwrap(), "/path/db");
+        }
+    }
+
+    #[test]
+    fn explicit_db_and_placeholder_are_kept() {
+        for argv in [
+            &["coord", "/var/lib/coord/coord.sqlite", "work", "ls"][..],
+            &["coord", "_", "check-rules", "--all"],
+            &["coord", "--help"],
+            &["coord"],
+        ] {
+            assert_eq!(
+                with_default_db(os_args(argv), coord_db_env).unwrap(),
+                os_args(argv)
+            );
+        }
+    }
+
+    #[test]
+    fn coordinator_binding_accepts_session_with_or_without_generation() {
+        for (argv, expected) in [
+            (
+                &["coord", "a.db", "mcp", "--coordinator", "main"][..],
+                vec!["main"],
+            ),
+            (
+                &["coord", "a.db", "mcp", "--coordinator", "s1", "2"],
+                vec!["s1", "2"],
+            ),
+        ] {
+            let m = build_cli().try_get_matches_from(argv).unwrap();
+            let (_, sub) = m.subcommand().unwrap();
+            let vals: Vec<&str> = sub
+                .get_many::<String>("coordinator")
+                .unwrap()
+                .map(String::as_str)
+                .collect();
+            assert_eq!(vals, expected);
+        }
+    }
 
     #[test]
     fn help_lists_every_subcommand() {
