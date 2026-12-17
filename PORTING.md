@@ -1,6 +1,6 @@
 # Rust Port Notes (`.mjs` → `coord` Rust Monolith)
 
-Status: **`.mjs` frozen for new features.** Slices 1, 2, and 3 (storage + batch sync) are ported into `coord-domain` and `coord-intake` with full test, clippy (`-D warnings -F clippy::too_many_lines`), rustdoc, table-ownership, and zero-N+1 AST & latency proofs.
+Status: **`.mjs` frozen for new features.** Slices 1, 2, 3 (storage + batch sync), and 3a (CI health, monitor-stopped check, and all Main deterministic coordinator checks) are ported into `coord-domain`, `coord-intake`, and `coord` CLI with full test, clippy (`-D warnings -F clippy::too_many_lines`), rustdoc, table-ownership, and zero-N+1 AST & latency proofs.
 
 ## Slice 1 · Freshness, Placement & Notice Safety
 
@@ -42,7 +42,16 @@ Status: **`.mjs` frozen for new features.** Slices 1, 2, and 3 (storage + batch 
 - **Deterministic canonical keys in `coord-domain`**: `ActivityMarker::marker` and `check_digest::compare_key` use length-prefixed canonical strings rather than SHA-256/`JSON.stringify` so `coord-domain` keeps zero external dependencies and deterministic `BTreeMap` ordering.
 - **Bit-exact result-evidence hashing**: `build_result_evidence_packet` emits RFC 8259 / `JSON.stringify`-identical UTF-8 bytes in `fingerprint_payload` and `stable_fingerprint_payload` for `sha2` hashing in `coord-intake`.
 
+## Slice 3a · CI Health, Monitor-Stopped Check & Main Deterministic Checks
+
+| Legacy `.mjs` / Main Failure Pattern | Rust Equivalent | Notes |
+| --- | --- | --- |
+| `scripts/ci-pressure.mjs` + opaque `'CI pressure or unknown'` + dead-monitor spam | `coord_domain::ci_health::{summarize_ci_sample, evaluate_ci_fleet, AdmitBlockSignal, MonitorLiveness}` + `coord_intake::ci_health` (`coord <db> ci-health [unix-secs]`) | Names exact block signal per host (`CI pressure: defer-heavy (7806 MiB tests, Rsh.Erp.Architecture.Tests 7806 MiB)`, `CI reading stale (since HH:MM UTC)`), keeps `admit` fail-closed, and collapses dead-monitor stale readings (> 3 min) into one loud `monitor/stopped` check. |
+| Main #3: `~/handoff/...` missing on picked host | `coord_domain::coordinator_checks::{extract_handoff_paths, check_brief_handoff_paths}` + `coord_intake::check_brief` (`coord <db> check-brief`) | Rejects missing or traversal paths with non-zero exit (`CommandReply::rejected`) and names which other fleet hosts hold the missing files. |
+| Reviewer malformed `VERDICT` column (`R3003` `VERDICT APPROVE`) | `coord_domain::coordinator_checks::{parse_waiting_tsv, check_ledger_verdicts}` + `coord_intake::check_rules` | Flags invalid column 3 tokens (`VERDICT APPROVE`, `APPROVE`, etc.) and missing verdict words or 8–40 hex SHAs that `review_verdict.py` silently skips. |
+| Main #1/#2/#5/#6/#7 deterministic checks | `coord_domain::coordinator_checks::{check_release_ci_starvation, check_ready_sql_budgets, check_ui_verify_pass, check_late_owner_approvals, check_sla_stalls}` + `coord_intake::check_rules` (`coord <db> check-rules [unix-secs]`) | Covers self-hosted runner starvation (`ci-full`, `ci-backend`, `ci-light`), queue-wait ETA quoting, SQL budget `existing/budget/after` counts on `READY`, UI `/verify PASS` mockup + geometry evidence, late owner approvals, and O(N log N) 10m reply / 15m review-launch / 2m first-tool SLAs (500-row benchmarked). |
+
 ## Remaining Port Roadmap
 
-- **Slice 3b (Rust Monitor Loop & GitHub Transport)**: Add the native Rust `watch` scheduler + `gh` PR fetcher feeding `sync_workboard` directly (retiring `scripts/watch` and `~/.rsh-coord/work.py`), plus Main's remaining deterministic checks (#1 release CI starvation, #2 SQL budget counts on READY, #5 UI `/verify` mockup+geometry, #6 late owner approval, #7 ledger/READY/worker SLA).
+- **Slice 3b (Rust Monitor Loop & GitHub Transport)**: Add the native Rust `watch` scheduler + `gh` PR fetcher feeding `sync_workboard` directly (retiring `scripts/watch` and `~/.rsh-coord/work.py`), plus LaunchAgent supervision off interactive Terminal.app.
 - **Slice 4 (Axum Owner HTTP Server & Answers)**: Port `scripts/owner.mjs` and `scripts/answer-store.mjs` into Axum inside the single `coord` binary (eliminating `.answers.sqlite` and Node server runtime on VPS).

@@ -2,6 +2,8 @@
 mod check_digest;
 mod check_key;
 mod check_policy;
+mod ci_health;
+mod coordinator_checks;
 mod coverage;
 mod freshness;
 mod passages;
@@ -21,6 +23,22 @@ pub use check_policy::{
     ConditionPriority, DraftClock, MAX_THRESHOLD_MINUTES, OpenTaskSnapshot, PrReviewEvidence,
     ReviewClock, StateInterval, TaskClock, ThresholdError, Thresholds, evaluate_status_clocks,
     restore_missing_tasks, waiting_pr, waiting_pr_for_task,
+};
+pub use ci_health::{
+    AdmitBlockSignal, CiFlag, CiFleetAssessment, CiHistoryEntry, CiHostReading, CiHostSample,
+    CiHostState, CiKillBaseline, CiSliceSample, CiSnapshot, CiSuiteSample, DEFER_HEAVY_ACTIVE_MIB,
+    HEAVY_SUITE_MIB, HIGH_TOTAL_TEST_MIB, HostCiAssessment, MIN_FREE_FLOOR_MIB, MonitorLiveness,
+    OOM_KILL_WINDOW_SECS, OVERLAP_SUITE_MIB, RECENT_INCIDENT_WINDOW_SECS, STALE_CI_LIMIT_SECS,
+    evaluate_ci_fleet, format_utc_hhmm, summarize_ci_sample,
+};
+pub use coordinator_checks::{
+    ActiveCiRun, BriefHandoffDecision, CiRunStatus, CoordinatorFinding, FIRST_TOOL_CALL_SLA_SECS,
+    FindingSeverity, LedgerRow, MissingHandoffPath, PostedEta, PrSurface, REPLY_SLA_SECS,
+    REVIEW_LAUNCH_SLA_SECS, ReadyPrContext, ReleaseApprovalWait, ReviewLaunch,
+    SELF_HOSTED_CI_RUNNERS, VerifyPassInput, WorkerStartObservation, check_brief_handoff_paths,
+    check_late_owner_approvals, check_ledger_verdicts, check_ready_sql_budgets,
+    check_release_ci_starvation, check_sla_stalls, check_ui_verify_pass, extract_handoff_paths,
+    parse_waiting_tsv,
 };
 pub use coverage::{Gap, gaps_for};
 pub use freshness::{

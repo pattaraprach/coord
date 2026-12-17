@@ -3,6 +3,8 @@ pub(crate) use submission::Submission;
 mod dispatch;
 pub use dispatch::dispatch;
 pub(crate) use dispatch::{overview, schedule};
+mod checks_cli;
+pub use checks_cli::{check_brief, check_rules, ci_health};
 mod digest_store;
 mod exceptions;
 mod handoffs;

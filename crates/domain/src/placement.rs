@@ -75,11 +75,26 @@ impl HostObservation {
         }
     }
 
-    fn is_admit_only_blocked(&self) -> bool {
-        self.status == HostStatus::Ok
-            && self.has_placement()
-            && self.reasons.len() == 1
-            && self.reasons[0] == ADMIT_ONLY_REASON
+    fn admit_only_signal(&self) -> Option<&str> {
+        if self.status != HostStatus::Ok || !self.has_placement() || self.reasons.len() != 1 {
+            return None;
+        }
+        let reason = self.reasons[0].as_str();
+        if reason == ADMIT_ONLY_REASON
+            || reason.starts_with("CI pressure:")
+            || reason.starts_with("CI reading stale")
+            || reason == "CI readings unavailable"
+        {
+            Some(reason)
+        } else {
+            None
+        }
+    }
+
+    fn is_monitor_stopped(&self) -> bool {
+        self.reasons
+            .iter()
+            .any(|reason| reason.starts_with("Coord monitor stopped"))
     }
 }
 
@@ -251,11 +266,12 @@ pub fn placement_checks(waits: &[CapacityWait], hosts: &[HostObservation]) -> Ve
         .iter()
         .filter(|wait| wait.state == CapacityWaitState::WaitingForCapacity)
         .collect();
-    if !waiting.is_empty() {
+    let monitor_stopped = hosts.iter().any(HostObservation::is_monitor_stopped);
+    if !waiting.is_empty() && !monitor_stopped {
         for row in hosts {
-            if !row.is_admit_only_blocked() {
+            let Some(signal) = row.admit_only_signal() else {
                 continue;
-            }
+            };
             if !waiting
                 .iter()
                 .any(|wait| row.matches_target(wait.target.as_deref()))
@@ -263,9 +279,14 @@ pub fn placement_checks(waits: &[CapacityWait], hosts: &[HostObservation]) -> Ve
                 continue;
             }
             let alias = row.alias.as_deref().unwrap_or(&row.host);
+            let reason = if signal == ADMIT_ONLY_REASON {
+                "Host blocked only by admit".to_owned()
+            } else {
+                format!("Host blocked only by admit · {signal}")
+            };
             checks.push(PlacementCheck {
                 id: format!("capacity/{}", row.host),
-                reason: "Host blocked only by admit".to_owned(),
+                reason,
                 action: format!(
                     "Check coord-feedback ci {} and admit {alias}. Open worker slots while launches wait. Capacity grants no approval.",
                     row.host
@@ -460,5 +481,42 @@ mod tests {
         assert_eq!(open_checks[0].id, "capacity/W1385");
         assert_eq!(open_checks[0].reason, "Launch capacity available");
         assert!(open_checks[0].action.contains("Open hosts: pat-dev3."));
+    }
+
+    #[test]
+    fn surfaces_named_ci_signal_and_suppresses_per_host_admit_when_monitor_stopped() {
+        let named_hosts = vec![HostObservation {
+            host: "pat-dev3-ts".into(),
+            alias: Some("pat-dev3".into()),
+            status: HostStatus::Ok,
+            active_labels: vec![],
+            reasons: vec![
+                "CI pressure: defer-heavy (7806 MiB tests, Rsh.Erp.Architecture.Tests 7806 MiB)"
+                    .into(),
+            ],
+        }];
+        let tasks = vec![TaskWaitInput {
+            id: "W1526".into(),
+            state: "waiting".into(),
+            waits: Some("launch capacity: WSUP1".into()),
+            lane: Some("main".into()),
+        }];
+        let waits = evaluate_capacity_waits(&tasks, &named_hosts);
+        let checks = placement_checks(&waits, &named_hosts);
+        assert_eq!(checks.len(), 1);
+        assert_eq!(
+            checks[0].reason,
+            "Host blocked only by admit · CI pressure: defer-heavy (7806 MiB tests, Rsh.Erp.Architecture.Tests 7806 MiB)"
+        );
+
+        let stopped_hosts = vec![HostObservation {
+            host: "pat-dev3-ts".into(),
+            alias: Some("pat-dev3".into()),
+            status: HostStatus::Ok,
+            active_labels: vec![],
+            reasons: vec!["Coord monitor stopped since 03:37 UTC".into()],
+        }];
+        let stopped_waits = evaluate_capacity_waits(&tasks, &stopped_hosts);
+        assert!(placement_checks(&stopped_waits, &stopped_hosts).is_empty());
     }
 }

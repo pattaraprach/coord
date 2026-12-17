@@ -41,6 +41,23 @@ async fn main() -> io::Result<ExitCode> {
         [_, cmd] if cmd == "placement" => {
             coord_intake::placement(&io::read_to_string(io::stdin().lock())?)
         }
+        [_, cmd] if cmd == "ci-health" => {
+            coord_intake::ci_health(&io::read_to_string(io::stdin().lock())?, now()?)
+        }
+        [_, cmd, at] if cmd == "ci-health" => coord_intake::ci_health(
+            &io::read_to_string(io::stdin().lock())?,
+            at.parse().map_err(io::Error::other)?,
+        ),
+        [_, cmd] if cmd == "check-brief" => {
+            coord_intake::check_brief(&io::read_to_string(io::stdin().lock())?)
+        }
+        [_, cmd] if cmd == "check-rules" => {
+            coord_intake::check_rules(&io::read_to_string(io::stdin().lock())?, now()?)
+        }
+        [_, cmd, at] if cmd == "check-rules" => coord_intake::check_rules(
+            &io::read_to_string(io::stdin().lock())?,
+            at.parse().map_err(io::Error::other)?,
+        ),
         [path, cmd] if cmd == "rotation" => coord_intake::rotation(path).await,
         [path, cmd] if cmd == "suggest" => {
             coord_intake::suggest(path, &io::read_to_string(io::stdin().lock())?).await
@@ -74,7 +91,7 @@ async fn main() -> io::Result<ExitCode> {
         }
         _ => {
             return Err(io::Error::other(
-                "usage: coord <db> capture|resolve|inbox|inspect <receipt>|review|track|waits <unix-seconds>|tick <unix-seconds>|status|board|suggest|sync|admin|placement|rotation|dispatch [unix-seconds]|mcp [--reporter ID | --coordinator SESSION GENERATION | --attempt WORKER NUMBER GENERATION]",
+                "usage: coord <db> capture|resolve|inbox|inspect <receipt>|review|track|waits <unix-seconds>|tick <unix-seconds>|status|board|suggest|sync|admin|placement|ci-health [unix-seconds]|check-brief|check-rules [unix-seconds]|rotation|dispatch [unix-seconds]|mcp [--reporter ID | --coordinator SESSION GENERATION | --attempt WORKER NUMBER GENERATION]",
             ));
         }
     };
