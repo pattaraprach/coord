@@ -1,11 +1,13 @@
 //! Pure, zero-jargon staff status page projection, timeline builder, and copy sanitizer.
 
 use std::cmp::Reverse;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 
 use regex::Regex;
 use serde::Serialize;
+
+use crate::github_sync::referenced_task_ids;
 
 /// Window in seconds (7 days) during which recently deployed items stay visible as live.
 pub const RECENT_LIVE_WINDOW_SECS: i64 = 7 * 86_400;
@@ -24,7 +26,7 @@ const MAX_LIVE_STAFF_ITEMS: usize = 12;
 const MAX_IDLE_STAFF_WORKERS: usize = 2;
 
 /// Maximum character length for a simplified staff-facing work title.
-pub const MAX_STAFF_TITLE_CHARS: usize = 64;
+pub const MAX_STAFF_TITLE_CHARS: usize = 84;
 
 /// Maximum character length for a sanitized staff-facing latest update blurb.
 pub const MAX_STAFF_UPDATE_CHARS: usize = 240;
@@ -117,6 +119,13 @@ pub struct RawStaffTaskInput {
     pub cached_title: Option<String>,
     /// Optional curated plain-English update blurb from `staff_copy`.
     pub cached_update: Option<String>,
+    /// Tracker task identifier (for example `W1526`); used only to merge duplicate cards.
+    pub task_id: String,
+    /// Pull request numbers linked to this task; used only to merge duplicate cards.
+    pub pr_numbers: Vec<i64>,
+    /// Titles and branch names of linked pull requests, searched for explicit `W####` task
+    /// references so a PR's auto-task and the task it names show as one card.
+    pub linked_pr_text: Vec<String>,
 }
 
 /// Raw live worker facts joined in memory before staff-safe badge projection.
@@ -391,7 +400,7 @@ pub fn sanitize_staff_cached_title(raw: &str) -> Option<String> {
     if trimmed.is_empty() || contains_forbidden_staff_jargon(trimmed) {
         return None;
     }
-    let cleaned = clean_edges_and_spaces(trimmed);
+    let cleaned = clean_edges_and_spaces(&strip_branch_leak(trimmed));
     if cleaned.chars().count() < MIN_STAFF_TITLE_CHARS || !cleaned.chars().any(char::is_alphabetic)
     {
         return None;
@@ -432,7 +441,9 @@ pub fn sanitize_staff_update(raw: &str) -> Option<String> {
 
 /// Infer the plain-English application area from a task title.
 pub fn infer_staff_area(title: &str) -> StaffArea {
-    if AREA_TRANSFERS_RE.is_match(title) {
+    if AREA_PRODUCT_SCREEN_RE.is_match(title) {
+        StaffArea::Products
+    } else if AREA_TRANSFERS_RE.is_match(title) {
         StaffArea::Transfers
     } else if AREA_HOTELS_RE.is_match(title) {
         StaffArea::Hotels
@@ -459,22 +470,18 @@ pub fn build_staff_status(
     workers: &[RawStaffWorkerInput],
     now_secs: i64,
 ) -> StaffStatusSnapshot {
-    let mut ranked: Vec<RankedItem> = inputs
+    let ranked: Vec<RankedItem> = inputs
         .iter()
         .filter_map(|input| project_item(input, now_secs))
         .collect();
 
-    ranked.sort_by(compare_ranked_items);
+    let mut merged = merge_duplicate_items(ranked, now_secs);
+    merged.sort_by(compare_ranked_items);
 
-    let mut seen_titles = BTreeSet::new();
     let mut active = Vec::new();
     let mut live = Vec::new();
-    for entry in ranked {
-        let dedup_key = entry.item.title.to_ascii_lowercase();
-        if !seen_titles.insert(dedup_key) {
-            continue;
-        }
-        if entry.item.stage_key == StaffStage::Live.key() {
+    for entry in merged {
+        if entry.stage == StaffStage::Live {
             live.push(entry.item);
         } else {
             active.push(entry.item);
@@ -491,6 +498,201 @@ pub fn build_staff_status(
         workers_active,
         workers: projected_workers,
         items,
+    }
+}
+
+/// Collapse cards that describe the same work into one, keeping the furthest-along stage.
+///
+/// Two cards are the same work when they share a task or PR reference, when their titles
+/// match after dropping punctuation and case, or, in the same or a neighbouring stage and with
+/// the same numbers, when their title stems overlap strongly (Jaccard at least 0.70) or one
+/// title's stems are all inside the other's. The kept card takes the freshest update time of the group.
+fn merge_duplicate_items(ranked: Vec<RankedItem>, now_secs: i64) -> Vec<RankedItem> {
+    let mut parent: Vec<usize> = (0..ranked.len()).collect();
+    for left in 0..ranked.len() {
+        for right in (left + 1)..ranked.len() {
+            if same_work(&ranked[left], &ranked[right]) {
+                union_groups(&mut parent, left, right);
+            }
+        }
+    }
+
+    let mut groups: BTreeMap<usize, Vec<RankedItem>> = BTreeMap::new();
+    for (idx, entry) in ranked.into_iter().enumerate() {
+        let root = find_group(&mut parent, idx);
+        groups.entry(root).or_default().push(entry);
+    }
+
+    groups
+        .into_values()
+        .filter_map(|group| {
+            let freshest = group.iter().map(|entry| entry.touched_secs).max()?;
+            let mut keep = group.into_iter().max_by(|a, b| {
+                a.stage
+                    .progress()
+                    .cmp(&b.stage.progress())
+                    .then_with(|| a.touched_secs.cmp(&b.touched_secs))
+                    .then_with(|| compare_ranked_items(b, a))
+            })?;
+            if freshest > keep.touched_secs {
+                keep.touched_secs = freshest;
+                keep.item.updated_label = format_relative_time(Some(freshest), now_secs);
+                keep.priority_bucket =
+                    stage_priority_bucket(keep.stage, keep.kind, Some(freshest), now_secs);
+            }
+            Some(keep)
+        })
+        .collect()
+}
+
+fn find_group(parent: &mut [usize], idx: usize) -> usize {
+    let mut root = idx;
+    while parent[root] != root {
+        root = parent[root];
+    }
+    let mut node = idx;
+    while parent[node] != root {
+        let next = parent[node];
+        parent[node] = root;
+        node = next;
+    }
+    root
+}
+
+fn union_groups(parent: &mut [usize], left: usize, right: usize) {
+    let left_root = find_group(parent, left);
+    let right_root = find_group(parent, right);
+    if left_root != right_root {
+        parent[right_root.max(left_root)] = right_root.min(left_root);
+    }
+}
+
+fn same_work(left: &RankedItem, right: &RankedItem) -> bool {
+    if !left.dedup.task_refs.is_disjoint(&right.dedup.task_refs)
+        || !left.dedup.pr_refs.is_disjoint(&right.dedup.pr_refs)
+        || left.dedup.title_key == right.dedup.title_key
+    {
+        return true;
+    }
+    let stage_gap = stage_rank(left.stage).abs_diff(stage_rank(right.stage));
+    stage_gap <= 1
+        && left.dedup.numbers == right.dedup.numbers
+        && similar_stems(&left.dedup.stems, &right.dedup.stems)
+}
+
+const fn stage_rank(stage: StaffStage) -> u8 {
+    match stage {
+        StaffStage::Received => 0,
+        StaffStage::Working => 1,
+        StaffStage::Checking => 2,
+        StaffStage::AlmostReady => 3,
+        StaffStage::Live => 4,
+    }
+}
+
+const MIN_DEDUP_STEMS: usize = 3;
+const MIN_SUBSET_STEMS: usize = 4;
+const DEDUP_JACCARD_NUM: usize = 7;
+const DEDUP_JACCARD_DEN: usize = 10;
+
+fn similar_stems(left: &BTreeSet<String>, right: &BTreeSet<String>) -> bool {
+    let (short, long) = if left.len() <= right.len() {
+        (left, right)
+    } else {
+        (right, left)
+    };
+    if short.len() < MIN_DEDUP_STEMS {
+        return false;
+    }
+    let shared = short.intersection(long).count();
+    let union = short.len() + long.len() - shared;
+    let jaccard_ok = shared * DEDUP_JACCARD_DEN >= union * DEDUP_JACCARD_NUM;
+    let subset_ok = short.len() >= MIN_SUBSET_STEMS && shared == short.len();
+    jaccard_ok || subset_ok
+}
+
+/// Punctuation-free, lowercase, single-spaced title used to spot duplicate cards.
+fn normalized_title_key(title: &str) -> String {
+    title
+        .to_lowercase()
+        .split(|ch: char| !ch.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Meaningful word stems (four or more letters, light suffix stripping) of a title.
+fn title_stems(title_key: &str) -> BTreeSet<String> {
+    title_key
+        .split(' ')
+        .filter_map(|word| {
+            let word = match word {
+                "twice" | "double" | "both" => "two",
+                other => other,
+            };
+            if word == "two" {
+                return Some(word.to_owned());
+            }
+            if word.chars().count() < 4 || DEDUP_STOP_WORDS.contains(&word) {
+                return None;
+            }
+            Some(stem_word(word))
+        })
+        .collect()
+}
+
+fn stem_word(word: &str) -> String {
+    for suffix in ["ing", "ed", "s"] {
+        if let Some(base) = word.strip_suffix(suffix)
+            && base.chars().count() >= 3
+            && !(suffix == "s" && base.ends_with('s'))
+        {
+            return base.to_owned();
+        }
+    }
+    word.to_owned()
+}
+
+const DEDUP_STOP_WORDS: &[&str] = &[
+    "with", "from", "that", "when", "into", "onto", "this", "than", "then", "they", "them", "have",
+    "been", "were", "also", "only", "just", "still", "every", "each", "does", "after", "before",
+    "without", "while", "your", "their", "there", "what", "which",
+];
+
+/// Explicit references and title fingerprints used to merge duplicate cards.
+struct DedupKeys {
+    task_refs: BTreeSet<String>,
+    pr_refs: BTreeSet<i64>,
+    title_key: String,
+    stems: BTreeSet<String>,
+    numbers: BTreeSet<String>,
+}
+
+fn dedup_keys(input: &RawStaffTaskInput, title: &str) -> DedupKeys {
+    let mut task_refs: BTreeSet<String> = std::iter::once(input.title.as_str())
+        .chain(input.linked_pr_text.iter().map(String::as_str))
+        .flat_map(referenced_task_ids)
+        .collect();
+    let own_id = input.task_id.trim();
+    if !own_id.is_empty() {
+        task_refs.insert(own_id.to_ascii_uppercase());
+    }
+    let title_key = normalized_title_key(title);
+    DedupKeys {
+        task_refs,
+        pr_refs: input
+            .pr_numbers
+            .iter()
+            .copied()
+            .filter(|n| *n > 0)
+            .collect(),
+        stems: title_stems(&title_key),
+        numbers: title_key
+            .split(' ')
+            .filter(|word| word.bytes().all(|b| b.is_ascii_digit()))
+            .map(str::to_owned)
+            .collect(),
+        title_key,
     }
 }
 
@@ -520,6 +722,9 @@ struct RankedItem {
     priority_bucket: u8,
     kind_rank: u8,
     touched_secs: i64,
+    stage: StaffStage,
+    kind: StaffWorkKind,
+    dedup: DedupKeys,
     item: StaffItem,
 }
 
@@ -549,10 +754,14 @@ fn project_item(input: &RawStaffTaskInput, now_secs: i64) -> Option<RankedItem> 
         StaffWorkKind::Improvement => 1,
     };
 
+    let dedup = dedup_keys(input, &title);
     Some(RankedItem {
         priority_bucket,
         kind_rank,
         touched_secs: input.touched_secs.unwrap_or(0),
+        stage,
+        kind,
+        dedup,
         item: StaffItem {
             id: opaque_item_id(area, &title),
             title,
@@ -1133,7 +1342,8 @@ fn is_internal_jargon(raw: &str) -> bool {
 }
 
 fn strip_technical_tokens(raw: &str) -> String {
-    let without_prove = PROVE_SUFFIX_RE.replace(raw, "");
+    let without_branch = strip_branch_leak(raw);
+    let without_prove = PROVE_SUFFIX_RE.replace(&without_branch, "");
     let without_tech_parens = TECH_PAREN_RE.replace_all(&without_prove, " ");
     let without_booking_hex = BOOKING_HEX_RE.replace_all(&without_tech_parens, " ");
     let without_ids = TECH_ID_RE.replace_all(&without_booking_hex, " ");
@@ -1147,6 +1357,11 @@ fn strip_technical_tokens(raw: &str) -> String {
     });
     let without_empty_parens = EMPTY_WRAPPER_RE.replace_all(&without_shas, " ");
     strip_leading_prefixes(&without_empty_parens)
+}
+
+/// Drop a git branch leak such as `... on main: labels` or `... on main` from a title.
+fn strip_branch_leak(raw: &str) -> String {
+    ON_MAIN_RE.replace_all(raw, "$1").into_owned()
 }
 
 fn strip_leading_prefixes(input: &str) -> String {
@@ -1577,6 +1792,11 @@ static INTERNAL_WORD_RE: LazyLock<Regex> = LazyLock::new(|| {
     .expect("valid internal word regex")
 });
 
+static ON_MAIN_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\s+on\s+(?:the\s+)?main(?:\s+branch)?(\s*[:;,)]|\s*$|\s+[—–-]\s)")
+        .expect("valid on-main regex")
+});
+
 static PROVE_SUFFIX_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\s*(?:—|–|--|-)\s*(?:prove|verify|repro|tested)\b.*$")
         .expect("valid prove suffix regex")
@@ -1659,6 +1879,10 @@ static PHRASE_TIGHTENINGS: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(
             "restores row order",
         ),
         (r"(?i)\bin\s+server\s+order\b", "to original order"),
+        (
+            r"(?i)\bcan\s+load\s+(.+?)\s+and\s+delay\b",
+            "loads $1 and delays",
+        ),
         (r"(?i)\bcan\s+load\s+", "loads "),
         (
             r"(?i)\bevery\s+confirmed\s+transfer\b",
@@ -1743,6 +1967,15 @@ static AREA_ITINERARIES_RE: LazyLock<Regex> = LazyLock::new(|| {
         .expect("valid itineraries area regex")
 });
 
+/// A title about the product screens themselves belongs to Products even when it also
+/// mentions prices or rates.
+static AREA_PRODUCT_SCREEN_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)\bproducts?\s+(?:screens?|pages?|lists?|editors?|forms?|details?|search|catalog(?:ue)?s?)\b",
+    )
+    .expect("valid product screen area regex")
+});
+
 static AREA_PRODUCTS_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r"(?i)\b(?:products?|catalog(?:ue)?s?|packages?|extras?|coupons?|prepaid|stock|inventory|contracts?|promotions?|promos?|services?)\b",
@@ -1771,6 +2004,9 @@ mod tests {
             playbook_step: String::new(),
             cached_title: None,
             cached_update: None,
+            task_id: String::new(),
+            pr_numbers: Vec::new(),
+            linked_pr_text: Vec::new(),
         }
     }
 
@@ -2263,15 +2499,15 @@ mod tests {
             ),
             (
                 "Group booking emails by verified party and show automatic replies",
-                "Group booking emails by verified party",
+                "Group booking emails by verified party and show automatic replies",
             ),
             (
                 "Returning to a booking can load the entire screen twice and delay other screens",
-                "Returning to a booking loads the screen twice",
+                "Returning to a booking loads the screen twice and delays other screens",
             ),
             (
                 "Manual service: staff cannot write a description; service type list is empty",
-                "Manual service: staff cannot write a description",
+                "Manual service: staff cannot write a description; service type list is empty",
             ),
             (
                 "Add Service and booking lines preselect the service language",
@@ -2279,7 +2515,7 @@ mod tests {
             ),
             (
                 "Add Service hides hotel rooms with no rate again, and the Show all toggle works",
-                "Add Service hides hotel rooms with no rate again",
+                "Add Service hides hotel rooms with no rate again, and the Show all toggle works",
             ),
             (
                 "Print an Extra under review only when the booking accepted it",
@@ -2312,11 +2548,18 @@ mod tests {
 
     #[test]
     fn category_prefix_is_dropped_only_when_needed_and_dangling_words_are_stripped() {
-        let long_prefixed =
+        let short_prefixed =
             "Packages: Room rates fail to update when dates change on existing bookings";
         assert_eq!(
+            simplify_staff_title(short_prefixed).as_deref(),
+            Some("Packages: Room rates fail to update when dates change on existing bookings"),
+            "the prefix stays when the title already fits"
+        );
+        let long_prefixed =
+            "Packages: Room rates fail to update when dates change on existing bookings for agents";
+        assert_eq!(
             simplify_staff_title(long_prefixed).as_deref(),
-            Some("Room rates fail to update when dates change on existing bookings")
+            Some("Room rates fail to update when dates change on existing bookings for agents")
         );
 
         let dangling = "Transfer summary exports show duplicate driver names across every single booking for one";
@@ -2446,5 +2689,195 @@ mod tests {
             .count();
         assert_eq!(option_one_count, 1);
         assert_eq!(snapshot.items[0].stage_key, "almost_ready");
+    }
+
+    fn linked(title: &str, state: &str, task_id: &str, prs: &[i64]) -> RawStaffTaskInput {
+        let mut input = sample_input(title, state);
+        input.task_id = task_id.to_owned();
+        input.pr_numbers = prs.to_vec();
+        input
+    }
+
+    fn titles(snapshot: &StaffStatusSnapshot) -> Vec<(&str, &str)> {
+        snapshot
+            .items
+            .iter()
+            .map(|item| (item.title.as_str(), item.stage_key))
+            .collect()
+    }
+
+    #[test]
+    fn punctuation_only_title_differences_show_one_card() {
+        let inputs = vec![
+            linked(
+                "Buttons follow the density: one height per place",
+                "building",
+                "W1",
+                &[],
+            ),
+            linked(
+                "Buttons follow the density, one height per place",
+                "building",
+                "W2",
+                &[],
+            ),
+        ];
+        let snapshot = build_staff_status(&inputs, &[], NOW);
+        assert_eq!(snapshot.items.len(), 1, "{:?}", titles(&snapshot));
+    }
+
+    #[test]
+    fn pr_auto_task_and_the_task_it_names_show_one_card_at_the_furthest_stage() {
+        let mut parent = linked(
+            "Buttons share one height per screen density",
+            "building",
+            "W1526",
+            &[],
+        );
+        parent.touched_secs = Some(NOW - 7_200);
+        let mut auto = linked(
+            "Density buttons: single height everywhere (W1526)",
+            "merged",
+            "W1556",
+            &[3021],
+        );
+        auto.touched_secs = Some(NOW - 600);
+        let snapshot = build_staff_status(&[parent, auto], &[], NOW);
+        assert_eq!(snapshot.items.len(), 1, "{:?}", titles(&snapshot));
+        assert_eq!(snapshot.items[0].stage_key, "almost_ready");
+        assert_eq!(snapshot.items[0].updated_label, "10m ago");
+
+        // The reference can also come from a linked PR's title or branch.
+        let parent = linked(
+            "Whole language names on the rep card",
+            "review",
+            "W1567",
+            &[],
+        );
+        let mut auto = linked("Rep card languages", "building", "W1568", &[3026]);
+        auto.linked_pr_text = vec!["fix/w1567-language".to_owned()];
+        let snapshot = build_staff_status(&[parent, auto], &[], NOW);
+        assert_eq!(snapshot.items.len(), 1, "{:?}", titles(&snapshot));
+    }
+
+    #[test]
+    fn cards_sharing_a_pr_number_merge() {
+        let inputs = vec![
+            linked(
+                "Invoice totals round the tax once",
+                "review",
+                "W10",
+                &[3100],
+            ),
+            linked("Tax rounding on invoice footer", "building", "W11", &[3100]),
+        ];
+        let snapshot = build_staff_status(&inputs, &[], NOW);
+        assert_eq!(snapshot.items.len(), 1, "{:?}", titles(&snapshot));
+        assert_eq!(snapshot.items[0].stage_key, "checking");
+    }
+
+    #[test]
+    fn near_identical_titles_in_neighbouring_stages_merge_and_keep_ready_to_use() {
+        let mut almost = linked(
+            "Manage Airport Rep assigned card has one border",
+            "merged",
+            "W1560",
+            &[],
+        );
+        almost.touched_secs = Some(NOW - 300);
+        let mut live = linked(
+            "Manage Airport Rep assigned card: thick double border",
+            "live",
+            "W1559",
+            &[],
+        );
+        live.live_status = LiveStatus::Live;
+        live.touched_secs = Some(NOW - 3_600);
+        let snapshot = build_staff_status(&[almost, live], &[], NOW);
+        assert_eq!(snapshot.items.len(), 1, "{:?}", titles(&snapshot));
+        assert_eq!(snapshot.items[0].stage_key, "live");
+        assert_eq!(snapshot.items[0].stage, "Ready to use");
+        assert_eq!(snapshot.summary.almost_ready, 0);
+        assert_eq!(snapshot.summary.ready, 1);
+
+        let inputs = vec![
+            linked("Product page loads twice on refresh", "building", "W1", &[]),
+            linked(
+                "Product page refresh shows one loading state, not two",
+                "review",
+                "W2",
+                &[],
+            ),
+        ];
+        let snapshot = build_staff_status(&inputs, &[], NOW);
+        assert_eq!(snapshot.items.len(), 1, "{:?}", titles(&snapshot));
+    }
+
+    #[test]
+    fn distinct_work_with_similar_words_stays_separate() {
+        let inputs = vec![
+            linked("Booking voucher shows hotel name", "building", "W1", &[]),
+            linked("Booking voucher shows guest name", "building", "W2", &[]),
+            linked("Booking screen option 1 stays blank", "building", "W3", &[]),
+            linked("Booking screen option 2 stays blank", "building", "W4", &[]),
+        ];
+        let snapshot = build_staff_status(&inputs, &[], NOW);
+        assert_eq!(snapshot.items.len(), 4, "{:?}", titles(&snapshot));
+
+        // Similar titles far apart in progress are separate pieces of work.
+        let mut shipped = linked(
+            "Manage Airport Rep assigned card has one border",
+            "live",
+            "W5",
+            &[],
+        );
+        shipped.live_status = LiveStatus::Live;
+        let fresh = linked(
+            "Manage Airport Rep assigned card: thick double border",
+            "untriaged",
+            "W6",
+            &[],
+        );
+        let snapshot = build_staff_status(&[shipped, fresh], &[], NOW);
+        assert_eq!(snapshot.items.len(), 2, "{:?}", titles(&snapshot));
+    }
+
+    #[test]
+    fn branch_leak_on_main_is_removed_from_titles() {
+        assert_eq!(
+            simplify_staff_title(
+                "Room editor broken at tablet widths 768-1023 on main: labels overlap"
+            )
+            .as_deref(),
+            Some("Room editor broken at tablet widths 768-1023: labels overlap")
+        );
+        assert_eq!(
+            simplify_staff_title("Room editor labels overlap on main").as_deref(),
+            Some("Room editor labels overlap")
+        );
+        assert_eq!(
+            sanitize_staff_cached_title("Room editor labels overlap on main").as_deref(),
+            Some("Room editor labels overlap")
+        );
+        assert_eq!(
+            simplify_staff_title("Hotel on Main Street shows the wrong map pin").as_deref(),
+            Some("Hotel on Main Street shows the wrong map pin")
+        );
+    }
+
+    #[test]
+    fn product_screen_titles_belong_to_products_even_with_price_words() {
+        assert_eq!(
+            infer_staff_area("Product screens: Needs price search"),
+            StaffArea::Products
+        );
+        assert_eq!(
+            infer_staff_area("Product page loads twice on refresh"),
+            StaffArea::Products
+        );
+        assert_eq!(
+            infer_staff_area("Price search on invoices"),
+            StaffArea::InvoicesAndBilling
+        );
     }
 }

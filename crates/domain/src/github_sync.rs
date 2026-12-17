@@ -1,6 +1,9 @@
 //! Pure GitHub workboard reconciliation, PR state transitions, and UTC ISO formatting.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::LazyLock;
+
+use regex::Regex;
 
 /// Default GitHub open PR fetch cap; reaching this count refuses partial sync.
 pub const DEFAULT_OPEN_PR_LIMIT: usize = 500;
@@ -168,6 +171,8 @@ pub struct ReconciledSyncBatch {
     pub tasks_promoted_merged: usize,
     /// Number of tasks updated with closed-without-merge next step.
     pub tasks_marked_closed_pr: usize,
+    /// Number of auto-minted duplicate tasks dropped after their PR moved to the task it names.
+    pub duplicate_tasks_retired: usize,
 }
 
 /// Validate a GitHub `owner/repo` slug without shell metacharacters.
@@ -408,7 +413,7 @@ pub fn reconcile_workboard_sync(
 
     let mut updated_prs: BTreeMap<i64, StoredPrSnapshot> = BTreeMap::new();
     let mut updated_tasks: BTreeMap<String, StoredTaskSnapshot> = BTreeMap::new();
-    let new_tasks_created = apply_open_prs(
+    let open_counts = apply_open_prs(
         fetched_open,
         now_iso,
         &mut pr_by_num,
@@ -423,7 +428,8 @@ pub fn reconcile_workboard_sync(
     Ok(ReconciledSyncBatch {
         prs: updated_prs.into_values().collect(),
         tasks: updated_tasks.into_values().collect(),
-        new_tasks_created,
+        new_tasks_created: open_counts.created,
+        duplicate_tasks_retired: open_counts.duplicates_retired,
         tasks_promoted_merged,
         tasks_marked_closed_pr,
     })
@@ -436,16 +442,44 @@ fn apply_open_prs(
     task_by_id: &mut BTreeMap<String, StoredTaskSnapshot>,
     updated_prs: &mut BTreeMap<i64, StoredPrSnapshot>,
     updated_tasks: &mut BTreeMap<String, StoredTaskSnapshot>,
-) -> Result<usize, SyncReconcileError> {
+) -> Result<OpenPrTaskCounts, SyncReconcileError> {
     let mut next_w_num = next_task_sequence(task_by_id);
-    let mut new_tasks_created = 0_usize;
+    let mut counts = OpenPrTaskCounts::default();
     for open in fetched_open {
         if open.number < 1 {
             return Err(SyncReconcileError::InvalidPrNumber(open.number));
         }
-        let existing = pr_by_num.get(&open.number);
-        let task_id = if let Some(pr) = existing.filter(|pr| !pr.task.is_empty()) {
-            pr.task.clone()
+        let existing = pr_by_num.get(&open.number).cloned();
+        let named = named_live_tasks(open, task_by_id);
+        let linked = existing
+            .as_ref()
+            .map(|pr| pr.task.clone())
+            .filter(|task| !task.is_empty());
+        let task_id = if let Some(current) = linked {
+            match duplicate_parent(
+                &current,
+                open,
+                existing.as_ref(),
+                &named,
+                pr_by_num,
+                task_by_id,
+            ) {
+                Some(parent) => {
+                    retire_duplicate_task(
+                        &current,
+                        &parent,
+                        open.number,
+                        now_iso,
+                        task_by_id,
+                        updated_tasks,
+                    );
+                    counts.duplicates_retired = counts.duplicates_retired.saturating_add(1);
+                    parent
+                }
+                None => current,
+            }
+        } else if let Some(parent) = named.first() {
+            parent.clone()
         } else {
             let id = format!("W{next_w_num}");
             next_w_num = next_w_num.saturating_add(1);
@@ -463,7 +497,7 @@ fn apply_open_prs(
             };
             task_by_id.insert(id.clone(), new_task.clone());
             updated_tasks.insert(id.clone(), new_task);
-            new_tasks_created = new_tasks_created.saturating_add(1);
+            counts.created = counts.created.saturating_add(1);
             id
         };
         let row = StoredPrSnapshot {
@@ -478,14 +512,126 @@ fn apply_open_prs(
             base: open.base.clone(),
             pushed: open.updated_at.clone(),
             head_sha: open.head_sha.clone(),
-            merged_sha: existing.map_or_else(String::new, |p| p.merged_sha.clone()),
-            merged_at: existing.map_or_else(String::new, |p| p.merged_at.clone()),
-            live: existing.map_or_else(String::new, |p| p.live.clone()),
+            merged_sha: existing
+                .as_ref()
+                .map_or_else(String::new, |p| p.merged_sha.clone()),
+            merged_at: existing
+                .as_ref()
+                .map_or_else(String::new, |p| p.merged_at.clone()),
+            live: existing.map_or_else(String::new, |p| p.live),
         };
         pr_by_num.insert(open.number, row.clone());
         updated_prs.insert(open.number, row);
     }
-    Ok(new_tasks_created)
+    Ok(counts)
+}
+
+/// Tasks created and duplicate auto-tasks retired while linking open PRs.
+#[derive(Debug, Default, Clone, Copy)]
+struct OpenPrTaskCounts {
+    created: usize,
+    duplicates_retired: usize,
+}
+
+/// Explicit `W####` task identifiers written in `text`, in order of first appearance.
+///
+/// Matches are case-insensitive and word-bounded, so `(W1526)`, `feat/w1540-price` and
+/// `W1567, resume of #2560` all count while `AW12` or `w12abc` do not.
+pub(crate) fn referenced_task_ids(text: &str) -> Vec<String> {
+    let mut ids: Vec<String> = Vec::new();
+    for caps in TASK_REF_RE.captures_iter(text) {
+        let Some(num) = caps.get(1).and_then(|m| m.as_str().parse::<u64>().ok()) else {
+            continue;
+        };
+        let id = format!("W{num}");
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    ids
+}
+
+static TASK_REF_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)\bw(\d{1,9})\b").expect("valid task reference regex"));
+
+/// Existing, non-dropped tasks named by the PR title first, then its branch name.
+fn named_live_tasks(
+    open: &FetchedOpenPr,
+    task_by_id: &BTreeMap<String, StoredTaskSnapshot>,
+) -> Vec<String> {
+    let mut named: Vec<String> = Vec::new();
+    for id in referenced_task_ids(&open.title)
+        .into_iter()
+        .chain(referenced_task_ids(&open.branch))
+    {
+        let alive = task_by_id
+            .get(&id)
+            .is_some_and(|task| task.state != "dropped");
+        if alive && !named.contains(&id) {
+            named.push(id);
+        }
+    }
+    named
+}
+
+/// The task an open PR should move to when its current task is an auto-minted duplicate.
+///
+/// The current task counts as a duplicate only when it holds just this PR, carries the PR's
+/// own title (the shape sync gives a minted task), and is not itself named by the PR, while
+/// the PR names another existing, non-dropped task.
+fn duplicate_parent(
+    current: &str,
+    open: &FetchedOpenPr,
+    existing: Option<&StoredPrSnapshot>,
+    named: &[String],
+    pr_by_num: &BTreeMap<i64, StoredPrSnapshot>,
+    task_by_id: &BTreeMap<String, StoredTaskSnapshot>,
+) -> Option<String> {
+    if named.iter().any(|id| id == current) {
+        return None;
+    }
+    let parent = named.first()?;
+    let task = task_by_id.get(current)?;
+    let title_matches = same_title(&task.title, &open.title)
+        || existing.is_some_and(|pr| same_title(&task.title, &pr.title));
+    if !title_matches {
+        return None;
+    }
+    let mut linked = pr_by_num.values().filter(|pr| pr.task == current);
+    let only_this_pr =
+        linked.next().is_some_and(|pr| pr.n == open.number) && linked.next().is_none();
+    only_this_pr.then(|| parent.clone())
+}
+
+fn same_title(left: &str, right: &str) -> bool {
+    let norm = |raw: &str| {
+        raw.split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_lowercase()
+    };
+    !left.trim().is_empty() && norm(left) == norm(right)
+}
+
+/// Mark an emptied auto-duplicate task `dropped`, pointing at the task that took its PR.
+fn retire_duplicate_task(
+    duplicate: &str,
+    parent: &str,
+    pr_number: i64,
+    now_iso: &str,
+    task_by_id: &mut BTreeMap<String, StoredTaskSnapshot>,
+    updated_tasks: &mut BTreeMap<String, StoredTaskSnapshot>,
+) {
+    let Some(task) = task_by_id.get_mut(duplicate) else {
+        return;
+    };
+    if task.state == "dropped" {
+        return;
+    }
+    "dropped".clone_into(&mut task.state);
+    task.next = format!("duplicate of {parent}: PR #{pr_number} moved there");
+    now_iso.clone_into(&mut task.touched);
+    updated_tasks.insert(duplicate.to_owned(), task.clone());
 }
 
 fn apply_closed_prs(
@@ -677,6 +823,205 @@ mod tests {
         let w11 = batch.tasks.iter().find(|t| t.id == "W11").expect("W11");
         assert_eq!(w11.lane, "pp");
         assert_eq!(w11.state, "untriaged");
+    }
+
+    fn task(id: &str, title: &str, state: &str) -> StoredTaskSnapshot {
+        StoredTaskSnapshot {
+            id: id.to_owned(),
+            title: title.to_owned(),
+            lane: "main".to_owned(),
+            who: String::new(),
+            next: String::new(),
+            waits: String::new(),
+            state: state.to_owned(),
+            eta: String::new(),
+            created: "2026-12-16T00:00:00Z".to_owned(),
+            touched: "2026-12-16T01:00:00Z".to_owned(),
+        }
+    }
+
+    fn open_pr(number: i64, title: &str, branch: &str) -> FetchedOpenPr {
+        FetchedOpenPr {
+            number,
+            title: title.to_owned(),
+            draft: DraftStatus::Ready,
+            merge_state: "CLEAN".to_owned(),
+            checks: "success".to_owned(),
+            branch: branch.to_owned(),
+            base: "main".to_owned(),
+            head_sha: String::new(),
+            updated_at: "2026-12-17T03:00:00Z".to_owned(),
+        }
+    }
+
+    fn stored_pr(number: i64, task: &str, title: &str, branch: &str) -> StoredPrSnapshot {
+        StoredPrSnapshot {
+            n: number,
+            task: task.to_owned(),
+            title: title.to_owned(),
+            state: "open".to_owned(),
+            draft: DraftStatus::Ready,
+            merge_state: "CLEAN".to_owned(),
+            checks: "success".to_owned(),
+            branch: branch.to_owned(),
+            base: "main".to_owned(),
+            pushed: "2026-12-16T01:00:00Z".to_owned(),
+            head_sha: String::new(),
+            merged_sha: String::new(),
+            merged_at: String::new(),
+            live: String::new(),
+        }
+    }
+
+    fn reconcile(
+        tasks: &[StoredTaskSnapshot],
+        prs: &[StoredPrSnapshot],
+        open: &[FetchedOpenPr],
+    ) -> ReconciledSyncBatch {
+        reconcile_workboard_sync(
+            tasks,
+            prs,
+            open,
+            &[],
+            DEFAULT_OPEN_PR_LIMIT,
+            "2026-12-17T03:15:00Z",
+        )
+        .expect("reconcile succeeds")
+    }
+
+    fn pr_task(batch: &ReconciledSyncBatch, number: i64) -> &str {
+        batch
+            .prs
+            .iter()
+            .find(|pr| pr.n == number)
+            .map(|pr| pr.task.as_str())
+            .expect("PR in batch")
+    }
+
+    #[test]
+    fn finds_word_bounded_task_ids_in_titles_and_branches() {
+        assert_eq!(
+            referenced_task_ids("Language names (W1567, resume of #2560)"),
+            vec!["W1567"]
+        );
+        assert_eq!(referenced_task_ids("feat/w1540-price-again"), vec!["W1540"]);
+        assert_eq!(referenced_task_ids("fix/w1558-language"), vec!["W1558"]);
+        assert_eq!(
+            referenced_task_ids("(W1526) and w1526 then W12"),
+            vec!["W1526", "W12"]
+        );
+        assert!(referenced_task_ids("AW12 w12abc #3021 W").is_empty());
+    }
+
+    #[test]
+    fn new_pr_naming_an_existing_task_joins_it_instead_of_minting_one() {
+        let tasks = vec![
+            task("W1526", "Buttons follow the density", "building"),
+            task("W1540", "Price search again", "review"),
+            task("W1600", "Unrelated", "building"),
+        ];
+        let open = vec![
+            open_pr(
+                3021,
+                "Buttons: one height per place (W1526)",
+                "main-density",
+            ),
+            open_pr(3022, "Price search", "feat/w1540-price-again"),
+        ];
+        let batch = reconcile(&tasks, &[], &open);
+
+        assert_eq!(batch.new_tasks_created, 0);
+        assert_eq!(batch.duplicate_tasks_retired, 0);
+        assert_eq!(pr_task(&batch, 3021), "W1526");
+        assert_eq!(pr_task(&batch, 3022), "W1540");
+        assert!(
+            batch.tasks.iter().all(|t| t.id != "W1601"),
+            "no new task minted"
+        );
+    }
+
+    #[test]
+    fn new_pr_naming_a_dropped_or_unknown_task_still_gets_its_own_task() {
+        let tasks = vec![task("W1526", "Old density work", "dropped")];
+        let open = vec![
+            open_pr(3021, "Density again (W1526)", "main-density"),
+            open_pr(3022, "Branch names a missing task", "fix/w9999-gone"),
+        ];
+        let batch = reconcile(&tasks, &[], &open);
+
+        assert_eq!(batch.new_tasks_created, 2);
+        assert_eq!(pr_task(&batch, 3021), "W1527");
+        assert_eq!(pr_task(&batch, 3022), "W1528");
+    }
+
+    #[test]
+    fn existing_auto_duplicate_moves_its_pr_to_the_named_task_and_is_dropped() {
+        let title = "Language names whole (W1567, resume of #2560)";
+        let tasks = vec![
+            task("W1567", "Whole language names on rep card", "building"),
+            task("W1568", title, "untriaged"),
+        ];
+        let prs = vec![stored_pr(3026, "W1568", title, "fix/language-names")];
+        let open = vec![open_pr(3026, title, "fix/language-names")];
+        let batch = reconcile(&tasks, &prs, &open);
+
+        assert_eq!(pr_task(&batch, 3026), "W1567");
+        assert_eq!(batch.duplicate_tasks_retired, 1);
+        assert_eq!(batch.new_tasks_created, 0);
+        let dropped = batch.tasks.iter().find(|t| t.id == "W1568").expect("W1568");
+        assert_eq!(dropped.state, "dropped");
+        assert_eq!(dropped.next, "duplicate of W1567: PR #3026 moved there");
+        assert!(
+            batch.tasks.iter().all(|t| t.id != "W1567"),
+            "the named task itself is not rewritten"
+        );
+
+        // A second sync is a no-op for tasks: the PR already sits on W1567.
+        let mut tasks_after = tasks;
+        tasks_after[1] = dropped.clone();
+        let prs_after: Vec<StoredPrSnapshot> = batch.prs.clone();
+        let again = reconcile(&tasks_after, &prs_after, &open);
+        assert_eq!(again.duplicate_tasks_retired, 0);
+        assert!(again.tasks.is_empty());
+        assert_eq!(pr_task(&again, 3026), "W1567");
+    }
+
+    #[test]
+    fn real_tasks_are_never_moved_or_dropped() {
+        let tasks = vec![
+            task("W1540", "Price search parent", "review"),
+            // Hand-written title differs from the PR title.
+            task("W1700", "Owner wrote this price follow-up", "building"),
+            // Carries the PR title but holds a second PR.
+            task("W1701", "Price tweak (W1540)", "building"),
+            // Named by its own PR.
+            task("W1702", "Rate card (W1540, W1702)", "building"),
+        ];
+        let prs = vec![
+            stored_pr(4000, "W1700", "Price follow-up (W1540)", "main-a"),
+            stored_pr(4001, "W1701", "Price tweak (W1540)", "main-b"),
+            stored_pr(4002, "W1701", "Price tweak part two", "main-c"),
+            stored_pr(4003, "W1702", "Rate card (W1540, W1702)", "main-d"),
+        ];
+        let open = vec![
+            open_pr(4000, "Price follow-up (W1540)", "main-a"),
+            open_pr(4001, "Price tweak (W1540)", "main-b"),
+            open_pr(4002, "Price tweak part two", "main-c"),
+            open_pr(4003, "Rate card (W1540, W1702)", "main-d"),
+        ];
+        let batch = reconcile(&tasks, &prs, &open);
+
+        assert_eq!(batch.duplicate_tasks_retired, 0);
+        assert_eq!(batch.new_tasks_created, 0);
+        assert!(
+            batch.tasks.is_empty(),
+            "no task rewritten: {:?}",
+            batch.tasks
+        );
+        assert_eq!(pr_task(&batch, 4000), "W1700");
+        assert_eq!(pr_task(&batch, 4001), "W1701");
+        assert_eq!(pr_task(&batch, 4002), "W1701");
+        assert_eq!(pr_task(&batch, 4003), "W1702");
     }
 
     #[test]
