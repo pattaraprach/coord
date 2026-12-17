@@ -735,27 +735,104 @@
   .live-pill {
     display: inline-flex;
     align-items: center;
-    gap: 7px;
-    padding: 7px 13px;
+    gap: 8px;
+    padding: 6px 14px 6px 10px;
     border-radius: 999px;
-    background: rgba(255, 252, 244, 0.92);
-    border: 1.5px solid #d9b574;
-    box-shadow: 0 3px 10px rgba(12, 48, 78, 0.16);
+    background:
+      linear-gradient(180deg, rgba(255, 253, 246, 0.86) 0%, rgba(244, 230, 198, 0.92) 100%),
+      url("{{ASSET:parchment-tex}}") center / 220px 220px repeat;
+    border: 2px solid #cfa053;
+    box-shadow:
+      0 4px 12px rgba(12, 48, 78, 0.2),
+      0 0 0 1px rgba(120, 76, 20, 0.35),
+      inset 0 1px 0 rgba(255, 255, 255, 0.95);
     font-size: 12.5px;
-    font-weight: 700;
-    color: var(--ink-soft);
+    font-weight: 750;
+    color: var(--ink);
   }
 
   .live-dot {
+    position: relative;
+    width: 19px;
+    height: 21px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+
+  .live-gem-aura {
+    position: absolute;
+    inset: -5px;
+    border-radius: 50%;
+    background: radial-gradient(circle, rgba(52, 245, 192, 0.72) 0%, rgba(16, 185, 129, 0.25) 48%, rgba(16, 185, 129, 0) 74%);
+    animation: liveGemGlow 2.4s ease-in-out infinite;
+    pointer-events: none;
+  }
+
+  .live-gem-svg {
+    position: relative;
+    z-index: 1;
+    width: 19px;
+    height: 21px;
+    overflow: visible;
+    filter: drop-shadow(0 0 5px rgba(45, 232, 178, 0.65));
+    animation: liveGemPulse 2.4s ease-in-out infinite;
+  }
+
+  .live-gem-star {
+    transform-origin: 14px 6px;
+    animation: twinkleStar 2.2s ease-in-out infinite;
+  }
+
+  .live-gem-live { display: inline; }
+  .live-gem-soft { display: none; }
+
+  .live-pill.is-soft .live-gem-live { display: none; }
+  .live-pill.is-soft .live-gem-soft { display: inline; }
+
+  .live-pill.is-soft .live-gem-aura {
+    background: radial-gradient(circle, rgba(255, 208, 72, 0.8) 0%, rgba(245, 158, 11, 0.3) 48%, rgba(245, 158, 11, 0) 74%);
+  }
+
+  .live-pill.is-soft .live-gem-svg {
+    filter: drop-shadow(0 0 6px rgba(251, 176, 36, 0.78));
+  }
+
+  .live-simple-dot {
+    display: none;
+  }
+
+  html[data-theme="simple"] .live-pill {
+    padding: 7px 13px;
+    gap: 7px;
+    background: #ffffff;
+    border: 1px solid #e7e5e0;
+    box-shadow: none;
+    color: #57534e;
+    font-weight: 700;
+  }
+
+  html[data-theme="simple"] .live-dot {
+    width: 8px;
+    height: 8px;
+  }
+
+  html[data-theme="simple"] .live-gem-aura,
+  html[data-theme="simple"] .live-gem-svg {
+    display: none;
+  }
+
+  html[data-theme="simple"] .live-simple-dot {
+    display: block;
     width: 8px;
     height: 8px;
     border-radius: 50%;
     background: #1ca661;
     position: relative;
-    flex-shrink: 0;
   }
 
-  .live-dot::after {
+  html[data-theme="simple"] .live-simple-dot::after {
     content: "";
     position: absolute;
     inset: -4px;
@@ -765,16 +842,9 @@
     animation: livePulse 2.2s ease-out infinite;
   }
 
-  .live-pill.is-soft .live-dot,
-  .live-pill.is-soft .live-dot::after {
+  html[data-theme="simple"] .live-pill.is-soft .live-simple-dot,
+  html[data-theme="simple"] .live-pill.is-soft .live-simple-dot::after {
     background: #d97706;
-  }
-
-  html[data-theme="simple"] .live-pill {
-    background: #ffffff;
-    border: 1px solid #e7e5e0;
-    box-shadow: none;
-    color: #57534e;
   }
 
   .icon-btn {
@@ -782,16 +852,21 @@
     align-items: center;
     justify-content: center;
     gap: 6px;
-    height: 34px;
-    padding: 0 12px;
+    height: 35px;
+    padding: 0 13px;
     border-radius: 999px;
-    border: 1.5px solid #d9b574;
-    background: linear-gradient(180deg, #fffdf8 0%, #f5ebd5 100%);
+    border: 2px solid #cfa053;
+    background:
+      linear-gradient(180deg, rgba(255, 253, 246, 0.88) 0%, rgba(242, 226, 192, 0.92) 100%),
+      url("{{ASSET:parchment-tex}}") center / 220px 220px repeat;
     color: var(--ink);
     font-size: 12.5px;
-    font-weight: 700;
+    font-weight: 750;
     cursor: pointer;
-    box-shadow: 0 3px 10px rgba(12, 48, 78, 0.14);
+    box-shadow:
+      0 4px 12px rgba(12, 48, 78, 0.18),
+      0 0 0 1px rgba(120, 76, 20, 0.35),
+      inset 0 1px 0 rgba(255, 255, 255, 0.95);
     transition: transform 0.16s ease, border-color 0.16s ease;
   }
 
@@ -2546,6 +2621,16 @@
     80%, 100% { transform: scale(2.1); opacity: 0; }
   }
 
+  @keyframes liveGemGlow {
+    0%, 100% { opacity: 0.55; transform: scale(0.88); }
+    50%      { opacity: 1;    transform: scale(1.24); }
+  }
+
+  @keyframes liveGemPulse {
+    0%, 100% { transform: scale(1); }
+    50%      { transform: scale(1.07); }
+  }
+
   @keyframes spinOnce {
     from { transform: rotate(0deg); }
     to   { transform: rotate(360deg); }
@@ -2995,7 +3080,47 @@
 
         <div class="top-actions">
           <div class="live-pill" id="live-pill" aria-live="polite">
-            <span class="live-dot" aria-hidden="true"></span>
+            <span class="live-dot" aria-hidden="true">
+              <span class="live-gem-aura"></span>
+              <svg class="live-gem-svg" viewBox="0 0 24 26" fill="none">
+                <defs>
+                  <linearGradient id="gemBezel" x1="0" y1="0" x2="1" y2="1">
+                    <stop offset="0%" stop-color="#fff0b3"/>
+                    <stop offset="50%" stop-color="#dca642"/>
+                    <stop offset="100%" stop-color="#8b5812"/>
+                  </linearGradient>
+                  <linearGradient id="gemEmerald" x1="0" y1="0" x2="1" y2="1">
+                    <stop offset="0%" stop-color="#c9fff0"/>
+                    <stop offset="40%" stop-color="#2ee5a8"/>
+                    <stop offset="100%" stop-color="#057a55"/>
+                  </linearGradient>
+                  <linearGradient id="gemAmber" x1="0" y1="0" x2="1" y2="1">
+                    <stop offset="0%" stop-color="#fff7c2"/>
+                    <stop offset="42%" stop-color="#fbbf24"/>
+                    <stop offset="100%" stop-color="#b45309"/>
+                  </linearGradient>
+                </defs>
+                <!-- Sculpted Gold Bezel -->
+                <polygon points="12,1 22,13 12,25 2,13" fill="url(#gemBezel)" stroke="#6d430e" stroke-width="1.2" stroke-linejoin="round"/>
+                <!-- Live Emerald-Cyan Crystal Gem -->
+                <g class="live-gem-live">
+                  <polygon points="12,3.4 19.4,13 12,22.6 4.6,13" fill="url(#gemEmerald)"/>
+                  <polygon points="12,3.4 15.6,13 12,15.6 8.4,13" fill="#b8ffea" opacity="0.72"/>
+                  <polygon points="12,3.4 19.4,13 15.6,13" fill="#4bf5be" opacity="0.55"/>
+                  <polygon points="12,22.6 19.4,13 15.6,13 12,15.6" fill="#045c40" opacity="0.52"/>
+                </g>
+                <!-- Reconnecting Warm Amber-Topaz Crystal Gem -->
+                <g class="live-gem-soft">
+                  <polygon points="12,3.4 19.4,13 12,22.6 4.6,13" fill="url(#gemAmber)"/>
+                  <polygon points="12,3.4 15.6,13 12,15.6 8.4,13" fill="#fff9d6" opacity="0.82"/>
+                  <polygon points="12,3.4 19.4,13 15.6,13" fill="#fcd34d" opacity="0.58"/>
+                  <polygon points="12,22.6 19.4,13 15.6,13 12,15.6" fill="#92400e" opacity="0.52"/>
+                </g>
+                <!-- Crisp Specular Star Sparkle -->
+                <path class="live-gem-star" d="M14 2.8l.8 2.4 2.4.8-2.4.8-.8 2.4-.8-2.4-2.4-.8 2.4-.8z" fill="#ffffff"/>
+              </svg>
+              <span class="live-simple-dot"></span>
+            </span>
             <span id="live-status-text">Live updates</span>
             <span aria-hidden="true">·</span>
             <span id="updated-text">Checking…</span>
