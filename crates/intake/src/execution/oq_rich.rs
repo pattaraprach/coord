@@ -21,6 +21,8 @@ use super::owner_work_store::{self, OqListFilter};
 
 /// The owner board renders a trade-off line in at most this many characters.
 const MAX_TRADEOFF_CHARS: usize = 195;
+/// Owner decisions with longer prose must attach a structured explainer or mockup.
+const MAX_UNSTRUCTURED_BODY_CHARS: usize = 350;
 /// Generated choice keys stay short enough to read in an answer receipt.
 const MAX_KEY_CHARS: usize = 32;
 /// Schema version discriminator required on structured owner question explainers.
@@ -270,8 +272,16 @@ impl Question {
                 self.rec = key;
             }
         }
-        if !self.explainer_json.is_empty() {
+        if !self.explainer_json.trim().is_empty() {
             self.explainer_json = validate_explainer(&self.explainer_json, &self.choices)?;
+        }
+        if self.kind == QuestionKind::Decide && self.explainer_json.trim().is_empty() {
+            let len = self.body.trim().chars().count();
+            if len > MAX_UNSTRUCTURED_BODY_CHARS {
+                return Err(AppError::Invalid(format!(
+                    "oq body is {len} chars (max {MAX_UNSTRUCTURED_BODY_CHARS} without --explainer-json). Shorten --body to 1-2 lead sentences or attach --explainer-json / --mockup"
+                )));
+            }
         }
         Ok(())
     }
