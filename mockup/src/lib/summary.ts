@@ -33,6 +33,61 @@ export interface BriefingDecision {
   urgency?: string;
   questions_url?: string;
   resolution?: BriefingDecisionResolution | null;
+  resolved?: boolean | string | BriefingDecisionResolution | null;
+}
+
+export interface LiveQuestionLike {
+  ref: string;
+  title: string;
+  kind: string;
+  choices: readonly (readonly [string, string])[];
+  refs?: readonly string[];
+  prs?: string;
+}
+
+export interface LiveHistoryLike {
+  ref: string;
+  stage: string;
+  choice: string;
+  note?: string;
+  flag?: string | null;
+  receiptOnly?: boolean;
+  reviewOutcome?: { reference: string; head: string; pr: string; at: number };
+  question?: LiveQuestionLike;
+}
+
+export interface LiveQuestionsState {
+  checked: boolean;
+  open: readonly LiveQuestionLike[];
+  history: readonly LiveHistoryLike[];
+  queuedRefs: readonly string[];
+}
+
+export type LiveDecisionStatus = "open" | "queued" | "answered" | "closed";
+
+export interface ReconciledBriefingDecision {
+  decision: BriefingDecision;
+  liveStatus: LiveDecisionStatus;
+  targetRef: string;
+  actionable: boolean;
+  waitingOnCoordinator: boolean;
+  answerLabel?: string;
+  stageLabel?: string;
+  resolutionStatus?: string;
+}
+
+export interface ReconcileBriefingOptions {
+  includeExtraOpen?: boolean;
+}
+
+export interface ReconciledBriefingDecisions {
+  items: ReconciledBriefingDecision[];
+  liveOpenCount: number;
+  queuedCount: number;
+  answeredCount: number;
+  closedCount: number;
+  extraOpenDecisions: LiveQuestionLike[];
+  extraOpenCount: number;
 }
 
 export interface BriefingShipped {
@@ -349,7 +404,234 @@ export function findCatchUpEdition(
 
 export function openDecisionCount(edition: BriefingEdition, archive: boolean): number {
   if (archive) return 0;
-  return edition.decisions.filter((d) => !d.resolution).length;
+  return edition.decisions.filter((d) => !readStaticResolution(d)).length;
+}
+
+function normRef(value: string | null | undefined): string {
+  return (value ?? "").trim().toLowerCase();
+}
+
+function isManualChoiceKey(key: string): boolean {
+  const k = normRef(key);
+  return k === "manual" || k === "custom";
+}
+
+function liveQuestionOptions(question: LiveQuestionLike | undefined): readonly (readonly [string, string])[] {
+  if (!question) return [];
+  if (normRef(question.kind) === "look") {
+    return [
+      ["ok", "Looks good"],
+      ["change", "Request changes"],
+    ];
+  }
+  return question.choices ?? [];
+}
+
+function isActionableLiveQuestion(question: LiveQuestionLike): boolean {
+  const kind = normRef(question.kind);
+  if (kind === "later") return false;
+  return kind === "look" || (question.choices?.length ?? 0) > 0;
+}
+
+function formatLiveAnswerLabel(
+  question: LiveQuestionLike | undefined,
+  choice: string,
+  note?: string,
+): string {
+  if (isManualChoiceKey(choice)) {
+    const cleanNote = (note ?? "").trim().replace(/\s+/g, " ");
+    if (!cleanNote) return "Manual reply";
+    const preview = cleanNote.length > 72 ? `${cleanNote.slice(0, 71).trimEnd()}…` : cleanNote;
+    return `Manual reply · ${preview}`;
+  }
+  const target = normRef(choice);
+  const matched = liveQuestionOptions(question).find(([key]) => normRef(key) === target);
+  if (matched && matched[1].trim()) return matched[1].trim();
+  return choice.trim() || "Answered";
+}
+
+function formatLiveStageLabel(row: LiveHistoryLike): string {
+  const stage = normRef(row.stage);
+  if (stage === "verified") return "Verified";
+  if (stage === "ack") return "Acknowledged";
+  if (stage === "sent") return "Sent";
+  if (stage === "sending") return "Sending";
+  if (stage === "recorded" || stage === "recording") return "Recorded";
+  if (stage === "progress") return "In progress";
+  if (stage === "proof") return row.receiptOnly ? "Recorded" : "Evidence ready";
+  return "Recorded";
+}
+
+function readStaticResolution(decision: BriefingDecision): BriefingDecisionResolution | null {
+  if (decision.resolution) {
+    return {
+      status: decision.resolution.status || "approved",
+      label: decision.resolution.label || "Resolved",
+    };
+  }
+  const resolved = decision.resolved;
+  if (!resolved) return null;
+  if (typeof resolved === "string") {
+    return { status: "approved", label: resolved.trim() || "Resolved" };
+  }
+  if (typeof resolved === "object") {
+    return {
+      status: resolved.status || "approved",
+      label: resolved.label || "Resolved",
+    };
+  }
+  return { status: "approved", label: "Resolved" };
+}
+
+export function reconcileBriefingDecisions(
+  decisions: readonly BriefingDecision[],
+  live: LiveQuestionsState,
+  options?: ReconcileBriefingOptions,
+): ReconciledBriefingDecisions {
+  const queuedSet = new Set(live.queuedRefs.map(normRef).filter(Boolean));
+  const nonConflictHistory = live.history.filter((h) => normRef(h.stage) !== "conflict");
+
+  const matchedOpenRefs = new Set<string>();
+  const decisionIds = new Set<string>();
+  const decisionTaskIds = new Set<string>();
+
+  const items: ReconciledBriefingDecision[] = decisions.map((decision) => {
+    const idKey = normRef(decision.id);
+    const taskKey = normRef(decision.task_id);
+    if (idKey) decisionIds.add(idKey);
+    if (taskKey) decisionTaskIds.add(taskKey);
+
+    const exactHistory = idKey
+      ? nonConflictHistory.find((h) => normRef(h.ref) === idKey)
+      : undefined;
+    const exactOpen = idKey ? live.open.find((q) => normRef(q.ref) === idKey) : undefined;
+    const taskHistory =
+      !exactHistory && taskKey
+        ? nonConflictHistory.find((h) => (h.question?.refs ?? []).some((r) => normRef(r) === taskKey))
+        : undefined;
+    const taskOpen =
+      !exactOpen && taskKey
+        ? live.open.find((q) => (q.refs ?? []).some((r) => normRef(r) === taskKey))
+        : undefined;
+
+    const openMatch = exactOpen ?? taskOpen;
+    if (openMatch) {
+      const refKey = normRef(openMatch.ref);
+      if (refKey) matchedOpenRefs.add(refKey);
+    }
+
+    const staticRes = readStaticResolution(decision);
+
+    if (exactHistory || (!exactOpen && taskHistory)) {
+      const historyMatch = exactHistory ?? taskHistory!;
+      return {
+        decision,
+        liveStatus: "answered",
+        targetRef: historyMatch.ref || decision.id,
+        actionable: false,
+        waitingOnCoordinator: false,
+        answerLabel: formatLiveAnswerLabel(historyMatch.question, historyMatch.choice, historyMatch.note),
+        stageLabel: formatLiveStageLabel(historyMatch),
+      };
+    }
+
+    const openRefKey = openMatch ? normRef(openMatch.ref) : "";
+    if ((idKey && queuedSet.has(idKey)) || (openRefKey && queuedSet.has(openRefKey))) {
+      const actionable = openMatch ? isActionableLiveQuestion(openMatch) : true;
+      return {
+        decision,
+        liveStatus: "queued",
+        targetRef: openMatch?.ref || decision.id,
+        actionable,
+        waitingOnCoordinator: !actionable,
+      };
+    }
+
+    if (openMatch) {
+      const actionable = isActionableLiveQuestion(openMatch);
+      return {
+        decision,
+        liveStatus: "open",
+        targetRef: openMatch.ref || decision.id,
+        actionable,
+        waitingOnCoordinator: !actionable,
+      };
+    }
+
+    if (staticRes) {
+      return {
+        decision,
+        liveStatus: "answered",
+        targetRef: decision.id,
+        actionable: false,
+        waitingOnCoordinator: false,
+        answerLabel: staticRes.label,
+        resolutionStatus: staticRes.status,
+      };
+    }
+
+    if (live.checked) {
+      return {
+        decision,
+        liveStatus: "closed",
+        targetRef: decision.id,
+        actionable: false,
+        waitingOnCoordinator: false,
+      };
+    }
+
+    return {
+      decision,
+      liveStatus: "open",
+      targetRef: decision.id,
+      actionable: true,
+      waitingOnCoordinator: false,
+    };
+  });
+
+  const includeExtraOpen = options?.includeExtraOpen ?? true;
+  const extraOpenDecisions: LiveQuestionLike[] =
+    live.checked && includeExtraOpen
+      ? live.open.filter((q) => {
+          if (!isActionableLiveQuestion(q)) return false;
+          const qRef = normRef(q.ref);
+          if (qRef && (matchedOpenRefs.has(qRef) || decisionIds.has(qRef) || decisionTaskIds.has(qRef))) {
+            return false;
+          }
+          const qRefs = (q.refs ?? []).map(normRef).filter(Boolean);
+          if (qRefs.some((r) => decisionIds.has(r) || decisionTaskIds.has(r))) {
+            return false;
+          }
+          return true;
+        })
+      : [];
+
+  let liveOpenCount = 0;
+  let queuedCount = 0;
+  let answeredCount = 0;
+  let closedCount = 0;
+  for (const item of items) {
+    if (item.liveStatus === "open") {
+      liveOpenCount++;
+    } else if (item.liveStatus === "queued") {
+      liveOpenCount++;
+      queuedCount++;
+    } else if (item.liveStatus === "answered") {
+      answeredCount++;
+    } else if (item.liveStatus === "closed") {
+      closedCount++;
+    }
+  }
+
+  return {
+    items,
+    liveOpenCount,
+    queuedCount,
+    answeredCount,
+    closedCount,
+    extraOpenDecisions,
+    extraOpenCount: extraOpenDecisions.length,
+  };
 }
 
 export function nextScheduledBangkokSlot(nowMs = Date.now()): { slot: BriefingSlot; label: string } {
@@ -361,10 +643,37 @@ export function nextScheduledBangkokSlot(nowMs = Date.now()): { slot: BriefingSl
   return { slot: "06:00", label: "Tomorrow 06:00 BKK (Morning Briefing)" };
 }
 
-export function editionToMarkdown(edition: BriefingEdition, projectLabel?: string): string {
+export function editionToMarkdown(
+  edition: BriefingEdition,
+  projectLabel?: string,
+  reconciled?: ReconciledBriefingDecisions,
+): string {
   const dateDisplay = edition.date_display || formatDateDisplay(edition.date);
   const headingProject = projectLabel || edition.project;
-  const openCount = edition.decisions.filter((d) => !d.resolution).length;
+  const openCount = reconciled
+    ? reconciled.liveOpenCount + reconciled.extraOpenCount
+    : edition.decisions.filter((d) => !readStaticResolution(d)).length;
+  const decisionLines =
+    reconciled && reconciled.items.length > 0
+      ? reconciled.items.map((item) => {
+          const d = item.decision;
+          if (item.liveStatus === "answered") {
+            return `- **${d.question}** (#${d.pr}) — Answered: ${item.answerLabel ?? "Resolved"}`;
+          }
+          if (item.liveStatus === "closed") {
+            return `- **${d.question}** (#${d.pr}) — Resolved`;
+          }
+          if (item.liveStatus === "queued") {
+            return `- **${d.question}** (#${d.pr}) — Queued to send`;
+          }
+          return `- **${d.question}** (#${d.pr}) — Main recommends ${d.recommendation}`;
+        })
+      : edition.decisions.length > 0
+        ? edition.decisions.map((d) => {
+            const res = readStaticResolution(d);
+            return `- **${d.question}** (#${d.pr}) — ${res ? res.label : "Main recommends " + d.recommendation}`;
+          })
+        : ["- Nothing waiting on you."];
   const lines = [
     `# ${headingProject} — ${edition.title} (${edition.slot} BKK · ${dateDisplay})`,
     `_${edition.subtitle} · ${edition.window.label}_`,
@@ -377,12 +686,7 @@ export function editionToMarkdown(edition: BriefingEdition, projectLabel?: strin
     `- **At risk / Held:** ${edition.headline.kpis.at_risk.value}`,
     "",
     "## Decisions",
-    ...(edition.decisions.length > 0
-      ? edition.decisions.map(
-          (d) =>
-            `- **${d.question}** (#${d.pr}) — ${d.resolution ? d.resolution.label : "Main recommends " + d.recommendation}`,
-        )
-      : ["- Nothing waiting on you."]),
+    ...decisionLines,
     "",
     "## What Moved Since Last Summary",
     ...edition.moved.shipped_to_prod.map(

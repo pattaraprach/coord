@@ -12,6 +12,7 @@ import {
   monthKeyFromDate,
   nextScheduledBangkokSlot,
   openDecisionCount,
+  reconcileBriefingDecisions,
   selectSlotForDay,
   shiftMonth,
 } from "./summary.ts";
@@ -181,4 +182,336 @@ test("exports structured Markdown digest matching executive layout", () => {
   assert.match(md, /Shipped v0\.26\.3/);
   assert.match(md, /Merged #3008/);
   assert.match(md, /## Morning shift plan/);
+});
+
+const middayDecisions = [
+  {
+    id: "T1218M.9",
+    task_id: "W1577",
+    pr: 3184,
+    question: "Ship booking voucher S1–S3 layout fixes now?",
+    recommendation: "Ship S1–S3 now",
+    rationale: "S1–S3 passed all visual checks.",
+    impact_if_deferred: "Delays voucher fix",
+  },
+  {
+    id: "T1218M.10",
+    task_id: "W1452",
+    pr: 3189,
+    question: "Approve automated supplier credit-note reconciliation?",
+    recommendation: "Approve",
+    rationale: "Dry-run matched 100% of invoices.",
+    impact_if_deferred: "Keeps manual reconciliation",
+  },
+  {
+    id: "T1218M.11",
+    task_id: "W1453",
+    pr: 3192,
+    question: "Roll out unified guest name formatting everywhere?",
+    recommendation: "Everywhere",
+    rationale: "Matches vouchers and manifests.",
+    impact_if_deferred: "Names stay inconsistent",
+  },
+];
+
+test("reconciles all 3 midday decisions against live history with clean labels and zero open", () => {
+  const reconciled = reconcileBriefingDecisions(middayDecisions, {
+    checked: true,
+    open: [],
+    queuedRefs: [],
+    history: [
+      {
+        ref: " t1218m.9 ",
+        stage: "ack",
+        choice: "s1-s3",
+        note: "",
+        question: {
+          ref: "T1218M.9",
+          title: "Ship booking voucher S1–S3?",
+          kind: "q",
+          choices: [
+            ["s1-s3", "Ship S1–S3 now"],
+            ["wait", "Wait for S4"],
+          ],
+          refs: ["W1577"],
+        },
+      },
+      {
+        ref: "T1218M.10",
+        stage: "verified",
+        choice: "approve",
+        note: "",
+        question: {
+          ref: "T1218M.10",
+          title: "Approve credit-note reconciliation?",
+          kind: "q",
+          choices: [
+            ["approve", "Approve"],
+            ["hold", "Hold"],
+          ],
+          refs: ["W1452"],
+        },
+      },
+      {
+        ref: "OTHER-REF",
+        stage: "sent",
+        choice: "everywhere",
+        note: "",
+        question: {
+          ref: "OTHER-REF",
+          title: "Guest name formatting",
+          kind: "q",
+          choices: [
+            ["everywhere", "Everywhere"],
+            ["vouchers", "Vouchers only"],
+          ],
+          refs: [" w1453 "],
+        },
+      },
+    ],
+  });
+
+  assert.equal(reconciled.liveOpenCount, 0);
+  assert.equal(reconciled.answeredCount, 3);
+  assert.equal(reconciled.closedCount, 0);
+  assert.equal(reconciled.extraOpenCount, 0);
+  assert.deepEqual(
+    reconciled.items.map((item) => ({
+      id: item.decision.id,
+      status: item.liveStatus,
+      answer: item.answerLabel,
+      stage: item.stageLabel,
+    })),
+    [
+      { id: "T1218M.9", status: "answered", answer: "Ship S1–S3 now", stage: "Acknowledged" },
+      { id: "T1218M.10", status: "answered", answer: "Approve", stage: "Verified" },
+      { id: "T1218M.11", status: "answered", answer: "Everywhere", stage: "Sent" },
+    ],
+  );
+});
+
+test("reconciles partial answered, open, queued draft, coordinator-prep, conflict, and closed decisions", () => {
+  const decisions = [
+    ...middayDecisions,
+    {
+      id: "T1218M.3",
+      task_id: "W1401",
+      pr: 3110,
+      question: "Keep overnight retry backoff at 30s?",
+      recommendation: "Keep 30s",
+      rationale: "Superseded before midday.",
+      impact_if_deferred: "No impact",
+    },
+    {
+      id: "T1218M.4",
+      task_id: "W1402",
+      pr: 3112,
+      question: "Waiting on coordinator options",
+      recommendation: "Wait",
+      rationale: "Coordinator still drafting options.",
+      impact_if_deferred: "None",
+    },
+  ];
+
+  const reconciled = reconcileBriefingDecisions(decisions, {
+    checked: true,
+    queuedRefs: ["t1218m.10"],
+    open: [
+      {
+        ref: "T1218M.9",
+        title: "Ship S1–S3?",
+        kind: "q",
+        choices: [["s1-s3", "Ship S1–S3 now"]],
+        refs: ["W1577"],
+      },
+      {
+        ref: "T1218M.10",
+        title: "Approve credit-note reconciliation?",
+        kind: "q",
+        choices: [["approve", "Approve"]],
+        refs: ["W1452"],
+      },
+      {
+        ref: "T1218M.4",
+        title: "Waiting on coordinator options",
+        kind: "q",
+        choices: [],
+        refs: ["W1402"],
+      },
+    ],
+    history: [
+      // Conflict row must be ignored so T1218M.9 stays open
+      {
+        ref: "T1218M.9",
+        stage: "conflict",
+        choice: "s1-s3",
+        question: {
+          ref: "T1218M.9",
+          title: "Ship S1–S3?",
+          kind: "q",
+          choices: [["s1-s3", "Ship S1–S3 now"]],
+          refs: ["W1577"],
+        },
+      },
+      {
+        ref: "T1218M.11",
+        stage: "sending",
+        choice: "everywhere",
+        question: {
+          ref: "T1218M.11",
+          title: "Guest name formatting",
+          kind: "q",
+          choices: [["everywhere", "Everywhere"]],
+          refs: ["W1453"],
+        },
+      },
+    ],
+  });
+
+  const byId = Object.fromEntries(reconciled.items.map((item) => [item.decision.id, item]));
+  assert.equal(byId["T1218M.9"].liveStatus, "open");
+  assert.equal(byId["T1218M.9"].targetRef, "T1218M.9");
+  assert.equal(byId["T1218M.9"].actionable, true);
+  assert.equal(byId["T1218M.9"].waitingOnCoordinator, false);
+
+  assert.equal(byId["T1218M.10"].liveStatus, "queued");
+  assert.equal(byId["T1218M.10"].targetRef, "T1218M.10");
+
+  assert.equal(byId["T1218M.11"].liveStatus, "answered");
+  assert.equal(byId["T1218M.11"].answerLabel, "Everywhere");
+  assert.equal(byId["T1218M.11"].stageLabel, "Sending");
+
+  assert.equal(byId["T1218M.3"].liveStatus, "closed");
+
+  assert.equal(byId["T1218M.4"].liveStatus, "open");
+  assert.equal(byId["T1218M.4"].actionable, false);
+  assert.equal(byId["T1218M.4"].waitingOnCoordinator, true);
+  assert.equal(byId["T1218M.4"].targetRef, "T1218M.4");
+
+  assert.equal(reconciled.liveOpenCount, 3); // 2 open + 1 queued
+  assert.equal(reconciled.queuedCount, 1);
+  assert.equal(reconciled.answeredCount, 1);
+  assert.equal(reconciled.closedCount, 1);
+});
+
+test("formats manual and custom replies cleanly with note preview", () => {
+  const reconciled = reconcileBriefingDecisions(middayDecisions.slice(0, 2), {
+    checked: true,
+    open: [],
+    queuedRefs: [],
+    history: [
+      {
+        ref: "T1218M.9",
+        stage: "recorded",
+        choice: "manual",
+        note: "Hold until Monday",
+        question: {
+          ref: "T1218M.9",
+          title: "Ship S1–S3?",
+          kind: "q",
+          choices: [["s1-s3", "Ship S1–S3 now"]],
+          refs: ["W1577"],
+        },
+      },
+      {
+        ref: "T1218M.10",
+        stage: "ack",
+        choice: "custom",
+        note: "   ",
+        question: {
+          ref: "T1218M.10",
+          title: "Approve credit-note reconciliation?",
+          kind: "q",
+          choices: [["approve", "Approve"]],
+          refs: ["W1452"],
+        },
+      },
+    ],
+  });
+
+  assert.equal(reconciled.items[0].liveStatus, "answered");
+  assert.equal(reconciled.items[0].answerLabel, "Manual reply · Hold until Monday");
+  assert.equal(reconciled.items[0].stageLabel, "Recorded");
+
+  assert.equal(reconciled.items[1].liveStatus, "answered");
+  assert.equal(reconciled.items[1].answerLabel, "Manual reply");
+  assert.equal(reconciled.items[1].stageLabel, "Acknowledged");
+});
+
+test("detects extraOpenDecisions opened after publish and respects unchecked/static fallbacks", () => {
+  const live = {
+    checked: true,
+    queuedRefs: [],
+    history: [],
+    open: [
+      {
+        ref: "T1218M.9",
+        title: "Already listed",
+        kind: "q",
+        choices: [["s1-s3", "Ship S1–S3 now"]],
+        refs: ["W1577"],
+      },
+      {
+        ref: "T1218M.12",
+        title: "Enable PDF watermark on draft itineraries?",
+        kind: "q",
+        choices: [
+          ["yes", "Yes"],
+          ["no", "No"],
+        ],
+        refs: ["W1600"],
+      },
+      {
+        ref: "L9",
+        title: "Visual check on voucher header",
+        kind: "look",
+        choices: [],
+        refs: ["W1601"],
+      },
+      {
+        ref: "P4",
+        title: "Parked idea for next quarter",
+        kind: "later",
+        choices: [["ok", "OK"]],
+        refs: ["W1602"],
+      },
+      {
+        ref: "T1218M.13",
+        title: "Coordinator prep without choices",
+        kind: "q",
+        choices: [],
+        refs: ["W1603"],
+      },
+    ],
+  };
+
+  const latest = reconcileBriefingDecisions(middayDecisions.slice(0, 1), live, {
+    includeExtraOpen: true,
+  });
+  assert.deepEqual(
+    latest.extraOpenDecisions.map((q) => q.ref),
+    ["T1218M.12", "L9"],
+  );
+  assert.equal(latest.extraOpenCount, 2);
+
+  const earlier = reconcileBriefingDecisions(middayDecisions.slice(0, 1), live, {
+    includeExtraOpen: false,
+  });
+  assert.equal(earlier.extraOpenCount, 0);
+
+  const unchecked = reconcileBriefingDecisions(
+    [
+      middayDecisions[0],
+      { ...middayDecisions[1], resolved: true },
+      { ...middayDecisions[2], resolution: { status: "held", label: "Held until Monday" } },
+    ],
+    { checked: false, open: [], history: [], queuedRefs: [] },
+  );
+  assert.equal(unchecked.items[0].liveStatus, "open");
+  assert.equal(unchecked.items[1].liveStatus, "answered");
+  assert.equal(unchecked.items[1].answerLabel, "Resolved");
+  assert.equal(unchecked.items[2].liveStatus, "answered");
+  assert.equal(unchecked.items[2].answerLabel, "Held until Monday");
+  assert.equal(unchecked.liveOpenCount, 1);
+  assert.equal(unchecked.extraOpenCount, 0);
 });

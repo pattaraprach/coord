@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   Archive,
@@ -26,6 +26,7 @@ import {
 import type { Navigate } from "@/components/Briefing";
 import { api } from "@/components/Owner";
 import { Button } from "@/components/ui/button";
+import { Answers } from "@/questions/state";
 import {
   BRIEFING_SLOTS,
   buildMonthGrid,
@@ -38,14 +39,13 @@ import {
   isArchiveDate,
   monthKeyFromDate,
   nextScheduledBangkokSlot,
-  openDecisionCount,
+  reconcileBriefingDecisions,
   selectSlotForDay,
   shiftMonth,
   slotDisplay,
   slotKind,
   slotLabel,
   slotTitle,
-  type BriefingDecision,
   type BriefingEdition,
   type BriefingReadResponse,
   type BriefingSlot,
@@ -53,6 +53,9 @@ import {
   type BriefingsDayResponse,
   type BriefingsSearchResponse,
   type EditionKind,
+  type LiveQuestionsState,
+  type ReconciledBriefingDecision,
+  type ReconciledBriefingDecisions,
 } from "@/lib/summary";
 
 export interface SummaryPageProps {
@@ -66,6 +69,9 @@ export interface SummaryPageProps {
 const badgeBase =
   "inline-flex items-center gap-1 rounded-sm border px-1.5 py-0.5 text-[11px] font-semibold leading-snug whitespace-nowrap";
 
+const badgeWrapBase =
+  "inline-flex max-w-full items-center gap-1 rounded-sm border px-1.5 py-0.5 text-[11px] font-semibold leading-snug whitespace-normal break-words [overflow-wrap:anywhere]";
+
 const badgeTone = {
   neutral: `${badgeBase} border-border/70 bg-muted text-muted-foreground`,
   outline: `${badgeBase} border-border bg-transparent text-foreground`,
@@ -73,6 +79,13 @@ const badgeTone = {
   attention: `${badgeBase} border-attention/35 bg-attention-soft text-attention-ink`,
   blocked: `${badgeBase} border-blocked/35 bg-blocked-soft text-blocked-ink`,
   exception: `${badgeBase} border-exception/35 bg-exception-soft text-exception-ink`,
+} as const;
+
+const badgeToneWrap = {
+  neutral: `${badgeWrapBase} border-border/70 bg-muted text-muted-foreground`,
+  progress: `${badgeWrapBase} border-progress/30 bg-progress-soft text-progress-ink`,
+  attention: `${badgeWrapBase} border-attention/35 bg-attention-soft text-attention-ink`,
+  blocked: `${badgeWrapBase} border-blocked/35 bg-blocked-soft text-blocked-ink`,
 } as const;
 
 type BadgeTone = keyof typeof badgeTone;
@@ -122,6 +135,7 @@ export function SummaryPage({
   go,
   onUnreadChange,
 }: SummaryPageProps) {
+  const desk = useContext(Answers);
   const [day, setDay] = useState<BriefingsDayResponse | null>(null);
   const [activeSlot, setActiveSlot] = useState<BriefingSlot | null>(null);
   const [loading, setLoading] = useState(Boolean(token));
@@ -251,6 +265,46 @@ export function SummaryPage({
   const activeSlotState = day && activeSlot ? day.slots[activeSlot] ?? null : null;
   const viewingMissedSlot = Boolean(!activeEdition && activeSlot && activeSlotState?.status === "missed");
   const isArchive = day ? isArchiveDate(day.date, day.today_date) : false;
+
+  const liveQuestions = useMemo<LiveQuestionsState>(
+    () =>
+      desk
+        ? {
+            checked: Boolean(desk.data.checked),
+            open: desk.questions,
+            history: desk.history,
+            queuedRefs: desk.queue.map((q) => q.ref),
+          }
+        : { checked: false, open: [], history: [], queuedRefs: [] },
+    [desk],
+  );
+
+  const latestTodaySlot = useMemo<BriefingSlot | null>(() => {
+    if (!day || isArchive || day.editions.length === 0) return null;
+    return [...day.editions].sort((a, b) => b.slot.localeCompare(a.slot))[0].slot;
+  }, [day, isArchive]);
+
+  const isLatestTodayEdition = Boolean(
+    !isArchive && activeEdition && latestTodaySlot && activeEdition.slot === latestTodaySlot,
+  );
+
+  const activeReconciled = useMemo<ReconciledBriefingDecisions | null>(() => {
+    if (!activeEdition) return null;
+    return reconcileBriefingDecisions(activeEdition.decisions, liveQuestions, {
+      includeExtraOpen: isLatestTodayEdition,
+    });
+  }, [activeEdition, liveQuestions, isLatestTodayEdition]);
+
+  const openQuestionTarget = useCallback(
+    (targetRef: string) => {
+      if (desk && targetRef) {
+        desk.open(targetRef);
+      } else {
+        go("questions");
+      }
+    },
+    [desk, go],
+  );
 
   const openDrawer = useCallback(() => {
     if (day) setCalendarMonth(monthKeyFromDate(day.date || day.today_date));
@@ -392,7 +446,11 @@ export function SummaryPage({
 
   const handleCopyMarkdown = async () => {
     if (!activeEdition) return;
-    const md = editionToMarkdown(activeEdition, projectName || activeEdition.project);
+    const md = editionToMarkdown(
+      activeEdition,
+      projectName || activeEdition.project,
+      !isArchive ? activeReconciled ?? undefined : undefined,
+    );
     try {
       if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(md);
       setCopied(true);
@@ -422,63 +480,136 @@ export function SummaryPage({
   const displayDateShort =
     activeEdition?.date_short || (day?.date ? formatDateShort(day.date) : "");
 
-  const renderDecisionItem = (decision: BriefingDecision, archive: boolean) => {
-    const resolved = Boolean(archive || decision.resolution);
-    const resStatus = decision.resolution?.status === "held" ? "held" : "approved";
-    const resLabel = decision.resolution?.label || "Resolved in archive";
-    return (
-      <li
-        key={decision.id}
-        className={
-          "flex flex-col gap-1.5 border-t border-border/60 px-3.5 py-2.5 first:border-t-0" +
-          (resolved ? " bg-muted/55" : "")
-        }
-      >
-        <div className="flex items-start justify-between gap-2">
-          <p className="text-[13px] font-semibold leading-snug text-foreground">{decision.question}</p>
-          <span className="inline-flex shrink-0 items-center gap-1">
-            <span className={`${badgeTone.outline} font-mono tabular`}>#{decision.pr}</span>
-            <span className={`${badgeTone.neutral} font-mono tabular`}>{decision.task_id}</span>
-          </span>
-        </div>
-        <div className="text-[12px] leading-snug text-muted-foreground">
-          <span className={`${badgeTone.progress} mr-1.5 align-baseline`}>
-            Main: {decision.recommendation}
-          </span>
-          <span>{decision.rationale}</span>
-        </div>
-        {!resolved && (
-          <div className="text-[11.5px] font-medium text-attention-ink">
-            If deferred: {decision.impact_if_deferred}
+  const renderDecisionItem = (item: ReconciledBriefingDecision, archive: boolean) => {
+    const { decision, liveStatus, targetRef, waitingOnCoordinator, answerLabel, stageLabel, resolutionStatus } = item;
+
+    if (archive) {
+      const resStatus = (decision.resolution?.status ?? resolutionStatus) === "held" ? "held" : "approved";
+      const resLabel = decision.resolution?.label || answerLabel || "Resolved in archive";
+      return (
+        <li
+          key={decision.id}
+          className="flex min-w-0 flex-col gap-1.5 border-t border-border/60 bg-muted/55 px-3.5 py-2.5 first:border-t-0"
+        >
+          <div className="flex min-w-0 flex-wrap items-start justify-between gap-x-2 gap-y-1">
+            <p className="min-w-0 flex-1 text-[13px] font-semibold leading-snug text-foreground break-words [overflow-wrap:anywhere]">
+              {decision.question}
+            </p>
+            <span className="inline-flex shrink-0 flex-wrap items-center gap-1">
+              <span className={`${badgeTone.outline} font-mono tabular`}>#{decision.pr}</span>
+              <span className={`${badgeTone.neutral} font-mono tabular`}>{decision.task_id}</span>
+            </span>
           </div>
-        )}
-        {resolved ? (
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border/60 bg-background px-2.5 py-1.5 text-[11.5px]">
-            <span className="inline-flex items-center gap-1.5 font-medium text-foreground">
+          <div className="min-w-0 text-[12px] leading-snug text-muted-foreground break-words [overflow-wrap:anywhere]">
+            <span className={`${badgeToneWrap.progress} mr-1.5 align-baseline`}>
+              Main: {decision.recommendation}
+            </span>
+            <span>{decision.rationale}</span>
+          </div>
+          <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-md border border-border/60 bg-background px-2.5 py-1.5 text-[11.5px]">
+            <span className="inline-flex min-w-0 flex-wrap items-center gap-1.5 font-medium text-foreground">
               <span className={resStatus === "held" ? badgeTone.attention : badgeTone.progress}>
                 {resStatus === "held" ? "Held" : "Approved"}
               </span>
-              <span>{resLabel}</span>
+              <span className="min-w-0 break-words [overflow-wrap:anywhere]">{resLabel}</span>
             </span>
-            <span className="text-muted-foreground">Read-only archive</span>
+            <span className="shrink-0 text-muted-foreground">Read-only archive</span>
           </div>
-        ) : (
-          <div className="flex flex-wrap items-center gap-1.5 pt-0.5 print:hidden">
+        </li>
+      );
+    }
+
+    if (liveStatus === "answered") {
+      const isHeld = resolutionStatus === "held";
+      return (
+        <li
+          key={decision.id}
+          className="flex min-w-0 flex-col gap-1.5 border-t border-border/60 bg-muted/45 px-3.5 py-2 first:border-t-0"
+        >
+          <div className="flex min-w-0 flex-wrap items-start justify-between gap-x-2 gap-y-1">
+            <p className="flex min-w-0 flex-1 items-start gap-1.5 text-[12.5px] font-medium leading-snug text-muted-foreground break-words [overflow-wrap:anywhere]">
+              <CheckCircle2 className="mt-0.5 size-3.5 shrink-0 text-progress-ink" aria-hidden />
+              <span className="min-w-0">{decision.question}</span>
+            </p>
+            <span className="inline-flex shrink-0 flex-wrap items-center gap-1">
+              <span className={`${badgeTone.outline} font-mono tabular`}>#{decision.pr}</span>
+              <span className={`${badgeTone.neutral} font-mono tabular`}>{decision.task_id}</span>
+            </span>
+          </div>
+          <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 pl-5 text-[11.5px]">
+            <span className={isHeld ? badgeToneWrap.attention : badgeToneWrap.progress}>
+              {isHeld ? "Held" : "Answered"} · {answerLabel || "Resolved"}
+            </span>
+            {stageLabel && (
+              <span className="shrink-0 text-[11px] text-muted-foreground">{stageLabel}</span>
+            )}
+          </div>
+        </li>
+      );
+    }
+
+    if (liveStatus === "closed") {
+      return (
+        <li
+          key={decision.id}
+          className="flex min-w-0 flex-col gap-1.5 border-t border-border/60 bg-muted/45 px-3.5 py-2 first:border-t-0"
+        >
+          <div className="flex min-w-0 flex-wrap items-start justify-between gap-x-2 gap-y-1">
+            <p className="flex min-w-0 flex-1 items-start gap-1.5 text-[12.5px] font-medium leading-snug text-muted-foreground break-words [overflow-wrap:anywhere]">
+              <Check className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+              <span className="min-w-0">{decision.question}</span>
+            </p>
+            <span className="inline-flex shrink-0 flex-wrap items-center gap-1">
+              <span className={`${badgeTone.outline} font-mono tabular`}>#{decision.pr}</span>
+              <span className={`${badgeTone.neutral} font-mono tabular`}>{decision.task_id}</span>
+            </span>
+          </div>
+          <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 pl-5 text-[11.5px]">
+            <span className={badgeTone.neutral}>Resolved</span>
+            <span className="shrink-0 text-[11px] text-muted-foreground">No longer open in Questions</span>
+          </div>
+        </li>
+      );
+    }
+
+    if (liveStatus === "queued") {
+      return (
+        <li
+          key={decision.id}
+          className="flex min-w-0 flex-col gap-1.5 border-t border-border/60 bg-blocked-soft/40 px-3.5 py-2.5 first:border-t-0"
+        >
+          <div className="flex min-w-0 flex-wrap items-start justify-between gap-x-2 gap-y-1">
+            <p className="min-w-0 flex-1 text-[13px] font-semibold leading-snug text-foreground break-words [overflow-wrap:anywhere]">
+              {decision.question}
+            </p>
+            <span className="inline-flex shrink-0 flex-wrap items-center gap-1">
+              <span className={`${badgeTone.outline} font-mono tabular`}>#{decision.pr}</span>
+              <span className={`${badgeTone.neutral} font-mono tabular`}>{decision.task_id}</span>
+            </span>
+          </div>
+          <div className="min-w-0 text-[12px] leading-snug text-muted-foreground break-words [overflow-wrap:anywhere]">
+            <span className={`${badgeToneWrap.progress} mr-1.5 align-baseline`}>
+              Main: {decision.recommendation}
+            </span>
+            <span>{decision.rationale}</span>
+          </div>
+          <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 pt-0.5 print:hidden">
+            <span className={badgeTone.blocked}>Queued to send</span>
             {questionsEnabled ? (
               <Button
                 type="button"
                 size="xs"
-                variant="default"
-                onClick={() => go("questions")}
+                variant="outline"
+                onClick={() => openQuestionTarget(targetRef)}
               >
-                Open in Questions
+                Review in Questions
                 <ArrowRight className="size-3" />
               </Button>
             ) : (
               <Button
                 type="button"
                 size="xs"
-                variant="default"
+                variant="outline"
                 onClick={() => go("work", decision.task_id)}
               >
                 Open in Work
@@ -486,26 +617,113 @@ export function SummaryPage({
               </Button>
             )}
           </div>
-        )}
+        </li>
+      );
+    }
+
+    return (
+      <li
+        key={decision.id}
+        className="flex min-w-0 flex-col gap-1.5 border-t border-border/60 px-3.5 py-2.5 first:border-t-0"
+      >
+        <div className="flex min-w-0 flex-wrap items-start justify-between gap-x-2 gap-y-1">
+          <p className="min-w-0 flex-1 text-[13px] font-semibold leading-snug text-foreground break-words [overflow-wrap:anywhere]">
+            {decision.question}
+          </p>
+          <span className="inline-flex shrink-0 flex-wrap items-center gap-1">
+            <span className={`${badgeTone.outline} font-mono tabular`}>#{decision.pr}</span>
+            <span className={`${badgeTone.neutral} font-mono tabular`}>{decision.task_id}</span>
+          </span>
+        </div>
+        <div className="min-w-0 text-[12px] leading-snug text-muted-foreground break-words [overflow-wrap:anywhere]">
+          <span className={`${badgeToneWrap.progress} mr-1.5 align-baseline`}>
+            Main: {decision.recommendation}
+          </span>
+          <span>{decision.rationale}</span>
+        </div>
+        <div className="min-w-0 text-[11.5px] font-medium text-attention-ink break-words [overflow-wrap:anywhere]">
+          If deferred: {decision.impact_if_deferred}
+        </div>
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5 pt-0.5 print:hidden">
+          {questionsEnabled ? (
+            <Button
+              type="button"
+              size="xs"
+              variant="default"
+              onClick={() => openQuestionTarget(targetRef)}
+            >
+              Open in Questions
+              <ArrowRight className="size-3" />
+            </Button>
+          ) : (
+            <Button
+              type="button"
+              size="xs"
+              variant="default"
+              onClick={() => go("work", decision.task_id)}
+            >
+              Open in Work
+              <ArrowRight className="size-3" />
+            </Button>
+          )}
+          {waitingOnCoordinator && (
+            <span className={badgeTone.neutral}>Awaiting coordinator options</span>
+          )}
+        </div>
       </li>
     );
   };
 
   const renderEditionBody = (edition: BriefingEdition) => {
-    const openDecs = openDecisionCount(edition, isArchive);
+    const reconciled =
+      activeReconciled ??
+      reconcileBriefingDecisions(edition.decisions, liveQuestions, {
+        includeExtraOpen: isLatestTodayEdition,
+      });
     const totalDecs = edition.decisions.length;
+    const extraOpenCount = isArchive ? 0 : reconciled.extraOpenCount;
+    const liveOpenTotal = isArchive ? 0 : reconciled.liveOpenCount + extraOpenCount;
+    const allEditionResolved = !isArchive && totalDecs > 0 && liveOpenTotal === 0;
     const isRead = Boolean(edition.read);
     const readLabel = formatReadTimestamp(edition.read_at);
-    const needsVal = isArchive ? (totalDecs > 0 ? `${totalDecs} done` : "0") : String(openDecs);
+    const needsVal = isArchive ? (totalDecs > 0 ? `${totalDecs} done` : "0") : String(liveOpenTotal);
     const needsNote = isArchive
       ? totalDecs > 0
         ? `Resolved on ${displayDateShort}`
         : "None open"
-      : totalDecs === 0
-        ? edition.headline.kpis.needs_ok.note
-        : openDecs === 0
-          ? "All answered"
-          : edition.headline.kpis.needs_ok.note;
+      : allEditionResolved
+        ? reconciled.answeredCount === totalDecs
+          ? `All ${totalDecs} answered`
+          : "All resolved"
+        : liveOpenTotal === 0
+          ? edition.headline.kpis.needs_ok.note || "None open"
+          : reconciled.liveOpenCount === 0 && extraOpenCount > 0
+            ? `${extraOpenCount} new since ${edition.slot}`
+            : reconciled.queuedCount > 0 &&
+                reconciled.queuedCount === reconciled.liveOpenCount &&
+                extraOpenCount === 0
+              ? `${reconciled.queuedCount} queued to send`
+              : extraOpenCount > 0
+                ? `${reconciled.liveOpenCount} open · +${extraOpenCount} new`
+                : reconciled.answeredCount > 0 || reconciled.closedCount > 0
+                  ? `${reconciled.liveOpenCount} of ${totalDecs} open`
+                  : edition.headline.kpis.needs_ok.note;
+    const decisionsHeaderBadgeTone: BadgeTone = isArchive
+      ? "neutral"
+      : reconciled.liveOpenCount > 0 || (totalDecs === 0 && extraOpenCount > 0)
+        ? "attention"
+        : "progress";
+    const decisionsHeaderBadgeText = isArchive
+      ? `Resolved · ${displayDateShort}`
+      : totalDecs === 0 && extraOpenCount > 0
+        ? `${extraOpenCount} new`
+        : reconciled.liveOpenCount === 0
+          ? reconciled.answeredCount === totalDecs
+            ? `All ${totalDecs} answered`
+            : "All resolved"
+          : reconciled.liveOpenCount < totalDecs
+            ? `${reconciled.liveOpenCount} of ${totalDecs} open`
+            : `${reconciled.liveOpenCount} open`;
     const hasHighRisk =
       !isArchive &&
       edition.risks.some((r) => r.status === "host" || r.status === "held" || r.status === "failed");
@@ -516,12 +734,12 @@ export function SummaryPage({
 
     return (
       <>
-        <section className="coord-panel overflow-hidden" aria-label="Executive headline">
+        <section className="coord-panel w-full min-w-0 overflow-hidden" aria-label="Executive headline">
           {isArchive && (
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/60 bg-accent px-4 py-1.5 text-xs font-medium text-foreground">
-              <span className="inline-flex flex-wrap items-center gap-1.5">
+            <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 border-b border-border/60 bg-accent px-4 py-1.5 text-xs font-medium text-foreground">
+              <span className="inline-flex min-w-0 flex-wrap items-center gap-1.5">
                 <Archive className="size-3.5 shrink-0" aria-hidden />
-                <span>
+                <span className="min-w-0 break-words">
                   Viewing archive · <strong>{displayDateLabel}</strong> ·{" "}
                   {edition.slot_display || slotDisplay(edition.slot)}
                 </span>
@@ -533,6 +751,7 @@ export function SummaryPage({
                 type="button"
                 size="xs"
                 variant="outline"
+                className="shrink-0"
                 onClick={() => void loadDay(day?.today_date, undefined)}
               >
                 Back to today
@@ -540,27 +759,29 @@ export function SummaryPage({
             </div>
           )}
 
-          <div className="flex flex-col gap-2.5 px-4 py-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <div className="flex min-w-0 flex-col gap-2.5 px-4 py-3">
+            <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+              <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
                 <span
                   className={
-                    "inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11.5px] font-semibold " +
+                    "inline-flex max-w-full items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11.5px] font-semibold " +
                     editionBadgeClass(edition.edition_kind)
                   }
                 >
-                  <EditionIcon kind={edition.edition_kind} className="size-3" />
+                  <EditionIcon kind={edition.edition_kind} className="size-3 shrink-0" />
                   <span className="tabular">{edition.slot}</span> · {edition.title}
                 </span>
-                <span className="text-xs text-muted-foreground">{edition.subtitle}</span>
-                <span className="text-xs text-muted-foreground/90 tabular">
+                <span className="min-w-0 text-xs text-muted-foreground break-words">
+                  {edition.subtitle}
+                </span>
+                <span className="min-w-0 text-xs text-muted-foreground/90 tabular break-words">
                   <span className="hidden sm:inline">· </span>
                   {edition.window.label}
                   {edition.published_display ? ` · Published ${edition.published_display}` : ""}
                 </span>
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex min-w-0 flex-wrap items-center gap-2">
                 {edition.next_slot?.countdown_label && (
                   <span className="text-xs text-muted-foreground tabular">
                     Next: {edition.next_slot.countdown_label}
@@ -572,7 +793,7 @@ export function SummaryPage({
                   disabled={readBusyId === edition.edition_id}
                   onClick={() => void toggleRead(edition)}
                   className={
-                    "inline-flex cursor-pointer items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11.5px] font-medium transition-colors print:hidden " +
+                    "inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11.5px] font-medium transition-colors print:hidden " +
                     (isRead
                       ? "border-progress/35 bg-progress-soft text-progress-ink"
                       : "border-border bg-transparent text-muted-foreground hover:bg-muted hover:text-foreground")
@@ -584,22 +805,22 @@ export function SummaryPage({
               </div>
             </div>
 
-            <h1 className="m-0 max-w-[105ch] text-[clamp(1rem,1.25vw,1.125rem)] font-semibold leading-snug tracking-tight text-foreground">
+            <h1 className="m-0 min-w-0 max-w-[105ch] text-[clamp(1rem,1.25vw,1.125rem)] font-semibold leading-snug tracking-tight text-foreground break-words [overflow-wrap:anywhere]">
               {edition.headline.takeaway}
             </h1>
 
             <div
-              className="grid grid-cols-2 gap-2 border-t border-border/60 pt-2.5 md:grid-cols-4"
+              className="grid min-w-0 grid-cols-2 gap-2 border-t border-border/60 pt-2.5 lg:grid-cols-4"
               role="group"
               aria-label="Delta summary metrics"
             >
               <button
                 type="button"
                 onClick={() => jumpToSection("sec-moved")}
-                className="flex min-w-0 cursor-pointer items-center justify-between gap-2 rounded-lg border border-progress/30 bg-progress-soft px-3 py-2 text-left transition-colors hover:border-progress/50 max-[440px]:flex-col max-[440px]:items-start max-[440px]:gap-0.5"
+                className="flex min-w-0 cursor-pointer items-center justify-between gap-2 overflow-hidden rounded-lg border border-progress/30 bg-progress-soft px-2.5 py-2 text-left transition-colors hover:border-progress/50 xl:px-3 max-[440px]:flex-col max-[440px]:items-start max-[440px]:gap-0.5"
               >
-                <span className="flex min-w-0 flex-col">
-                  <span className="text-[11px] font-semibold text-progress-ink whitespace-nowrap">
+                <span className="flex min-w-0 flex-1 flex-col">
+                  <span className="truncate text-[11px] font-semibold text-progress-ink">
                     Live in prod
                   </span>
                   <span className="truncate text-[11px] text-muted-foreground">
@@ -614,10 +835,10 @@ export function SummaryPage({
               <button
                 type="button"
                 onClick={() => jumpToSection("sec-moved")}
-                className="flex min-w-0 cursor-pointer items-center justify-between gap-2 rounded-lg border border-border/70 bg-muted px-3 py-2 text-left transition-colors hover:border-border max-[440px]:flex-col max-[440px]:items-start max-[440px]:gap-0.5"
+                className="flex min-w-0 cursor-pointer items-center justify-between gap-2 overflow-hidden rounded-lg border border-border/70 bg-muted px-2.5 py-2 text-left transition-colors hover:border-border xl:px-3 max-[440px]:flex-col max-[440px]:items-start max-[440px]:gap-0.5"
               >
-                <span className="flex min-w-0 flex-col">
-                  <span className="text-[11px] font-semibold text-muted-foreground whitespace-nowrap">
+                <span className="flex min-w-0 flex-1 flex-col">
+                  <span className="truncate text-[11px] font-semibold text-muted-foreground">
                     Merged since last
                   </span>
                   <span className="truncate text-[11px] text-muted-foreground">
@@ -633,17 +854,23 @@ export function SummaryPage({
                 type="button"
                 onClick={() => jumpToSection("sec-decisions")}
                 className={
-                  "flex min-w-0 cursor-pointer items-center justify-between gap-2 rounded-lg border px-3 py-2 text-left transition-colors max-[440px]:flex-col max-[440px]:items-start max-[440px]:gap-0.5 " +
-                  (!isArchive && openDecs > 0
+                  "flex min-w-0 cursor-pointer items-center justify-between gap-2 overflow-hidden rounded-lg border px-2.5 py-2 text-left transition-colors xl:px-3 max-[440px]:flex-col max-[440px]:items-start max-[440px]:gap-0.5 " +
+                  (!isArchive && liveOpenTotal > 0
                     ? "border-attention/35 bg-attention-soft hover:border-attention/60"
-                    : "border-border/70 bg-muted hover:border-border")
+                    : allEditionResolved
+                      ? "border-progress/30 bg-progress-soft hover:border-progress/50"
+                      : "border-border/70 bg-muted hover:border-border")
                 }
               >
-                <span className="flex min-w-0 flex-col">
+                <span className="flex min-w-0 flex-1 flex-col">
                   <span
                     className={
-                      "text-[11px] font-semibold whitespace-nowrap " +
-                      (!isArchive && openDecs > 0 ? "text-attention-ink" : "text-muted-foreground")
+                      "truncate text-[11px] font-semibold " +
+                      (!isArchive && liveOpenTotal > 0
+                        ? "text-attention-ink"
+                        : allEditionResolved
+                          ? "text-progress-ink"
+                          : "text-muted-foreground")
                     }
                   >
                     {isArchive ? "Decisions" : "Needs your OK"}
@@ -653,7 +880,11 @@ export function SummaryPage({
                 <span
                   className={
                     "shrink-0 text-[17px] font-bold leading-none tracking-tight tabular max-[440px]:order-first max-[440px]:text-base " +
-                    (!isArchive && openDecs > 0 ? "text-attention-ink" : "text-foreground")
+                    (!isArchive && liveOpenTotal > 0
+                      ? "text-attention-ink"
+                      : allEditionResolved
+                        ? "text-progress-ink"
+                        : "text-foreground")
                   }
                 >
                   {needsVal}
@@ -664,16 +895,16 @@ export function SummaryPage({
                 type="button"
                 onClick={() => jumpToSection("sec-risks")}
                 className={
-                  "flex min-w-0 cursor-pointer items-center justify-between gap-2 rounded-lg border px-3 py-2 text-left transition-colors max-[440px]:flex-col max-[440px]:items-start max-[440px]:gap-0.5 " +
+                  "flex min-w-0 cursor-pointer items-center justify-between gap-2 overflow-hidden rounded-lg border px-2.5 py-2 text-left transition-colors xl:px-3 max-[440px]:flex-col max-[440px]:items-start max-[440px]:gap-0.5 " +
                   (hasHighRisk
                     ? "border-exception/35 bg-exception-soft hover:border-exception/60"
                     : "border-border/70 bg-muted hover:border-border")
                 }
               >
-                <span className="flex min-w-0 flex-col">
+                <span className="flex min-w-0 flex-1 flex-col">
                   <span
                     className={
-                      "text-[11px] font-semibold whitespace-nowrap " +
+                      "truncate text-[11px] font-semibold " +
                       (hasHighRisk ? "text-exception-ink" : "text-muted-foreground")
                     }
                   >
@@ -696,20 +927,20 @@ export function SummaryPage({
           </div>
         </section>
 
-        <div className="grid grid-cols-1 items-start gap-3 lg:grid-cols-[minmax(0,0.94fr)_minmax(0,1.06fr)]">
+        <div className="grid min-w-0 grid-cols-1 items-start gap-3 lg:grid-cols-[minmax(0,0.94fr)_minmax(0,1.06fr)]">
           <div className="flex min-w-0 flex-col gap-3 max-lg:contents">
             <section
               id="sec-decisions"
               aria-labelledby="heading-decisions"
               className={
-                "coord-panel overflow-hidden max-lg:order-1 transition-shadow" +
+                "coord-panel min-w-0 overflow-hidden max-lg:order-1 transition-shadow" +
                 (highlightId === "sec-decisions" ? " ring-2 ring-primary/60" : "")
               }
             >
-              {edition.decisions.length === 0 ? (
-                <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5">
-                  <div className="inline-flex items-center gap-2 text-[13px] font-semibold text-foreground">
-                    <CheckCircle2 className="size-4 text-progress-ink" aria-hidden />
+              {edition.decisions.length === 0 && extraOpenCount === 0 ? (
+                <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 px-3.5 py-2.5">
+                  <div className="inline-flex min-w-0 items-center gap-2 text-[13px] font-semibold text-foreground">
+                    <CheckCircle2 className="size-4 shrink-0 text-progress-ink" aria-hidden />
                     <span id="heading-decisions">Nothing waiting on you</span>
                   </div>
                   <span className="text-xs text-muted-foreground tabular">
@@ -722,35 +953,55 @@ export function SummaryPage({
                 </div>
               ) : (
                 <>
-                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/60 px-3.5 py-2">
-                    <div className="flex min-w-0 items-center gap-1.5">
+                  <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 border-b border-border/60 px-3.5 py-2">
+                    <div className="flex min-w-0 flex-wrap items-center gap-1.5">
                       <MessageSquare className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
                       <h2 id="heading-decisions" className="text-[13px] font-semibold tracking-tight text-foreground">
                         {isArchive ? "Decisions in this edition" : "Needs your decision"}
                       </h2>
-                      <span
-                        className={
-                          (isArchive
-                            ? badgeTone.neutral
-                            : openDecs > 0
-                              ? badgeTone.attention
-                              : badgeTone.progress) + " tabular"
-                        }
-                      >
-                        {isArchive
-                          ? `Resolved · ${displayDateShort}`
-                          : openDecs > 0
-                            ? `${openDecs} open`
-                            : "All answered"}
+                      <span className={`${badgeTone[decisionsHeaderBadgeTone]} tabular`}>
+                        {decisionsHeaderBadgeText}
                       </span>
                     </div>
                     <span className="text-[11.5px] text-muted-foreground">
-                      {isArchive ? "Historical record" : "Top priority"}
+                      {isArchive
+                        ? "Historical record"
+                        : liveOpenTotal === 0
+                          ? "Synced with Questions"
+                          : "Top priority"}
                     </span>
                   </div>
-                  <ul className="m-0 list-none p-0">
-                    {edition.decisions.map((decision) => renderDecisionItem(decision, isArchive))}
-                  </ul>
+                  {reconciled.items.length > 0 && (
+                    <ul className="m-0 list-none p-0">
+                      {reconciled.items.map((item) => renderDecisionItem(item, isArchive))}
+                    </ul>
+                  )}
+                  {!isArchive && isLatestTodayEdition && reconciled.extraOpenDecisions.length > 0 && (
+                    <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 border-t border-attention/30 bg-attention-soft/75 px-3.5 py-2 text-xs">
+                      <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-attention-ink">
+                        <span className={`${badgeTone.attention} tabular`}>
+                          +{reconciled.extraOpenCount} new
+                        </span>
+                        <span className="min-w-0 font-medium break-words">
+                          {reconciled.extraOpenCount === 1
+                            ? `1 new decision opened since ${edition.slot}`
+                            : `${reconciled.extraOpenCount} new decisions opened since ${edition.slot}`}
+                        </span>
+                      </div>
+                      {questionsEnabled && (
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="default"
+                          className="shrink-0 print:hidden"
+                          onClick={() => openQuestionTarget(reconciled.extraOpenDecisions[0].ref)}
+                        >
+                          Open in Questions
+                          <ArrowRight className="size-3" />
+                        </Button>
+                      )}
+                    </div>
+                  )}
                 </>
               )}
             </section>
@@ -759,21 +1010,21 @@ export function SummaryPage({
               id="sec-risks"
               aria-labelledby="heading-risks"
               className={
-                "coord-panel overflow-hidden max-lg:order-3 transition-shadow" +
+                "coord-panel min-w-0 overflow-hidden max-lg:order-3 transition-shadow" +
                 (highlightId === "sec-risks" ? " ring-2 ring-primary/60" : "")
               }
             >
               {edition.risks.length === 0 ? (
-                <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5">
-                  <div className="inline-flex items-center gap-2 text-[13px] font-semibold text-foreground">
-                    <CheckCircle2 className="size-4 text-progress-ink" aria-hidden />
+                <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 px-3.5 py-2.5">
+                  <div className="inline-flex min-w-0 items-center gap-2 text-[13px] font-semibold text-foreground">
+                    <CheckCircle2 className="size-4 shrink-0 text-progress-ink" aria-hidden />
                     <span id="heading-risks">No active risks or holds</span>
                   </div>
                   <span className="text-xs text-muted-foreground">CI, hosts, and merge train clear</span>
                 </div>
               ) : (
                 <>
-                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/60 px-3.5 py-2">
+                  <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 border-b border-border/60 px-3.5 py-2">
                     <div className="flex min-w-0 items-center gap-1.5">
                       <AlertTriangle className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
                       <h2 id="heading-risks" className="text-[13px] font-semibold tracking-tight text-foreground">
@@ -787,19 +1038,21 @@ export function SummaryPage({
                     {edition.risks.map((risk) => (
                       <li
                         key={risk.id}
-                        className="flex flex-col gap-1 border-t border-border/60 px-3.5 py-2 first:border-t-0"
+                        className="flex min-w-0 flex-col gap-1 border-t border-border/60 px-3.5 py-2 first:border-t-0"
                       >
-                        <div className="flex flex-wrap items-center gap-1.5">
+                        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
                           <span className={badgeTone[riskBadgeTone(risk.status)]}>{risk.status_label}</span>
-                          <span className="min-w-0 flex-1 text-[12.5px] font-semibold text-foreground">
+                          <span className="min-w-0 flex-1 text-[12.5px] font-semibold text-foreground break-words [overflow-wrap:anywhere]">
                             {risk.title}
                           </span>
-                          <span className="font-mono text-[11px] text-muted-foreground tabular">
+                          <span className="font-mono text-[11px] text-muted-foreground tabular break-all">
                             {risk.ref}
                           </span>
                         </div>
-                        <p className="m-0 text-[12px] text-muted-foreground">{risk.impact}</p>
-                        <p className="m-0 mt-0.5 rounded-md bg-muted px-2.5 py-1 text-[11.5px] text-foreground">
+                        <p className="m-0 min-w-0 text-[12px] text-muted-foreground break-words [overflow-wrap:anywhere]">
+                          {risk.impact}
+                        </p>
+                        <p className="m-0 mt-0.5 min-w-0 rounded-md bg-muted px-2.5 py-1 text-[11.5px] text-foreground break-words [overflow-wrap:anywhere]">
                           <strong className="mr-1 font-semibold text-muted-foreground">Main:</strong>
                           {risk.mitigation}
                         </p>
@@ -816,11 +1069,11 @@ export function SummaryPage({
               id="sec-moved"
               aria-labelledby="heading-moved"
               className={
-                "coord-panel overflow-hidden max-lg:order-2 transition-shadow" +
+                "coord-panel min-w-0 overflow-hidden max-lg:order-2 transition-shadow" +
                 (highlightId === "sec-moved" ? " ring-2 ring-primary/60" : "")
               }
             >
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/60 px-3.5 py-2">
+              <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 border-b border-border/60 px-3.5 py-2">
                 <div className="flex min-w-0 items-center gap-1.5">
                   <GitMerge className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
                   <h2 id="heading-moved" className="text-[13px] font-semibold tracking-tight text-foreground">
@@ -830,8 +1083,8 @@ export function SummaryPage({
                 <span className="text-[11.5px] text-muted-foreground tabular">{edition.window.label}</span>
               </div>
 
-              <div className="flex flex-wrap items-center justify-between gap-1.5 border-b border-border/60 bg-muted px-3.5 py-1.5 text-xs">
-                <div className="inline-flex items-center gap-1.5 font-semibold whitespace-nowrap tabular text-foreground">
+              <div className="flex min-w-0 flex-wrap items-center justify-between gap-1.5 border-b border-border/60 bg-muted px-3.5 py-1.5 text-xs">
+                <div className="flex min-w-0 flex-wrap items-center gap-1.5 font-semibold tabular text-foreground">
                   <span>Prod {edition.release_pulse.live_version}</span>
                   <span className="text-muted-foreground">→</span>
                   <span>{edition.release_pulse.next_version}</span>
@@ -839,7 +1092,9 @@ export function SummaryPage({
                     {edition.release_pulse.candidate_label}
                   </span>
                 </div>
-                <span className="text-muted-foreground">{edition.release_pulse.summary}</span>
+                <span className="min-w-0 text-muted-foreground break-words [overflow-wrap:anywhere]">
+                  {edition.release_pulse.summary}
+                </span>
               </div>
 
               {!hasMovedContent ? (
@@ -847,23 +1102,23 @@ export function SummaryPage({
                   No production deploys or PR merges landed in this window.
                 </p>
               ) : (
-                <div>
+                <div className="min-w-0">
                   {edition.moved.shipped_to_prod.length > 0 && (
-                    <div className="border-t border-border/60 px-3.5 py-2.5 first:border-t-0">
+                    <div className="min-w-0 border-t border-border/60 px-3.5 py-2.5 first:border-t-0">
                       <h3 className="mb-1.5 flex items-center justify-between gap-2 text-[10.5px] font-semibold tracking-wide text-muted-foreground uppercase">
                         <span>Shipped to production</span>
-                        <span className="tabular">
+                        <span className="shrink-0 tabular">
                           {edition.moved.shipped_to_prod.length}{" "}
                           {edition.moved.shipped_to_prod.length === 1 ? "deploy" : "deploys"}
                         </span>
                       </h3>
-                      <div className="flex flex-col gap-1.5">
+                      <div className="flex min-w-0 flex-col gap-1.5">
                         {edition.moved.shipped_to_prod.map((shipped) => (
                           <div
                             key={`${shipped.version}-${shipped.commit}`}
-                            className="flex flex-col gap-1 rounded-lg border border-progress/30 bg-progress-soft px-2.5 py-2"
+                            className="flex min-w-0 flex-col gap-1 rounded-lg border border-progress/30 bg-progress-soft px-2.5 py-2"
                           >
-                            <div className="flex flex-wrap items-center gap-1.5">
+                            <div className="flex min-w-0 flex-wrap items-center gap-1.5">
                               <span className={badgeTone.progress}>Live</span>
                               <span className="text-[13px] font-bold text-progress-ink tabular">
                                 v{shipped.version}
@@ -883,7 +1138,7 @@ export function SummaryPage({
                                 {shipped.time_display}
                               </span>
                             </div>
-                            <p className="m-0 text-[12px] leading-snug text-foreground">
+                            <p className="m-0 min-w-0 text-[12px] leading-snug text-foreground break-words [overflow-wrap:anywhere]">
                               {shipped.summary}
                             </p>
                           </div>
@@ -893,10 +1148,12 @@ export function SummaryPage({
                   )}
 
                   {edition.moved.merged_ready.length > 0 && (
-                    <div className="border-t border-border/60 px-3.5 py-2.5 first:border-t-0">
+                    <div className="min-w-0 border-t border-border/60 px-3.5 py-2.5 first:border-t-0">
                       <h3 className="mb-1 flex items-center justify-between gap-2 text-[10.5px] font-semibold tracking-wide text-muted-foreground uppercase">
-                        <span>Merged &amp; ready for {edition.release_pulse.next_version}</span>
-                        <span className="tabular">
+                        <span className="min-w-0 truncate">
+                          Merged &amp; ready for {edition.release_pulse.next_version}
+                        </span>
+                        <span className="shrink-0 tabular">
                           {edition.moved.merged_ready.length}{" "}
                           {edition.moved.merged_ready.length === 1 ? "PR" : "PRs"}
                         </span>
@@ -905,15 +1162,15 @@ export function SummaryPage({
                         {edition.moved.merged_ready.map((merged) => (
                           <li
                             key={`${merged.pr}-${merged.task_id}`}
-                            className="grid grid-cols-1 items-center gap-1 border-t border-border/60 py-1.5 first:border-t-0 first:pt-0.5 last:pb-0.5 sm:grid-cols-[minmax(0,1fr)_auto] sm:gap-2.5"
+                            className="grid min-w-0 grid-cols-1 items-center gap-1 border-t border-border/60 py-1.5 first:border-t-0 first:pt-0.5 last:pb-0.5 sm:grid-cols-[minmax(0,1fr)_auto] sm:gap-2.5"
                           >
                             <span
-                              className="text-[12.5px] font-medium text-foreground sm:truncate"
+                              className="min-w-0 text-[12.5px] font-medium text-foreground break-words [overflow-wrap:anywhere] sm:truncate"
                               title={merged.title}
                             >
                               {merged.title}
                             </span>
-                            <span className="inline-flex shrink-0 flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground tabular">
+                            <span className="inline-flex min-w-0 max-w-full shrink-0 flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground tabular">
                               <span className={badgeTone.neutral}>{merged.category}</span>
                               <span className={`${badgeTone.outline} font-mono`}>#{merged.pr}</span>
                               <span className="font-mono">{merged.task_id}</span>
@@ -926,18 +1183,18 @@ export function SummaryPage({
                   )}
 
                   {edition.moved.notable_progress.length > 0 && (
-                    <div className="border-t border-border/60 px-3.5 py-2.5 first:border-t-0">
+                    <div className="min-w-0 border-t border-border/60 px-3.5 py-2.5 first:border-t-0">
                       <h3 className="mb-1.5 flex items-center justify-between gap-2 text-[10.5px] font-semibold tracking-wide text-muted-foreground uppercase">
                         <span>Notable progress &amp; auto-repairs</span>
                         <span className="hidden sm:inline">Expand</span>
                       </h3>
-                      <div className="flex flex-col gap-1.5">
+                      <div className="flex min-w-0 flex-col gap-1.5">
                         {edition.moved.notable_progress.map((np) => (
                           <details
                             key={np.id}
-                            className="group rounded-md border border-border/70 bg-background open:border-border open:bg-muted/60"
+                            className="group min-w-0 overflow-hidden rounded-md border border-border/70 bg-background open:border-border open:bg-muted/60"
                           >
-                            <summary className="flex cursor-pointer list-none items-start gap-1.5 px-2.5 py-1.5 text-[12px] font-medium select-none sm:items-center [&::-webkit-details-marker]:hidden">
+                            <summary className="flex min-w-0 cursor-pointer list-none items-start gap-1.5 px-2.5 py-1.5 text-[12px] font-medium select-none sm:items-center [&::-webkit-details-marker]:hidden">
                               <ChevronRight
                                 className="mt-0.5 size-3.5 shrink-0 text-muted-foreground transition-transform group-open:rotate-90 sm:mt-0"
                                 aria-hidden
@@ -952,14 +1209,14 @@ export function SummaryPage({
                                   </span>
                                 </span>
                                 <span
-                                  className="min-w-0 flex-1 text-foreground sm:order-2 sm:truncate"
+                                  className="min-w-0 flex-1 text-foreground break-words [overflow-wrap:anywhere] sm:order-2 sm:truncate"
                                   title={np.headline}
                                 >
                                   {np.headline}
                                 </span>
                               </span>
                             </summary>
-                            <div className="px-2.5 pb-2 pl-7 text-[11.5px] leading-relaxed text-muted-foreground">
+                            <div className="min-w-0 px-2.5 pb-2 pl-7 text-[11.5px] leading-relaxed text-muted-foreground break-words [overflow-wrap:anywhere]">
                               {np.detail}
                             </div>
                           </details>
@@ -974,30 +1231,50 @@ export function SummaryPage({
             <section
               id="sec-next"
               aria-labelledby="heading-next"
-              className="coord-panel overflow-hidden max-lg:order-4"
+              className="coord-panel min-w-0 overflow-hidden max-lg:order-4"
             >
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/60 px-3.5 py-2">
+              <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 border-b border-border/60 px-3.5 py-2">
                 <div className="flex min-w-0 items-center gap-1.5">
                   <Clock3 className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
                   <h2 id="heading-next" className="text-[13px] font-semibold tracking-tight text-foreground">
                     {edition.next_shift.title}
                   </h2>
                 </div>
-                <span className={`${badgeTone.neutral} tabular`}>{edition.next_shift.window_label}</span>
+                <span className={`${badgeTone.neutral} max-w-full truncate tabular`}>
+                  {edition.next_shift.window_label}
+                </span>
               </div>
-              <ol className="m-0 flex list-none flex-col gap-1.5 px-3.5 py-2.5">
+              <ol className="m-0 flex min-w-0 list-none flex-col gap-1.5 px-3.5 py-2.5">
                 {edition.next_shift.items.map((item) => {
-                  const matchedDecision = item.gate_ref
-                    ? edition.decisions.find((d) => d.id === item.gate_ref)
+                  const matchedReconciled = item.gate_ref
+                    ? reconciled.items.find(
+                        (r) =>
+                          r.decision.id.trim().toLowerCase() === item.gate_ref!.trim().toLowerCase(),
+                      )
                     : null;
                   let modeBadge = <span className={badgeTone.neutral}>Autonomous</span>;
                   if (item.mode === "gated" && item.gate_ref) {
-                    if (isArchive && matchedDecision?.resolution) {
-                      const held = matchedDecision.resolution.status === "held";
+                    if (isArchive && matchedReconciled?.decision.resolution) {
+                      const held = matchedReconciled.decision.resolution.status === "held";
                       modeBadge = (
                         <span className={held ? badgeTone.attention : badgeTone.progress}>
                           {held ? "Held" : "Approved"} · {item.gate_ref}
                         </span>
+                      );
+                    } else if (!isArchive && matchedReconciled?.liveStatus === "answered") {
+                      const held = matchedReconciled.resolutionStatus === "held";
+                      modeBadge = (
+                        <span className={held ? badgeTone.attention : badgeTone.progress}>
+                          {held ? "Held" : "Answered"} · {item.gate_ref}
+                        </span>
+                      );
+                    } else if (!isArchive && matchedReconciled?.liveStatus === "closed") {
+                      modeBadge = (
+                        <span className={badgeTone.neutral}>Resolved · {item.gate_ref}</span>
+                      );
+                    } else if (!isArchive && matchedReconciled?.liveStatus === "queued") {
+                      modeBadge = (
+                        <span className={badgeTone.blocked}>Queued · {item.gate_ref}</span>
                       );
                     } else {
                       modeBadge = (
@@ -1008,19 +1285,19 @@ export function SummaryPage({
                   return (
                     <li
                       key={`${item.order}-${item.title}`}
-                      className="grid grid-cols-[20px_minmax(0,1fr)] items-start gap-2 rounded-lg border border-border/60 bg-muted px-2.5 py-1.5"
+                      className="grid min-w-0 grid-cols-[20px_minmax(0,1fr)] items-start gap-2 rounded-lg border border-border/60 bg-muted px-2.5 py-1.5"
                     >
                       <span className="grid size-5 place-items-center rounded-full border border-border bg-background text-[11px] font-semibold text-muted-foreground tabular">
                         {item.order}
                       </span>
                       <div className="flex min-w-0 flex-col gap-0.5">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="text-[12.5px] font-semibold text-foreground">
+                        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                          <span className="min-w-0 text-[12.5px] font-semibold text-foreground break-words [overflow-wrap:anywhere]">
                             {item.title}
                           </span>
                           {modeBadge}
                         </div>
-                        <p className="m-0 text-[11.5px] leading-snug text-muted-foreground">
+                        <p className="m-0 min-w-0 text-[11.5px] leading-snug text-muted-foreground break-words [overflow-wrap:anywhere]">
                           {item.detail}
                         </p>
                       </div>
@@ -1149,10 +1426,10 @@ export function SummaryPage({
     : 0;
 
   return (
-    <div className="flex min-w-0 flex-col gap-2.5">
-      <div className="flex flex-wrap items-center justify-between gap-2 print:hidden">
+    <div className="flex w-full min-w-0 max-w-full flex-col gap-2.5 overflow-x-hidden">
+      <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 print:hidden">
         <div
-          className="inline-flex min-w-0 items-center gap-0.5 rounded-lg border border-border/70 bg-muted p-0.5 max-sm:flex-1 max-sm:justify-between"
+          className="inline-flex max-w-full min-w-0 items-center gap-0.5 rounded-lg border border-border/70 bg-muted p-0.5 max-sm:flex-1 max-sm:justify-between"
           role="group"
           aria-label="Select summary date"
         >
@@ -1205,7 +1482,7 @@ export function SummaryPage({
         </div>
 
         <div
-          className="inline-grid grid-cols-3 gap-0.5 rounded-lg border border-border/70 bg-muted p-0.5 max-sm:order-3 max-sm:grid max-sm:w-full"
+          className="inline-grid max-w-full min-w-0 grid-cols-3 gap-0.5 rounded-lg border border-border/70 bg-muted p-0.5 max-sm:order-3 max-sm:grid max-sm:w-full"
           role="tablist"
           aria-label="Scheduled slots for selected day (Asia/Bangkok)"
         >
@@ -1235,7 +1512,7 @@ export function SummaryPage({
                 title={titleText}
                 onClick={() => setActiveSlot(slot)}
                 className={
-                  "inline-flex h-7 min-w-0 cursor-pointer items-center justify-center gap-1 rounded-md border px-2 text-[11.5px] whitespace-nowrap transition-colors max-sm:h-8 max-sm:px-1 sm:gap-1.5 sm:px-2.5 sm:text-xs " +
+                  "inline-flex h-7 min-w-0 cursor-pointer items-center justify-center gap-1 overflow-hidden rounded-md border px-2 text-[11.5px] whitespace-nowrap transition-colors max-sm:h-8 max-sm:px-1 sm:gap-1.5 sm:px-2.5 sm:text-xs " +
                   (isMissed
                     ? selected
                       ? "border-dashed border-attention bg-attention-soft font-semibold text-attention-ink shadow-xs"
