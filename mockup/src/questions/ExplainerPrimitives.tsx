@@ -917,8 +917,10 @@ export function FileRefView({ props }: { props: FileRefProps }) {
         <div className="min-w-0 space-y-1">
           <div className="flex flex-wrap items-center gap-2">
             <KindIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden />
-            <strong className="text-sm font-semibold text-foreground">{props.label}</strong>
-            <span className="ex-ref-pill">{props.fileId}</span>
+            <strong className="min-w-0 truncate text-sm font-semibold text-foreground">{props.label}</strong>
+            <span className="ex-ref-pill max-w-[14rem] truncate" title={file?.path ?? props.fileId}>
+              {file ? file.path.split("/").pop() || file.title : props.fileId.slice(0, 8)}
+            </span>
           </div>
           {props.caption ? <p className="m-0 text-xs text-muted-foreground">{props.caption}</p> : null}
         </div>
@@ -1018,18 +1020,22 @@ export function ScreenshotCompareView({ props }: { props: ScreenshotCompareProps
       ) : (
         <div className="ex-ba-grid">
           <div className="ex-ba-pane">
-            <div className="ex-ba-pane-head">
-              <span>{props.before.label}</span>
-              <span className="ex-ref-pill">{props.before.fileId}</span>
+            <div className="ex-ba-pane-head gap-2">
+              <span className="min-w-0 truncate">{props.before.label}</span>
+              <span className="ex-ref-pill shrink-0 max-w-[11rem] truncate" title={beforeFile?.path ?? props.before.fileId}>
+                {beforeFile ? beforeFile.path.split("/").pop() || beforeFile.title : props.before.fileId.slice(0, 8)}
+              </span>
             </div>
             <div className="ex-ba-pane-body">
               <BeforeAfterScreenshotBody fileId={props.before.fileId} alt={props.before.label} />
             </div>
           </div>
           <div className="ex-ba-pane is-after">
-            <div className="ex-ba-pane-head">
-              <span>{props.after.label}</span>
-              <span className="ex-ref-pill">{props.after.fileId}</span>
+            <div className="ex-ba-pane-head gap-2">
+              <span className="min-w-0 truncate">{props.after.label}</span>
+              <span className="ex-ref-pill shrink-0 max-w-[11rem] truncate" title={afterFile?.path ?? props.after.fileId}>
+                {afterFile ? afterFile.path.split("/").pop() || afterFile.title : props.after.fileId.slice(0, 8)}
+              </span>
             </div>
             <div className="ex-ba-pane-body">
               <BeforeAfterScreenshotBody fileId={props.after.fileId} alt={props.after.label} />
