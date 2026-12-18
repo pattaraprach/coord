@@ -16,7 +16,7 @@ mod execution;
 pub use execution::ledger_bus;
 pub use execution::mockup_sync;
 pub use execution::oq_rich;
-pub use execution::worker_roster;
+pub use execution::worker_roster::{self, LEGACY_IMPORT_ENV, resolve_project};
 pub use execution::{
     AnswerDeliveryConfig, AnswerMessage, AnswerTransport, DEFAULT_ANSWER_RETRY_COOLDOWN_SECS,
     OWNER_API_NOTICE_TOKEN, PaseoAnswerTransport, deliver_pending_answers,

@@ -36,7 +36,12 @@ use crate::{
     paseo::{LivePresenceSnapshot, staff_roster_key},
 };
 
-use super::legacy_import::DEFAULT_PROJECT;
+use super::legacy_import::normalize_unix_secs;
+pub use super::legacy_import::{
+    LEGACY_IMPORT_ENV, MONITOR_STALE_LIMIT_SECS, MONITOR_STALE_SECS, MonitorSnapshotLoad,
+    WORKER_FRESH_SECS, is_monitor_doc_fresh, is_monitor_scan_stale, is_worker_host_fresh,
+    load_monitor_snapshot, monitor_candidate_paths, resolve_project,
+};
 
 /// Minimum schema version containing `tracker_tasks` and `tracker_prs`.
 pub(crate) const MIN_TRACKER_SCHEMA_VERSION: i64 = 10;
@@ -46,12 +51,13 @@ pub(crate) const MIN_PLAYBOOK_SCHEMA_VERSION: i64 = 13;
 pub(crate) const MIN_STAFF_COPY_SCHEMA_VERSION: i64 = 15;
 /// Minimum schema version containing `pr_owners` and `ledger_entries`.
 pub(crate) const MIN_LEDGER_SCHEMA_VERSION: i64 = 18;
-/// Maximum age in seconds for a host row inside `monitor.json` to count as fresh.
-pub const WORKER_FRESH_SECS: i64 = 240;
-/// Maximum age in seconds for a `monitor.json` document timestamp to count as fresh.
-pub const MONITOR_STALE_LIMIT_SECS: i64 = 300;
 
-const MILLIS_CUTOFF: i64 = 10_000_000_000;
+/// Generous safety ceiling for active workboard tasks loaded from `SQLite`.
+const MAX_WORKBOARD_TASKS: i64 = 5_000;
+/// Generous safety ceiling for tracked pull requests loaded from `SQLite`.
+const MAX_WORKBOARD_PRS: i64 = 5_000;
+/// Generous safety ceiling for `pr_owners` claims loaded from `SQLite`.
+const MAX_PR_OWNER_ROWS: i64 = 5_000;
 const MAX_WAITING_TSV_TAIL_BYTES: u64 = 64 * 1024;
 pub(crate) const MAX_WAITING_TSV_TAIL_LINES: usize = 250;
 const MAX_LEDGER_ROWS: i64 = 250;
@@ -413,14 +419,11 @@ async fn resolve_live_worker_roster_inner(
             "expected nonnegative Unix seconds".into(),
         ));
     }
-    let project_slug = project
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(DEFAULT_PROJECT);
+    let project_slug = resolve_project(project);
     let data = if Path::new(db_path).try_exists()? {
         let mut conn = db::open_reader(db_path).await?;
         let version = db::version(&mut conn).await?;
-        load_workboard_data(&mut conn, version, project_slug).await?
+        load_workboard_data(&mut conn, version, &project_slug).await?
     } else {
         load_tsv_only_workboard_data().await
     };
@@ -466,22 +469,18 @@ pub(crate) async fn load_workboard_data(
     } else {
         Vec::new()
     };
-    let mut owner_claims = if version >= MIN_LEDGER_SCHEMA_VERSION {
-        fetch_pr_owner_claims(conn).await?
-    } else {
-        Vec::new()
-    };
-    owner_claims.extend(load_pr_owner_tsv_claims().await);
+    let mut owner_claims = load_pr_owner_tsv_claims().await;
+    if version >= MIN_LEDGER_SCHEMA_VERSION {
+        owner_claims.extend(fetch_pr_owner_claims(conn).await?);
+    }
 
-    let mut ledger_rows = if version >= MIN_LEDGER_SCHEMA_VERSION {
-        fetch_ledger_rows(conn).await?
-    } else {
-        Vec::new()
-    };
-    let offset = ledger_rows.len();
-    for (idx, mut row) in load_waiting_tsv_rows().await.into_iter().enumerate() {
-        row.seq = offset + idx;
-        ledger_rows.push(row);
+    let mut ledger_rows = load_waiting_tsv_rows().await;
+    if version >= MIN_LEDGER_SCHEMA_VERSION {
+        let offset = ledger_rows.len();
+        for (idx, mut row) in fetch_ledger_rows(conn).await?.into_iter().enumerate() {
+            row.seq = offset + idx;
+            ledger_rows.push(row);
+        }
     }
 
     let pr_lookup = summarize_prs(prs);
@@ -525,10 +524,11 @@ async fn fetch_tasks(
          FROM tracker_tasks \
          WHERE project = ? \
            AND state NOT IN ('dropped', 'parked') \
-         ORDER BY touched DESC \
-         LIMIT 200",
+         ORDER BY touched DESC, id ASC \
+         LIMIT ?",
     )
     .bind(project)
+    .bind(MAX_WORKBOARD_TASKS)
     .fetch_all(&mut *conn)
     .await?;
     Ok(rows)
@@ -543,9 +543,10 @@ async fn fetch_prs(
          FROM tracker_prs \
          WHERE project = ? \
          ORDER BY n DESC \
-         LIMIT 500",
+         LIMIT ?",
     )
     .bind(project)
+    .bind(MAX_WORKBOARD_PRS)
     .fetch_all(&mut *conn)
     .await?;
     Ok(rows)
@@ -567,8 +568,9 @@ async fn fetch_pr_owner_claims(conn: &mut SqliteConnection) -> Result<Vec<PrOwne
         "SELECT pr, owner, session_id, updated_at, note \
          FROM pr_owners \
          ORDER BY updated_at DESC, pr DESC \
-         LIMIT 1000",
+         LIMIT ?",
     )
+    .bind(MAX_PR_OWNER_ROWS)
     .fetch_all(&mut *conn)
     .await?;
     Ok(rows
@@ -616,15 +618,11 @@ async fn fetch_ledger_rows(conn: &mut SqliteConnection) -> Result<Vec<LedgerClai
 }
 
 fn pr_owners_tsv_path() -> Option<PathBuf> {
-    let non_empty = |name: &str| {
-        std::env::var(name)
-            .ok()
-            .map(|val| val.trim().to_owned())
-            .filter(|val| !val.is_empty())
-    };
-    non_empty("COORD_PR_OWNERS_TSV")
+    std::env::var("COORD_PR_OWNERS_TSV")
+        .ok()
+        .map(|val| val.trim().to_owned())
+        .filter(|val| !val.is_empty())
         .map(PathBuf::from)
-        .or_else(|| non_empty("HOME").map(|home| Path::new(&home).join("coord/pr-owners.tsv")))
 }
 
 async fn load_pr_owner_tsv_claims() -> Vec<PrOwnerClaim> {
@@ -731,15 +729,11 @@ impl PrOwnerLookup {
 }
 
 fn waiting_tsv_path() -> Option<PathBuf> {
-    let non_empty = |name: &str| {
-        std::env::var(name)
-            .ok()
-            .map(|val| val.trim().to_owned())
-            .filter(|val| !val.is_empty())
-    };
-    non_empty("COORD_WAITING_TSV")
+    std::env::var("COORD_WAITING_TSV")
+        .ok()
+        .map(|val| val.trim().to_owned())
+        .filter(|val| !val.is_empty())
         .map(PathBuf::from)
-        .or_else(|| non_empty("HOME").map(|home| Path::new(&home).join("coord/waiting.tsv")))
 }
 
 async fn load_waiting_tsv_rows() -> Vec<LedgerClaimRow> {
@@ -1397,17 +1391,6 @@ pub(crate) fn index_playbooks(
     }
 }
 
-fn normalize_unix_secs(raw: i64) -> Option<i64> {
-    if raw <= 0 {
-        return None;
-    }
-    Some(if raw >= MILLIS_CUTOFF {
-        raw / 1_000
-    } else {
-        raw
-    })
-}
-
 pub(crate) fn index_staff_copy(rows: Vec<StaffCopyRow>) -> BTreeMap<String, StaffCopyRow> {
     rows.into_iter()
         .map(|row| (row.task_id.clone(), row))
@@ -1432,34 +1415,13 @@ pub(crate) fn task_title_hash(raw_title: &str) -> String {
     hex::encode(hasher.finalize())
 }
 
-pub(crate) fn monitor_candidate_paths(db_path: &str, explicit_path: Option<&str>) -> Vec<String> {
-    let mut out = Vec::new();
-    let rust_fallback = format!("{db_path}.rust-monitor.json");
-    if let Some(path) = explicit_path.map(str::trim).filter(|s| !s.is_empty()) {
-        out.push(path.to_owned());
-        if let Some(stem) = path.strip_suffix(".monitor.json") {
-            let sibling = format!("{stem}.rust-monitor.json");
-            if sibling != path {
-                out.push(sibling);
-            }
-        }
-        if !out.iter().any(|p| p == &rust_fallback) {
-            out.push(rust_fallback);
-        }
-        return out;
-    }
-    out.push(format!("{db_path}.monitor.json"));
-    out.push(rust_fallback);
-    out
-}
-
 pub(crate) async fn load_fresh_live_agents(
     db_path: &str,
     explicit_monitor_path: Option<&str>,
     now_secs: i64,
 ) -> Vec<ObservedAgent> {
     let mut dedup: BTreeMap<String, ObservedAgent> = BTreeMap::new();
-    for path in monitor_candidate_paths(db_path, explicit_monitor_path) {
+    for path in monitor_candidate_paths(Some(db_path), explicit_monitor_path) {
         let raw = match tokio::fs::read_to_string(&path).await {
             Ok(raw) => raw,
             Err(err) => {
@@ -1475,7 +1437,7 @@ pub(crate) async fn load_fresh_live_agents(
         let Ok(doc) = serde_json::from_str::<Value>(&raw) else {
             continue;
         };
-        if !is_fresh_monitor_doc(&doc, now_secs) {
+        if !is_monitor_doc_fresh(&doc, now_secs, MONITOR_STALE_LIMIT_SECS) {
             continue;
         }
         collect_agents_from_doc(&doc, now_secs, &mut dedup);
@@ -1501,18 +1463,6 @@ fn clear_ambiguous_prefixes(dedup: &mut BTreeMap<String, ObservedAgent>) {
     }
 }
 
-fn is_fresh_monitor_doc(doc: &Value, now_secs: i64) -> bool {
-    let Some(raw_at) = doc.get("at").and_then(Value::as_i64) else {
-        return false;
-    };
-    let at_secs = if raw_at >= MILLIS_CUTOFF {
-        raw_at / 1_000
-    } else {
-        raw_at
-    };
-    at_secs > 0 && now_secs.saturating_sub(at_secs) <= MONITOR_STALE_LIMIT_SECS
-}
-
 fn host_entry_is_fresh(host_entry: &Value, now_secs: i64) -> bool {
     if let Some(status) = host_entry.get("status").and_then(Value::as_str)
         && !status.eq_ignore_ascii_case("ok")
@@ -1520,12 +1470,7 @@ fn host_entry_is_fresh(host_entry: &Value, now_secs: i64) -> bool {
         return false;
     }
     if let Some(raw_at) = host_entry.get("at").and_then(Value::as_i64) {
-        let at_secs = if raw_at >= MILLIS_CUTOFF {
-            raw_at / 1_000
-        } else {
-            raw_at
-        };
-        return now_secs >= at_secs && now_secs.saturating_sub(at_secs) < WORKER_FRESH_SECS;
+        return is_worker_host_fresh(raw_at, now_secs);
     }
     true
 }

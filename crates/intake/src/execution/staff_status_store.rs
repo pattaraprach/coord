@@ -28,7 +28,7 @@ use crate::{
     paseo::LivePresenceSnapshot,
 };
 
-use super::legacy_import::DEFAULT_PROJECT;
+use super::legacy_import::resolve_project;
 use super::worker_roster::{
     self, MIN_STAFF_COPY_SCHEMA_VERSION, MIN_TRACKER_SCHEMA_VERSION, PlaybookLookup, StaffCopyRow,
     StaffTaskRow, TaskPrSummary, matching_copy, resolve_playbook_step, task_title_hash,
@@ -111,7 +111,8 @@ async fn load_staff_status(
         return serialize_snapshot(&snapshot);
     }
 
-    let data = worker_roster::load_workboard_data(&mut conn, version, DEFAULT_PROJECT).await?;
+    let project = resolve_project(None);
+    let data = worker_roster::load_workboard_data(&mut conn, version, &project).await?;
     let mut live_agents = worker_roster::load_fresh_live_agents(db_path, None, now_secs).await;
     let roster = worker_roster::resolve_agents_with_data(&mut live_agents, &data, presence);
     let worker_inputs = roster.to_staff_worker_inputs();
@@ -232,10 +233,12 @@ async fn save_staff_copy(
         )
     })?;
 
+    let project = resolve_project(None);
     let mut conn = db::open_writer(db_path).await?;
     db::begin_immediate(&mut conn).await?;
     let write_res = upsert_staff_copy(
         &mut conn,
+        &project,
         clean_task_id,
         &clean_title,
         &clean_update,
@@ -247,7 +250,7 @@ async fn save_staff_copy(
             db::commit(&mut conn).await?;
             CommandReply::ok(&json!({
                 "saved": true,
-                "project": DEFAULT_PROJECT,
+                "project": project,
                 "task_id": clean_task_id,
                 "source_hash": source_hash,
                 "staff_title": clean_title,
@@ -264,6 +267,7 @@ async fn save_staff_copy(
 
 async fn upsert_staff_copy(
     conn: &mut SqliteConnection,
+    project: &str,
     task_id: &str,
     staff_title: &str,
     staff_update: &str,
@@ -271,7 +275,7 @@ async fn upsert_staff_copy(
 ) -> Result<String, AppError> {
     let raw_title: Option<String> =
         sqlx::query_scalar("SELECT title FROM tracker_tasks WHERE project = ? AND id = ?")
-            .bind(DEFAULT_PROJECT)
+            .bind(project)
             .bind(task_id)
             .fetch_optional(&mut *conn)
             .await?;
@@ -288,7 +292,7 @@ async fn upsert_staff_copy(
            staff_update = excluded.staff_update, \
            updated_at = excluded.updated_at",
     )
-    .bind(DEFAULT_PROJECT)
+    .bind(project)
     .bind(task_id)
     .bind(&source_hash)
     .bind(staff_title)
@@ -308,7 +312,8 @@ async fn list_staff_copy(db_path: &str) -> Result<CommandReply, AppError> {
     if db::version(&mut conn).await? < MIN_STAFF_COPY_SCHEMA_VERSION {
         return CommandReply::ok(&json!({ "items": [] }));
     }
-    let rows = worker_roster::fetch_staff_copy(&mut conn, DEFAULT_PROJECT).await?;
+    let project = resolve_project(None);
+    let rows = worker_roster::fetch_staff_copy(&mut conn, &project).await?;
     CommandReply::ok(&json!({ "items": rows }))
 }
 

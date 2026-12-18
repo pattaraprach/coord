@@ -12,7 +12,7 @@ use crate::{
 
 use super::{
     digest_store, github_transport,
-    legacy_import::DEFAULT_PROJECT,
+    legacy_import::resolve_project,
     owner_work_store::{self, OwnerWorkLinkInput},
     workboard_sync::{self, TaskListFilter, TaskPatch, TaskSyncRow},
 };
@@ -62,14 +62,14 @@ async fn run_work_cli(
         "ls" => work_ls(db_path, rest).await,
         "show" => work_show(db_path, rest).await,
         "production" => {
-            let project = rest.first().map_or(DEFAULT_PROJECT, String::as_str);
+            let project = resolve_project(rest.first().map(String::as_str));
             let mut conn = db::open_reader(db_path).await?;
-            let head = digest_store::load_production_head(&mut conn, project).await?;
+            let head = digest_store::load_production_head(&mut conn, &project).await?;
             CommandReply::ok(&json!({ "project": project, "production": head }))
         }
         "sync" => {
-            let repo = rest.first().map_or(DEFAULT_PROJECT, String::as_str);
-            let reply = github_transport::gh_sync(db_path, repo, now_secs).await;
+            let repo = resolve_project(rest.first().map(String::as_str));
+            let reply = github_transport::gh_sync(db_path, &repo, now_secs).await;
             let val = serde_json::from_str(&reply.0.json)?;
             if reply.succeeded() {
                 CommandReply::ok(&val)
@@ -81,8 +81,8 @@ async fn run_work_cli(
             let Some(sha) = rest.first() else {
                 return Err(AppError::Invalid("Use work deployed SHA [REPO]".into()));
             };
-            let repo = rest.get(1).map_or(DEFAULT_PROJECT, String::as_str);
-            let reply = github_transport::gh_deployed(db_path, repo, sha, now_secs).await;
+            let repo = resolve_project(rest.get(1).map(String::as_str));
+            let reply = github_transport::gh_deployed(db_path, &repo, sha, now_secs).await;
             let val = serde_json::from_str(&reply.0.json)?;
             if reply.succeeded() {
                 CommandReply::ok(&val)
@@ -104,7 +104,7 @@ async fn work_new(db_path: &str, rest: &[String], now_secs: i64) -> Result<Comma
     }
     let id = rest[0].clone();
     let title = rest[1].clone();
-    let mut project = DEFAULT_PROJECT.to_owned();
+    let mut project = resolve_project(None);
     let mut lane = String::new();
     let mut who = String::new();
     let mut state = "planned".to_owned();
@@ -114,7 +114,7 @@ async fn work_new(db_path: &str, rest: &[String], now_secs: i64) -> Result<Comma
     let mut i = 2_usize;
     while i < rest.len() {
         match rest[i].as_str() {
-            "--project" => project = take_opt(rest, &mut i, "--project")?,
+            "--project" => project = resolve_project(Some(&take_opt(rest, &mut i, "--project")?)),
             "--lane" => lane = take_opt(rest, &mut i, "--lane")?,
             "--who" => who = take_opt(rest, &mut i, "--who")?,
             "--state" => state = take_opt(rest, &mut i, "--state")?,
@@ -155,13 +155,13 @@ async fn work_set(db_path: &str, rest: &[String], now_secs: i64) -> Result<Comma
                 .into(),
         ));
     };
-    let mut project = DEFAULT_PROJECT.to_owned();
+    let mut project = resolve_project(None);
     let mut patch = TaskPatch::default();
     let mut prs: Vec<i64> = Vec::new();
     let mut i = 1_usize;
     while i < rest.len() {
         match rest[i].as_str() {
-            "--project" => project = take_opt(rest, &mut i, "--project")?,
+            "--project" => project = resolve_project(Some(&take_opt(rest, &mut i, "--project")?)),
             "--title" => patch.title = Some(take_opt(rest, &mut i, "--title")?),
             "--lane" => patch.lane = Some(take_opt(rest, &mut i, "--lane")?),
             "--who" => patch.who = Some(take_opt(rest, &mut i, "--who")?),
@@ -223,12 +223,12 @@ async fn attach_pr(
 }
 
 async fn work_show(db_path: &str, rest: &[String]) -> Result<CommandReply, AppError> {
-    let mut project = DEFAULT_PROJECT.to_owned();
+    let mut project = resolve_project(None);
     let mut task_id: Option<&str> = None;
     let mut i = 0_usize;
     while i < rest.len() {
         match rest[i].as_str() {
-            "--project" => project = take_opt(rest, &mut i, "--project")?,
+            "--project" => project = resolve_project(Some(&take_opt(rest, &mut i, "--project")?)),
             id if task_id.is_none() && !id.starts_with("--") => task_id = Some(id.trim()),
             other => {
                 return Err(AppError::Invalid(format!(
@@ -281,13 +281,13 @@ async fn work_note(
     }
     let text = words.join(" ");
     let ts = format_unix_iso_utc(now_secs);
+    let project = resolve_project(None);
     let mut conn = db::open_writer(db_path).await?;
     db::begin_immediate(&mut conn).await?;
     let res = async {
         let saved =
-            owner_work_store::append_task_note(&mut conn, DEFAULT_PROJECT, task_id, &ts, &text)
-                .await?;
-        let _ = workboard_sync::touch_task(&mut conn, DEFAULT_PROJECT, task_id, &ts).await?;
+            owner_work_store::append_task_note(&mut conn, &project, task_id, &ts, &text).await?;
+        let _ = workboard_sync::touch_task(&mut conn, &project, task_id, &ts).await?;
         Ok::<_, AppError>(saved)
     }
     .await;
@@ -295,14 +295,14 @@ async fn work_note(
 }
 
 async fn work_ls(db_path: &str, rest: &[String]) -> Result<CommandReply, AppError> {
-    let mut project = DEFAULT_PROJECT.to_owned();
+    let mut project = resolve_project(None);
     let mut all = false;
     let mut state: Option<String> = None;
     let mut i = 0_usize;
     while i < rest.len() {
         match rest[i].as_str() {
             "--all" | "all" => all = true,
-            "--project" => project = take_opt(rest, &mut i, "--project")?,
+            "--project" => project = resolve_project(Some(&take_opt(rest, &mut i, "--project")?)),
             "--state" => state = Some(take_opt(rest, &mut i, "--state")?),
             other => {
                 return Err(AppError::Invalid(format!(

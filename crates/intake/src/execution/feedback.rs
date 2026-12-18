@@ -1,5 +1,4 @@
 use std::collections::BTreeSet;
-use std::fs;
 
 use coord_domain::{LaunchQueueState, is_valid_work_id};
 use serde_json::{Value, json};
@@ -15,7 +14,7 @@ use super::{
     checks_cli,
     digest_store::{self, TopicReportInput},
     dispatch,
-    legacy_import::{self, DEFAULT_PROJECT, LegacyDbPaths, LegacySyncMode},
+    legacy_import::{self, LegacyDbPaths, LegacySyncMode},
     owner_work_store::{self, OwnerWorkLinkInput, QueueLaunchInput},
     workflow_cli,
 };
@@ -92,9 +91,9 @@ async fn run_feedback(
         .ok_or_else(|| AppError::Invalid("clock overflow".into()))?;
 
     match cmd {
-        "admit" => feedback_admit(rest, monitor_json_path, now_secs),
-        "ci" => feedback_ci(rest, monitor_json_path, now_secs),
-        "fleet" => feedback_fleet(monitor_json_path, now_secs),
+        "admit" => feedback_admit(db_path, rest, monitor_json_path, now_secs),
+        "ci" => feedback_ci(db_path, rest, monitor_json_path, now_secs),
+        "fleet" => feedback_fleet(db_path, monitor_json_path, now_secs),
         "checks" => feedback_checks(db_path, rest, monitor_json_path, now_secs).await,
         "dropped-work" => feedback_dropped_work(db_path, rest, monitor_json_path, now_secs).await,
         "queue-launch" => feedback_queue_launch(db_path, rest, now_secs).await,
@@ -107,14 +106,14 @@ async fn run_feedback(
         }
         "link-owner" => feedback_link_owner(db_path, rest, now_secs).await,
         "migrate-legacy" => feedback_migrate_legacy(db_path, rest, now_secs).await,
-        "send" => workflow_cli::feedback_send(rest, monitor_json_path, now_secs).await,
+        "send" => workflow_cli::feedback_send(db_path, rest, monitor_json_path, now_secs).await,
         "stack-want" => workflow_cli::feedback_stack_want(db_path, rest, now_secs).await,
         "stack-free" => workflow_cli::feedback_stack_free(db_path, rest, now_secs).await,
         "stack-ls" => workflow_cli::feedback_stack_ls(db_path, rest).await,
         "stack-seed" => workflow_cli::feedback_stack_seed(db_path, rest, now_secs).await,
         "enqueue-check" => workflow_cli::feedback_enqueue_check(rest),
         "playbooks" => workflow_cli::feedback_playbooks(db_path, monitor_json_path).await,
-        "triage-ledger" => workflow_cli::feedback_triage_ledger(rest),
+        "triage-ledger" => workflow_cli::feedback_triage_ledger(db_path, rest).await,
         "pass-brief" => {
             workflow_cli::feedback_pass_brief(db_path, monitor_json_path, now_secs).await
         }
@@ -132,23 +131,23 @@ async fn run_feedback(
     }
 }
 
-fn read_ci_assessment(monitor_json_path: Option<&str>, now_secs: i64) -> Result<Value, AppError> {
-    let path = monitor_json_path
-        .ok_or_else(|| AppError::Invalid("monitor snapshot path required".into()))?;
-    let raw = fs::read_to_string(path)?;
-    let reply = checks_cli::ci_health(&raw, now_secs);
-    if !reply.succeeded() {
-        return Err(AppError::Invalid(reply.json().to_owned()));
-    }
-    Ok(serde_json::from_str(reply.json())?)
+fn read_ci_assessment(
+    db_path: &str,
+    monitor_json_path: Option<&str>,
+    now_secs: i64,
+) -> Result<Value, AppError> {
+    let (_, health) =
+        checks_cli::load_monitor_and_ci_health(Some(db_path), monitor_json_path, now_secs)?;
+    Ok(health)
 }
 
 fn feedback_admit(
+    db_path: &str,
     rest: &[String],
     monitor_json_path: Option<&str>,
     now_secs: i64,
 ) -> Result<CommandReply, AppError> {
-    let health = read_ci_assessment(monitor_json_path, now_secs)?;
+    let health = read_ci_assessment(db_path, monitor_json_path, now_secs)?;
     match rest {
         [] => {
             if let Some(unified) = health.get("unified_admissible") {
@@ -278,11 +277,12 @@ fn admit_single_host(health: &Value, host: &str) -> Result<CommandReply, AppErro
 }
 
 fn feedback_ci(
+    db_path: &str,
     rest: &[String],
     monitor_json_path: Option<&str>,
     now_secs: i64,
 ) -> Result<CommandReply, AppError> {
-    let mut health = read_ci_assessment(monitor_json_path, now_secs)?;
+    let mut health = read_ci_assessment(db_path, monitor_json_path, now_secs)?;
     match rest {
         [] => CommandReply::ok(&health),
         [host] => {
@@ -503,7 +503,11 @@ async fn feedback_dropped_work(
     now_secs: i64,
 ) -> Result<CommandReply, AppError> {
     let mut project: Option<&str> = None;
-    let mut sync_mode = LegacySyncMode::RefreshIfPresent;
+    let mut sync_mode = if legacy_import::is_temp_db_path(db_path) {
+        LegacySyncMode::RefreshIfPresent.enforced()
+    } else {
+        legacy_import::legacy_sync_mode_for_db(db_path)
+    };
     let mut i = 0_usize;
     while i < rest.len() {
         match rest[i].as_str() {
@@ -534,13 +538,13 @@ async fn run_dropped_work_check(
     sync_mode: LegacySyncMode,
     now_secs: i64,
 ) -> Result<CommandReply, AppError> {
-    let effective_project = project.unwrap_or(DEFAULT_PROJECT);
-    if sync_mode.enforced() == LegacySyncMode::RefreshIfPresent
-        && let Some(paths) = LegacyDbPaths::from_home(Some(effective_project))
+    let effective_project = legacy_import::resolve_project(project);
+    if legacy_import::should_import_legacy(db_path, sync_mode).await
+        && let Some(paths) = LegacyDbPaths::from_home(Some(&effective_project))
     {
         let _ = legacy_import::import_legacy_from_paths(db_path, &paths, now_secs).await?;
     }
-    let live = legacy_import::load_live_fleet_agents(monitor_json_path);
+    let live = legacy_import::load_live_fleet_agents(Some(db_path), monitor_json_path);
     let mut conn = db::open_writer(db_path).await?;
     db::begin_immediate(&mut conn).await?;
     let eval = async {
@@ -549,7 +553,7 @@ async fn run_dropped_work_check(
                 .await?;
         let report = owner_work_store::evaluate_dropped_owner_work(
             &mut conn,
-            effective_project,
+            &effective_project,
             &live.labels,
             &live.id_prefixes,
             now_secs,
@@ -806,14 +810,12 @@ async fn feedback_migrate_legacy(
 }
 
 fn feedback_fleet(
+    db_path: &str,
     monitor_json_path: Option<&str>,
     now_secs: i64,
 ) -> Result<CommandReply, AppError> {
-    let path = monitor_json_path
-        .ok_or_else(|| AppError::Invalid("monitor snapshot path required".into()))?;
-    let raw = fs::read_to_string(path)?;
-    let health = read_ci_assessment(Some(path), now_secs)?;
-    let snapshot: Value = serde_json::from_str(&raw)?;
+    let (snapshot, health) =
+        checks_cli::load_monitor_and_ci_health(Some(db_path), monitor_json_path, now_secs)?;
     let mut hosts = Vec::new();
     if let Some(workers) = snapshot
         .get("observers")
@@ -908,7 +910,7 @@ async fn feedback_checks(
             }));
         }
     }
-    if let Ok(health) = read_ci_assessment(monitor_json_path, now_secs)
+    if let Ok(health) = read_ci_assessment(db_path, monitor_json_path, now_secs)
         && let Some(checks) = health.get("checks").and_then(Value::as_array)
     {
         let stopped = health.get("liveness").and_then(Value::as_str) == Some("stopped");
