@@ -684,3 +684,151 @@ async fn watch_cycle_bounds_slow_paseo_session_and_publishes_staff_snapshot() {
     assert_eq!(feeds[0]["source"], "paseo/srv_local/agent-slow");
     assert_eq!(feeds[0]["state"], "unavailable");
 }
+
+async fn seed_verdict_and_playbook_precision_fixture(db_str: &str, repo: &str, now: i64) {
+    use sqlx::Connection as _;
+
+    let sync = coord_intake::administer(
+        db_str,
+        &json!({
+            "kind": "sync_workboard",
+            "project": repo,
+            "attempt_at": now * 1_000,
+            "completed_at": now * 1_000,
+            "tasks": [
+                {
+                    "id": "W1501",
+                    "title": "Translate languages",
+                    "who": "WTRLANG1",
+                    "state": "live",
+                    "touched": "2026-12-17T08:00:00Z"
+                },
+                {
+                    "id": "W1620",
+                    "title": "Manifest follow-up",
+                    "who": "WMF5",
+                    "state": "building",
+                    "touched": "2026-12-17T08:00:00Z"
+                }
+            ],
+            "prs": [
+                {"n": 3008, "task": "W1500", "title": "Merged PR", "state": "merged"},
+                {"n": 3009, "task": "W1620", "title": "Still open PR", "state": "open"},
+                {"n": 3010, "task": "W1502", "title": "Closed PR", "state": "closed"},
+                {
+                    "n": 3025,
+                    "task": "W1501",
+                    "title": "Translate languages",
+                    "branch": "feat/wtrlang1-i18n",
+                    "state": "merged",
+                    "live": "0.26.4"
+                }
+            ]
+        })
+        .to_string(),
+    )
+    .await;
+    assert!(sync.succeeded(), "{}", sync.json());
+
+    let mut conn = sqlx::SqliteConnection::connect(&format!("sqlite://{db_str}"))
+        .await
+        .expect("connect sqlite");
+    sqlx::query(
+        "INSERT INTO playbook_runs \
+         (run_id, host, playbook, worker, task_id, pr_number, status, current_step, \
+          failure_class, evidence_path, updated_at) \
+         VALUES ('run_befa65', 'pat-dev-ts', 'rsh-pr', 'WMF5', '', NULL, 'failed', '', 'ci', '/tmp/a.json', ?), \
+                ('run_trlang1', 'pat-dev-ts', 'rsh-pr', 'WTRLANG1', '', NULL, 'failed', 'ci', 'ci', '/tmp/b.json', ?)",
+    )
+    .bind(now - 600)
+    .bind(now - 600)
+    .execute(&mut conn)
+    .await
+    .expect("insert playbook runs");
+}
+
+#[tokio::test]
+async fn watch_cycle_suppresses_verdict_format_for_merged_pr_and_dedups_failed_playbooks() {
+    let dir = tempdir().expect("tempdir");
+    let db = dir.path().join("coord.sqlite");
+    let db_str = db.to_str().expect("db utf8");
+    let now = 1_797_516_500_i64;
+    let repo = "royalsilkholidays/rsh-erp";
+
+    seed_verdict_and_playbook_precision_fixture(db_str, repo, now).await;
+
+    let mon = dir.path().join("monitor.json");
+    fs::write(
+        &mon,
+        json!({
+            "at": now - 5,
+            "observers": {"workers": [{"host": "pat-dev-ts", "at": now - 5, "status": "ok", "agents": []}]}
+        })
+        .to_string(),
+    )
+    .expect("write monitor");
+    let tsv = dir.path().join("waiting.tsv");
+    fs::write(
+        &tsv,
+        "2026-12-17T14:07:38Z\tR3008b->main\tVERDICT\t#3008 deadbeef: looks ok\t-\n\
+         2026-12-17T14:07:39Z\tR3009a->main\tVERDICT\t#3009 deadbeef: looks ok\t-\n\
+         2026-12-17T14:07:40Z\tR3010a->main\tVERDICT\t#3010 deadbeef: looks ok\t-\n",
+    )
+    .expect("write waiting.tsv");
+
+    let client = ScriptedGitHub::new(
+        vec![Ok(vec![sample_open_pr(3009, "feat/wmf5")])],
+        BTreeMap::new(),
+        Vec::new(),
+    );
+    let mut config = WatchConfig::new(db_str.to_owned(), repo.to_owned(), WatchMode::Once);
+    config.monitor_json_path = Some(mon.to_str().expect("mon utf8").to_owned());
+    config.waiting_tsv_path = Some(tsv.to_str().expect("tsv utf8").to_owned());
+
+    let report = run_watch_cycle_with_client(&config, 1, now, &client)
+        .await
+        .expect("watch cycle");
+    assert_eq!(report["digest"]["published"], true);
+    assert_eq!(report["ledger_checks"]["verdict_format_findings"], 1);
+
+    let checks = coord_intake::feedback(
+        db_str,
+        &["checks".to_owned()],
+        Some(mon.to_str().expect("mon utf8")),
+        now,
+    )
+    .await;
+    assert!(checks.succeeded(), "{}", checks.json());
+    let body: Value = serde_json::from_str(checks.json()).expect("checks json");
+    let ids: Vec<&str> = body["items"]
+        .as_array()
+        .expect("items")
+        .iter()
+        .filter_map(|i| i["id"].as_str())
+        .collect();
+
+    assert!(
+        !ids.iter().any(|id| id.contains("R3008b")),
+        "merged PR #3008 verdict-format must be suppressed: {ids:?}"
+    );
+    assert!(
+        !ids.iter().any(|id| id.contains("R3010a")),
+        "closed PR #3010 verdict-format must be suppressed: {ids:?}"
+    );
+    assert!(
+        ids.iter()
+            .any(|id| id.starts_with("verdict-format/R3009a/")),
+        "open PR #3009 verdict-format must still fire: {ids:?}"
+    );
+    assert_eq!(
+        ids.iter()
+            .filter(|id| id.starts_with("playbook-failed/run_befa65/"))
+            .count(),
+        1,
+        "failed playbook run_befa65 must appear exactly once: {ids:?}"
+    );
+    assert!(
+        !ids.iter().any(|id| id.contains("run_trlang1")),
+        "shipped WTRLANG1 playbook must not leak via check_playbook_runs: {ids:?}"
+    );
+}

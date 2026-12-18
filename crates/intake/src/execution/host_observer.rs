@@ -14,7 +14,7 @@ use std::{
 use coord_domain::{
     ADMIT_ONLY_REASON, CiFlag, CiHostReading, CiHostSample, CiHostState, CiKillBaseline,
     CiSliceSample, CiSuiteSample, PlaybookRunSnapshot, SWAP_BUSY_THRESHOLD_PCT,
-    summarize_ci_sample,
+    parse_iso_utc_millis, summarize_ci_sample,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -71,8 +71,34 @@ print(json.dumps([disk,permits]))' || echo unknown"#;
 
 const PLAYBOOK_PROBE: &str = r##"
 python3 -c '
+from datetime import datetime
 import glob,json,os
 root=os.path.expanduser("~/.paseo/plugin-data/lerenn/paseo-playbooks/runs")
+def to_ts(v):
+    if isinstance(v,(int,float)) and v>0:
+        return int(v//1000) if v>1e12 else int(v)
+    if isinstance(v,str) and v.strip():
+        try: return int(datetime.fromisoformat(v.strip().replace("Z","+00:00")).timestamp())
+        except ValueError: return None
+    return None
+def run_ts(d,steps,path):
+    cands=[]
+    for k in ("completedAt","finishedAt","updatedAt","completed_at","finished_at","updated_at","startedAt","createdAt"):
+        t=to_ts(d.get(k))
+        if t: cands.append(t)
+    for s in steps.values():
+        if not isinstance(s,dict): continue
+        for k in ("completedAt","finishedAt","updatedAt","completed_at","finished_at","updated_at"):
+            t=to_ts(s.get(k))
+            if t: cands.append(t)
+        for att in (s.get("attempts") or []):
+            if not isinstance(att,dict): continue
+            for k in ("completedAt","finishedAt","updatedAt","completed_at","finished_at","updated_at"):
+                t=to_ts(att.get(k))
+                if t: cands.append(t)
+    if cands: return max(cands)
+    try: return int(os.path.getmtime(path))
+    except OSError: return None
 owners={}
 op=os.path.expanduser("~/coord/pr-owners.tsv")
 if os.path.exists(op):
@@ -133,7 +159,9 @@ for p in sorted(glob.glob(root+"/*.json"))[-20:]:
             g=gates[-1]
             if isinstance(g,dict): wq=str(g.get("prompt") or g.get("reason") or g.get("step") or "")[:160]
         worker=str(inp.get("worker") or "")
+        task_id=str(inp.get("task_id") or inp.get("task") or "").strip()
         pr_s=str(inp.get("pr") or "").strip().lstrip("#")
+        ts=run_ts(d,steps,p)
         if st=="failed" and pr_s in owners:
             oid,desc=owners[pr_s]
             if len(oid)>=6 and oid.upper() not in ("HOLD","PARK","LINE") and all(c.isalnum() or c in "-_" for c in oid):
@@ -142,9 +170,17 @@ for p in sorted(glob.glob(root+"/*.json"))[-20:]:
                 st="running"
                 cur="implement"
                 fail_cls=""
-        out.append({"run_id":d.get("id",""),"playbook":pb,"worker":worker,"pr":str(inp.get("pr") or ""),"status":st,"step":cur,"sha":sha,"provider":prov,"model":mod,"wq":wq,"fail":fail_cls,"ev":p})
+                ts=None
+        out.append({"run_id":d.get("id",""),"playbook":pb,"worker":worker,"task_id":task_id,"pr":str(inp.get("pr") or ""),"status":st,"step":cur,"sha":sha,"provider":prov,"model":mod,"wq":wq,"fail":fail_cls,"ev":p,"updated_at":ts})
     except Exception: pass
 print(json.dumps(out))' || echo '[]'"##;
+
+/// Observed Paseo playbook run paired with its optional real source timestamp (Unix seconds).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct ObservedPlaybookRun {
+    pub(super) snapshot: PlaybookRunSnapshot,
+    pub(super) updated_at: Option<i64>,
+}
 
 /// Configuration for concurrent fleet + CI host observation.
 #[derive(Debug, Clone, Deserialize)]
@@ -773,7 +809,7 @@ struct ProbeAccumulator {
     failed: Vec<String>,
     workers: BTreeMap<String, Value>,
     ci_readings: BTreeMap<String, CiHostReading>,
-    playbooks: Vec<PlaybookRunSnapshot>,
+    playbooks: Vec<ObservedPlaybookRun>,
 }
 
 impl ProbeAccumulator {
@@ -902,7 +938,7 @@ struct ParsedHostProbe<'a> {
     roster_raw: &'a str,
     health_json: Value,
     ci_sample: Option<CiHostSample>,
-    playbooks: Vec<PlaybookRunSnapshot>,
+    playbooks: Vec<ObservedPlaybookRun>,
 }
 
 fn parse_host_output<'a>(
@@ -943,7 +979,43 @@ fn parse_host_output<'a>(
     })
 }
 
-fn parse_playbooks_line(host: &str, raw: &str) -> Vec<PlaybookRunSnapshot> {
+fn parse_observed_timestamp(item: &Value) -> Option<i64> {
+    for key in [
+        "updated_at",
+        "completed_at",
+        "finished_at",
+        "updatedAt",
+        "completedAt",
+        "finishedAt",
+    ] {
+        let Some(val) = item.get(key) else {
+            continue;
+        };
+        if let Some(secs) = val.as_i64().filter(|&v| v > 0) {
+            return Some(if secs > 1_000_000_000_000 {
+                secs / 1_000
+            } else {
+                secs
+            });
+        }
+        if let Some(iso) = val.as_str()
+            && let Some(ms) = parse_iso_utc_millis(iso.trim())
+            && ms > 0
+        {
+            return Some(ms / 1_000);
+        }
+    }
+    None
+}
+
+fn str_field(item: &Value, key: &str, default: &str) -> String {
+    item.get(key)
+        .and_then(Value::as_str)
+        .unwrap_or(default)
+        .to_owned()
+}
+
+fn parse_playbooks_line(host: &str, raw: &str) -> Vec<ObservedPlaybookRun> {
     let Ok(items) = serde_json::from_str::<Vec<Value>>(raw) else {
         return Vec::new();
     };
@@ -958,68 +1030,33 @@ fn parse_playbooks_line(host: &str, raw: &str) -> Vec<PlaybookRunSnapshot> {
                 .get("pr")
                 .and_then(Value::as_str)
                 .and_then(|s| s.trim().trim_start_matches('#').parse::<u64>().ok());
-            Some(PlaybookRunSnapshot {
-                run_id,
-                host: host.to_owned(),
-                playbook: item
-                    .get("playbook")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_owned(),
-                worker: item
-                    .get("worker")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_owned(),
-                task_id: String::new(),
-                pr_number,
-                status: item
-                    .get("status")
-                    .and_then(Value::as_str)
-                    .unwrap_or("unknown")
-                    .to_owned(),
-                current_step: item
-                    .get("step")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_owned(),
-                head_sha: item
-                    .get("sha")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_owned(),
-                provider: item
-                    .get("provider")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_owned(),
-                model: item
-                    .get("model")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_owned(),
-                waiting_question: item
-                    .get("wq")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_owned(),
-                failure_class: item
-                    .get("fail")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_owned(),
-                evidence_path: item
-                    .get("ev")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_owned(),
+            let updated_at = parse_observed_timestamp(&item);
+            Some(ObservedPlaybookRun {
+                snapshot: PlaybookRunSnapshot {
+                    run_id,
+                    host: host.to_owned(),
+                    playbook: str_field(&item, "playbook", ""),
+                    worker: str_field(&item, "worker", ""),
+                    task_id: str_field(&item, "task_id", ""),
+                    pr_number,
+                    status: str_field(&item, "status", "unknown"),
+                    current_step: str_field(&item, "step", ""),
+                    head_sha: str_field(&item, "sha", ""),
+                    provider: str_field(&item, "provider", ""),
+                    model: str_field(&item, "model", ""),
+                    waiting_question: str_field(&item, "wq", ""),
+                    failure_class: str_field(&item, "fail", ""),
+                    evidence_path: str_field(&item, "ev", ""),
+                },
+                updated_at,
             })
         })
         .collect()
 }
 
-fn playbook_to_json(run: &PlaybookRunSnapshot) -> Value {
-    json!({
+fn playbook_to_json(observed: &ObservedPlaybookRun) -> Value {
+    let run = &observed.snapshot;
+    let mut obj = json!({
         "run_id": run.run_id,
         "host": run.host,
         "playbook": run.playbook,
@@ -1034,11 +1071,15 @@ fn playbook_to_json(run: &PlaybookRunSnapshot) -> Value {
         "waiting_question": run.waiting_question,
         "failure_class": run.failure_class,
         "evidence_path": run.evidence_path
-    })
+    });
+    if let Some(ts) = observed.updated_at {
+        obj["updated_at"] = json!(ts);
+    }
+    obj
 }
 
-/// Extract typed [`PlaybookRunSnapshot`] entries from an `observe_fleet` JSON payload.
-pub(super) fn parse_observed_playbooks(doc: &Value) -> Vec<PlaybookRunSnapshot> {
+/// Extract typed [`ObservedPlaybookRun`] entries from an `observe_fleet` JSON payload.
+pub(super) fn parse_observed_playbooks(doc: &Value) -> Vec<ObservedPlaybookRun> {
     let Some(items) = doc.get("playbooks").and_then(Value::as_array) else {
         return Vec::new();
     };
@@ -1046,57 +1087,25 @@ pub(super) fn parse_observed_playbooks(doc: &Value) -> Vec<PlaybookRunSnapshot> 
         .iter()
         .filter_map(|item| {
             let run_id = item.get("run_id")?.as_str()?.to_owned();
-            Some(PlaybookRunSnapshot {
-                run_id,
-                host: item.get("host")?.as_str()?.to_owned(),
-                playbook: item.get("playbook")?.as_str()?.to_owned(),
-                worker: item
-                    .get("worker")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_owned(),
-                task_id: item
-                    .get("task_id")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_owned(),
-                pr_number: item.get("pr_number").and_then(Value::as_u64),
-                status: item.get("status")?.as_str()?.to_owned(),
-                current_step: item
-                    .get("current_step")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_owned(),
-                head_sha: item
-                    .get("head_sha")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_owned(),
-                provider: item
-                    .get("provider")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_owned(),
-                model: item
-                    .get("model")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_owned(),
-                waiting_question: item
-                    .get("waiting_question")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_owned(),
-                failure_class: item
-                    .get("failure_class")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_owned(),
-                evidence_path: item
-                    .get("evidence_path")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_owned(),
+            let updated_at = parse_observed_timestamp(item);
+            Some(ObservedPlaybookRun {
+                snapshot: PlaybookRunSnapshot {
+                    run_id,
+                    host: item.get("host")?.as_str()?.to_owned(),
+                    playbook: item.get("playbook")?.as_str()?.to_owned(),
+                    worker: str_field(item, "worker", ""),
+                    task_id: str_field(item, "task_id", ""),
+                    pr_number: item.get("pr_number").and_then(Value::as_u64),
+                    status: item.get("status")?.as_str()?.to_owned(),
+                    current_step: str_field(item, "current_step", ""),
+                    head_sha: str_field(item, "head_sha", ""),
+                    provider: str_field(item, "provider", ""),
+                    model: str_field(item, "model", ""),
+                    waiting_question: str_field(item, "waiting_question", ""),
+                    failure_class: str_field(item, "failure_class", ""),
+                    evidence_path: str_field(item, "evidence_path", ""),
+                },
+                updated_at,
             })
         })
         .collect()
@@ -1733,5 +1742,57 @@ mod tests {
         assert_eq!(history.len(), 32);
         assert_eq!(history[0]["host"], "pat-dev3-ts");
         assert_eq!(history[0]["at"], base_at + 60);
+    }
+
+    #[test]
+    fn parse_playbooks_line_and_observed_playbooks_preserve_real_timestamps() {
+        let raw = json!([
+            {
+                "run_id": "run_sec",
+                "playbook": "rsh-pr",
+                "worker": "WTRLANG1",
+                "task_id": "W1501",
+                "pr": "#3025",
+                "status": "failed",
+                "step": "ci",
+                "updated_at": 1_797_400_123_i64
+            },
+            {
+                "run_id": "run_ms",
+                "playbook": "rsh-pr",
+                "worker": "WCARD1",
+                "pr": "3024",
+                "status": "failed",
+                "step": "review",
+                "completedAt": 1_797_400_456_789_i64
+            },
+            {
+                "run_id": "run_iso",
+                "playbook": "rsh-pr",
+                "worker": "WMF5",
+                "pr": "",
+                "status": "failed",
+                "step": "",
+                "completed_at": "2026-12-17T08:00:00Z"
+            }
+        ])
+        .to_string();
+
+        let parsed = parse_playbooks_line("pat-dev-ts", &raw);
+        assert_eq!(parsed.len(), 3);
+        assert_eq!(parsed[0].snapshot.task_id, "W1501");
+        assert_eq!(parsed[0].snapshot.pr_number, Some(3025));
+        assert_eq!(parsed[0].updated_at, Some(1_797_400_123));
+        assert_eq!(parsed[1].updated_at, Some(1_797_400_456));
+        assert_eq!(
+            parsed[2].updated_at,
+            parse_iso_utc_millis("2026-12-17T08:00:00Z").map(|ms| ms / 1_000)
+        );
+
+        let doc = json!({
+            "playbooks": parsed.iter().map(playbook_to_json).collect::<Vec<_>>()
+        });
+        let roundtrip = parse_observed_playbooks(&doc);
+        assert_eq!(roundtrip, parsed);
     }
 }

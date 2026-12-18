@@ -12,6 +12,7 @@ use coord_domain::{
     check_playbook_runs, validate_github_repo,
 };
 use serde_json::{Value, json};
+use sqlx::{Connection as _, sqlite::SqliteConnectOptions};
 
 use crate::paseo::{
     PaseoSessionsConfig, PaseoSyncConfig, SyncPagePayload, resolve_sessions, sync_paseo_session,
@@ -373,6 +374,7 @@ async fn run_watch_cycle_inner<C: GitHubClient>(
 
     let (ledger_import, ledger_checks, ledger_findings) = evaluate_watch_ledger(
         &config.db_path,
+        &repo,
         config.waiting_tsv_path.as_deref(),
         now_secs,
     )
@@ -388,14 +390,7 @@ async fn run_watch_cycle_inner<C: GitHubClient>(
     )
     .await;
 
-    let delivery_cfg = digest_store::delivery::DigestDeliveryConfig::new(
-        config.paseo_port,
-        config.paseo_sessions.clone(),
-    );
-    let digest_delivery =
-        digest_store::delivery::deliver_pending_digest(&config.db_path, &delivery_cfg, now_secs)
-            .await
-            .map_or_else(|e| json!({ "error": e.message() }), |o| o.to_json());
+    let digest_delivery = deliver_watch_digest(config, now_secs).await;
 
     let answer_delivery = deliver_watch_answers(config, now_secs).await;
 
@@ -426,6 +421,16 @@ async fn run_watch_cycle_inner<C: GitHubClient>(
         "answer_delivery": answer_delivery,
         "staff_snapshot": staff_snapshot
     }))
+}
+
+async fn deliver_watch_digest(config: &WatchConfig, now_secs: i64) -> Value {
+    let delivery_cfg = digest_store::delivery::DigestDeliveryConfig::new(
+        config.paseo_port,
+        config.paseo_sessions.clone(),
+    );
+    digest_store::delivery::deliver_pending_digest(&config.db_path, &delivery_cfg, now_secs)
+        .await
+        .map_or_else(|e| json!({ "error": e.message() }), |o| o.to_json())
 }
 
 async fn read_watch_freshness(db_path: &str, repo: &str, now_secs: i64) -> Result<Value, AppError> {
@@ -703,23 +708,164 @@ where
     }))
 }
 
+/// Lightweight SQLite-only staff snapshot refresh cadence during continuous `watch` / `run`.
+const STAFF_SNAPSHOT_REFRESH_SECS: u64 = 10;
+
 /// Run the production native Rust monitor (`coord <db> watch`), emitting each cycle JSON via `on_cycle`.
 pub async fn watch<Sink>(config: WatchConfig, on_cycle: Sink) -> Reply
 where
     Sink: FnMut(&Value),
 {
     let client = GhCliClient;
-    let result = run_watch_loop_inner(
+    let loop_fut = run_watch_loop_inner(
         &config,
         &client,
         crate::unix_seconds,
         tokio::time::sleep,
         on_cycle,
-    )
-    .await;
+    );
+    let snapshot_path = config
+        .staff_snapshot_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|p| !p.is_empty());
+    let result = match (config.mode, snapshot_path) {
+        (WatchMode::Continuous { .. }, Some(path)) => {
+            let refresh_fut = run_staff_snapshot_refresh_loop(
+                &config.db_path,
+                path,
+                Duration::from_secs(STAFF_SNAPSHOT_REFRESH_SECS),
+                crate::unix_seconds,
+            );
+            tokio::select! {
+                res = loop_fut => res,
+                () = refresh_fut => unreachable!("staff snapshot refresh loop never terminates on its own"),
+            }
+        }
+        _ => loop_fut.await,
+    };
     match result {
         Ok(summary) => CommandReply::ok(&summary).into(),
         Err(err) => Err(err).into(),
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct DbFileStamp {
+    db: Option<(u64, SystemTime)>,
+    wal: Option<(u64, SystemTime)>,
+}
+
+fn stat_len_mtime(path: &str) -> Option<(u64, SystemTime)> {
+    let meta = fs::metadata(path).ok()?;
+    let modified = meta.modified().ok()?;
+    Some((meta.len(), modified))
+}
+
+fn read_db_file_stamp(db_path: &str) -> DbFileStamp {
+    let wal_path = format!("{db_path}-wal");
+    DbFileStamp {
+        db: stat_len_mtime(db_path),
+        wal: stat_len_mtime(&wal_path),
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StaffRefreshOutcome {
+    Published,
+    Unchanged,
+    Failed,
+}
+
+/// Polls `SQLite` `PRAGMA data_version` and DB/WAL metadata to republish `staff-status.json`
+/// without waiting for a full network watch cycle.
+struct StaffSnapshotRefresher {
+    db_path: String,
+    snapshot_path: String,
+    conn: Option<sqlx::SqliteConnection>,
+    last_data_version: Option<i64>,
+    last_file_stamp: Option<DbFileStamp>,
+}
+
+impl StaffSnapshotRefresher {
+    fn new(db_path: &str, snapshot_path: &str) -> Self {
+        Self {
+            db_path: db_path.to_owned(),
+            snapshot_path: snapshot_path.to_owned(),
+            conn: None,
+            last_data_version: None,
+            last_file_stamp: None,
+        }
+    }
+
+    async fn read_data_version(&mut self) -> Option<i64> {
+        if let Some(conn) = self.conn.as_mut() {
+            if let Ok(ver) = sqlx::query_scalar::<_, i64>("PRAGMA data_version")
+                .fetch_one(&mut *conn)
+                .await
+            {
+                return Some(ver);
+            }
+            self.conn = None;
+        }
+        let opts = SqliteConnectOptions::new()
+            .filename(&self.db_path)
+            .read_only(true)
+            .busy_timeout(Duration::from_secs(5));
+        let mut conn = sqlx::SqliteConnection::connect_with(&opts).await.ok()?;
+        let ver = sqlx::query_scalar::<_, i64>("PRAGMA data_version")
+            .fetch_one(&mut conn)
+            .await
+            .ok()?;
+        self.conn = Some(conn);
+        Some(ver)
+    }
+
+    async fn refresh_if_changed(&mut self, now_secs: i64) -> StaffRefreshOutcome {
+        let file_stamp = read_db_file_stamp(&self.db_path);
+        if file_stamp.db.is_none() {
+            self.conn = None;
+            return StaffRefreshOutcome::Unchanged;
+        }
+        let data_version = self.read_data_version().await;
+        let snapshot_missing = !Path::new(&self.snapshot_path).exists();
+        let version_changed = data_version.is_some() && self.last_data_version != data_version;
+        let file_changed = self.last_file_stamp != Some(file_stamp);
+        if !snapshot_missing && !version_changed && !file_changed {
+            return StaffRefreshOutcome::Unchanged;
+        }
+        let reply = super::staff_status_store::publish_staff_snapshot(
+            &self.db_path,
+            &self.snapshot_path,
+            now_secs,
+        )
+        .await;
+        if reply.succeeded() {
+            self.last_data_version = self.read_data_version().await.or(data_version);
+            self.last_file_stamp = Some(read_db_file_stamp(&self.db_path));
+            StaffRefreshOutcome::Published
+        } else {
+            StaffRefreshOutcome::Failed
+        }
+    }
+}
+
+async fn run_staff_snapshot_refresh_loop<Clock>(
+    db_path: &str,
+    snapshot_path: &str,
+    interval: Duration,
+    mut now_clock: Clock,
+) where
+    Clock: FnMut() -> Result<i64, AppError>,
+{
+    let mut refresher = StaffSnapshotRefresher::new(db_path, snapshot_path);
+    let mut ticker = tokio::time::interval_at(tokio::time::Instant::now() + interval, interval);
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        ticker.tick().await;
+        if let Ok(now_secs) = now_clock() {
+            let _ = refresher.refresh_if_changed(now_secs).await;
+        }
     }
 }
 
@@ -739,18 +885,38 @@ fn evaluate_optional_ci_health(path: &str, now_secs: i64) -> Value {
 
 async fn evaluate_watch_ledger(
     db_path: &str,
+    repo: &str,
     waiting_tsv_path: Option<&str>,
     now_secs: i64,
 ) -> (Option<Value>, Option<Value>, Vec<Value>) {
     let ledger_import = import_optional_ledgers(db_path, waiting_tsv_path).await;
     let (ledger_checks, ledger_findings) = match waiting_tsv_path {
         Some(path) => {
-            let (summary, findings) = evaluate_optional_ledger_checks(path, now_secs);
+            let closed_prs = load_closed_pr_numbers(db_path, repo).await;
+            let (summary, findings) = evaluate_optional_ledger_checks(path, &closed_prs, now_secs);
             (Some(summary), findings)
         }
         None => (None, Vec::new()),
     };
     (ledger_import, ledger_checks, ledger_findings)
+}
+
+async fn load_closed_pr_numbers(db_path: &str, project: &str) -> BTreeSet<u64> {
+    let Ok(mut conn) = db::open_reader(db_path).await else {
+        return BTreeSet::new();
+    };
+    let Ok(rows) = sqlx::query_scalar::<_, i64>(
+        "SELECT n FROM tracker_prs WHERE project = ? AND lower(state) IN ('merged', 'closed')",
+    )
+    .bind(project)
+    .fetch_all(&mut conn)
+    .await
+    else {
+        return BTreeSet::new();
+    };
+    rows.into_iter()
+        .filter_map(|n| u64::try_from(n).ok().filter(|&v| v > 0))
+        .collect()
 }
 
 async fn import_optional_ledgers(db_path: &str, waiting_tsv_path: Option<&str>) -> Option<Value> {
@@ -797,7 +963,60 @@ async fn import_optional_ledgers(db_path: &str, waiting_tsv_path: Option<&str>) 
     Some(summary)
 }
 
-fn evaluate_optional_ledger_checks(path: &str, now_secs: i64) -> (Value, Vec<Value>) {
+fn extract_hash_pr_number(text: &str) -> Option<u64> {
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let left_ok = i == 0 || !bytes[i - 1].is_ascii_alphanumeric();
+        if left_ok && bytes[i] == b'#' {
+            let start = i + 1;
+            let mut end = start;
+            while end < bytes.len() && bytes[end].is_ascii_digit() {
+                end += 1;
+            }
+            let right_ok = end == bytes.len() || !bytes[end].is_ascii_alphanumeric();
+            if end > start
+                && right_ok
+                && let Ok(num) = text[start..end].parse::<u64>()
+                && num > 0
+            {
+                return Some(num);
+            }
+            i = end.max(i + 1);
+        } else {
+            i += 1;
+        }
+    }
+    None
+}
+
+fn extract_verdict_pr_number(finding: &Value) -> Option<u64> {
+    if let Some(reason) = finding.get("reason").and_then(Value::as_str)
+        && let Some(pr) = extract_hash_pr_number(reason)
+    {
+        return Some(pr);
+    }
+    let sender = finding
+        .get("id")
+        .and_then(Value::as_str)
+        .and_then(|id| id.split('/').nth(1))?;
+    let rest = sender
+        .strip_prefix('R')
+        .or_else(|| sender.strip_prefix('V'))
+        .or_else(|| sender.strip_prefix('r'))
+        .or_else(|| sender.strip_prefix('v'))?;
+    let digits_len = rest.bytes().take_while(u8::is_ascii_digit).count();
+    if digits_len == 0 {
+        return None;
+    }
+    rest[..digits_len].parse::<u64>().ok().filter(|&n| n > 0)
+}
+
+fn evaluate_optional_ledger_checks(
+    path: &str,
+    closed_prs: &BTreeSet<u64>,
+    now_secs: i64,
+) -> (Value, Vec<Value>) {
     match fs::read_to_string(path) {
         Ok(raw) => {
             let payload = json!({ "waiting_tsv": raw }).to_string();
@@ -810,6 +1029,10 @@ fn evaluate_optional_ledger_checks(path: &str, now_secs: i64) -> (Value, Vec<Val
                     items
                         .iter()
                         .filter(|item| item["category"] == "verdict-format")
+                        .filter(|item| {
+                            !extract_verdict_pr_number(item)
+                                .is_some_and(|n| closed_prs.contains(&n))
+                        })
                         .cloned()
                         .collect()
                 })
@@ -933,12 +1156,29 @@ async fn publish_watch_digest_tx(
     }
 }
 
-fn push_unique_item(items: &mut Vec<Value>, seen_ids: &mut BTreeSet<String>, item: Value) {
+fn failed_playbook_run_id(id: &str) -> Option<&str> {
+    let rest = id.strip_prefix("playbook-failed/")?;
+    let run_id = rest.split('/').next()?;
+    (!run_id.trim().is_empty()).then_some(run_id)
+}
+
+fn push_unique_item(
+    items: &mut Vec<Value>,
+    seen_ids: &mut BTreeSet<String>,
+    seen_failed_runs: &mut BTreeSet<String>,
+    item: Value,
+) {
     if let Some(id) = item.get("id").and_then(Value::as_str)
         && !id.trim().is_empty()
-        && seen_ids.insert(id.to_owned())
     {
-        items.push(item);
+        if let Some(run_id) = failed_playbook_run_id(id)
+            && !seen_failed_runs.insert(run_id.to_owned())
+        {
+            return;
+        }
+        if seen_ids.insert(id.to_owned()) {
+            items.push(item);
+        }
     }
 }
 
@@ -952,9 +1192,10 @@ fn collect_digest_items(
 ) -> Vec<Value> {
     let mut items = Vec::new();
     let mut seen_ids = BTreeSet::new();
+    let mut seen_failed_runs = BTreeSet::new();
 
     for item in legacy_items {
-        push_unique_item(&mut items, &mut seen_ids, item);
+        push_unique_item(&mut items, &mut seen_ids, &mut seen_failed_runs, item);
     }
 
     if let Some(checks) = ci_health
@@ -965,16 +1206,23 @@ fn collect_digest_items(
             if let Some(id) = check.get("id").and_then(Value::as_str)
                 && (id.starts_with("monitor/") || id.starts_with("host-overcap/"))
             {
-                push_unique_item(&mut items, &mut seen_ids, check.clone());
+                push_unique_item(
+                    &mut items,
+                    &mut seen_ids,
+                    &mut seen_failed_runs,
+                    check.clone(),
+                );
             }
         }
     }
 
-    if let Some(findings) = dropped_work.get("findings").and_then(Value::as_array) {
+    let dropped_work_findings = dropped_work.get("findings").and_then(Value::as_array);
+    if let Some(findings) = dropped_work_findings {
         for f in findings {
             push_unique_item(
                 &mut items,
                 &mut seen_ids,
+                &mut seen_failed_runs,
                 json!({
                     "id": f["id"],
                     "reason": f["reason"],
@@ -991,10 +1239,26 @@ fn collect_digest_items(
         .iter()
         .filter_map(|label| workflow_cli::extract_reviewer_pr_from_label(label))
         .collect();
-    for f in check_playbook_runs(playbook_runs, &live_reviewer_prs) {
+    // When `dropped_work` succeeded, `owner_work_store` already applied precision filtering
+    // (72h window, superseding, closed task/PR, live worker) for failed playbooks; only run
+    // `check_playbook_runs` for active (`running`/`waiting`) runs so suppressed failures do not leak.
+    let runs_for_check: Vec<PlaybookRunSnapshot> = if dropped_work_findings.is_some() {
+        playbook_runs
+            .iter()
+            .filter(|r| matches!(r.status.as_str(), "running" | "waiting"))
+            .cloned()
+            .collect()
+    } else {
+        playbook_runs.to_vec()
+    };
+    for f in check_playbook_runs(&runs_for_check, &live_reviewer_prs) {
+        if dropped_work_findings.is_some() && f.category == "playbook-failed" {
+            continue;
+        }
         push_unique_item(
             &mut items,
             &mut seen_ids,
+            &mut seen_failed_runs,
             json!({
                 "id": f.id,
                 "reason": f.reason,
@@ -1009,6 +1273,7 @@ fn collect_digest_items(
         push_unique_item(
             &mut items,
             &mut seen_ids,
+            &mut seen_failed_runs,
             json!({
                 "id": f["id"],
                 "reason": f["reason"],
@@ -1178,5 +1443,229 @@ mod tests {
             })
             .is_err()
         );
+    }
+
+    #[test]
+    fn collect_digest_items_dedups_failed_playbook_and_suppresses_check_playbook_failed_leak() {
+        let dropped_work = json!({
+            "findings": [{
+                "id": "playbook-failed/run_befa65/unknown-step",
+                "reason": "Playbook WMF5 FAILED at unknown-step (unknown) for W1620 45 min ago",
+                "action": "Inspect run_befa65",
+                "category": "playbook-failed",
+                "severity": "high"
+            }]
+        });
+        let runs = vec![
+            PlaybookRunSnapshot {
+                run_id: "run_befa65".to_owned(),
+                host: "pat-dev-ts".to_owned(),
+                playbook: "rsh-pr".to_owned(),
+                worker: "WMF5".to_owned(),
+                task_id: String::new(),
+                pr_number: None,
+                status: "failed".to_owned(),
+                current_step: String::new(),
+                head_sha: String::new(),
+                provider: String::new(),
+                model: String::new(),
+                waiting_question: String::new(),
+                failure_class: String::new(),
+                evidence_path: "/tmp/run_befa65.json".to_owned(),
+            },
+            PlaybookRunSnapshot {
+                run_id: "run_shipped".to_owned(),
+                host: "pat-dev-ts".to_owned(),
+                playbook: "rsh-pr".to_owned(),
+                worker: "WTRLANG1".to_owned(),
+                task_id: "W1501".to_owned(),
+                pr_number: Some(3025),
+                status: "failed".to_owned(),
+                current_step: "ci".to_owned(),
+                head_sha: String::new(),
+                provider: String::new(),
+                model: String::new(),
+                waiting_question: String::new(),
+                failure_class: "ci".to_owned(),
+                evidence_path: "/tmp/run_shipped.json".to_owned(),
+            },
+            PlaybookRunSnapshot {
+                run_id: "run_gate".to_owned(),
+                host: "pat-dev-ts".to_owned(),
+                playbook: "rsh-pr".to_owned(),
+                worker: "WACT1".to_owned(),
+                task_id: "W1630".to_owned(),
+                pr_number: Some(3090),
+                status: "waiting".to_owned(),
+                current_step: "owner".to_owned(),
+                head_sha: String::new(),
+                provider: "codex-m".to_owned(),
+                model: "gpt-5".to_owned(),
+                waiting_question: "Approve merge?".to_owned(),
+                failure_class: String::new(),
+                evidence_path: "/tmp/run_gate.json".to_owned(),
+            },
+        ];
+
+        let items = collect_digest_items(
+            Vec::new(),
+            None,
+            &dropped_work,
+            &runs,
+            &LiveFleetAgents::default(),
+            &[],
+        );
+        let ids: Vec<&str> = items
+            .iter()
+            .filter_map(|v| v.get("id").and_then(Value::as_str))
+            .collect();
+        assert_eq!(
+            ids,
+            vec![
+                "playbook-failed/run_befa65/unknown-step",
+                "playbook-gate/run_gate/owner"
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn staff_snapshot_refresher_detects_sqlite_edits_promptly_and_skips_unchanged() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db_path = dir.path().join("coord.sqlite");
+        let db_str = db_path.to_str().expect("db utf8");
+        let snapshot_path = dir.path().join("staff-status.json");
+        let snapshot_str = snapshot_path.to_str().expect("snapshot utf8");
+        let now = 1_797_500_000_i64;
+
+        let sync = crate::administer(
+            db_str,
+            &json!({
+                "kind": "sync_workboard",
+                "project": "royalsilkholidays/rsh-erp",
+                "attempt_at": now * 1_000,
+                "completed_at": now * 1_000,
+                "tasks": [{
+                    "id": "W1501",
+                    "title": "Booking email layout",
+                    "state": "building",
+                    "who": "WMAIL1",
+                    "touched": "2026-12-17T08:00:00Z"
+                }],
+                "prs": []
+            })
+            .to_string(),
+        )
+        .await;
+        assert!(sync.succeeded(), "{}", sync.json());
+
+        let mut refresher = StaffSnapshotRefresher::new(db_str, snapshot_str);
+        assert_eq!(
+            refresher.refresh_if_changed(now).await,
+            StaffRefreshOutcome::Published
+        );
+        assert!(snapshot_path.exists());
+        assert_eq!(
+            refresher.refresh_if_changed(now + 1).await,
+            StaffRefreshOutcome::Unchanged
+        );
+
+        let updated = super::super::staff_status_store::staff_copy_set(
+            db_str,
+            "W1501",
+            "Cleaner booking emails",
+            "Formatting fixes in progress",
+            now + 2,
+        )
+        .await;
+        assert!(updated.succeeded(), "{}", updated.json());
+
+        assert_eq!(
+            refresher.refresh_if_changed(now + 3).await,
+            StaffRefreshOutcome::Published
+        );
+        let raw = fs::read_to_string(&snapshot_path).expect("read snapshot");
+        assert!(raw.contains("Cleaner booking emails"), "{raw}");
+        assert_eq!(
+            refresher.refresh_if_changed(now + 4).await,
+            StaffRefreshOutcome::Unchanged
+        );
+    }
+
+    #[tokio::test]
+    async fn staff_snapshot_refresh_loop_updates_promptly_and_cancels_cleanly() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db_path = dir.path().join("coord.sqlite");
+        let db_str = db_path.to_str().expect("db utf8");
+        let snapshot_path = dir.path().join("staff-status.json");
+        let snapshot_str = snapshot_path.to_str().expect("snapshot utf8");
+        let now = 1_797_500_000_i64;
+
+        let sync = crate::administer(
+            db_str,
+            &json!({
+                "kind": "sync_workboard",
+                "project": "royalsilkholidays/rsh-erp",
+                "attempt_at": now * 1_000,
+                "completed_at": now * 1_000,
+                "tasks": [{
+                    "id": "W1501",
+                    "title": "Initial staff title",
+                    "state": "building",
+                    "who": "WMAIL1",
+                    "touched": "2026-12-17T08:00:00Z"
+                }],
+                "prs": []
+            })
+            .to_string(),
+        )
+        .await;
+        assert!(sync.succeeded(), "{}", sync.json());
+
+        let refresh_fut = run_staff_snapshot_refresh_loop(
+            db_str,
+            snapshot_str,
+            Duration::from_millis(25),
+            move || Ok(now + 10),
+        );
+        let driver = async {
+            let mut saw_initial = false;
+            for _ in 0..40 {
+                if snapshot_path.exists() {
+                    saw_initial = true;
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            assert!(saw_initial, "initial snapshot must publish quickly");
+
+            let edited = super::super::staff_status_store::staff_copy_set(
+                db_str,
+                "W1501",
+                "Fast refresh title",
+                "Published without network sync",
+                now + 5,
+            )
+            .await;
+            assert!(edited.succeeded(), "{}", edited.json());
+
+            let mut saw_update = false;
+            for _ in 0..40 {
+                if let Ok(raw) = fs::read_to_string(&snapshot_path)
+                    && raw.contains("Fast refresh title")
+                {
+                    saw_update = true;
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            assert!(
+                saw_update,
+                "staff snapshot loop must pick up SQLite edits promptly"
+            );
+        };
+        tokio::select! {
+            () = driver => {}
+            () = refresh_fut => unreachable!("refresh loop never exits on its own"),
+        }
     }
 }
