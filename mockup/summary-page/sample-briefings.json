@@ -1,0 +1,668 @@
+{
+  "schema_version": "coord.owner_summary.v1",
+  "project": {
+    "id": "rsh-erp",
+    "name": "RSH ERP",
+    "timezone": "Asia/Bangkok",
+    "utc_offset": "+07:00",
+    "schedule": ["06:00", "12:00", "21:00"]
+  },
+  "active_reference_now": "2026-04-17T08:15:00+07:00",
+  "next_scheduled": {
+    "date": "2026-04-17",
+    "slot": "12:00",
+    "edition_kind": "midday",
+    "label": "Midday Pulse",
+    "scheduled_at": "2026-04-17T12:00:00+07:00"
+  },
+  "calendar": [
+    {
+      "date": "2026-04-17",
+      "day_short": "Fri",
+      "date_short": "17 Apr",
+      "is_today": true,
+      "slots": {
+        "06:00": { "status": "published", "edition_id": "2026-04-17-0600", "decisions_count": 2, "shipped": true },
+        "12:00": { "status": "published", "edition_id": "2026-04-17-1200", "decisions_count": 0, "shipped": false },
+        "21:00": { "status": "published", "edition_id": "2026-04-17-2100", "decisions_count": 1, "shipped": true }
+      }
+    },
+    {
+      "date": "2026-04-16",
+      "day_short": "Thu",
+      "date_short": "16 Apr",
+      "is_today": false,
+      "slots": {
+        "06:00": { "status": "published", "edition_id": null, "decisions_count": 0, "shipped": false, "archive_note": "Archived digest · 0.26.2 soak passed; 2 merges queued." },
+        "12:00": { "status": "published", "edition_id": null, "decisions_count": 1, "shipped": true, "archive_note": "Archived digest · 0.26.2 shipped at 13:05 BKK (hotel allotment + WhatsApp retry)." },
+        "21:00": { "status": "published", "edition_id": "2026-04-16-2100", "decisions_count": 1, "shipped": false }
+      }
+    },
+    {
+      "date": "2026-04-15",
+      "day_short": "Wed",
+      "date_short": "15 Apr",
+      "is_today": false,
+      "slots": {
+        "06:00": { "status": "published", "edition_id": null, "decisions_count": 0, "shipped": false },
+        "12:00": { "status": "published", "edition_id": null, "decisions_count": 0, "shipped": false },
+        "21:00": { "status": "published", "edition_id": null, "decisions_count": 1, "shipped": true }
+      }
+    },
+    {
+      "date": "2026-04-14",
+      "day_short": "Tue",
+      "date_short": "14 Apr",
+      "is_today": false,
+      "slots": {
+        "06:00": { "status": "missed", "reason": "Host reboot overlapped 06:00 window; caught up at 12:00." },
+        "12:00": { "status": "published", "edition_id": null, "decisions_count": 1, "shipped": false },
+        "21:00": { "status": "published", "edition_id": null, "decisions_count": 0, "shipped": false }
+      }
+    },
+    {
+      "date": "2026-04-13",
+      "day_short": "Mon",
+      "date_short": "13 Apr",
+      "is_today": false,
+      "slots": {
+        "06:00": { "status": "published", "edition_id": null, "decisions_count": 0, "shipped": false },
+        "12:00": { "status": "published", "edition_id": null, "decisions_count": 0, "shipped": true },
+        "21:00": { "status": "published", "edition_id": null, "decisions_count": 0, "shipped": false }
+      }
+    },
+    {
+      "date": "2026-04-12",
+      "day_short": "Sun",
+      "date_short": "12 Apr",
+      "is_today": false,
+      "slots": {
+        "06:00": { "status": "published", "edition_id": null, "decisions_count": 0, "shipped": false },
+        "12:00": { "status": "pending", "reason": "Quiet Sunday pause enabled by owner." },
+        "21:00": { "status": "published", "edition_id": null, "decisions_count": 0, "shipped": false }
+      }
+    },
+    {
+      "date": "2026-04-11",
+      "day_short": "Sat",
+      "date_short": "11 Apr",
+      "is_today": false,
+      "slots": {
+        "06:00": { "status": "published", "edition_id": null, "decisions_count": 0, "shipped": false },
+        "12:00": { "status": "published", "edition_id": null, "decisions_count": 0, "shipped": false },
+        "21:00": { "status": "published", "edition_id": null, "decisions_count": 0, "shipped": true }
+      }
+    }
+  ],
+  "editions": [
+    {
+      "schema_version": "coord.owner_summary.v1",
+      "edition_id": "2026-04-17-0600",
+      "project": "rsh-erp",
+      "date": "2026-04-17",
+      "date_display": "Fri, 17 Apr 2026",
+      "slot": "06:00",
+      "slot_display": "06:00 AM",
+      "edition_kind": "morning",
+      "title": "Morning Briefing",
+      "subtitle": "Overnight report · while you slept",
+      "window": {
+        "from": "2026-04-16T21:00:00+07:00",
+        "to": "2026-04-17T06:00:00+07:00",
+        "label": "Since yesterday 21:00 BKK"
+      },
+      "published_at": "2026-04-17T06:01:14+07:00",
+      "published_display": "06:01 BKK",
+      "published_by": "Main Coordinator",
+      "next_slot": {
+        "slot": "12:00",
+        "label": "Midday Pulse",
+        "countdown_label": "12:00 Bangkok"
+      },
+      "headline": {
+        "takeaway": "0.26.3 shipped cleanly at 22:18 with the booking sell-price speedup (1.9s → 340ms). Three changes merged overnight toward 0.26.4, and two quick nods are ready for your morning coffee.",
+        "kpis": {
+          "live_prod": { "value": "0.26.3", "note": "8e4c2a1 · healthy", "target": "moved" },
+          "merged_since_last": { "value": 3, "note": "Queued for 0.26.4", "target": "moved" },
+          "needs_ok": { "value": 2, "note": "1 gates 0.26.4 cut", "target": "decisions" },
+          "at_risk": { "value": 2, "note": "1 held · 1 CI retry", "target": "risks" }
+        }
+      },
+      "release_pulse": {
+        "live_version": "0.26.3",
+        "live_commit": "8e4c2a1",
+        "next_version": "0.26.4",
+        "candidate_status": "approvals_needed",
+        "candidate_label": "Approvals needed",
+        "ready_pr_count": 3,
+        "summary": "3 overnight merges ready; approving Itinerary v5 (#3010) unlocks the 0.26.4 cut."
+      },
+      "decisions": [
+        {
+          "id": "DEC-3010",
+          "task_id": "RSH-418",
+          "pr": 3010,
+          "question": "Approve Itinerary v5 drag-and-drop and PDF export for 0.26.4?",
+          "recommendation": "Approve",
+          "rationale": "All 14 Playwright PDF and drag-reorder checks passed overnight; rendered voucher matches ops template.",
+          "impact_if_deferred": "Holds 0.26.4 release cut until midday",
+          "urgency": "high",
+          "questions_url": "#/questions/DEC-3010"
+        },
+        {
+          "id": "DEC-3011",
+          "task_id": "RSH-415",
+          "pr": 3011,
+          "question": "Ship Transfers language picker with Thai + English now, or hold for Russian copy?",
+          "recommendation": "Approve TH + EN now",
+          "rationale": "Russian strings sit behind a feature flag with zero untranslated fallback risk; ops can use Thai/English immediately.",
+          "impact_if_deferred": "Keeps #3011 held off 0.26.4 until copy arrives",
+          "urgency": "normal",
+          "questions_url": "#/questions/DEC-3011"
+        }
+      ],
+      "moved": {
+        "shipped_to_prod": [
+          {
+            "version": "0.26.3",
+            "commit": "8e4c2a1",
+            "deployed_at": "2026-04-16T22:18:00+07:00",
+            "time_display": "22:18 BKK",
+            "summary": "Booking sell-price query optimization (p95 down from 1.9s to 340ms) and airport transfer voucher timezone fix.",
+            "prs": [3004, 3006]
+          }
+        ],
+        "merged_ready": [
+          {
+            "pr": 3008,
+            "task_id": "RSH-412",
+            "category": "Feature",
+            "title": "Manage Airport Rep — shift roster filter and one-tap WhatsApp handoff",
+            "time_display": "01:42 BKK"
+          },
+          {
+            "pr": 3009,
+            "task_id": "RSH-416",
+            "category": "Performance",
+            "title": "Booking sell-price pre-warm cache before 08:00 Bangkok ops rush",
+            "time_display": "02:55 BKK"
+          },
+          {
+            "pr": 3012,
+            "task_id": "RSH-419",
+            "category": "Bug fix",
+            "title": "Transfers THB/USD rounding guard on split-leg hotel pickups",
+            "time_display": "04:19 BKK"
+          }
+        ],
+        "notable_progress": [
+          {
+            "id": "NP-0600-1",
+            "task_id": "RSH-416",
+            "pr": 3009,
+            "badge": "Auto-repaired",
+            "tone": "progress",
+            "headline": "Main cleared a stale Next.js build cache that failed pricing tests at 02:20",
+            "detail": "Worker hit a checksum mismatch on the shared runner cache during PR #3009 verification. Main purged the stale cache layer, re-ran the full 42-case sell-price suite, and merged cleanly at 02:55 BKK."
+          },
+          {
+            "id": "NP-0600-2",
+            "task_id": "RSH-418",
+            "pr": 3010,
+            "badge": "Rebased",
+            "tone": "info",
+            "headline": "Itinerary v5 (#3010) rebased onto main after Airport Rep merged",
+            "detail": "Shared route-types file conflicted after #3008 landed. Main resolved the conflict automatically and re-verified all 14 visual PDF diff snapshots without waking anyone."
+          }
+        ]
+      },
+      "risks": [
+        {
+          "id": "RSK-0600-1",
+          "status": "held",
+          "status_label": "Owner hold",
+          "title": "Transfers language picker awaiting locale scope call",
+          "ref": "#3011 · RSH-415",
+          "impact": "Parked off the 0.26.4 merge train until DEC-3011 is answered; does not block other merges.",
+          "mitigation": "Main kept #3011 rebased with green CI so it can merge within 5 minutes of approval."
+        },
+        {
+          "id": "RSK-0600-2",
+          "status": "retry",
+          "status_label": "CI recovered",
+          "title": "Playwright runner timeout on Mac mini host 2 (Airport Rep mobile spec)",
+          "ref": "#3008 · Host 2",
+          "impact": "Added 14 minutes to overnight verification; zero impact on code quality.",
+          "mitigation": "Main routed the retry to host 1 (passed) and queued a browser-cache check on host 2 before noon."
+        }
+      ],
+      "next_shift": {
+        "window_label": "06:00 → 12:00 BKK",
+        "title": "Morning shift plan",
+        "items": [
+          {
+            "order": 1,
+            "mode": "gated",
+            "gate_ref": "DEC-3010",
+            "title": "Merge Itinerary v5 (#3010) and cut 0.26.4 staging candidate",
+            "detail": "Runs full staging smoke + PDF visual checks immediately after your approval."
+          },
+          {
+            "order": 2,
+            "mode": "gated",
+            "gate_ref": "DEC-3011",
+            "title": "Include Transfers TH + EN picker (#3011) in 0.26.4 if approved",
+            "detail": "Russian locale stays safely hidden behind flag until ops copy arrives."
+          },
+          {
+            "order": 3,
+            "mode": "autonomous",
+            "title": "Verify Booking sell-price p95 latency during 10:00 AM peak ops load",
+            "detail": "Confirm 0.26.3 stays under 400ms p95 with live booking desk traffic."
+          },
+          {
+            "order": 4,
+            "mode": "autonomous",
+            "title": "Advance Supplier invoice CSV export (#3015) toward afternoon review",
+            "detail": "Target 0.26.5 so 0.26.4 stays crisp and low-risk."
+          }
+        ]
+      }
+    },
+    {
+      "schema_version": "coord.owner_summary.v1",
+      "edition_id": "2026-04-17-1200",
+      "project": "rsh-erp",
+      "date": "2026-04-17",
+      "date_display": "Fri, 17 Apr 2026",
+      "slot": "12:00",
+      "slot_display": "12:00 PM",
+      "edition_kind": "midday",
+      "title": "Midday Pulse",
+      "subtitle": "Halfway check · since 06:00",
+      "window": {
+        "from": "2026-04-17T06:00:00+07:00",
+        "to": "2026-04-17T12:00:00+07:00",
+        "label": "Since 06:00 BKK today"
+      },
+      "published_at": "2026-04-17T12:00:48+07:00",
+      "published_display": "12:00 BKK",
+      "published_by": "Main Coordinator",
+      "next_slot": {
+        "slot": "21:00",
+        "label": "Evening Wrap-Up",
+        "countdown_label": "21:00 Bangkok"
+      },
+      "headline": {
+        "takeaway": "Both morning approvals landed cleanly — 0.26.4 is built, verified on staging, and ready to ship at the 14:00 low-traffic window. Nothing is waiting on you right now.",
+        "kpis": {
+          "live_prod": { "value": "0.26.3", "note": "290ms peak p95", "target": "moved" },
+          "merged_since_last": { "value": 2, "note": "5 total in 0.26.4 RC", "target": "moved" },
+          "needs_ok": { "value": 0, "note": "Clear until 21:00", "target": "decisions" },
+          "at_risk": { "value": 1, "note": "1 PR rebasing (0.26.5)", "target": "risks" }
+        }
+      },
+      "release_pulse": {
+        "live_version": "0.26.3",
+        "live_commit": "8e4c2a1",
+        "next_version": "0.26.4",
+        "candidate_status": "ready",
+        "candidate_label": "Ready to cut",
+        "ready_pr_count": 5,
+        "summary": "5 merged changes passed staging checks; scheduled for 14:00 BKK deploy window."
+      },
+      "decisions": [],
+      "moved": {
+        "shipped_to_prod": [],
+        "merged_ready": [
+          {
+            "pr": 3010,
+            "task_id": "RSH-418",
+            "category": "Feature",
+            "title": "Itinerary v5 drag-and-drop builder and updated ops PDF export",
+            "time_display": "08:41 BKK"
+          },
+          {
+            "pr": 3011,
+            "task_id": "RSH-415",
+            "category": "Feature",
+            "title": "Transfers language picker (Thai + English live, Russian flagged)",
+            "time_display": "09:12 BKK"
+          }
+        ],
+        "notable_progress": [
+          {
+            "id": "NP-1200-1",
+            "task_id": "RSH-416",
+            "pr": 3004,
+            "badge": "Verified live",
+            "tone": "progress",
+            "headline": "Booking sell-price held 290ms p95 through the 10:00 AM booking rush",
+            "detail": "Measured 1,420 live pricing lookups between 09:30 and 11:00 BKK on 0.26.3 — zero slow-query warnings, beating the 400ms target by 27%."
+          },
+          {
+            "id": "NP-1200-2",
+            "task_id": "RSH-412",
+            "pr": 3008,
+            "badge": "Staging QA",
+            "tone": "info",
+            "headline": "Manage Airport Rep roster verified on iOS Safari staging build",
+            "detail": "Checked WhatsApp handoff deep-link and shift filter drawer at 390px viewport; zero layout clipping or stale cache issues."
+          }
+        ]
+      },
+      "risks": [
+        {
+          "id": "RSK-1200-1",
+          "status": "blocked",
+          "status_label": "Rebasing",
+          "title": "Supplier invoice CSV export conflicted with Itinerary v5 schema",
+          "ref": "#3015 · RSH-424",
+          "impact": "Already scoped for 0.26.5 — zero risk to today's 0.26.4 release.",
+          "mitigation": "Main assigned a Fixer worker to align the shared Zod schema; green build expected by 13:30 BKK."
+        }
+      ],
+      "next_shift": {
+        "window_label": "12:00 → 21:00 BKK",
+        "title": "Afternoon shift plan",
+        "items": [
+          {
+            "order": 1,
+            "mode": "autonomous",
+            "title": "Deploy RSH ERP 0.26.4 to production at 14:00 BKK",
+            "detail": "Ships Itinerary v5, Manage Airport Rep, Transfers TH+EN picker, and sell-price warmup."
+          },
+          {
+            "order": 2,
+            "mode": "autonomous",
+            "title": "Watch Itinerary v5 PDF render errors for 2 hours post-deploy",
+            "detail": "Auto-alert if PDF generation error rate exceeds 0.5% or latency exceeds 2.5s."
+          },
+          {
+            "order": 3,
+            "mode": "autonomous",
+            "title": "Land Supplier invoice CSV export (#3015) and Airport Rep flight-delay badge (#3017)",
+            "detail": "Seeds 0.26.5 cleanly ahead of tonight's evening wrap-up."
+          }
+        ]
+      }
+    },
+    {
+      "schema_version": "coord.owner_summary.v1",
+      "edition_id": "2026-04-17-2100",
+      "project": "rsh-erp",
+      "date": "2026-04-17",
+      "date_display": "Fri, 17 Apr 2026",
+      "slot": "21:00",
+      "slot_display": "21:00 PM",
+      "edition_kind": "evening",
+      "title": "Evening Wrap-Up",
+      "subtitle": "Day in review · overnight queue",
+      "window": {
+        "from": "2026-04-17T12:00:00+07:00",
+        "to": "2026-04-17T21:00:00+07:00",
+        "label": "Since 12:00 BKK today"
+      },
+      "published_at": "2026-04-17T21:00:31+07:00",
+      "published_display": "21:00 BKK",
+      "published_by": "Main Coordinator",
+      "next_slot": {
+        "slot": "06:00",
+        "label": "Morning Briefing",
+        "countdown_label": "06:00 Bangkok"
+      },
+      "headline": {
+        "takeaway": "0.26.4 went live at 14:12 and generated 380 live Itinerary v5 PDFs with zero render failures. One staging approval before sleep unlocks the overnight Booking reprice dry-run.",
+        "kpis": {
+          "live_prod": { "value": "0.26.4", "note": "3c91f0b · 0 errors", "target": "moved" },
+          "merged_since_last": { "value": 2, "note": "Queued for 0.26.5", "target": "moved" },
+          "needs_ok": { "value": 1, "note": "Unblocks overnight job", "target": "decisions" },
+          "at_risk": { "value": 1, "note": "Host 2 disk cleanup", "target": "risks" }
+        }
+      },
+      "release_pulse": {
+        "live_version": "0.26.4",
+        "live_commit": "3c91f0b",
+        "next_version": "0.26.5",
+        "candidate_status": "building",
+        "candidate_label": "2 PRs queued",
+        "ready_pr_count": 2,
+        "summary": "0.26.4 live since 14:12 BKK; 2 afternoon merges already queued for 0.26.5."
+      },
+      "decisions": [
+        {
+          "id": "DEC-3019",
+          "task_id": "RSH-428",
+          "pr": 3019,
+          "question": "Allow overnight worker to run Booking sell-price history backfill dry-run on staging?",
+          "recommendation": "Approve",
+          "rationale": "Runs against an isolated staging snapshot (zero production load) and validates 90 days of historical sell-price margins in ~45 minutes.",
+          "impact_if_deferred": "Blocks overnight #3019 worker; pushes bulk-reprice to Monday",
+          "urgency": "high",
+          "questions_url": "#/questions/DEC-3019"
+        }
+      ],
+      "moved": {
+        "shipped_to_prod": [
+          {
+            "version": "0.26.4",
+            "commit": "3c91f0b",
+            "deployed_at": "2026-04-17T14:12:00+07:00",
+            "time_display": "14:12 BKK",
+            "summary": "Itinerary v5 drag-and-drop & PDF export, Manage Airport Rep roster, Transfers TH+EN picker, and morning sell-price cache warmup.",
+            "prs": [3008, 3009, 3010, 3011, 3012]
+          }
+        ],
+        "merged_ready": [
+          {
+            "pr": 3015,
+            "task_id": "RSH-424",
+            "category": "Feature",
+            "title": "Supplier invoice CSV export with VAT breakdown column",
+            "time_display": "16:38 BKK"
+          },
+          {
+            "pr": 3017,
+            "task_id": "RSH-426",
+            "category": "Feature",
+            "title": "Manage Airport Rep — live flight-delay badge on pickup cards",
+            "time_display": "18:54 BKK"
+          }
+        ],
+        "notable_progress": [
+          {
+            "id": "NP-2100-1",
+            "task_id": "RSH-418",
+            "pr": 3010,
+            "badge": "Prod health",
+            "tone": "progress",
+            "headline": "380 live Itinerary v5 PDFs generated since 14:12 with 0 render errors",
+            "detail": "Median PDF render time was 1.1s (p95 1.8s), well below the 2.5s budget; ops desk confirmed no formatting tickets."
+          },
+          {
+            "id": "NP-2100-2",
+            "task_id": "RSH-415",
+            "pr": 3020,
+            "badge": "Copy ready",
+            "tone": "info",
+            "headline": "Ops lead signed off Russian locale strings for Transfers language picker",
+            "detail": "Verified 64 translation keys in #3020; overnight worker will wire them in and run Cyrillic overflow checks."
+          }
+        ]
+      },
+      "risks": [
+        {
+          "id": "RSK-2100-1",
+          "status": "host",
+          "status_label": "Host pressure",
+          "title": "Mac mini build host 2 disk usage reached 84% from Playwright videos",
+          "ref": "Host 2 · CI artifacts",
+          "impact": "Could slow overnight E2E runs if left unpruned past 90%.",
+          "mitigation": "Main scheduled automated artifact pruning at 22:00 BKK (expected drop to ~42%) before the overnight queue begins."
+        }
+      ],
+      "next_shift": {
+        "window_label": "21:00 → 06:00 BKK",
+        "title": "Overnight queue (while you sleep)",
+        "items": [
+          {
+            "order": 1,
+            "mode": "autonomous",
+            "title": "Prune stale Playwright videos on Mac mini host 2 at 22:00 BKK",
+            "detail": "Reclaims ~48 GB before nightly E2E and staging jobs launch."
+          },
+          {
+            "order": 2,
+            "mode": "gated",
+            "gate_ref": "DEC-3019",
+            "title": "Run Booking sell-price history backfill dry-run on staging (#3019)",
+            "detail": "Starts immediately once approved; posts margin diff report for your 06:00 AM briefing."
+          },
+          {
+            "order": 3,
+            "mode": "autonomous",
+            "title": "Wire verified Russian copy into Transfers language picker (#3020)",
+            "detail": "Includes Cyrillic truncation and mobile dropdown checks across 390px viewports."
+          },
+          {
+            "order": 4,
+            "mode": "autonomous",
+            "title": "Run nightly RSH ERP regression suite and publish 06:00 AM Briefing",
+            "detail": "Full Playwright + pricing invariant suite targeting a clean morning report."
+          }
+        ]
+      }
+    },
+    {
+      "schema_version": "coord.owner_summary.v1",
+      "edition_id": "2026-04-16-2100",
+      "project": "rsh-erp",
+      "date": "2026-04-16",
+      "date_display": "Thu, 16 Apr 2026",
+      "slot": "21:00",
+      "slot_display": "21:00 PM",
+      "edition_kind": "evening",
+      "title": "Evening Wrap-Up",
+      "subtitle": "Day in review · overnight queue",
+      "window": {
+        "from": "2026-04-16T12:00:00+07:00",
+        "to": "2026-04-16T21:00:00+07:00",
+        "label": "Since 12:00 BKK · Thu 16 Apr"
+      },
+      "published_at": "2026-04-16T21:00:52+07:00",
+      "published_display": "21:00 BKK",
+      "published_by": "Main Coordinator",
+      "next_slot": {
+        "slot": "06:00",
+        "label": "Morning Briefing",
+        "countdown_label": "06:00 Bangkok"
+      },
+      "headline": {
+        "takeaway": "Booking sell-price index speedup (#3004) and voucher timezone fix (#3006) passed staging and are lined up for a 22:15 deploy as 0.26.3. Overnight workers will finish Manage Airport Rep and Itinerary v5 checks.",
+        "kpis": {
+          "live_prod": { "value": "0.26.2", "note": "41b9e02 · stable", "target": "moved" },
+          "merged_since_last": { "value": 2, "note": "Ready for 0.26.3", "target": "moved" },
+          "needs_ok": { "value": 1, "note": "22:15 auto-deploy nod", "target": "decisions" },
+          "at_risk": { "value": 1, "note": "Replica lag resolved", "target": "risks" }
+        }
+      },
+      "release_pulse": {
+        "live_version": "0.26.2",
+        "live_commit": "41b9e02",
+        "next_version": "0.26.3",
+        "candidate_status": "approvals_needed",
+        "candidate_label": "Approvals needed",
+        "ready_pr_count": 2,
+        "summary": "2 high-impact fixes ready; approving 22:15 window ships 0.26.3 tonight."
+      },
+      "decisions": [
+        {
+          "id": "DEC-3004",
+          "task_id": "RSH-409",
+          "pr": 3004,
+          "question": "Auto-deploy 0.26.3 at 22:15 BKK once staging latency soak finishes?",
+          "recommendation": "Approve",
+          "rationale": "Cut Booking sell-price query time by 4.2x in staging; additive index only with zero table lock.",
+          "impact_if_deferred": "Delays booking speed fix until Friday morning rush",
+          "urgency": "high",
+          "questions_url": "#/questions/DEC-3004"
+        }
+      ],
+      "moved": {
+        "shipped_to_prod": [
+          {
+            "version": "0.26.2",
+            "commit": "41b9e02",
+            "deployed_at": "2026-04-16T13:05:00+07:00",
+            "time_display": "13:05 BKK",
+            "summary": "Hotel allotment date-range fix and WhatsApp booking confirmation retry.",
+            "prs": [3001, 3002]
+          }
+        ],
+        "merged_ready": [
+          {
+            "pr": 3004,
+            "task_id": "RSH-409",
+            "category": "Performance",
+            "title": "Booking sell-price composite index and memoized currency lookup",
+            "time_display": "17:20 BKK"
+          },
+          {
+            "pr": 3006,
+            "task_id": "RSH-411",
+            "category": "Bug fix",
+            "title": "Airport transfer voucher timestamps pinned to Asia/Bangkok (+07:00)",
+            "time_display": "19:08 BKK"
+          }
+        ],
+        "notable_progress": [
+          {
+            "id": "NP-Y2100-1",
+            "task_id": "RSH-418",
+            "pr": 3010,
+            "badge": "In review",
+            "tone": "info",
+            "headline": "Itinerary v5 drag-and-drop entered final Playwright visual verification",
+            "detail": "12 of 14 PDF templates verified before 21:00; remaining 2 multi-day tour templates finish overnight."
+          }
+        ]
+      },
+      "risks": [
+        {
+          "id": "RSK-Y2100-1",
+          "status": "retry",
+          "status_label": "Mitigated",
+          "title": "Staging DB replica lag spiked to 1.8s during 19:40 index build",
+          "ref": "Staging DB · #3004",
+          "impact": "Briefly slowed staging E2E runs; production database unaffected.",
+          "mitigation": "Main switched index creation to CONCURRENTLY and throttled backfill; lag returned under 120ms."
+        }
+      ],
+      "next_shift": {
+        "window_label": "21:00 → 06:00 BKK",
+        "title": "Overnight queue (while you sleep)",
+        "items": [
+          {
+            "order": 1,
+            "mode": "gated",
+            "gate_ref": "DEC-3004",
+            "title": "Deploy RSH ERP 0.26.3 at 22:15 BKK and monitor p95 latency",
+            "detail": "Automated rollback guard active for 30 minutes post-deploy."
+          },
+          {
+            "order": 2,
+            "mode": "autonomous",
+            "title": "Finish Manage Airport Rep roster filter (#3008) and merge to main",
+            "detail": "Includes mobile Safari check for WhatsApp handoff link."
+          },
+          {
+            "order": 3,
+            "mode": "autonomous",
+            "title": "Complete Itinerary v5 visual PDF suite (#3010) for 06:00 AM approval",
+            "detail": "Queues clear morning decision card if all 14 snapshots pass."
+          }
+        ]
+      }
+    }
+  ]
+}
