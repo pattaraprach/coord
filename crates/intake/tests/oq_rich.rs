@@ -2,7 +2,12 @@
 //! and `oq ls`, and migration 0019 upgrades databases that already hold questions.
 
 use std::borrow::Cow;
+use std::path::Path;
 
+use coord_domain::{
+    EXPLAINER_BLOCK_TYPES, EXPLAINER_MAX_BLOCKS, EXPLAINER_MAX_BYTES, EXPLAINER_MAX_DEPTH,
+    EXPLAINER_MAX_NODES, EXPLAINER_MIN_BLOCKS, EXPLAINER_SCHEMA_VERSION,
+};
 use coord_intake::mockup_sync::{DEFAULT_REMOTE_DIR, MockupSyncConfig, compute_report_file_id};
 use coord_intake::oq_rich::{oq_cli_rich, oq_cli_rich_with_mockups};
 use serde_json::{Value, json};
@@ -1123,5 +1128,111 @@ async fn oq_show_reads_full_question_and_fails_cleanly_on_unknown_or_missing_db(
         no_arg.json().contains("Use oq show REF"),
         "{}",
         no_arg.json()
+    );
+}
+
+fn parse_ts_const_expr(ts: &str, name: &str) -> String {
+    let prefix = format!("export const {name} = ");
+    let line = ts
+        .lines()
+        .map(str::trim)
+        .find(|line| line.starts_with(&prefix))
+        .unwrap_or_else(|| panic!("missing `{prefix}` in mockup/src/questions/explainer.ts"));
+    line.strip_prefix(&prefix)
+        .expect("matched prefix")
+        .trim_end_matches(';')
+        .trim()
+        .to_owned()
+}
+
+fn eval_ts_usize_expr(expr: &str) -> usize {
+    let mut product = 1_usize;
+    for factor in expr.split('*') {
+        let value = factor
+            .trim()
+            .replace('_', "")
+            .parse::<usize>()
+            .unwrap_or_else(|err| panic!("failed to parse TS usize factor `{factor}`: {err}"));
+        product = product
+            .checked_mul(value)
+            .expect("TS usize expression overflowed");
+    }
+    product
+}
+
+fn parse_ts_block_schema_keys(ts: &str) -> Vec<String> {
+    let start = ts
+        .find("const BLOCK_SCHEMAS:")
+        .expect("BLOCK_SCHEMAS declaration in explainer.ts");
+    let after_eq = &ts[start..];
+    let open = after_eq.find('{').expect("opening brace for BLOCK_SCHEMAS");
+    let body = &after_eq[open + 1..];
+    let close = body.find("};").expect("closing brace for BLOCK_SCHEMAS");
+    body[..close]
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with("//"))
+        .map(|line| {
+            line.split_once(':')
+                .unwrap_or_else(|| panic!("expected `Key: Schema,` in BLOCK_SCHEMAS, got `{line}`"))
+                .0
+                .trim()
+                .to_owned()
+        })
+        .collect()
+}
+
+#[test]
+fn explainer_constants_match_typescript_frontend_schema() {
+    let ts_path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../mockup/src/questions/explainer.ts");
+    let ts = std::fs::read_to_string(&ts_path)
+        .unwrap_or_else(|err| panic!("failed to read {}: {err}", ts_path.display()));
+
+    let ts_schema = parse_ts_const_expr(&ts, "EXPLAINER_SCHEMA_VERSION");
+    let ts_schema_unquoted = ts_schema
+        .strip_suffix("as const")
+        .unwrap_or(&ts_schema)
+        .trim()
+        .trim_matches('"');
+    assert_eq!(
+        ts_schema_unquoted, EXPLAINER_SCHEMA_VERSION,
+        "EXPLAINER_SCHEMA_VERSION drifted from mockup/src/questions/explainer.ts"
+    );
+
+    assert_eq!(
+        eval_ts_usize_expr(&parse_ts_const_expr(&ts, "MAX_EXPLAINER_BYTES")),
+        EXPLAINER_MAX_BYTES,
+        "EXPLAINER_MAX_BYTES drifted from mockup/src/questions/explainer.ts"
+    );
+    assert_eq!(
+        eval_ts_usize_expr(&parse_ts_const_expr(&ts, "MAX_EXPLAINER_BLOCKS")),
+        EXPLAINER_MAX_BLOCKS,
+        "EXPLAINER_MAX_BLOCKS drifted from mockup/src/questions/explainer.ts"
+    );
+    assert_eq!(
+        eval_ts_usize_expr(&parse_ts_const_expr(&ts, "MAX_EXPLAINER_NODES")),
+        EXPLAINER_MAX_NODES,
+        "EXPLAINER_MAX_NODES drifted from mockup/src/questions/explainer.ts"
+    );
+    assert_eq!(
+        eval_ts_usize_expr(&parse_ts_const_expr(&ts, "MAX_EXPLAINER_RAW_DEPTH")),
+        EXPLAINER_MAX_DEPTH,
+        "EXPLAINER_MAX_DEPTH drifted from mockup/src/questions/explainer.ts"
+    );
+    assert_eq!(EXPLAINER_MIN_BLOCKS, 1);
+    assert!(
+        ts.contains("raw.blocks.length === 0"),
+        "expected non-empty blocks check in mockup/src/questions/explainer.ts"
+    );
+
+    let ts_block_types = parse_ts_block_schema_keys(&ts);
+    let rust_block_types: Vec<String> = EXPLAINER_BLOCK_TYPES
+        .iter()
+        .map(|kind| (*kind).to_owned())
+        .collect();
+    assert_eq!(
+        ts_block_types, rust_block_types,
+        "EXPLAINER_BLOCK_TYPES drifted from BLOCK_SCHEMAS in mockup/src/questions/explainer.ts"
     );
 }

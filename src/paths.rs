@@ -10,12 +10,14 @@
 
 use std::path::{Path, PathBuf};
 
+use coord_intake::mockup_sync::{DEFAULT_REMOTE_DIR, MOCKUP_REMOTE_DIR_ENV, is_valid_remote_dir};
 use etcetera::{AppStrategy as _, AppStrategyArgs, choose_app_strategy};
 
 const APP_TOP_LEVEL_DOMAIN: &str = "local";
 const APP_AUTHOR: &str = "coord";
 const APP_NAME: &str = "Coord";
 const DB_FILE_NAME: &str = "coord.sqlite";
+const CODEOWNERS_ENV: &str = "COORD_CODEOWNERS";
 
 fn app_args() -> AppStrategyArgs {
     AppStrategyArgs {
@@ -110,14 +112,86 @@ pub(crate) fn default_waiting_tsv_path() -> Option<PathBuf> {
         .map(|home| home.join("coord").join("waiting.tsv"))
 }
 
+fn resolve_codeowners_path_with<F, H>(lookup_env: F, home_dir: H) -> Option<PathBuf>
+where
+    F: Fn(&str) -> Option<String>,
+    H: FnOnce() -> Option<PathBuf>,
+{
+    if let Some(explicit) = non_empty(lookup_env(CODEOWNERS_ENV)) {
+        return Some(PathBuf::from(explicit));
+    }
+    home_dir().map(|home| {
+        home.join("src")
+            .join("rsh-erp")
+            .join(".github")
+            .join("CODEOWNERS")
+    })
+}
+
+/// Resolve the default `.github/CODEOWNERS` path from `COORD_CODEOWNERS` or `$HOME/src/rsh-erp/.github/CODEOWNERS`.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "env-backed path helper wired in follow-up server/CLI cleanup wave"
+    )
+)]
+pub(crate) fn default_codeowners_path() -> Option<PathBuf> {
+    default_codeowners_path_with(env_var)
+}
+
+/// [`default_codeowners_path`] with an injected environment lookup.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "env-backed path helper wired in follow-up server/CLI cleanup wave"
+    )
+)]
+pub(crate) fn default_codeowners_path_with(
+    lookup_env: impl Fn(&str) -> Option<String>,
+) -> Option<PathBuf> {
+    resolve_codeowners_path_with(lookup_env, || etcetera::home_dir().ok())
+}
+
+/// Resolve the worker-side mockup root directory from `COORD_MOCKUP_REMOTE_DIR` or [`DEFAULT_REMOTE_DIR`].
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "env-backed path helper wired in follow-up server/CLI cleanup wave"
+    )
+)]
+pub(crate) fn default_mockup_remote_dir() -> String {
+    default_mockup_remote_dir_with(env_var)
+}
+
+/// [`default_mockup_remote_dir`] with an injected environment lookup.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "env-backed path helper wired in follow-up server/CLI cleanup wave"
+    )
+)]
+pub(crate) fn default_mockup_remote_dir_with(
+    lookup_env: impl Fn(&str) -> Option<String>,
+) -> String {
+    non_empty(lookup_env(MOCKUP_REMOTE_DIR_ENV))
+        .map(|raw| raw.trim_end_matches('/').to_owned())
+        .filter(|dir| is_valid_remote_dir(dir))
+        .unwrap_or_else(|| DEFAULT_REMOTE_DIR.to_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
     use std::path::PathBuf;
 
     use super::{
-        app_strategy_db_path, platform_default_db_path, resolve_db_path_with,
-        resolve_existing_db_path,
+        app_strategy_db_path, default_codeowners_path, default_codeowners_path_with,
+        default_mockup_remote_dir, default_mockup_remote_dir_with, platform_default_db_path,
+        resolve_codeowners_path_with, resolve_db_path_with, resolve_existing_db_path,
     };
 
     fn env_from<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
@@ -193,5 +267,43 @@ mod tests {
         std::fs::write(&db, b"").expect("create placeholder file");
         let resolved = resolve_existing_db_path(db.to_str().expect("utf8 path"));
         assert_eq!(resolved, Some(db.to_string_lossy().into_owned()));
+    }
+
+    #[test]
+    fn codeowners_and_mockup_remote_dir_respect_env_overrides_and_defaults() {
+        let fallback_home = || Some(PathBuf::from("/home/tester"));
+        assert_eq!(
+            resolve_codeowners_path_with(
+                env_from(&[("COORD_CODEOWNERS", "/etc/coord/CODEOWNERS")]),
+                fallback_home,
+            ),
+            Some(PathBuf::from("/etc/coord/CODEOWNERS"))
+        );
+        assert_eq!(
+            resolve_codeowners_path_with(env_from(&[("COORD_CODEOWNERS", "  ")]), fallback_home),
+            Some(PathBuf::from("/home/tester/src/rsh-erp/.github/CODEOWNERS"))
+        );
+        assert!(default_codeowners_path_with(env_from(&[])).is_some());
+        let _ = default_codeowners_path();
+
+        assert_eq!(
+            default_mockup_remote_dir_with(env_from(&[(
+                "COORD_MOCKUP_REMOTE_DIR",
+                "/srv/custom/mockups/"
+            )])),
+            "/srv/custom/mockups"
+        );
+        assert_eq!(
+            default_mockup_remote_dir_with(env_from(&[(
+                "COORD_MOCKUP_REMOTE_DIR",
+                "relative/unsafe"
+            )])),
+            "/home/pat/mockups"
+        );
+        assert_eq!(
+            default_mockup_remote_dir_with(env_from(&[])),
+            "/home/pat/mockups"
+        );
+        assert!(default_mockup_remote_dir().starts_with('/'));
     }
 }

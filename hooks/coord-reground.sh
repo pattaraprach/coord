@@ -70,28 +70,60 @@ if pending_answers:
     items = ", ".join(f"{b}/{r}({s})" for b, r, s in pending_answers)
     lines.append(f"Pending answers ({len(pending_answers)}): {items}")
 
-# 2. Open owner questions count
-open_oq_rows = query_all("SELECT COUNT(*) FROM owner_questions WHERE status = 'open'")
+# 2. Open actionable owner questions count (excludes parked/later items)
+oq_cols = {r[1] for r in query_all("PRAGMA table_info(owner_questions)")}
+if "kind" in oq_cols:
+    open_oq_rows = query_all(
+        "SELECT COUNT(*) FROM owner_questions "
+        "WHERE status = 'open' AND kind != 'later' AND ref NOT LIKE 'P%'"
+    )
+else:
+    open_oq_rows = query_all(
+        "SELECT COUNT(*) FROM owner_questions "
+        "WHERE status = 'open' AND ref NOT LIKE 'P%'"
+    )
 open_oq = open_oq_rows[0][0] if open_oq_rows else 0
 if open_oq:
     lines.append(f"Open OQs: {open_oq}")
 
-# 3. Unstaffed building tasks
+# 3. Unstaffed building tasks (normalizing legacy 'active' -> 'building')
 unstaffed = query_all(
     "SELECT id FROM tracker_tasks "
-    "WHERE state = 'building' AND trim(who) = '' "
+    "WHERE state IN ('building', 'active') AND trim(who) = '' "
     "ORDER BY id ASC LIMIT 6"
 )
 if unstaffed:
     ids = ", ".join(r[0] for r in unstaffed)
     lines.append(f"Unstaffed building: {ids}")
 
-# 4. Owner summaries (Asia/Bangkok slots: 06:00, 12:00, 21:00)
+# 4. Owner summaries (Asia/Bangkok slots; override via COORD_BRIEFING_SLOTS)
+DEFAULT_BRIEFING_SLOTS = ("06:00", "12:00", "21:00")
+
+
+def parse_briefing_slots() -> tuple[str, ...]:
+    raw = os.environ.get("COORD_BRIEFING_SLOTS", "").strip()
+    if not raw:
+        return DEFAULT_BRIEFING_SLOTS
+    slots: list[str] = []
+    for part in raw.split(","):
+        s = part.strip()
+        if (
+            len(s) == 5
+            and s[2] == ":"
+            and s[:2].isdigit()
+            and s[3:].isdigit()
+            and 0 <= int(s[:2]) <= 23
+            and 0 <= int(s[3:]) <= 59
+        ):
+            slots.append(s)
+    return tuple(slots) if slots else DEFAULT_BRIEFING_SLOTS
+
+
 bkk = datetime.timezone(datetime.timedelta(hours=7))
 now_bkk = parse_now_utc().astimezone(bkk)
 today_str = now_bkk.strftime("%Y-%m-%d")
 hhmm = now_bkk.strftime("%H:%M")
-passed_slots = [s for s in ("06:00", "12:00", "21:00") if s <= hhmm]
+passed_slots = [s for s in parse_briefing_slots() if s <= hhmm]
 
 latest_rows = query_all(
     "SELECT date, slot FROM owner_summaries "

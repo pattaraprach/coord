@@ -16,6 +16,9 @@ use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use coord_domain::{
+    EXPLAINER_MAX_BLOCKS, EXPLAINER_MAX_BYTES, EXPLAINER_MAX_NODES, EXPLAINER_SCHEMA_VERSION,
+};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 use sha2::{Digest as _, Sha256};
@@ -46,14 +49,6 @@ const MAX_SLUG_LEN: usize = 64;
 const MAX_FILENAME_LEN: usize = 96;
 /// Hard wall-clock timeout wrapping each `rsync` child process.
 const RSYNC_PROCESS_TIMEOUT: Duration = Duration::from_secs(12);
-/// `coord.question_explainer.v1` schema identifier.
-const EXPLAINER_SCHEMA: &str = "coord.question_explainer.v1";
-/// Maximum total blocks allowed in a `coord.question_explainer.v1` payload.
-const MAX_EXPLAINER_BLOCKS: usize = 8;
-/// Maximum logical nodes allowed in a `coord.question_explainer.v1` payload.
-const MAX_EXPLAINER_NODES: usize = 40;
-/// Maximum UTF-8 byte length of a `coord.question_explainer.v1` payload.
-const MAX_EXPLAINER_BYTES: usize = 24_576;
 /// Maximum summary characters accepted by the frontend Zod schema.
 const MAX_SUMMARY_CHARS: usize = 220;
 /// Maximum `ScreenshotCompare.title` characters accepted by the frontend Zod schema.
@@ -1137,7 +1132,7 @@ pub fn build_explainer_with_mockups(
         let mut envelope = Map::new();
         envelope.insert(
             "schema".to_owned(),
-            Value::String(EXPLAINER_SCHEMA.to_owned()),
+            Value::String(EXPLAINER_SCHEMA_VERSION.to_owned()),
         );
         if let Some(summary) = derive_summary(title, body) {
             envelope.insert("summary".to_owned(), Value::String(summary));
@@ -1152,7 +1147,7 @@ pub fn build_explainer_with_mockups(
 
     let mut parsed: Value = serde_json::from_str(existing_explainer_json).ok()?;
     let obj = parsed.as_object_mut()?;
-    if obj.get("schema").and_then(Value::as_str) != Some(EXPLAINER_SCHEMA) {
+    if obj.get("schema").and_then(Value::as_str) != Some(EXPLAINER_SCHEMA_VERSION) {
         return None;
     }
     let existing_blocks = obj.get("blocks").and_then(Value::as_array)?.clone();
@@ -1180,18 +1175,18 @@ fn fit_blocks_within_bounds(
 ) -> Vec<Value> {
     let mut node_count = count_explainer_nodes(&current);
     for block in additions {
-        if current.len() >= MAX_EXPLAINER_BLOCKS {
+        if current.len() >= EXPLAINER_MAX_BLOCKS {
             break;
         }
         let added_nodes = block_logical_nodes(block);
-        if node_count.saturating_add(added_nodes) > MAX_EXPLAINER_NODES {
+        if node_count.saturating_add(added_nodes) > EXPLAINER_MAX_NODES {
             continue;
         }
         current.push(block.clone());
         let mut probe = base_envelope.clone();
         probe.insert("blocks".to_owned(), Value::Array(current.clone()));
         let fits_bytes = serde_json::to_string(&Value::Object(probe))
-            .is_ok_and(|raw| raw.len() <= MAX_EXPLAINER_BYTES);
+            .is_ok_and(|raw| raw.len() <= EXPLAINER_MAX_BYTES);
         if fits_bytes {
             node_count = node_count.saturating_add(added_nodes);
         } else {
@@ -1655,11 +1650,14 @@ mod tests {
 
         let built = build_explainer_with_mockups("", "Check mockups", "Body", &blocks).unwrap();
         let parsed: Value = serde_json::from_str(&built).unwrap();
-        assert_eq!(parsed["schema"], EXPLAINER_SCHEMA);
-        assert_eq!(parsed["blocks"].as_array().unwrap().len(), 8);
+        assert_eq!(parsed["schema"], EXPLAINER_SCHEMA_VERSION);
+        assert_eq!(
+            parsed["blocks"].as_array().unwrap().len(),
+            EXPLAINER_MAX_BLOCKS
+        );
 
         let existing = json!({
-            "schema": EXPLAINER_SCHEMA,
+            "schema": EXPLAINER_SCHEMA_VERSION,
             "blocks": [
                 { "type": "SummaryCallout", "tone": "info", "title": "T", "text": "X" }
             ]
@@ -1667,12 +1665,15 @@ mod tests {
         .to_string();
         let merged = build_explainer_with_mockups(&existing, "Check", "", &blocks).unwrap();
         let merged_val: Value = serde_json::from_str(&merged).unwrap();
-        assert_eq!(merged_val["blocks"].as_array().unwrap().len(), 8);
+        assert_eq!(
+            merged_val["blocks"].as_array().unwrap().len(),
+            EXPLAINER_MAX_BLOCKS
+        );
         assert_eq!(merged_val["blocks"][0]["type"], "SummaryCallout");
         assert_eq!(merged_val["blocks"][1]["type"], "FileRef");
 
         let already_visual = json!({
-            "schema": EXPLAINER_SCHEMA,
+            "schema": EXPLAINER_SCHEMA_VERSION,
             "blocks": [{ "type": "FileRef", "fileId": "a".repeat(64), "label": "Existing" }]
         })
         .to_string();

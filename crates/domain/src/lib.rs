@@ -4,6 +4,7 @@ mod check_digest;
 mod check_key;
 mod check_policy;
 mod ci_health;
+mod constants;
 mod coordinator_checks;
 mod coverage;
 mod freshness;
@@ -46,6 +47,13 @@ pub use ci_health::{
     UnifiedAdmissionReport, check_host_overcap, evaluate_ci_fleet, evaluate_unified_admission,
     format_utc_hhmm, summarize_ci_sample,
 };
+pub use constants::{
+    BRIEFING_SLOTS, BRIEFING_TZ_OFFSET_SECS, BriefingSlotSpec, EXPLAINER_BLOCK_TYPES,
+    EXPLAINER_MAX_BLOCKS, EXPLAINER_MAX_BYTES, EXPLAINER_MAX_DEPTH, EXPLAINER_MAX_NODES,
+    EXPLAINER_MIN_BLOCKS, EXPLAINER_SCHEMA_VERSION, FAILED_CI_CONCLUSIONS,
+    MAX_UNSTRUCTURED_BODY_CHARS, TERMINAL_TASK_STATES, WorkKind, classify_work_kind,
+    find_briefing_slot, is_ci_failed, is_terminal_task_state, normalize_task_state,
+};
 pub use coordinator_checks::{
     ActiveCiRun, BriefHandoffDecision, CiRunStatus, CoordinatorFinding, FIRST_TOOL_CALL_SLA_SECS,
     FindingSeverity, LedgerRow, LedgerScope, MissingHandoffPath, PostedEta, PrSurface,
@@ -79,9 +87,8 @@ pub use owner_work::{
     MAX_LAST_LINE_CHARS, OwnerQuestionPresence, OwnerWorkWatchInput, PendingLaunchRecord,
     WaitTargetStatus, WorkerPresence, check_dropped_owner_work, check_pending_launches,
     evaluate_wait_target_status, has_external_sandbox_worker, is_allowed_owner_approval_path,
-    is_terminal_task_state, match_live_worker, match_open_owner_question,
-    matches_codeowners_pattern, parse_codeowners, validate_owner_approval_paths,
-    validate_owner_approval_paths_with_codeowners,
+    match_live_worker, match_open_owner_question, matches_codeowners_pattern, parse_codeowners,
+    validate_owner_approval_paths, validate_owner_approval_paths_with_codeowners,
 };
 pub use passages::{ByteRange, match_passages, unresolved_segments};
 pub use placement::{

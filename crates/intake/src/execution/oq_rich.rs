@@ -7,7 +7,11 @@
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
-use coord_domain::validate_owner_approval_paths_with_codeowners;
+use coord_domain::{
+    EXPLAINER_BLOCK_TYPES, EXPLAINER_MAX_BLOCKS, EXPLAINER_MAX_BYTES, EXPLAINER_MAX_DEPTH,
+    EXPLAINER_MAX_NODES, EXPLAINER_MIN_BLOCKS, EXPLAINER_SCHEMA_VERSION,
+    MAX_UNSTRUCTURED_BODY_CHARS, validate_owner_approval_paths_with_codeowners,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sqlx::{Row, SqliteConnection};
@@ -22,41 +26,16 @@ use super::owner_work_store::{self, OqListFilter};
 
 /// The owner board renders a trade-off line in at most this many characters.
 const MAX_TRADEOFF_CHARS: usize = 195;
-/// Owner decisions with longer prose must attach a structured explainer or mockup.
-const MAX_UNSTRUCTURED_BODY_CHARS: usize = 350;
 /// Generated choice keys stay short enough to read in an answer receipt.
 const MAX_KEY_CHARS: usize = 32;
-/// Schema version discriminator required on structured owner question explainers.
-const EXPLAINER_SCHEMA: &str = "coord.question_explainer.v1";
-/// Maximum raw UTF-8 byte size for a structured explainer payload (24 KiB).
-const MAX_EXPLAINER_BYTES: usize = 24_576;
 /// Maximum raw UTF-8 byte size read when discovering `.github/CODEOWNERS` (256 KiB).
 const MAX_CODEOWNERS_BYTES: usize = 262_144;
 /// Minimum `PRAGMA user_version` that includes `owner_questions.explainer_json`.
 const MIN_EXPLAINER_SCHEMA_VERSION: i64 = 22;
-/// Maximum number of top-level blocks in a structured explainer.
-const MAX_EXPLAINER_BLOCKS: usize = 8;
-/// Maximum JSON container nesting depth allowed in a structured explainer.
-const MAX_EXPLAINER_DEPTH: usize = 8;
-/// Maximum logical node count across blocks and nested items/nodes/options/steps.
-const MAX_EXPLAINER_NODES: usize = 40;
 /// Maximum byte length of a validated Coord catalog `fileId`.
 const MAX_FILE_ID_CHARS: usize = 64;
 /// Canonical choice key reserved for an owner-written manual reply.
 const MANUAL_CHOICE_KEY: &str = "manual";
-/// Allowlist of declarative primitives supported by `coord.question_explainer.v1`.
-const EXPLAINER_BLOCK_TYPES: &[&str] = &[
-    "SummaryCallout",
-    "MetricStrip",
-    "FlowDiagram",
-    "OptionMatrix",
-    "BeforeAfter",
-    "StepTimeline",
-    "RiskList",
-    "EvidenceDrawer",
-    "FileRef",
-    "ScreenshotCompare",
-];
 
 const ADD_USAGE: &str = "oq add REF TITLE [--task W####] [--prs N,...] [--body TEXT] [--kind q|later] \
      [--choice \"[key:]Label[|detail]\"]... [--choices-json JSON] [--rec KEY --why TEXT] \
@@ -817,7 +796,7 @@ fn load_explainer_arg(raw: &str) -> Result<String, AppError> {
                 "failed to read --explainer-json file {path}: {err}"
             ))
         })?;
-        let limit = u64::try_from(MAX_EXPLAINER_BYTES)
+        let limit = u64::try_from(EXPLAINER_MAX_BYTES)
             .unwrap_or(u64::MAX)
             .saturating_add(1);
         let mut buf = Vec::new();
@@ -826,9 +805,9 @@ fn load_explainer_arg(raw: &str) -> Result<String, AppError> {
                 "failed to read --explainer-json file {path}: {err}"
             ))
         })?;
-        if buf.len() > MAX_EXPLAINER_BYTES {
+        if buf.len() > EXPLAINER_MAX_BYTES {
             return Err(AppError::Invalid(format!(
-                "--explainer-json file {path} exceeds {MAX_EXPLAINER_BYTES} bytes"
+                "--explainer-json file {path} exceeds {EXPLAINER_MAX_BYTES} bytes"
             )));
         }
         String::from_utf8(buf).map_err(|_| {
@@ -847,9 +826,9 @@ fn load_explainer_arg(raw: &str) -> Result<String, AppError> {
 
 /// Validate a `coord.question_explainer.v1` payload and return its canonical compacted JSON.
 fn validate_explainer(raw: &str, choices: &[Choice]) -> Result<String, AppError> {
-    if raw.len() > MAX_EXPLAINER_BYTES {
+    if raw.len() > EXPLAINER_MAX_BYTES {
         return Err(AppError::Invalid(format!(
-            "--explainer-json exceeds {MAX_EXPLAINER_BYTES} bytes"
+            "--explainer-json exceeds {EXPLAINER_MAX_BYTES} bytes"
         )));
     }
     let value: Value = serde_json::from_str(raw)
@@ -860,9 +839,9 @@ fn validate_explainer(raw: &str, choices: &[Choice]) -> Result<String, AppError>
         ));
     };
     let schema = obj.get("schema").and_then(Value::as_str);
-    if schema != Some(EXPLAINER_SCHEMA) {
+    if schema != Some(EXPLAINER_SCHEMA_VERSION) {
         return Err(AppError::Invalid(format!(
-            "--explainer-json schema must be {EXPLAINER_SCHEMA}"
+            "--explainer-json schema must be {EXPLAINER_SCHEMA_VERSION}"
         )));
     }
     let Some(blocks) = obj.get("blocks").and_then(Value::as_array) else {
@@ -870,19 +849,19 @@ fn validate_explainer(raw: &str, choices: &[Choice]) -> Result<String, AppError>
             "--explainer-json blocks must be a JSON array".into(),
         ));
     };
-    if blocks.is_empty() || blocks.len() > MAX_EXPLAINER_BLOCKS {
+    if blocks.len() < EXPLAINER_MIN_BLOCKS || blocks.len() > EXPLAINER_MAX_BLOCKS {
         return Err(AppError::Invalid(format!(
-            "--explainer-json blocks must contain 1..={MAX_EXPLAINER_BLOCKS} blocks"
+            "--explainer-json blocks must contain {EXPLAINER_MIN_BLOCKS}..={EXPLAINER_MAX_BLOCKS} blocks"
         )));
     }
-    if json_container_depth(&value) > MAX_EXPLAINER_DEPTH {
+    if json_container_depth(&value) > EXPLAINER_MAX_DEPTH {
         return Err(AppError::Invalid(format!(
-            "--explainer-json nesting depth exceeds {MAX_EXPLAINER_DEPTH}"
+            "--explainer-json nesting depth exceeds {EXPLAINER_MAX_DEPTH}"
         )));
     }
-    if count_logical_nodes(blocks) > MAX_EXPLAINER_NODES {
+    if count_logical_nodes(blocks) > EXPLAINER_MAX_NODES {
         return Err(AppError::Invalid(format!(
-            "--explainer-json logical node count exceeds {MAX_EXPLAINER_NODES}"
+            "--explainer-json logical node count exceeds {EXPLAINER_MAX_NODES}"
         )));
     }
     for (index, block) in blocks.iter().enumerate() {
@@ -890,9 +869,9 @@ fn validate_explainer(raw: &str, choices: &[Choice]) -> Result<String, AppError>
     }
     validate_file_ids(&value)?;
     let compact = serde_json::to_string(&value)?;
-    if compact.len() > MAX_EXPLAINER_BYTES {
+    if compact.len() > EXPLAINER_MAX_BYTES {
         return Err(AppError::Invalid(format!(
-            "--explainer-json exceeds {MAX_EXPLAINER_BYTES} bytes"
+            "--explainer-json exceeds {EXPLAINER_MAX_BYTES} bytes"
         )));
     }
     Ok(compact)
@@ -1464,7 +1443,7 @@ mod tests {
         let compact = validate_explainer(&pretty, &choices).unwrap();
         assert!(!compact.contains('\n'), "stored JSON must be compacted");
         let parsed: Value = serde_json::from_str(&compact).unwrap();
-        assert_eq!(parsed["schema"], EXPLAINER_SCHEMA);
+        assert_eq!(parsed["schema"], EXPLAINER_SCHEMA_VERSION);
         assert_eq!(parsed["blocks"].as_array().unwrap().len(), 3);
 
         let flow_raw = serde_json::to_string_pretty(&flow_and_evidence_explainer()).unwrap();
@@ -1477,9 +1456,9 @@ mod tests {
 
     #[test]
     fn validate_explainer_rejects_oversize_bad_schema_unknown_block_and_bounds() {
-        let big_text = "x".repeat(MAX_EXPLAINER_BYTES);
+        let big_text = "x".repeat(EXPLAINER_MAX_BYTES);
         let oversize = json!({
-            "schema": EXPLAINER_SCHEMA,
+            "schema": EXPLAINER_SCHEMA_VERSION,
             "blocks": [{ "type": "SummaryCallout", "tone": "info", "title": "t", "text": big_text }]
         })
         .to_string();
@@ -1503,7 +1482,7 @@ mod tests {
         );
 
         let bad_block = json!({
-            "schema": EXPLAINER_SCHEMA,
+            "schema": EXPLAINER_SCHEMA_VERSION,
             "blocks": [{ "type": "RawHtml", "html": "<script>alert(1)</script>" }]
         })
         .to_string();
@@ -1514,11 +1493,11 @@ mod tests {
                 .contains("unknown type: RawHtml")
         );
 
-        let empty_blocks = json!({ "schema": EXPLAINER_SCHEMA, "blocks": [] }).to_string();
+        let empty_blocks = json!({ "schema": EXPLAINER_SCHEMA_VERSION, "blocks": [] }).to_string();
         assert!(validate_explainer(&empty_blocks, &[]).is_err());
 
         let too_deep = json!({
-            "schema": EXPLAINER_SCHEMA,
+            "schema": EXPLAINER_SCHEMA_VERSION,
             "blocks": [{ "type": "SummaryCallout", "extra": [[[[[[["too deep"]]]]]]] }]
         })
         .to_string();
@@ -1531,7 +1510,7 @@ mod tests {
 
         let many_items: Vec<Value> = (0..10).map(|i| json!({"id": i})).collect();
         let too_many_nodes = json!({
-            "schema": EXPLAINER_SCHEMA,
+            "schema": EXPLAINER_SCHEMA_VERSION,
             "blocks": [
                 { "type": "RiskList", "items": many_items },
                 { "type": "RiskList", "items": many_items },
@@ -1563,7 +1542,7 @@ mod tests {
             &"a".repeat(65),
         ] {
             let payload = json!({
-                "schema": EXPLAINER_SCHEMA,
+                "schema": EXPLAINER_SCHEMA_VERSION,
                 "blocks": [{ "type": "FileRef", "fileId": bad_id, "label": "Mockup" }]
             })
             .to_string();
@@ -1574,7 +1553,7 @@ mod tests {
         }
 
         let valid_file = json!({
-            "schema": EXPLAINER_SCHEMA,
+            "schema": EXPLAINER_SCHEMA_VERSION,
             "blocks": [{ "type": "FileRef", "fileId": "handoff:shot_01.png", "label": "Mockup" }]
         })
         .to_string();
@@ -1582,7 +1561,7 @@ mod tests {
 
         let choices = vec![parse_choice_text("hotfix:Hotfix").unwrap()];
         let unknown_key = json!({
-            "schema": EXPLAINER_SCHEMA,
+            "schema": EXPLAINER_SCHEMA_VERSION,
             "blocks": [{
                 "type": "OptionMatrix",
                 "criteria": [{ "id": "c1", "label": "Risk" }],
@@ -1601,7 +1580,7 @@ mod tests {
         );
 
         let manual_key = json!({
-            "schema": EXPLAINER_SCHEMA,
+            "schema": EXPLAINER_SCHEMA_VERSION,
             "blocks": [{
                 "type": "OptionMatrix",
                 "criteria": [{ "id": "c1", "label": "Risk" }],

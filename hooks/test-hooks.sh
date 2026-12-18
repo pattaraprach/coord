@@ -181,6 +181,7 @@ CREATE TABLE owner_questions (
     prs TEXT NOT NULL DEFAULT '',
     title TEXT NOT NULL,
     status TEXT NOT NULL CHECK (status IN ('open', 'answered', 'closed')),
+    kind TEXT NOT NULL DEFAULT 'q' CHECK (kind IN ('q', 'later')),
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL
 ) STRICT;
@@ -229,15 +230,18 @@ INSERT INTO answer_items VALUES ('B42', 'OQ-10', 'r1', 'Color?', 'blue', '', 'ac
 INSERT INTO answer_items VALUES ('B43', 'OQ-11', 'r1', 'Retry?', 'yes', '', 'sent', 1776216000);
 INSERT INTO answer_items VALUES ('B42', 'OQ-8', 'r1', 'Old done', 'yes', '', 'proved', 1776200000);
 
-INSERT INTO owner_questions VALUES ('OQ-9', 'W101', '812', 'Ship button?', 'answered', 1776200000, 1776215000);
-INSERT INTO owner_questions VALUES ('OQ-10', 'W102', '813', 'Color?', 'answered', 1776200000, 1776214000);
-INSERT INTO owner_questions VALUES ('OQ-11', 'W103', '814', 'Retry?', 'open', 1776200000, 1776216000);
-INSERT INTO owner_questions VALUES ('OQ-12', 'W104', '', 'Scope?', 'open', 1776200000, 1776216000);
+INSERT INTO owner_questions VALUES ('OQ-9', 'W101', '812', 'Ship button?', 'answered', 'q', 1776200000, 1776215000);
+INSERT INTO owner_questions VALUES ('OQ-10', 'W102', '813', 'Color?', 'answered', 'q', 1776200000, 1776214000);
+INSERT INTO owner_questions VALUES ('OQ-11', 'W103', '814', 'Retry?', 'open', 'q', 1776200000, 1776216000);
+INSERT INTO owner_questions VALUES ('OQ-12', 'W104', '', 'Scope?', 'open', 'q', 1776200000, 1776216000);
+INSERT INTO owner_questions VALUES ('OQ-LATER', 'W105', '', 'Deferred idea', 'open', 'later', 1776200000, 1776216000);
+INSERT INTO owner_questions VALUES ('P3', 'W106', '', 'Parked item', 'open', 'q', 1776200000, 1776216000);
 
 INSERT INTO tracker_tasks VALUES ('rsh-erp', 'W101', 'Ship button', 'ui', 'W1 abc123 pat-dev3', '', '', 'building', '', '', '');
 INSERT INTO tracker_tasks VALUES ('rsh-erp', 'W200', 'Unstaffed fix', 'be', '', '', '', 'building', '', '', '');
 INSERT INTO tracker_tasks VALUES ('rsh-erp', 'W201', 'Staffed fix', 'be', 'W2 def456 pat-dev2', '', '', 'building', '', '', '');
 INSERT INTO tracker_tasks VALUES ('rsh-erp', 'W202', 'Done item', 'be', '', '', '', 'live', '', '', '');
+INSERT INTO tracker_tasks VALUES ('rsh-erp', 'W203', 'Legacy active unstaffed', 'be', '', '', '', 'active', '', '', '');
 
 INSERT INTO owner_summaries VALUES ('ed-1', 'rsh-erp', '2026-04-15', '06:00', 'published', 2, 'Good morning', '', '{}', 1776207600, NULL);
 SQL
@@ -260,6 +264,12 @@ case "$1 $2" in
         ;;
       failed)
         echo '{"headSha":"aaaa1111","headBranch":"feat-x","workflowName":"CI","status":"in_progress","jobs":[{"conclusion":"failure"}]}'
+        ;;
+      action_required)
+        echo '{"headSha":"aaaa1111","headBranch":"feat-x","workflowName":"CI","status":"in_progress","jobs":[{"conclusion":"action_required"}]}'
+        ;;
+      cancelled)
+        echo '{"headSha":"aaaa1111","headBranch":"feat-x","workflowName":"CI","status":"in_progress","jobs":[{"conclusion":"cancelled"}]}'
         ;;
       twin|stale)
         echo '{"headSha":"aaaa1111","headBranch":"feat-x","workflowName":"CI","status":"in_progress","jobs":[{"conclusion":null}]}'
@@ -334,6 +344,12 @@ assert_blocked "R3 blocks cancel with 0 failed, 0 twin, current head" "BLOCKED b
 
 PATH="$MOCK_BIN:$PATH" MOCK_R3_CASE=failed run_hook "$CI_GUARD" "$(bash_payload 'gh run cancel 12345')"
 assert_silent_pass "R3 allows cancel when failed jobs > 0"
+
+PATH="$MOCK_BIN:$PATH" MOCK_R3_CASE=action_required run_hook "$CI_GUARD" "$(bash_payload 'gh run cancel 12345')"
+assert_silent_pass "R3 treats action_required as a failed CI conclusion"
+
+PATH="$MOCK_BIN:$PATH" MOCK_R3_CASE=cancelled run_hook "$CI_GUARD" "$(bash_payload 'gh run cancel 12345')"
+assert_silent_pass "R3 treats cancelled as a failed CI conclusion"
 
 PATH="$MOCK_BIN:$PATH" MOCK_R3_CASE=twin run_hook "$CI_GUARD" "$(bash_payload 'gh run cancel 12345')"
 assert_silent_pass "R3 allows cancel when twin success exists"
@@ -426,10 +442,14 @@ assert_silent_pass "missing DB fails open silently"
 # 2026-04-15T06:00:00Z = 13:00 Asia/Bangkok -> 06:00 published, 12:00 missing!
 COORD_DB="$DB" COORD_NOW_UTC="2026-04-15T06:00:00Z" run_hook "$REGROUND" '{"hook_event_name":"SessionStart"}'
 assert_json_ctx "populated DB includes pending answers" "SessionStart" "Pending answers (3):" "" 80
-assert_json_ctx "populated DB includes open OQs" "SessionStart" "Open OQs: 2" "" 80
-assert_json_ctx "populated DB includes unstaffed building" "SessionStart" "Unstaffed building: W200" "" 80
+assert_json_ctx "populated DB includes actionable open OQs only (excludes later and P%)" "SessionStart" "Open OQs: 2" "" 80
+assert_json_ctx "populated DB includes unstaffed building and legacy active tasks" "SessionStart" "Unstaffed building: W200, W203" "" 80
 assert_json_ctx "populated DB flags missing 12:00 BKK slot" "SessionStart" "missing today: 12:00" "" 80
 assert_json_ctx "populated DB ends with Coord skill line" "SessionStart" "Coord skill: skills/coord/SKILL.md (+ vps.md)." "" 80
+
+# Custom COORD_BRIEFING_SLOTS override at 13:00 BKK -> 06:00 published, 10:00 missing, 15:00 not yet passed
+COORD_DB="$DB" COORD_NOW_UTC="2026-04-15T06:00:00Z" COORD_BRIEFING_SLOTS="06:00,10:00,15:00" run_hook "$REGROUND" '{"hook_event_name":"SessionStart"}'
+assert_json_ctx "COORD_BRIEFING_SLOTS override flags custom missing slot" "SessionStart" "missing today: 10:00" "12:00" 80
 
 # 2026-04-14T22:00:00Z = 05:00 Asia/Bangkok on 2026-04-15 -> no slots passed yet
 COORD_DB="$DB" COORD_NOW_UTC="2026-04-14T22:00:00Z" run_hook "$REGROUND" '{"hook_event_name":"SessionStart"}'
@@ -578,6 +598,20 @@ assert_silent_pass "Rule c) allows heredoc mentioning bun install / cargo test"
 # Disabled guard allows local bun test
 COORD_CONTROL_PLANE_GUARD=0 run_hook "$TOOL_GUARD" "$(bash_payload 'bun test')"
 assert_silent_pass "Rule c) disabled when COORD_CONTROL_PLANE_GUARD=0"
+
+# Env overrides: COORD_MOCKUP_REMOTE_DIR and COORD_CONTROL_PLANE_HOST
+COORD_MOCKUP_REMOTE_DIR="/srv/custom/mockups" run_hook "$TOOL_GUARD" "$(bash_payload 'coord oq add OQ-1 "UI" --body "See /srv/custom/mockups/pricing/v1.png"')"
+assert_blocked "Rule b) custom COORD_MOCKUP_REMOTE_DIR without --mockup blocked" "--mockup <slug>"
+
+COORD_MOCKUP_REMOTE_DIR="/srv/custom/mockups" run_hook "$TOOL_GUARD" "$(bash_payload 'coord oq add OQ-1 "UI" --body "See /srv/custom/mockups/pricing/v1.png" --mockup pricing')"
+assert_silent_pass "Rule b) custom COORD_MOCKUP_REMOTE_DIR with --mockup allowed"
+
+CURRENT_SHORT_HOST="$(python3 -c 'import socket; print(socket.gethostname().split(".")[0])')"
+COORD_CONTROL_PLANE_GUARD="" COORD_CONTROL_PLANE_HOST="$CURRENT_SHORT_HOST" run_hook "$TOOL_GUARD" "$(bash_payload 'bun test')"
+assert_blocked "Rule c) COORD_CONTROL_PLANE_HOST matching current host blocks local build" "$CURRENT_SHORT_HOST is a 5.8 GiB control-plane VPS"
+
+COORD_CONTROL_PLANE_GUARD="" COORD_CONTROL_PLANE_HOST="nonmatching-control-host-xyz" run_hook "$TOOL_GUARD" "$(bash_payload 'bun test')"
+assert_silent_pass "Rule c) COORD_CONTROL_PLANE_HOST non-matching host allows local build"
 
 # ---------------------------------------------------------------------------
 # 5. coord-post-nudge.sh

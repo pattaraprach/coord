@@ -57,7 +57,7 @@ if [[ "$cmd" =~ $re_r3 ]]; then
       head_sha=$(printf '%s' "$view" | jq -r '.headSha // ""' 2>/dev/null || true)
       head_branch=$(printf '%s' "$view" | jq -r '.headBranch // ""' 2>/dev/null || true)
       workflow=$(printf '%s' "$view" | jq -r '.workflowName // ""' 2>/dev/null || true)
-      failed_jobs=$(printf '%s' "$view" | jq '[.jobs[]? | select(.conclusion == "failure" or .conclusion == "timed_out" or .conclusion == "startup_failure")] | length' 2>/dev/null || echo 0)
+      failed_jobs=$(printf '%s' "$view" | jq '[.jobs[]? | select(.conclusion == "failure" or .conclusion == "timed_out" or .conclusion == "cancelled" or .conclusion == "action_required" or .conclusion == "startup_failure")] | length' 2>/dev/null || echo 0)
 
       if [ "${failed_jobs:-0}" -eq 0 ] && [ -n "$head_sha" ]; then
         is_current_head=1

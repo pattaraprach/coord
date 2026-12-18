@@ -2,6 +2,7 @@
 
 use std::collections::BTreeSet;
 
+use crate::constants::is_terminal_task_state;
 use crate::coordinator_checks::{CoordinatorFinding, FindingSeverity};
 
 /// Maximum seconds an open owner-asked task may go without a note, push, or update (24 hours).
@@ -345,13 +346,15 @@ pub fn validate_owner_approval_paths(
 /// Validate a PR approval ask against `.github/CODEOWNERS` content when available, falling back
 /// to [`validate_owner_approval_paths`] when `codeowners_content` is `None`.
 ///
-/// When `codeowners_content` is `Some`, a path is allowed if it matches any parsed rule in
-/// `.github/CODEOWNERS` (owned rules as well as explicitly listed baseline rules).
+/// When `codeowners_content` is `Some`, GitHub CODEOWNERS last-matching-rule-wins semantics
+/// apply: a path is allowed only when the last rule matching it lists at least one owner
+/// (`rule.has_owners == true`). A standalone unowned rule or a later unowned override
+/// (`rule.has_owners == false`) leaves the path unowned and rejects it.
 ///
 /// # Errors
-/// Returns an error naming any disallowed paths when a PR approval ask names paths outside
-/// `.github/CODEOWNERS` (or outside the built-in fallback allowlist when `codeowners_content` is
-/// `None`).
+/// Returns an error naming any disallowed paths when a PR approval ask names paths without a
+/// matching owner in `.github/CODEOWNERS` (or outside the built-in fallback allowlist when
+/// `codeowners_content` is `None`).
 pub fn validate_owner_approval_paths_with_codeowners(
     pr_number: u64,
     code_owned_paths: &[String],
@@ -364,11 +367,7 @@ pub fn validate_owner_approval_paths_with_codeowners(
     let disallowed: Vec<&str> = code_owned_paths
         .iter()
         .map(String::as_str)
-        .filter(|path| {
-            !rules
-                .iter()
-                .any(|rule| matches_codeowners_pattern(&rule.pattern, path))
-        })
+        .filter(|path| !is_code_owned_by_rules(&rules, path))
         .collect();
     if disallowed.is_empty() {
         Ok(())
@@ -380,12 +379,12 @@ pub fn validate_owner_approval_paths_with_codeowners(
     }
 }
 
-/// Return whether a tracker task state is terminal and excluded from dropped-work alerts.
-pub fn is_terminal_task_state(state: &str) -> bool {
-    matches!(
-        state.trim().to_ascii_lowercase().as_str(),
-        "live" | "done" | "merged" | "dropped" | "parked"
-    )
+fn is_code_owned_by_rules(rules: &[CodeownersRule], path: &str) -> bool {
+    rules
+        .iter()
+        .rev()
+        .find(|rule| matches_codeowners_pattern(&rule.pattern, path))
+        .is_some_and(|rule| rule.has_owners)
 }
 
 /// Check whether a task's `who` field names an active non-Paseo sandbox worker (for example Boat `bx_*`).
@@ -1100,7 +1099,6 @@ mod tests {
         let allowed = [
             "scripts/guards/sql-default-ceilings.ts",
             "scripts/guards/run-ci.ts",
-            "scripts/guards/min-text-size-baseline.tsv",
             "tests/scripts/guards/form-field-messages.test.ts",
             "tests/architecture/ui-look-overrides.test.ts",
             "backend/tests/Directory.Build.targets",
@@ -1116,15 +1114,16 @@ mod tests {
             "all legitimate RSH CODEOWNERS paths must pass"
         );
 
-        // Explicitly listed unowned baseline file is allowed even without a parent dir rule.
-        let baseline_only = "/scripts/guards/min-text-size-baseline.tsv\n";
+        // Unowned baseline exception overrides the earlier `/scripts/guards/ @pat` rule.
+        let unowned_override_err = validate_owner_approval_paths_with_codeowners(
+            3101,
+            &["scripts/guards/min-text-size-baseline.tsv".to_owned()],
+            Some(codeowners),
+        )
+        .expect_err("later unowned override must cancel earlier owned directory rule");
         assert!(
-            validate_owner_approval_paths_with_codeowners(
-                3101,
-                &["scripts/guards/min-text-size-baseline.tsv".to_owned()],
-                Some(baseline_only),
-            )
-            .is_ok()
+            unowned_override_err.contains("scripts/guards/min-text-size-baseline.tsv"),
+            "unexpected error: {unowned_override_err}"
         );
 
         // Unowned app/domain files are still rejected.
@@ -1158,6 +1157,55 @@ mod tests {
                 None,
             )
             .is_err()
+        );
+    }
+
+    #[test]
+    fn codeowners_rejects_unowned_rules_and_honors_last_matching_rule_override() {
+        // (a) A standalone unowned rule (`has_owners: false`) does NOT qualify as code-owned.
+        let unowned_only = "/scripts/guards/min-text-size-baseline.tsv\n";
+        let rules = parse_codeowners(unowned_only);
+        assert_eq!(rules.len(), 1);
+        assert!(!rules[0].has_owners);
+        let standalone_err = validate_owner_approval_paths_with_codeowners(
+            3110,
+            &["scripts/guards/min-text-size-baseline.tsv".to_owned()],
+            Some(unowned_only),
+        )
+        .expect_err("standalone unowned rule must not qualify as code-owned");
+        assert!(standalone_err.contains("scripts/guards/min-text-size-baseline.tsv"));
+
+        // (b) A later unowned override cancels an earlier owned rule; a still-later owned rule
+        // restores ownership for a specific path (GitHub CODEOWNERS last-match-wins semantics).
+        let layered = "\
+/scripts/guards/ @pat
+/scripts/guards/baselines/
+/scripts/guards/baselines/protected.tsv @org/security
+";
+        assert!(
+            validate_owner_approval_paths_with_codeowners(
+                3111,
+                &["scripts/guards/run-ci.ts".to_owned()],
+                Some(layered),
+            )
+            .is_ok(),
+            "directory owned by @pat passes"
+        );
+        let cancelled_err = validate_owner_approval_paths_with_codeowners(
+            3112,
+            &["scripts/guards/baselines/unowned.tsv".to_owned()],
+            Some(layered),
+        )
+        .expect_err("later unowned subdir rule cancels earlier parent ownership");
+        assert!(cancelled_err.contains("scripts/guards/baselines/unowned.tsv"));
+        assert!(
+            validate_owner_approval_paths_with_codeowners(
+                3113,
+                &["scripts/guards/baselines/protected.tsv".to_owned()],
+                Some(layered),
+            )
+            .is_ok(),
+            "later owned rule re-establishes ownership for protected.tsv"
         );
     }
 

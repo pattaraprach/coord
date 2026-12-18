@@ -47,14 +47,28 @@ MOCKUP_PATH_MSG = (
     "Attach pictures with --mockup <slug> (or MCP input.mockup) instead of "
     "pasting raw worker paths; coord auto-syncs and attaches them."
 )
+CONTROL_PLANE_HOST = (
+    os.environ.get("COORD_CONTROL_PLANE_HOST", "").strip().split(".")[0]
+    or "rsh-coord-vps"
+)
 CONTROL_PLANE_MSG = (
-    "rsh-coord-vps is a 5.8 GiB control-plane VPS — do not run worktrees, "
+    f"{CONTROL_PLANE_HOST} is a 5.8 GiB control-plane VPS — do not run worktrees, "
     "builds, installs, or test suites locally (causes OOM). Run them on "
     "worker hosts (pat-dev / pat-dev2 / pat-dev3) via ssh or paseo run."
 )
 
 MAX_UNSTRUCTURED_BODY_CHARS = 350
-RAW_MOCKUP_RE = re.compile(r"/home/(?:pat|limitrack)/mockups/")
+
+
+def build_raw_mockup_re() -> re.Pattern[str]:
+    patterns = [r"/home/(?:pat|limitrack)/mockups/"]
+    custom = os.environ.get("COORD_MOCKUP_REMOTE_DIR", "").strip().rstrip("/")
+    if custom:
+        patterns.insert(0, re.escape(custom) + r"/")
+    return re.compile("|".join(patterns))
+
+
+RAW_MOCKUP_RE = build_raw_mockup_re()
 OQ_VALUE_FLAGS = {
     "--title",
     "--task",
@@ -348,7 +362,7 @@ def is_control_plane_guard_active() -> bool:
     if override == "1":
         return True
     short_host = socket.gethostname().split(".")[0]
-    return short_host == "rsh-coord-vps"
+    return short_host == CONTROL_PLANE_HOST
 
 
 guard_active = is_control_plane_guard_active()

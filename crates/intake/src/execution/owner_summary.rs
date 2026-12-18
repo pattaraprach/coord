@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::Path;
 
+use coord_domain::{BRIEFING_SLOTS, BRIEFING_TZ_OFFSET_SECS, BriefingSlotSpec, find_briefing_slot};
 use serde_json::{Map, Value, json};
 use sqlx::SqliteConnection;
 
@@ -29,12 +30,10 @@ const DEFAULT_SEARCH_LIMIT: usize = 20;
 const MAX_SEARCH_LIMIT: usize = 100;
 /// Minimum `PRAGMA user_version` that contains the `owner_summaries` table.
 const MIN_OWNER_SUMMARIES_SCHEMA_VERSION: i64 = 21;
-/// `Asia/Bangkok` fixed UTC offset (`+07:00`) in seconds.
-const BANGKOK_OFFSET_SECS: i64 = 7 * 3600;
 /// Seconds in one UTC/Bangkok civil day.
 const SECS_PER_DAY: i64 = 86_400;
 /// Maximum supported Unix timestamp (`9999-12-31T23:59:59+07:00`) so civil dates stay 4-digit.
-const MAX_SUPPORTED_UNIX_SECS: i64 = 253_402_300_799 - BANGKOK_OFFSET_SECS;
+const MAX_SUPPORTED_UNIX_SECS: i64 = 253_402_300_799 - BRIEFING_TZ_OFFSET_SECS;
 /// Maximum byte length of an explicit `edition_id`.
 const MAX_EDITION_ID_LEN: usize = 80;
 
@@ -59,74 +58,15 @@ impl From<bool> for SummaryReadState {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SummarySlot {
-    Morning,
-    Midday,
-    Evening,
-}
-
-impl SummarySlot {
-    const ALL: [Self; 3] = [Self::Morning, Self::Midday, Self::Evening];
-
-    fn parse(raw: &str) -> Result<Self, AppError> {
-        match raw.trim() {
-            "06:00" => Ok(Self::Morning),
-            "12:00" => Ok(Self::Midday),
-            "21:00" => Ok(Self::Evening),
-            other => Err(AppError::Invalid(format!(
-                "invalid slot '{other}': expected 06:00, 12:00, or 21:00"
-            ))),
-        }
-    }
-
-    const fn as_str(self) -> &'static str {
-        match self {
-            Self::Morning => "06:00",
-            Self::Midday => "12:00",
-            Self::Evening => "21:00",
-        }
-    }
-
-    const fn compact(self) -> &'static str {
-        match self {
-            Self::Morning => "0600",
-            Self::Midday => "1200",
-            Self::Evening => "2100",
-        }
-    }
-
-    const fn display(self) -> &'static str {
-        match self {
-            Self::Morning => "06:00 AM",
-            Self::Midday => "12:00 PM",
-            Self::Evening => "21:00 PM",
-        }
-    }
-
-    const fn edition_kind(self) -> &'static str {
-        match self {
-            Self::Morning => "morning",
-            Self::Midday => "midday",
-            Self::Evening => "evening",
-        }
-    }
-
-    const fn default_title(self) -> &'static str {
-        match self {
-            Self::Morning => "Morning Briefing",
-            Self::Midday => "Midday Pulse",
-            Self::Evening => "Evening Wrap-Up",
-        }
-    }
-
-    const fn bkk_minutes(self) -> u16 {
-        match self {
-            Self::Morning => 6 * 60,
-            Self::Midday => 12 * 60,
-            Self::Evening => 21 * 60,
-        }
-    }
+fn parse_summary_slot(raw: &str) -> Result<BriefingSlotSpec, AppError> {
+    find_briefing_slot(raw).ok_or_else(|| {
+        let trimmed = raw.trim();
+        let expected: Vec<&str> = BRIEFING_SLOTS.iter().map(|slot| slot.label).collect();
+        AppError::Invalid(format!(
+            "invalid slot '{trimmed}': expected {}",
+            expected.join(", ")
+        ))
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -196,7 +136,7 @@ impl BangkokDateTime {
                 "expected nonnegative Unix seconds within supported calendar range".into(),
             ));
         }
-        let bkk_secs = now_secs + BANGKOK_OFFSET_SECS;
+        let bkk_secs = now_secs + BRIEFING_TZ_OFFSET_SECS;
         let days = bkk_secs.div_euclid(SECS_PER_DAY);
         let secs_of_day = bkk_secs.rem_euclid(SECS_PER_DAY);
         let hour = u8::try_from(secs_of_day / 3600).expect("hour fits in u8");
@@ -368,7 +308,7 @@ async fn publish_summary_inner(
         "edition_id": prepared.edition_id,
         "project": prepared.project,
         "date": prepared.date,
-        "slot": prepared.slot.as_str(),
+        "slot": prepared.slot.label,
         "status": "published",
         "shipped": prepared.shipped != 0,
         "published_at": now_secs,
@@ -380,7 +320,7 @@ struct PreparedEdition {
     edition_id: String,
     project: String,
     date: String,
-    slot: SummarySlot,
+    slot: BriefingSlotSpec,
     shipped: i64,
     takeaway: String,
     search_text: String,
@@ -401,7 +341,7 @@ fn prepare_edition(
         .get("slot")
         .and_then(Value::as_str)
         .ok_or_else(|| AppError::Invalid("missing required string field 'slot'".into()))?;
-    let slot = SummarySlot::parse(raw_slot)?;
+    let slot = parse_summary_slot(raw_slot)?;
 
     let takeaway = obj
         .get("headline")
@@ -479,9 +419,9 @@ fn validate_schema_version(obj: &mut Map<String, Value>) -> Result<(), AppError>
 fn resolve_edition_id(
     obj: &Map<String, Value>,
     date: &str,
-    slot: SummarySlot,
+    slot: BriefingSlotSpec,
 ) -> Result<String, AppError> {
-    let default_id = format!("{date}-{}", slot.compact());
+    let default_id = format!("{date}-{}", slot.compact);
     let Some(raw) = obj.get("edition_id").and_then(Value::as_str) else {
         return Ok(default_id);
     };
@@ -506,19 +446,19 @@ fn apply_edition_defaults(
     project: &str,
     edition_id: &str,
     civil_date: CivilDate,
-    slot: SummarySlot,
+    slot: BriefingSlotSpec,
     bkk_now: BangkokDateTime,
 ) {
     obj.insert("project".to_owned(), json!(project));
     obj.insert("edition_id".to_owned(), json!(edition_id));
     obj.insert("date".to_owned(), json!(civil_date.format_iso()));
-    obj.insert("slot".to_owned(), json!(slot.as_str()));
+    obj.insert("slot".to_owned(), json!(slot.label));
 
     set_default_str(obj, "date_display", &civil_date.format_display());
     set_default_str(obj, "date_short", &civil_date.format_short());
-    set_default_str(obj, "slot_display", slot.display());
-    set_default_str(obj, "edition_kind", slot.edition_kind());
-    set_default_str(obj, "title", slot.default_title());
+    set_default_str(obj, "slot_display", slot.display);
+    set_default_str(obj, "edition_kind", slot.kind);
+    set_default_str(obj, "title", slot.default_title);
     set_default_str(obj, "published_at", &bkk_now.iso_timestamp());
     set_default_str(obj, "published_display", &bkk_now.display_hhmm());
     set_default_str(obj, "published_by", "Main Coordinator");
@@ -582,7 +522,7 @@ async fn upsert_published_row(
     .bind(&prepared.edition_id)
     .bind(&prepared.project)
     .bind(&prepared.date)
-    .bind(prepared.slot.as_str())
+    .bind(prepared.slot.label)
     .bind(prepared.shipped)
     .bind(&prepared.takeaway)
     .bind(&prepared.search_text)
@@ -604,7 +544,7 @@ async fn record_missed_slot_inner(
     let _ = BangkokDateTime::from_unix_secs(now_secs)?;
     let civil_date = CivilDate::parse(date)?;
     let date_iso = civil_date.format_iso();
-    let parsed_slot = SummarySlot::parse(slot)?;
+    let parsed_slot = parse_summary_slot(slot)?;
     let trimmed_reason = reason.trim();
     if trimmed_reason.is_empty() {
         return Err(AppError::Invalid(
@@ -613,11 +553,11 @@ async fn record_missed_slot_inner(
     }
 
     let normalized_project = normalize_project(project);
-    let edition_id = format!("{date_iso}-{}", parsed_slot.compact());
+    let edition_id = format!("{date_iso}-{}", parsed_slot.compact);
     let body = json!({ "reason": trimmed_reason }).to_string();
     let search_text = format!(
         "{date_iso} {} {edition_id} missed {trimmed_reason}",
-        parsed_slot.as_str()
+        parsed_slot.label
     )
     .to_ascii_lowercase();
 
@@ -640,7 +580,7 @@ async fn record_missed_slot_inner(
     .bind(&edition_id)
     .bind(&normalized_project)
     .bind(&date_iso)
-    .bind(parsed_slot.as_str())
+    .bind(parsed_slot.label)
     .bind(trimmed_reason)
     .bind(&search_text)
     .bind(&body)
@@ -661,7 +601,7 @@ async fn record_missed_slot_inner(
         "edition_id": edition_id,
         "project": normalized_project,
         "date": date_iso,
-        "slot": parsed_slot.as_str(),
+        "slot": parsed_slot.label,
         "status": "missed",
         "reason": trimmed_reason,
         "published_at": now_secs,
@@ -786,8 +726,8 @@ fn build_day_response(input: &DayResponseInput<'_>) -> Value {
     let mut slots = Map::new();
     let mut editions = Vec::new();
 
-    for slot in SummarySlot::ALL {
-        let key = slot.as_str();
+    for &slot in BRIEFING_SLOTS {
+        let key = slot.label;
         if let Some(row) = by_slot.get(key) {
             if row.status == "published" {
                 slots.insert(
@@ -841,10 +781,10 @@ fn absent_slot_status(
     requested_date: &str,
     today_date: &str,
     bkk_now: BangkokDateTime,
-    slot: SummarySlot,
+    slot: BriefingSlotSpec,
 ) -> &'static str {
     if requested_date > today_date
-        || (requested_date == today_date && bkk_now.minutes_of_day() < slot.bkk_minutes())
+        || (requested_date == today_date && bkk_now.minutes_of_day() < slot.minutes_of_day())
     {
         "pending"
     } else {
@@ -901,9 +841,9 @@ async fn get_calendar_month_inner(
     let mut days: BTreeMap<String, BTreeMap<&str, Value>> = BTreeMap::new();
     for row in rows {
         let entry = days.entry(row.date).or_insert_with(|| {
-            SummarySlot::ALL
-                .into_iter()
-                .map(|slot| (slot.as_str(), json!({ "status": "none" })))
+            BRIEFING_SLOTS
+                .iter()
+                .map(|slot| (slot.label, json!({ "status": "none" })))
                 .collect()
         });
         let slot_val = if row.status == "published" {
@@ -919,8 +859,8 @@ async fn get_calendar_month_inner(
                 "reason": extract_missed_reason(&row.body, &row.takeaway),
             })
         };
-        if let Ok(parsed_slot) = SummarySlot::parse(&row.slot) {
-            entry.insert(parsed_slot.as_str(), slot_val);
+        if let Some(parsed_slot) = find_briefing_slot(&row.slot) {
+            entry.insert(parsed_slot.label, slot_val);
         }
     }
 
@@ -1048,7 +988,7 @@ async fn fetch_search_rows(
 
 fn format_search_match(row: &SearchSummaryRow) -> Value {
     let parsed: Value = serde_json::from_str(&row.body).unwrap_or(Value::Null);
-    let slot_fallback = SummarySlot::parse(&row.slot).ok();
+    let slot_fallback = find_briefing_slot(&row.slot);
 
     let date_short = parsed
         .get("date_short")
@@ -1066,14 +1006,14 @@ fn format_search_match(row: &SearchSummaryRow) -> Value {
         .get("edition_kind")
         .and_then(Value::as_str)
         .filter(|s| !s.trim().is_empty())
-        .or_else(|| slot_fallback.map(SummarySlot::edition_kind))
+        .or_else(|| slot_fallback.map(|slot| slot.kind))
         .unwrap_or("morning");
 
     let title = parsed
         .get("title")
         .and_then(Value::as_str)
         .filter(|s| !s.trim().is_empty())
-        .or_else(|| slot_fallback.map(SummarySlot::default_title))
+        .or_else(|| slot_fallback.map(|slot| slot.default_title))
         .unwrap_or("Summary");
 
     let live_prod = parsed
@@ -1261,12 +1201,12 @@ fn build_search_text(
     obj: &Map<String, Value>,
     edition_id: &str,
     date: &str,
-    slot: SummarySlot,
+    slot: BriefingSlotSpec,
     takeaway: &str,
 ) -> String {
     let mut sb = SearchTextBuilder::new();
     sb.push_str(date);
-    sb.push_str(slot.as_str());
+    sb.push_str(slot.label);
     sb.push_str(edition_id);
     sb.push_str(takeaway);
 
