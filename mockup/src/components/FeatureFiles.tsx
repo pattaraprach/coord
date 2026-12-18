@@ -224,7 +224,7 @@ export function FeatureFiles({ token, filter, tasks = [] }: { token: string; fil
     if (!token) return;
     let active = true;
     setError(false);
-    api<Catalog | null>(token, "files")
+    api<Catalog | null>(token, version > 0 ? "files?refresh=1" : "files")
       .then((result) => {
         if (active) setCatalog(result);
       })

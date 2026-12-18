@@ -233,6 +233,12 @@ struct CachedCatalog {
     files: BTreeMap<String, IndexedFile>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CacheMode {
+    Cached,
+    Refresh,
+}
+
 #[derive(Debug)]
 pub(crate) struct ArtifactStore {
     fixed_config: Option<ArtifactConfig>,
@@ -285,7 +291,12 @@ impl ArtifactStore {
         }
     }
 
+    #[cfg(test)]
     pub(crate) async fn list(&self) -> Option<ArtifactCatalogView> {
+        self.list_with_mode(CacheMode::Cached).await
+    }
+
+    pub(crate) async fn list_with_mode(&self, mode: CacheMode) -> Option<ArtifactCatalogView> {
         let config = self
             .fixed_config
             .clone()
@@ -295,7 +306,8 @@ impl ArtifactStore {
             *guard = None;
             return None;
         }
-        let catalog = ensure_cached(&mut guard, config, self.db_path.as_deref(), self.ttl).await;
+        let catalog =
+            ensure_cached(&mut guard, config, self.db_path.as_deref(), self.ttl, mode).await;
         Some(catalog.view.clone())
     }
 
@@ -313,8 +325,14 @@ impl ArtifactStore {
                 *guard = None;
                 return None;
             }
-            let catalog =
-                ensure_cached(&mut guard, config, self.db_path.as_deref(), self.ttl).await;
+            let catalog = ensure_cached(
+                &mut guard,
+                config,
+                self.db_path.as_deref(),
+                self.ttl,
+                CacheMode::Cached,
+            )
+            .await;
             catalog.files.get(id).cloned()
         }?;
         let data = read_verified_file(
@@ -341,11 +359,13 @@ async fn ensure_cached<'a>(
     config: ArtifactConfig,
     db_path: Option<&str>,
     ttl: Duration,
+    mode: CacheMode,
 ) -> &'a CachedCatalog {
-    let needs_refresh = match slot.as_ref() {
-        Some(cached) => cached.config != config || Instant::now() >= cached.expires_at,
-        None => true,
-    };
+    let needs_refresh = mode == CacheMode::Refresh
+        || match slot.as_ref() {
+            Some(cached) => cached.config != config || Instant::now() >= cached.expires_at,
+            None => true,
+        };
     if needs_refresh {
         let reference_rows = match db_path {
             Some(path) => coord_intake::load_artifact_reference_rows(path).await,
@@ -577,7 +597,8 @@ impl IndexBuilder {
         {
             self.scan_markdown(source, rel_path);
         } else if source != SourceKind::Briefs
-            && (source == SourceKind::Handoff || is_report_artifact_path(rel_path))
+            && (source == SourceKind::Handoff
+                || is_report_artifact_path(rel_path, &self.task_prefix, &self.issue_prefix))
         {
             self.add_entry(source, rel_path, LinkDetail::default());
         }
@@ -1201,7 +1222,7 @@ fn content_type_for_path(path: &str) -> Option<(&'static str, ArtifactKind)> {
     }
 }
 
-fn is_report_artifact_path(path: &str) -> bool {
+fn is_report_artifact_path(path: &str, task_prefix: &str, issue_prefix: &str) -> bool {
     if Path::new(path)
         .extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("html"))
@@ -1209,13 +1230,27 @@ fn is_report_artifact_path(path: &str) -> bool {
         return true;
     }
     let lower = path.to_ascii_lowercase();
-    if lower.contains("mock") || lower.contains("preview") {
+    if lower.contains("mock")
+        || lower.contains("preview")
+        || lower.contains("design")
+        || lower.contains("screenshot")
+    {
         return true;
     }
     let bytes = lower.as_bytes();
     for (idx, _) in lower.match_indices("plan") {
         if idx == 0 || matches!(bytes[idx - 1], b'/' | b'_' | b'-') {
             return true;
+        }
+    }
+    if let Some(dir) = rel_dirname(path) {
+        for segment in dir.split('/') {
+            let upper = segment.to_ascii_uppercase();
+            if let Some((end, _)) = match_ref_at(&upper, 0, task_prefix, issue_prefix)
+                && (end == upper.len() || !upper.as_bytes()[end].is_ascii_alphanumeric())
+            {
+                return true;
+            }
         }
     }
     false
@@ -2277,5 +2312,82 @@ mod tests {
                 "self-link found for {key}: {neighbors:?}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn report_images_in_task_issue_or_design_folders_index_and_refresh_bypasses_ttl() {
+        let dir = tempdir().expect("tempdir");
+        let reports = dir.path().join("reports");
+        for sub in [
+            "w1582-field-messages",
+            "erp-214-fee",
+            "billing-design",
+            "checkout/screenshots",
+            "misc",
+        ] {
+            fs::create_dir_all(reports.join(sub)).expect("mkdir");
+        }
+        for rel in [
+            "w1582-field-messages/after.png",
+            "erp-214-fee/card.png",
+            "billing-design/step1.png",
+            "checkout/screenshots/desktop.png",
+            "misc/logo.png",
+        ] {
+            fs::write(reports.join(rel), b"fake-png").expect("write png");
+        }
+
+        let store = ArtifactStore::with_config(
+            ArtifactConfig {
+                reports: Some(reports.to_string_lossy().into_owned()),
+                handoff: None,
+                briefs: None,
+            },
+            Duration::from_secs(300),
+        );
+        let first = store.list().await.expect("initial catalog");
+        let first_paths: Vec<&str> = first.items.iter().map(|i| i.path.as_str()).collect();
+        for expected in [
+            "reports/w1582-field-messages/after.png",
+            "reports/erp-214-fee/card.png",
+            "reports/billing-design/step1.png",
+            "reports/checkout/screenshots/desktop.png",
+        ] {
+            assert!(
+                first_paths.contains(&expected),
+                "expected {expected} in {first_paths:?}"
+            );
+        }
+        assert!(
+            !first_paths.contains(&"reports/misc/logo.png"),
+            "unrelated image should stay excluded: {first_paths:?}"
+        );
+        let w1582 = first
+            .items
+            .iter()
+            .find(|i| i.path == "reports/w1582-field-messages/after.png")
+            .expect("w1582 png");
+        assert_eq!(w1582.refs, vec!["W1582"]);
+
+        fs::write(reports.join("w1582-field-messages/mobile.png"), b"new-png")
+            .expect("write new png");
+        let still_cached = store.list().await.expect("cached catalog");
+        assert!(
+            !still_cached
+                .items
+                .iter()
+                .any(|i| i.path == "reports/w1582-field-messages/mobile.png")
+        );
+
+        let refreshed = store
+            .list_with_mode(CacheMode::Refresh)
+            .await
+            .expect("refreshed catalog");
+        assert!(
+            refreshed
+                .items
+                .iter()
+                .any(|i| i.path == "reports/w1582-field-messages/mobile.png")
+        );
     }
 }
