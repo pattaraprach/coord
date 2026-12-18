@@ -27,6 +27,18 @@ const clips = {
     [4, 1230],
     [7, 910],
   ],
+  Blocked: [
+    [6, 1500],
+    [4, 960],
+    [5, 180],
+    [4, 1150],
+  ],
+  Completed: [
+    [15, 1550],
+    [4, 2400],
+    [5, 160],
+    [4, 850],
+  ],
   Slacking: [
     [8, 930],
     [9, 1160],
@@ -46,7 +58,7 @@ const clips = {
   ],
   Wave: [[15, 1220, "flourish"]],
 };
-const reactions = { Working: "Proud", Idling: "Wave", Slacking: "Startled" };
+const reactions = { Working: "Proud", Idling: "Wave", Blocked: "Wave", Completed: "Proud", Slacking: "Startled" };
 const { PI, sin, cos, exp } = Math;
 const palettes = {
   coordinator: ["#ffd253", "#fff2bc", "#47a7ef"],
@@ -336,6 +348,8 @@ export function player(canvas, role, initial, readout, { trigger = canvas, pause
   });
   if (offset && !still()) {
     advance(offset);
+    effects.length = 0;
+    shock = Infinity;
     blendAge = blendMs;
   }
   const resize = new ResizeObserver(() => {

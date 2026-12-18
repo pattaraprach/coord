@@ -3191,23 +3191,33 @@
     if (!Array.isArray(data?.workers)) return [];
     const previous = new Map(state.workers.map(worker => [worker.key, worker]));
     const now = Date.now();
+    const seen = new Set();
     const counts = {};
-    return data.workers.filter(w => w && roles.slice(1).includes(w.role)).map(w => ({
-      role: w.role,
-      state: ["working","blocked","completed","idle"].includes(w.state) ? w.state : "idle",
-      working: w.state === "working",
-      activity: sanitizePlainText(w.activity || "") || (w.state === "working" ? "Working on an update" : "")
-    })).sort((a, b) => Number(b.working) - Number(a.working)).map(worker => {
-      const role = worker.role;
-      const number = counts[role] = (counts[role] || 0) + 1;
-      const name = role[0].toUpperCase() + role.slice(1) + (number > 1 ? " " + number : "");
-      const key = role + number;
+    const workers = data.workers.filter(w => w && roles.slice(1).includes(w.role)).map(w => {
+      const role = w.role;
+      const ordinal = counts[role] = (counts[role] || 0) + 1;
+      const key = typeof w.key === "string" && /^[a-f0-9]{16}$/.test(w.key) && !seen.has(w.key)
+        ? w.key : role + ordinal;
+      seen.add(key);
       const last = previous.get(key);
-      const idleSince = worker.state === "idle"
-        ? (last?.activity === worker.activity ? last.idleSince ?? now : now)
-        : null;
-      return {...worker, key, name, idleSince};
+      const status = ["working","blocked","completed","idle"].includes(w.state) ? w.state : "idle";
+      const working = status === "working";
+      const activity = sanitizePlainText(w.activity || "") || (working ? "Working on an update" : "");
+      const idleSince = status === "idle" ? (last?.activity === activity ? last.idleSince ?? now : now) : null;
+      return {key, role, state: status, working, activity, idleSince, number: last?.role === role ? last.number : null};
     });
+    const reserved = new Set(workers.filter(w => w.number).map(w => w.role + w.number));
+    for (const worker of workers) {
+      const role = worker.role;
+      if (!worker.number) {
+        let n = 1;
+        while (reserved.has(role + n)) n++;
+        reserved.add(role + n);
+        worker.number = n;
+      }
+      worker.name = role[0].toUpperCase() + role.slice(1) + (worker.number > 1 ? " " + worker.number : "");
+    }
+    return workers.sort((a, b) => Number(b.working) - Number(a.working));
   }
 
   function computeStageCounts(items, summary) {
@@ -3339,6 +3349,8 @@
   const WORKER_NAP_MS = 2 * 60 * 1000;
   function workerMode(worker) {
     if (worker.working) return "Working";
+    if (worker.state === "blocked") return "Blocked";
+    if (worker.state === "completed") return "Completed";
     return worker.idleSince != null && Date.now() - worker.idleSince >= WORKER_NAP_MS
       ? "Slacking" : "Idling";
   }
@@ -3427,6 +3439,12 @@
       const {role,key,name} = worker;
       seen.add(key);
       const mode = workerMode(worker);
+      if (entries.has(key) && entries.get(key).role !== role) {
+        const prior = entries.get(key);
+        prior.bird.destroy();
+        prior.chip.remove();
+        entries.delete(key);
+      }
       if (!entries.has(key)) {
         const chip = add(container,"div","","worker-chip");
         const canvas = add(chip,"canvas");
@@ -3435,7 +3453,7 @@
         const meta = add(chip,"div","","worker-meta");
         const activity = add(meta,"span","","worker-activity");
         const label = add(meta,"span","","worker-role");
-        entries.set(key,{chip,canvas,activity,label,bird:mountBird(canvas,role,mode)});
+        entries.set(key,{role,chip,canvas,activity,label,bird:mountBird(canvas,role,mode)});
       }
       const entry = entries.get(key);
       entry.chip.style.order = seen.size;

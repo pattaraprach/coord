@@ -21,7 +21,7 @@ export function skeletalClip(name: string, duration: number, keys: Record<string
           ),
       );
     }
-    const times = values.map((_, i) => (i * duration) / (values.length - 1));
+    const times = values.length === 1 ? [0] : values.map((_, i) => (i * duration) / (values.length - 1));
     if (!isVectors(values)) {
       const axis = new T.Vector3(-Math.sin(0.74) * Math.cos(0.295), Math.sin(0.295), Math.cos(0.74) * Math.cos(0.295));
       return new T.QuaternionKeyframeTrack(

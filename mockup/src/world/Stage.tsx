@@ -16,10 +16,9 @@ import {
 } from "three";
 import { eagleRoute } from "./eagle-route";
 import { skeletalClip } from "./skeletal-clip";
-import { loadModel } from "./load-model";
+import { cloneStation, loadModel } from "./load-model";
 import { Sawdust } from "./Sawdust";
 import { Swallows } from "./Swallows";
-import { clone } from "three/addons/utils/SkeletonUtils.js";
 import { applySurfaces } from "./surfaces";
 import { guild, type Seat, type skies } from "./guild";
 
@@ -64,20 +63,7 @@ function Bird({ seat, animate, button }: { seat: Seat; animate: boolean; button?
   const { scene, animations } = use((asset ??= loadGuild()));
   const width = useThree((s) => s.viewport.width);
   const height = useThree((s) => s.viewport.height);
-  const model = useMemo(() => {
-    const copy = clone(scene);
-    copy.children.slice().forEach((child) => {
-      child.castShadow = child instanceof Mesh;
-      child.receiveShadow = seat.bird !== "Jay" && child instanceof Mesh;
-      if (child instanceof SkinnedMesh && child.name !== seat.bird) {
-        copy.remove(child);
-      } else if (child instanceof Mesh && !(child instanceof SkinnedMesh)) {
-        const owner = child.name === "Bench" ? "Jay" : "Owl";
-        if (seat.bird !== owner) copy.remove(child);
-      }
-    });
-    return copy;
-  }, [scene, seat.bird]);
+  const model = useMemo(() => cloneStation(scene, seat.bird), [scene, seat.bird]);
   useEffect(
     () => () =>
       model.traverse((node) => {

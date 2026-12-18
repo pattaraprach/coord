@@ -129,6 +129,12 @@ const check = async (page) => {
   await page.waitForFunction(() => window.track?.context.state === 'running')
   const track = await page.evaluate(() => window.track.loop && Math.round(window.track.buffer.duration))
   await page.getByLabel('Music volume').fill('12')
+  for (const trigger of ['.guild-appearance', '.guild-reports']) {
+    await page.click(trigger)
+    await page.waitForFunction(() => window.track.context.state === 'suspended')
+    await page.keyboard.press('Escape')
+    await page.waitForFunction(() => window.track.context.state === 'running')
+  }
   await page.getByLabel('Mute music', { exact: true }).click()
   await page.waitForFunction(() => window.track.context.state === 'suspended')
   const volume = await page.getByLabel('Music volume').inputValue()
@@ -316,6 +322,40 @@ const checkRosterSprites = async (page) => {
   return { initial, proud, wave, sleeping, startled, resumed, still, refreshed, adjacent, oldReaction, oldResumed }
 }
 
+const checkSessionSwap = async (page) => {
+  page.setDefaultTimeout(6000)
+  const one = {key:'ab12340000000001', role:'builder', state:'working', activity:'Prepare pickup times'}
+  const two = {key:'ab12340000000002', role:'builder', state:'idle', activity:'Ready for next task'}
+  const workers = [one, two]
+  await page.route('**/api/staff-status', route => route.fulfill({json: {workers, items: []}}))
+  await page.clock.install()
+  await page.reload()
+  await page.click('#appearance')
+  await page.click('#world-switch')
+  await page.keyboard.press('Escape')
+  await page.getByRole('button', {name:'All 2 artisans'}).click()
+  await page.mouse.move(0, 0)
+  await page.clock.fastForward(121000)
+  const cards = page.locator('#roster-list button')
+  await cards.last().locator('[data-phase=Slacking]').waitFor()
+  await cards.first().click()
+  await page.mouse.move(0, 0)
+  Object.assign(one, {state:'idle', activity:'Ready for next task'})
+  Object.assign(two, {state:'working', activity:'Confirm arrival details'})
+  workers.reverse()
+  await page.clock.fastForward(31000)
+  await cards.first().filter({hasText:'Confirm arrival details'}).waitFor()
+  await cards.last().locator('[data-phase=Idling]').waitFor()
+  const selected = await page.locator('#worker-name').textContent()
+  const status = await page.locator('#worker-status').textContent()
+  const first = await cards.first().getAttribute('aria-label')
+  Object.assign(one, {state:'completed', role:'checker', activity:'Pickup times confirmed'})
+  await page.clock.fastForward(31000)
+  await cards.last().locator('[data-phase=Completed]').waitFor()
+  return {selected, status, first, updated:await page.locator('#worker-name').textContent(),
+    task:await page.locator('#worker-task').textContent()}
+}
+
 const checkIdleBirds = async (page) => {
   page.setDefaultTimeout(5000)
   const worker = { role: 'builder', state: 'idle', activity: 'Ready' }
@@ -428,11 +468,19 @@ try {
     const sprites = await cli('run-code', checkRosterSprites.toString())
     assert.ok(sprites.startsWith('{'), sprites)
     assert.deepEqual(JSON.parse(sprites), {
-      initial: ['Working', 'Idling', 'Idling'],
-      proud: 'Proud', wave: 'Wave', sleeping: ['Slacking', 'Idling'],
-      startled: 'Startled', resumed: 'Slacking', still: ['Working', 'Slacking', 'Idling'],
+      initial: ['Working', 'Idling', 'Blocked'],
+      proud: 'Proud', wave: 'Wave', sleeping: ['Slacking', 'Blocked'],
+      startled: 'Startled', resumed: 'Slacking', still: ['Working', 'Slacking', 'Blocked'],
       refreshed: ['Fixer · Working', 'Updated assignment'], adjacent: 'Checker',
       oldReaction: 'Startled', oldResumed: 'Slacking',
+    })
+    await cli('close')
+    await cli('open', 'http://127.0.0.1:' + server.address().port)
+    const swap = await cli('run-code', checkSessionSwap.toString())
+    assert.ok(swap.startsWith('{'), swap)
+    assert.deepEqual(JSON.parse(swap), {
+      selected: 'Builder', status: 'Idle', first: 'Builder 2 · Working',
+      updated: 'Checker', task: 'Pickup times confirmed',
     })
     console.log('Staff World browser checks passed')
   } finally {

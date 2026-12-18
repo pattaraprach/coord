@@ -87,10 +87,13 @@ function renderCast() {
     if (chip !== sibling) rosterList.insertBefore(chip, sibling);
     if (coordinator) {
       const mode = workerMode(worker);
-      if (entry.bird) entry.bird.set(mode);
-      else entry.bird = player(icon, worker.role, mode, undefined, {
-        trigger: chip, paused: castPaused, offset: Math.random() * 1500,
-      });
+      if (entry.role !== worker.role) {
+        entry.bird?.destroy();
+        entry.role = worker.role;
+        entry.bird = player(icon, worker.role, mode, undefined, {
+          trigger: chip, paused: castPaused, offset: Math.random() * 1500,
+        });
+      } else entry.bird.set(mode);
     }
     task.textContent = activityFor(worker);
     label.textContent = name + " · " + statusFor(worker);

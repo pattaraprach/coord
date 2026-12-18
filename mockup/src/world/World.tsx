@@ -321,7 +321,7 @@ function World({ workers: described, openRoster, syncCast, truncated, openReport
             <option value="twilight">Twilight</option>
           </select>
         </label>
-        <Music visible={visible} />
+        <Music visible={showing} />
         {reduce ? (
           <span>Reduced motion</span>
         ) : (
