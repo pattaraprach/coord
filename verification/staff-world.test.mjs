@@ -125,3 +125,32 @@ test('built staff.html wires SSE EventSource, polling fallback, visibilitychange
   assert.match(html, /data\.swallow_seq/)
   assert.match(html, /swallowSeq:\s*state\.swallowSeq \|\| 0/)
 })
+
+test('staff template renders server data.summary directly without recounting items into stage totals', async () => {
+  const template = await readFile(new URL('../assets/staff/template.html', import.meta.url), 'utf8')
+  const built = await readFile(new URL('../assets/staff.html', import.meta.url), 'utf8')
+
+  for (const [label, source] of [['template.html', template], ['staff.html', built]]) {
+    assert.doesNotMatch(source, /function computeStageCounts\b/, `${label} must not recount items in computeStageCounts`)
+    assert.doesNotMatch(source, /counts\[items\[i\]\.stageKey\]/, `${label} must not recount items[].stageKey`)
+    assert.match(source, /function readStageSummary\(summary\)/, `${label} must define readStageSummary(summary)`)
+    assert.match(source, /var counts = readStageSummary\(state\.summary\);/, `${label} must pass state.summary directly`)
+  }
+
+  const fnMatch = template.match(/function summaryCount\(value\)[\s\S]*?function readStageSummary\(summary\)[\s\S]*?\n  \}/)
+  assert.ok(fnMatch, 'could not locate readStageSummary in assets/staff/template.html')
+  const readStageSummary = new Function(`${fnMatch[0]}\nreturn readStageSummary;`)()
+
+  assert.deepEqual(
+    readStageSummary({ all: 9, received: 2, working: 3, checking: 1, almost_ready: 1, ready: 2 }),
+    { all: 9, received: 2, working: 3, checking: 1, almost_ready: 1, ready: 2 },
+  )
+  assert.deepEqual(
+    readStageSummary({ received: 2, live_recently: 4 }),
+    { all: 6, received: 2, working: 0, checking: 0, almost_ready: 0, ready: 4 },
+  )
+  assert.deepEqual(
+    readStageSummary(null),
+    { all: 0, received: 0, working: 0, checking: 0, almost_ready: 0, ready: 0 },
+  )
+})

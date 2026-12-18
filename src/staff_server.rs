@@ -1,6 +1,9 @@
 //! Read-only HTTP/1.1 staff status server powered by `axum` with in-process
 //! `coord-intake` status reads.
 
+#[path = "host_allowlist.rs"]
+pub(crate) mod host_allowlist;
+
 use std::convert::Infallible;
 use std::io::{self, Write};
 use std::pin::Pin;
@@ -8,7 +11,7 @@ use std::process::ExitCode;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Weak};
 use std::task::{Context, Poll};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, SystemTime};
 
 use axum::extract::{DefaultBodyLimit, Request, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header};
@@ -26,8 +29,11 @@ use tokio_stream::wrappers::errors::BroadcastStreamRecvError;
 use tokio_stream::wrappers::{BroadcastStream, WatchStream};
 use tower_http::compression::CompressionLayer;
 
+use self::host_allowlist::{
+    build_allowed_hosts_for_addr, collect_env_allowed_hosts, is_allowed_host,
+};
+
 const DEFAULT_BIND_ADDR: &str = "127.0.0.1:7841";
-const CACHE_TTL: Duration = Duration::from_secs(5);
 const MAX_BODY_BYTES: usize = 4 * 1024;
 /// Poll interval for checking `snapshot_path` metadata `(len, modified, ino)`.
 const SSE_WATCH_INTERVAL: Duration = Duration::from_millis(250);
@@ -81,16 +87,31 @@ pub(crate) struct StaffServeConfig {
     pub(crate) allowed_hosts: Vec<String>,
 }
 
-struct CachedStaffSnapshot {
-    body: Value,
-    fetched_at: Instant,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct SnapshotFingerprint {
     len: u64,
     modified: Option<SystemTime>,
     ino: u64,
+}
+
+#[derive(Clone)]
+enum CachedSnapshot {
+    Valid {
+        payload: Arc<str>,
+        fingerprint: SnapshotFingerprint,
+    },
+    Invalid {
+        fingerprint: SnapshotFingerprint,
+    },
+}
+
+impl CachedSnapshot {
+    fn valid_payload(&self) -> Option<Arc<str>> {
+        match self {
+            Self::Valid { payload, .. } => Some(Arc::clone(payload)),
+            Self::Invalid { .. } => None,
+        }
+    }
 }
 
 struct WatcherGuard(tokio::task::AbortHandle);
@@ -138,7 +159,9 @@ impl Drop for SseClientGuard {
 struct SseHub {
     snapshot_path: String,
     tx: Arc<broadcast::Sender<Arc<str>>>,
-    latest_rx: watch::Receiver<Option<Arc<str>>>,
+    latest_tx: Arc<watch::Sender<Option<CachedSnapshot>>>,
+    latest_rx: watch::Receiver<Option<CachedSnapshot>>,
+    refresh_lock: Arc<Mutex<()>>,
     shutdown_rx: watch::Receiver<bool>,
     active_clients: Arc<AtomicUsize>,
     max_clients: usize,
@@ -150,11 +173,14 @@ impl SseHub {
         let (tx, _initial_rx) = broadcast::channel(SSE_BROADCAST_CAPACITY);
         let tx = Arc::new(tx);
         let (latest_tx, latest_rx) = watch::channel(None);
+        let latest_tx = Arc::new(latest_tx);
+        let refresh_lock = Arc::new(Mutex::new(()));
         let watcher = tokio::runtime::Handle::try_current().ok().map(|handle| {
             let task = handle.spawn(watch_snapshot_loop(
                 snapshot_path.clone(),
                 Arc::clone(&tx),
-                latest_tx,
+                Arc::clone(&latest_tx),
+                Arc::clone(&refresh_lock),
                 shutdown_rx.clone(),
             ));
             WatcherGuard(task.abort_handle())
@@ -162,7 +188,9 @@ impl SseHub {
         Self {
             snapshot_path,
             tx,
+            latest_tx,
             latest_rx,
+            refresh_lock,
             shutdown_rx,
             active_clients: Arc::new(AtomicUsize::new(0)),
             max_clients,
@@ -170,14 +198,14 @@ impl SseHub {
         }
     }
 
-    async fn initial_snapshot(&self) -> Option<Arc<str>> {
-        if let Some(cached) = self.latest_rx.borrow().as_ref().map(Arc::clone) {
-            return Some(cached);
-        }
-        if tokio::fs::metadata(&self.snapshot_path).await.is_err() {
-            return None;
-        }
-        read_compact_snapshot(&self.snapshot_path).await
+    async fn current_snapshot(&self) -> Option<Arc<str>> {
+        refresh_if_stale(
+            &self.snapshot_path,
+            &self.tx,
+            &self.latest_tx,
+            &self.refresh_lock,
+        )
+        .await
     }
 }
 
@@ -186,7 +214,7 @@ struct SseStatusStream {
     last_sent: Option<Arc<str>>,
     tx: Weak<broadcast::Sender<Arc<str>>>,
     rx: BroadcastStream<Arc<str>>,
-    latest_rx: watch::Receiver<Option<Arc<str>>>,
+    latest_rx: watch::Receiver<Option<CachedSnapshot>>,
     shutdown: WatchStream<bool>,
     _guard: SseClientGuard,
 }
@@ -211,7 +239,12 @@ impl SseStatusStream {
                         return Poll::Ready(None);
                     };
                     self.rx = BroadcastStream::new(tx.subscribe());
-                    if let Some(payload) = self.latest_rx.borrow().as_ref().map(Arc::clone) {
+                    if let Some(payload) = self
+                        .latest_rx
+                        .borrow()
+                        .as_ref()
+                        .and_then(CachedSnapshot::valid_payload)
+                    {
                         self.last_sent = Some(Arc::clone(&payload));
                         return Poll::Ready(Some(Ok(status_event(&payload))));
                     }
@@ -243,9 +276,7 @@ impl Stream for SseStatusStream {
 
 struct StaffState {
     db_path: String,
-    snapshot_path: Option<String>,
     allowed_hosts: Vec<String>,
-    cache: Mutex<Option<CachedStaffSnapshot>>,
     sse: Option<SseHub>,
     _shutdown_tx: Option<watch::Sender<bool>>,
 }
@@ -264,14 +295,11 @@ impl StaffState {
             let (tx, rx) = watch::channel(false);
             (Some(tx), rx)
         };
-        let sse = snapshot_path
-            .as_ref()
-            .map(|path| SseHub::new(path.clone(), max_sse_clients, effective_shutdown_rx));
+        let sse =
+            snapshot_path.map(|path| SseHub::new(path, max_sse_clients, effective_shutdown_rx));
         Self {
             db_path,
-            snapshot_path,
             allowed_hosts,
-            cache: Mutex::new(None),
             sse,
             _shutdown_tx: owned_shutdown_tx,
         }
@@ -311,7 +339,9 @@ where
 {
     let local_addr = listener.local_addr()?;
     let port = local_addr.port();
-    let allowed_hosts = build_allowed_hosts(port, &config.allowed_hosts);
+    let mut configured_hosts = collect_env_allowed_hosts(|name| std::env::var(name).ok());
+    configured_hosts.extend(config.allowed_hosts.iter().cloned());
+    let allowed_hosts = build_allowed_hosts_for_addr(local_addr, &configured_hosts);
     let snapshot_path = config
         .snapshot_path
         .map(|raw| raw.trim().to_owned())
@@ -402,58 +432,6 @@ fn check_request_security(state: &StaffState, req: &Request) -> Option<Response>
     None
 }
 
-fn build_allowed_hosts(port: u16, configured: &[String]) -> Vec<String> {
-    let mut allowed = Vec::new();
-    for loopback in [
-        format!("127.0.0.1:{port}"),
-        format!("localhost:{port}"),
-        format!("[::1]:{port}"),
-    ] {
-        push_unique(&mut allowed, loopback);
-    }
-    if port == 80 {
-        for bare in ["127.0.0.1", "localhost", "[::1]"] {
-            push_unique(&mut allowed, bare.to_owned());
-        }
-    }
-    for raw in configured {
-        let normalized = raw.trim().to_ascii_lowercase();
-        if normalized.is_empty() {
-            continue;
-        }
-        if !has_explicit_port(&normalized) {
-            push_unique(&mut allowed, format!("{normalized}:443"));
-            push_unique(&mut allowed, format!("{normalized}:80"));
-        }
-        push_unique(&mut allowed, normalized);
-    }
-    allowed
-}
-
-fn push_unique(list: &mut Vec<String>, value: String) {
-    if !list.contains(&value) {
-        list.push(value);
-    }
-}
-
-fn has_explicit_port(host: &str) -> bool {
-    if let Some(rest) = host.strip_prefix('[') {
-        rest.contains("]:")
-    } else {
-        host.contains(':')
-    }
-}
-
-fn is_allowed_host(allowed_hosts: &[String], candidate: &str) -> bool {
-    let trimmed = candidate.trim();
-    if trimmed.is_empty() {
-        return false;
-    }
-    allowed_hosts
-        .iter()
-        .any(|allowed| allowed.eq_ignore_ascii_case(trimmed))
-}
-
 /// Add the security headers. A response that chose its own `Cache-Control` keeps it; every
 /// other response, live status included, is `no-store`.
 fn with_security_headers(mut res: Response) -> Response {
@@ -522,7 +500,7 @@ async fn handle_staff_status_stream(State(state): State<Arc<StaffState>>) -> Res
         return too_many_streams();
     };
     let rx = BroadcastStream::new(hub.tx.subscribe());
-    let initial = hub.initial_snapshot().await;
+    let initial = hub.current_snapshot().await;
     let stream = SseStatusStream {
         initial,
         last_sent: None,
@@ -565,12 +543,12 @@ fn too_many_streams() -> Response {
 async fn watch_snapshot_loop(
     path: String,
     tx: Arc<broadcast::Sender<Arc<str>>>,
-    latest_tx: watch::Sender<Option<Arc<str>>>,
+    latest_tx: Arc<watch::Sender<Option<CachedSnapshot>>>,
+    refresh_lock: Arc<Mutex<()>>,
     mut shutdown_rx: watch::Receiver<bool>,
 ) {
     let mut interval = tokio::time::interval(SSE_WATCH_INTERVAL);
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    let mut last_fingerprint: Option<SnapshotFingerprint> = None;
 
     loop {
         tokio::select! {
@@ -581,20 +559,75 @@ async fn watch_snapshot_loop(
                 }
             }
             _ = interval.tick() => {
-                let Some(fingerprint) = snapshot_fingerprint(&path).await else {
-                    last_fingerprint = None;
-                    continue;
-                };
-                if last_fingerprint == Some(fingerprint) {
-                    continue;
-                }
-                last_fingerprint = Some(fingerprint);
-                if let Some(payload) = read_compact_snapshot(&path).await {
-                    let _ = latest_tx.send_replace(Some(Arc::clone(&payload)));
-                    let _ = tx.send(payload);
-                }
+                let _ = refresh_if_stale(&path, &tx, &latest_tx, &refresh_lock).await;
             }
         }
+    }
+}
+
+enum CacheLookup {
+    Hit(Arc<str>),
+    Invalid,
+    Miss,
+}
+
+fn lookup_cached_snapshot(
+    cached: Option<&CachedSnapshot>,
+    fingerprint: SnapshotFingerprint,
+) -> CacheLookup {
+    match cached {
+        Some(CachedSnapshot::Valid {
+            payload,
+            fingerprint: cached_fp,
+        }) if *cached_fp == fingerprint => CacheLookup::Hit(Arc::clone(payload)),
+        Some(CachedSnapshot::Invalid {
+            fingerprint: cached_fp,
+        }) if *cached_fp == fingerprint => CacheLookup::Invalid,
+        _ => CacheLookup::Miss,
+    }
+}
+
+async fn refresh_if_stale(
+    path: &str,
+    tx: &broadcast::Sender<Arc<str>>,
+    latest_tx: &watch::Sender<Option<CachedSnapshot>>,
+    refresh_lock: &Mutex<()>,
+) -> Option<Arc<str>> {
+    let Some(fingerprint) = snapshot_fingerprint(path).await else {
+        if latest_tx.borrow().is_some() {
+            let _ = latest_tx.send_replace(None);
+        }
+        return None;
+    };
+    match lookup_cached_snapshot(latest_tx.borrow().as_ref(), fingerprint) {
+        CacheLookup::Hit(payload) => return Some(payload),
+        CacheLookup::Invalid => return None,
+        CacheLookup::Miss => {}
+    }
+
+    let _guard = refresh_lock.lock().await;
+    let Some(fingerprint) = snapshot_fingerprint(path).await else {
+        if latest_tx.borrow().is_some() {
+            let _ = latest_tx.send_replace(None);
+        }
+        return None;
+    };
+    match lookup_cached_snapshot(latest_tx.borrow().as_ref(), fingerprint) {
+        CacheLookup::Hit(payload) => return Some(payload),
+        CacheLookup::Invalid => return None,
+        CacheLookup::Miss => {}
+    }
+
+    if let Some(payload) = read_compact_snapshot(path).await {
+        let _ = latest_tx.send_replace(Some(CachedSnapshot::Valid {
+            payload: Arc::clone(&payload),
+            fingerprint,
+        }));
+        let _ = tx.send(Arc::clone(&payload));
+        Some(payload)
+    } else {
+        let _ = latest_tx.send_replace(Some(CachedSnapshot::Invalid { fingerprint }));
+        None
     }
 }
 
@@ -621,38 +654,32 @@ async fn read_compact_snapshot(path: &str) -> Option<Arc<str>> {
 }
 
 async fn handle_staff_status(State(state): State<Arc<StaffState>>) -> Response {
-    let mut cache = state.cache.lock().await;
-    if let Some(cached) = cache.as_ref()
-        && cached.fetched_at.elapsed() < CACHE_TTL
-    {
-        return json_response(StatusCode::OK, cached.body.clone());
-    }
-    match load_live_staff_status(&state).await {
-        Ok(body) => {
-            *cache = Some(CachedStaffSnapshot {
-                body: body.clone(),
-                fetched_at: Instant::now(),
-            });
-            json_response(StatusCode::OK, body)
-        }
-        Err(response) => {
-            *cache = None;
-            response
-        }
-    }
-}
-
-async fn load_live_staff_status(state: &StaffState) -> Result<Value, Response> {
-    if let Some(path) = state.snapshot_path.as_deref() {
-        return read_snapshot_file(path)
-            .await
-            .ok_or_else(staff_status_unavailable);
+    if let Some(hub) = state.sse.as_ref() {
+        return match hub.current_snapshot().await {
+            Some(payload) => raw_json_response(StatusCode::OK, &payload),
+            None => staff_status_unavailable(),
+        };
     }
     let reply = coord_intake::staff_status(&state.db_path, now_unix_secs()).await;
     if !reply.succeeded() {
-        return Err(reply_to_http(&reply));
+        return reply_to_http(&reply);
     }
-    serde_json::from_str::<Value>(reply.json()).map_err(|_| staff_status_unavailable())
+    match serde_json::from_str::<Value>(reply.json()) {
+        Ok(body) => json_response(StatusCode::OK, body),
+        Err(_) => staff_status_unavailable(),
+    }
+}
+
+fn raw_json_response(status: StatusCode, payload: &str) -> Response {
+    (
+        status,
+        [(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/json"),
+        )],
+        payload.to_owned(),
+    )
+        .into_response()
 }
 
 async fn read_snapshot_file(path: &str) -> Option<Value> {
@@ -737,6 +764,9 @@ fn now_unix_secs() -> i64 {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Instant;
+
+    use super::host_allowlist::build_allowed_hosts;
     use super::*;
 
     #[test]
@@ -748,25 +778,62 @@ mod tests {
         assert!(is_allowed_host(&allowed, "[::1]:7841"));
         assert!(!is_allowed_host(&allowed, "127.0.0.1:9999"));
         assert!(!is_allowed_host(&allowed, "localhost"));
+        assert!(!is_allowed_host(&allowed, "[::1]"));
         assert!(!is_allowed_host(&allowed, "evil.example.com"));
         assert!(!is_allowed_host(&allowed, ""));
+
+        let port_80 = build_allowed_hosts(80, &[]);
+        assert!(is_allowed_host(&port_80, "[::1]"));
+        assert!(is_allowed_host(&port_80, "localhost"));
     }
 
     #[test]
-    fn configured_allowed_hosts_support_public_proxy_hostnames() {
+    fn configured_allowed_hosts_support_bare_host_port_ipv6_and_env() {
         let configured = vec![
             " Status.Example.COM ".to_owned(),
             "custom.example.com:8443".to_owned(),
+            "[2001:db8::1]".to_owned(),
+            "2001:db8::2".to_owned(),
+            "[2001:db8::3]:8443".to_owned(),
             String::new(),
         ];
         let allowed = build_allowed_hosts(7841, &configured);
         assert!(is_allowed_host(&allowed, "status.example.com"));
         assert!(is_allowed_host(&allowed, "STATUS.EXAMPLE.COM:443"));
         assert!(is_allowed_host(&allowed, "status.example.com:80"));
+        assert!(is_allowed_host(&allowed, "status.example.com:7841"));
         assert!(!is_allowed_host(&allowed, "status.example.com:9999"));
         assert!(is_allowed_host(&allowed, "custom.example.com:8443"));
         assert!(!is_allowed_host(&allowed, "custom.example.com"));
+        assert!(!is_allowed_host(&allowed, "custom.example.com:7841"));
+        assert!(is_allowed_host(&allowed, "[2001:db8::1]"));
+        assert!(is_allowed_host(&allowed, "[2001:db8::1]:443"));
+        assert!(is_allowed_host(&allowed, "[2001:db8::1]:80"));
+        assert!(is_allowed_host(&allowed, "[2001:db8::1]:7841"));
+        assert!(!is_allowed_host(&allowed, "[2001:db8::1]:9999"));
+        assert!(is_allowed_host(&allowed, "[2001:db8::2]"));
+        assert!(is_allowed_host(&allowed, "[2001:db8::2]:7841"));
+        assert!(is_allowed_host(&allowed, "[2001:db8::3]:8443"));
+        assert!(!is_allowed_host(&allowed, "[2001:db8::3]"));
         assert!(is_allowed_host(&allowed, "127.0.0.1:7841"));
+
+        let env_hosts = collect_env_allowed_hosts(|name| match name {
+            "COORD_ALLOWED_HOSTS" => {
+                Some(" staff.example.com , [2001:db8::4]:9443 , edge.example.com:8443 ".to_owned())
+            }
+            "COORD_ALLOW_HOSTS" => Some("legacy.example.com".to_owned()),
+            _ => None,
+        });
+        let from_env = build_allowed_hosts(7841, &env_hosts);
+        assert!(is_allowed_host(&from_env, "staff.example.com"));
+        assert!(is_allowed_host(&from_env, "staff.example.com:7841"));
+        assert!(is_allowed_host(&from_env, "staff.example.com:443"));
+        assert!(is_allowed_host(&from_env, "staff.example.com:80"));
+        assert!(!is_allowed_host(&from_env, "staff.example.com:9999"));
+        assert!(is_allowed_host(&from_env, "[2001:db8::4]:9443"));
+        assert!(!is_allowed_host(&from_env, "[2001:db8::4]"));
+        assert!(is_allowed_host(&from_env, "edge.example.com:8443"));
+        assert!(is_allowed_host(&from_env, "legacy.example.com:7841"));
     }
 
     #[test]
@@ -824,28 +891,19 @@ mod tests {
         (status, body)
     }
 
-    async fn expire_cache(state: &StaffState) {
-        if let Some(entry) = state.cache.lock().await.as_mut() {
-            entry.fetched_at = Instant::now()
-                .checked_sub(CACHE_TTL + Duration::from_secs(1))
-                .expect("monotonic clock supports subtracting cache TTL");
-        }
-    }
-
     #[tokio::test]
-    async fn snapshot_path_serves_file_with_five_second_cache_without_opening_db() {
+    async fn snapshot_path_serves_live_shared_cache_without_opening_db() {
         let dir = tempfile::tempdir().unwrap();
         let snapshot_file = dir.path().join("staff-status.json");
-        std::fs::write(
+        write_atomic(
             &snapshot_file,
-            json!({
+            &json!({
                 "generated_at": 1_797_480_000_i64,
                 "summary": {"all": 1},
                 "items": [{"id": "item-1", "title": "First version"}]
             })
             .to_string(),
-        )
-        .unwrap();
+        );
 
         let state = Arc::new(StaffState::new(
             dir.path()
@@ -863,29 +921,21 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         assert_eq!(first_body["items"][0]["title"], "First version");
 
-        std::fs::write(
+        write_atomic(
             &snapshot_file,
-            json!({
+            &json!({
                 "generated_at": 1_797_480_010_i64,
                 "summary": {"all": 1},
                 "items": [{"id": "item-1", "title": "Second version"}]
             })
             .to_string(),
-        )
-        .unwrap();
-        let (status, cached_body) =
-            read_json_response(handle_staff_status(State(Arc::clone(&state))).await).await;
-        assert_eq!(status, StatusCode::OK);
-        assert_eq!(cached_body["items"][0]["title"], "First version");
-
-        expire_cache(&state).await;
+        );
         let (status, refreshed_body) =
             read_json_response(handle_staff_status(State(Arc::clone(&state))).await).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(refreshed_body["items"][0]["title"], "Second version");
 
-        std::fs::write(&snapshot_file, "{not valid json").unwrap();
-        expire_cache(&state).await;
+        write_atomic(&snapshot_file, "{not valid json");
         let (status, corrupt_body) =
             read_json_response(handle_staff_status(State(Arc::clone(&state))).await).await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
@@ -898,8 +948,12 @@ mod tests {
         assert_eq!(missing_body["error"], "staff status unavailable");
     }
 
-    /// Raw HTTP/1.1 GET against a live staff server; returns the status line and headers.
-    async fn raw_get(addr: std::net::SocketAddr, path: &str, extra: &str) -> (String, HeaderMap) {
+    /// Raw HTTP/1.1 GET against a live staff server; returns status line, headers, and raw body.
+    async fn raw_get_full(
+        addr: std::net::SocketAddr,
+        path: &str,
+        extra: &str,
+    ) -> (String, HeaderMap, Vec<u8>) {
         use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
         let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
         let request =
@@ -912,6 +966,7 @@ mod tests {
             .position(|w| w == b"\r\n\r\n")
             .expect("response head");
         let head = String::from_utf8(raw[..end].to_vec()).unwrap();
+        let body = raw[end + 4..].to_vec();
         let mut lines = head.split("\r\n");
         let status = lines.next().unwrap().to_owned();
         let mut headers = HeaderMap::new();
@@ -922,6 +977,12 @@ mod tests {
                 HeaderValue::from_str(value.trim()).unwrap(),
             );
         }
+        (status, headers, body)
+    }
+
+    /// Raw HTTP/1.1 GET against a live staff server; returns the status line and headers.
+    async fn raw_get(addr: std::net::SocketAddr, path: &str, extra: &str) -> (String, HeaderMap) {
+        let (status, headers, _body) = raw_get_full(addr, path, extra).await;
         (status, headers)
     }
 
@@ -1314,7 +1375,14 @@ mod tests {
 
         for version in 1..=(SSE_BROADCAST_CAPACITY + 5) {
             let payload: Arc<str> = Arc::from(format!(r#"{{"version":{version}}}"#));
-            let _ = latest_tx.send_replace(Some(Arc::clone(&payload)));
+            let _ = latest_tx.send_replace(Some(CachedSnapshot::Valid {
+                payload: Arc::clone(&payload),
+                fingerprint: SnapshotFingerprint {
+                    len: u64::try_from(payload.len()).unwrap(),
+                    modified: None,
+                    ino: u64::try_from(version).unwrap(),
+                },
+            }));
             let _ = tx.send(payload);
         }
 
@@ -1332,7 +1400,14 @@ mod tests {
         );
 
         let after: Arc<str> = Arc::from(r#"{"version":999}"#);
-        let _ = latest_tx.send_replace(Some(Arc::clone(&after)));
+        let _ = latest_tx.send_replace(Some(CachedSnapshot::Valid {
+            payload: Arc::clone(&after),
+            fingerprint: SnapshotFingerprint {
+                len: u64::try_from(after.len()).unwrap(),
+                modified: None,
+                ino: 999,
+            },
+        }));
         let _ = tx.send(after);
         let next_live = stream.next().await.unwrap().unwrap();
         let next_debug = format!("{next_live:?}");
@@ -1340,6 +1415,78 @@ mod tests {
 
         drop(stream);
         assert_eq!(active.load(Ordering::Acquire), 0);
+    }
+
+    #[tokio::test]
+    async fn sse_update_and_get_staff_status_share_canonical_snapshot_with_zero_lag() {
+        let dir = tempfile::tempdir().unwrap();
+        let snapshot = dir.path().join("staff-status.json");
+        let v1 = json!({
+            "generated_at": 1_797_480_001_i64,
+            "summary": {
+                "all": 1,
+                "received": 1,
+                "working": 0,
+                "checking": 0,
+                "almost_ready": 0,
+                "ready": 0
+            },
+            "items": [{"id": "item-1", "title": "Initial item"}]
+        });
+        write_atomic(&snapshot, &v1.to_string());
+
+        let (addr, stop, server) =
+            spawn_test_server(dir.path(), Some(snapshot.display().to_string()), 8).await;
+
+        let (status, _headers, raw_v1) = raw_get_full(addr, "/api/staff-status", "").await;
+        assert!(status.contains(" 200 "), "{status}");
+        let http_v1: Value = serde_json::from_slice(&raw_v1).unwrap();
+        assert_eq!(http_v1["generated_at"], 1_797_480_001_i64);
+
+        let host = addr.to_string();
+        let (sse_status, _headers, mut client) = SseTestClient::connect(addr, &host, "").await;
+        assert!(sse_status.contains(" 200 "), "{sse_status}");
+        let (event, data) = client.next_event(Duration::from_secs(1)).await;
+        assert_eq!(event, "status");
+        let sse_v1: Value = serde_json::from_str(&data).unwrap();
+        assert_eq!(sse_v1["generated_at"], http_v1["generated_at"]);
+        assert_eq!(sse_v1["summary"], http_v1["summary"]);
+
+        let v2 = json!({
+            "generated_at": 1_797_480_222_i64,
+            "summary": {
+                "all": 4,
+                "received": 1,
+                "working": 1,
+                "checking": 1,
+                "almost_ready": 0,
+                "ready": 1
+            },
+            "items": [{"id": "item-2", "title": "Updated item"}]
+        });
+        write_atomic(&snapshot, &v2.to_string());
+
+        let (event, data) = client.next_event(Duration::from_secs(1)).await;
+        assert_eq!(event, "status");
+        let sse_v2: Value = serde_json::from_str(&data).unwrap();
+        assert_eq!(sse_v2["generated_at"], 1_797_480_222_i64);
+
+        let (status, _headers, raw_v2) = raw_get_full(addr, "/api/staff-status", "").await;
+        assert!(status.contains(" 200 "), "{status}");
+        let http_v2: Value = serde_json::from_slice(&raw_v2).unwrap();
+        assert_eq!(
+            http_v2["generated_at"], sse_v2["generated_at"],
+            "GET /api/staff-status must match SSE generated_at with zero lag"
+        );
+        assert_eq!(
+            http_v2["summary"], sse_v2["summary"],
+            "GET /api/staff-status must match SSE summary with zero lag"
+        );
+        assert_eq!(http_v2, sse_v2);
+
+        drop(client);
+        stop.send(()).unwrap();
+        server.await.unwrap().unwrap();
     }
 
     #[tokio::test]
