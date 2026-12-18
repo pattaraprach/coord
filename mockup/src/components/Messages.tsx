@@ -2,7 +2,7 @@ import { DetailDialog, DetailOwnerButton } from "./DetailDialog";
 import { useState } from "react";
 import { Maximize2, Search } from "lucide-react";
 import { Button } from "./ui/button";
-import { type Snapshot, sourceName } from "@/lib/snapshot";
+import { type Snapshot, isAutomatedSystemMessage, sourceName } from "@/lib/snapshot";
 
 export function Messages({
   messages,
@@ -16,14 +16,19 @@ export function Messages({
 }: Snapshot & { initial: string }) {
   const [mode, setMode] = useState(["unlinked", "context", "reports"].includes(initial) ? initial : "all");
   const linked = new Set(suggestions.flatMap((item) => item.evidence.map((e) => e.receipt)));
-  const forwarded = new Set(relays);
+  const forwarded = new Set([
+    ...relays,
+    ...messages.filter((row) => isAutomatedSystemMessage(row.text)).map((row) => row.id),
+  ]);
   const pending = operations?.intake.remaining;
-  const review = new Map(pending?.map(row => [row.receipt, row]));
-  const context = new Map(operations?.intake.context?.map(row => [row.receipt, row.action]));
+  const review = new Map(pending?.filter((row) => !forwarded.has(row.receipt)).map((row) => [row.receipt, row]));
+  const context = new Map(operations?.intake.context?.map((row) => [row.receipt, row.action]));
   const groups: Record<string, Snapshot["messages"]> = {
-    unlinked: messages.filter(row => pending ? review.has(row.id) : !linked.has(row.id) && !forwarded.has(row.id)),
-    context: messages.filter(row => context.has(row.id)),
-    reports: messages.filter(row => forwarded.has(row.id)),
+    unlinked: messages.filter((row) =>
+      !forwarded.has(row.id) && (pending ? review.has(row.id) : !linked.has(row.id)),
+    ),
+    context: messages.filter((row) => context.has(row.id)),
+    reports: messages.filter((row) => forwarded.has(row.id)),
     all: messages,
   };
   const [query, setQuery] = useState(initial.startsWith("#") ? initial : "");
@@ -63,7 +68,7 @@ export function Messages({
         {Object.entries({
           unlinked: "Needs sorting · " + groups.unlinked.length,
           context: "Likely context · " + context.size,
-          reports: "Likely relays · " + relays.length,
+          reports: "Likely relays · " + groups.reports.length,
           all: "All captured · " + messages.length,
         }).map(([key, label]) => (
           <button

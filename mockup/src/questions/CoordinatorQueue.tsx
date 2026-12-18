@@ -1,9 +1,8 @@
 import { useState } from "react";
 import { ArrowRight, Search, Undo2 } from "lucide-react";
 import { Badge } from "@/components/reui/badge";
-import { DetailDialog } from "@/components/DetailDialog";
 import { Button } from "@/components/ui/button";
-import { DialogClose } from "@/components/ui/dialog";
+import { Dialog, DialogClose, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { ago } from "@/lib/age";
 import { MANUAL_CHOICE_KEY, useDesk } from "./state";
@@ -104,10 +103,21 @@ function WaitingQuestionDetail({ item }: { item: Extract<Waiting, { kind: "quest
   );
 }
 
-export function CoordinatorQueue({ items }: { items: Waiting[] }) {
-  const { queue } = useDesk();
+export function CoordinatorQueue({ items, focus }: { items: Waiting[]; focus?: string }) {
+  const { queue, selected } = useDesk();
+  const targetRef = focus ?? selected;
+  const find = (id: string) => (id ? items.find((i) => i.id === id || i.ref === id) ?? null : null);
   const [text, search] = useState("");
   const [filter, setFilter] = useState<Prep | "">("");
+  const [picked, pick] = useState<Waiting | null>(() => find(targetRef));
+  const [routed, setRouted] = useState(() => (find(targetRef) ? targetRef : ""));
+  if (targetRef && routed !== targetRef) {
+    const hit = find(targetRef);
+    if (hit) {
+      setRouted(targetRef);
+      pick(hit);
+    }
+  }
   const now = Date.now();
   const kinds = [...new Set(items.map((i) => i.prep))];
   const needle = text.trim().toLowerCase();
@@ -121,8 +131,7 @@ export function CoordinatorQueue({ items }: { items: Waiting[] }) {
   return (
     <section className="min-w-0 space-y-3">
       <p className="text-sm text-muted-foreground">
-        The coordinator owns these. Nothing here needs your answer; they move to Needs your decision once options are
-        ready, or open any item to send a manual reply.
+        Open any waiting question to send a manual reply; follow-up items show delivery status.
       </p>
       <div className="flex flex-wrap items-center gap-2">
         <div className="relative min-w-48 flex-1 sm:max-w-xs">
@@ -153,36 +162,40 @@ export function CoordinatorQueue({ items }: { items: Waiting[] }) {
       <ul className="divide-y border-y">
         {shown.map((item) => (
           <li key={item.id}>
-            <DetailDialog
-              title={item.ref + " · " + item.title}
-              trigger={
-                <button
-                  type="button"
-                  className="grid w-full cursor-pointer grid-cols-[auto_minmax(0,1fr)] items-center gap-x-3 gap-y-1 px-1 py-2.5 text-left hover:bg-muted/60 sm:grid-cols-[4.5rem_minmax(0,1fr)_auto_auto]"
-                >
-                  <span className="text-xs font-medium text-muted-foreground tabular-nums">{item.ref}</span>
-                  <span className="truncate text-sm" title={item.title}>
-                    {item.title}
-                  </span>
-                  <span className="col-start-2 flex flex-wrap items-center gap-2 sm:col-start-auto">
-                    <Badge variant={tone[item.prep]}>{item.prep}</Badge>
-                    {item.kind === "question" && queue.includes(item.q) && (
-                      <Badge variant="success-light">Queued</Badge>
-                    )}
-                    {item.kind === "followup" && (
-                      <span className="text-xs text-muted-foreground">{item.detail}</span>
-                    )}
-                  </span>
-                  <span className="hidden text-xs text-muted-foreground tabular-nums sm:block">{ago(item.at, now)}</span>
-                </button>
-              }
+            <button
+              type="button"
+              onClick={() => pick(item)}
+              className="grid w-full cursor-pointer grid-cols-[auto_minmax(0,1fr)] items-center gap-x-3 gap-y-1 px-1 py-2.5 text-left hover:bg-muted/60 sm:grid-cols-[4.5rem_minmax(0,1fr)_auto_auto]"
             >
-              <Detail item={item} />
-            </DetailDialog>
+              <span className="text-xs font-medium text-muted-foreground tabular-nums">{item.ref}</span>
+              <span className="truncate text-sm" title={item.title}>
+                {item.title}
+              </span>
+              <span className="col-start-2 flex flex-wrap items-center gap-2 sm:col-start-auto">
+                <Badge variant={tone[item.prep]}>{item.prep}</Badge>
+                {item.kind === "question" && queue.includes(item.q) && (
+                  <Badge variant="success-light">Queued</Badge>
+                )}
+                {item.kind === "followup" && (
+                  <span className="text-xs text-muted-foreground">{item.detail}</span>
+                )}
+              </span>
+              <span className="hidden text-xs text-muted-foreground tabular-nums sm:block">{ago(item.at, now)}</span>
+            </button>
           </li>
         ))}
       </ul>
       {!shown.length && <p className="text-sm text-muted-foreground">No matching items.</p>}
+      <Dialog open={!!picked} onOpenChange={(next) => !next && pick(null)}>
+        <DialogContent className="max-h-[90dvh] grid-rows-[auto_minmax(0,1fr)] sm:max-w-2xl">
+          <DialogTitle className="max-h-[25dvh] overflow-auto pr-9 leading-snug [overflow-wrap:anywhere]">
+            {picked && picked.ref + " · " + picked.title}
+          </DialogTitle>
+          <div className="min-w-0 overflow-auto overscroll-contain [overflow-wrap:anywhere]">
+            {picked && <Detail key={picked.id} item={picked} />}
+          </div>
+        </DialogContent>
+      </Dialog>
     </section>
   );
 }

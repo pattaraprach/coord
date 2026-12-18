@@ -1,6 +1,6 @@
 import { Reconciliation } from "./overview/Reconciliation";
 import { PinnedWork } from "./overview/PinnedWork";
-import { useState } from "react";
+import { Fragment, useState } from "react";
 import {
   ArrowRight,
   ArrowUpRight,
@@ -26,6 +26,7 @@ import { Button } from "./ui/button";
 import { DetailDialog } from "./DetailDialog";
 import { WorkItem, stateLabel, duration } from "./WorkItem";
 import { blocked, conflict, failed, deployed, onMain, open, releaseRows, nextAction } from "@/lib/releases";
+import { BRIEFING_SLOTS, nextScheduledBangkokSlot, type BriefingsDayResponse } from "@/lib/summary";
 
 function HistoryEntry({ report }: { report: Summary }) {
   const groups: [string, number[]][] = [
@@ -167,7 +168,17 @@ function CoordinatorChecks({ data, now, go }: { data: Snapshot; now: number; go:
   );
 }
 
-function SummaryPanel({ data, now, go }: { data: Snapshot; now: number; go: Navigate }) {
+function SummaryPanel({
+  data,
+  now,
+  go,
+  briefingsDay,
+}: {
+  data: Snapshot;
+  now: number;
+  go: Navigate;
+  briefingsDay?: BriefingsDayResponse | null;
+}) {
   const briefing = data.briefing!;
   const report = { ...briefing.latest!, ...briefing.sinceSaved };
   const rows = releaseRows(briefing);
@@ -176,34 +187,89 @@ function SummaryPanel({ data, now, go }: { data: Snapshot; now: number; go: Navi
   const stuck = rows.filter(blocked);
   const changes = report.changed.filter((c) => c.before !== c.state);
   const stats = [
-    { Icon: Hammer, n: report.counts.building ?? 0, name: "Building", show: () => go("work", "building") },
+    {
+      Icon: Hammer,
+      n: (report.counts.building ?? 0) + (report.counts.active ?? 0),
+      name: "Building",
+      show: () => go("work", "building"),
+    },
     { Icon: GitPullRequest, n: rows.filter(open).length, name: "Open PRs", show: () => go("releases", "Open") },
     { Icon: GitMerge, n: rows.filter(onMain).length, name: "Merged, unverified", show: () => go("releases", "On main") },
     { Icon: CircleCheck, n: rows.filter(deployed).length, name: "Verified live", show: () => go("releases", "Live") },
   ];
   const ms = now * 1000;
+  const nextSlot = nextScheduledBangkokSlot(ms);
   return (
     <section aria-label="Summary" className={panel + " space-y-2 sm:space-y-3.5"}>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs text-muted-foreground tabular">
           <span className="hidden sm:inline">Bangkok</span>
-          {briefing.hours?.map(hour => {
+          {BRIEFING_SLOTS.map((slot, index) => {
+            const slotInfo = briefingsDay?.slots?.[slot];
+            const hour = Number(slot.slice(0, 2));
             const today = new Date(ms + 7 * 3600000);
-            const slot = Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate(), hour - 7);
-            const saved = briefing.history.find(r => r.slot === slot);
-            const label = String(hour).padStart(2, "0") + ":00";
-            if (saved) return (
-              <DetailDialog key={hour} title={"Briefing · " + time(slot) + " Bangkok"} trigger={
-                <button className="inline-flex items-center gap-1 py-1 font-medium text-primary hover:underline" title={"Saved " + time(saved.readAt)}>
-                  <CircleCheck className="hidden size-3 text-progress-ink sm:inline" />{label}
-                </button>
-              }>
-                <HistoryEntry report={saved} />
-              </DetailDialog>
+            const slotMs = Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate(), hour - 7);
+            const legacySaved = briefing.history.find((r) => r.slot === slotMs);
+            const isSaved = slotInfo?.status === "published" || (!briefingsDay && Boolean(legacySaved));
+            const isMissed = slotInfo?.status === "missed";
+            const sep = index > 0 ? <span aria-hidden className="text-muted-foreground/60">·</span> : null;
+            if (isSaved) {
+              if (briefingsDay) {
+                return (
+                  <Fragment key={slot}>
+                    {sep}
+                    <button
+                      type="button"
+                      onClick={() => go("summary")}
+                      className="inline-flex cursor-pointer items-center gap-1 py-1 font-medium text-primary hover:underline"
+                    >
+                      <CircleCheck className="hidden size-3 text-progress-ink sm:inline" />
+                      {slot} saved
+                    </button>
+                  </Fragment>
+                );
+              }
+              return (
+                <Fragment key={slot}>
+                  {sep}
+                  <DetailDialog
+                    title={"Briefing · " + time(slotMs) + " Bangkok"}
+                    trigger={
+                      <button className="inline-flex items-center gap-1 py-1 font-medium text-primary hover:underline" title={"Saved " + time(legacySaved!.readAt)}>
+                        <CircleCheck className="hidden size-3 text-progress-ink sm:inline" />
+                        {slot} saved
+                      </button>
+                    }
+                  >
+                    <HistoryEntry report={legacySaved!} />
+                  </DetailDialog>
+                </Fragment>
+              );
+            }
+            if (isMissed) {
+              return (
+                <Fragment key={slot}>
+                  {sep}
+                  <button
+                    type="button"
+                    onClick={() => go("summary")}
+                    className="cursor-pointer py-1 text-attention-ink hover:underline"
+                  >
+                    {slot} missed
+                  </button>
+                </Fragment>
+              );
+            }
+            return (
+              <Fragment key={slot}>
+                {sep}
+                <span className={!briefingsDay && slotMs <= ms ? "text-attention-ink" : undefined}>
+                  {slot} {!briefingsDay && slotMs <= ms ? "unsaved" : "upcoming"}
+                </span>
+              </Fragment>
             );
-            return <span key={hour} className={slot <= ms ? "text-attention-ink" : undefined}>{label}{slot <= ms && " unsaved"}</span>;
           })}
-          <span className="hidden sm:inline">· {ms >= briefing.next ? "Overdue since" : "Next"} {time(briefing.next)}</span>
+          <span className="hidden sm:inline">· Next {nextSlot.slot} BKK</span>
         </div>
         <BriefingLink go={go} />
       </div>
@@ -231,7 +297,13 @@ function SummaryPanel({ data, now, go }: { data: Snapshot; now: number; go: Navi
           }
         >
           <div className="grid gap-3">
-            {Object.entries(report.counts).map(([key, n]) => (
+            {Object.entries(
+              Object.entries(report.counts).reduce<Record<string, number>>((acc, [k, n]) => {
+                const key = k.trim().toLowerCase() === "active" ? "building" : k;
+                acc[key] = (acc[key] ?? 0) + n;
+                return acc;
+              }, {}),
+            ).map(([key, n]) => (
               <p key={key} className="capitalize">
                 {stateLabel(key)} · {n}
               </p>
@@ -465,7 +537,17 @@ function Blockers({ data, go, now }: { data: Briefings; go: Navigate; now: numbe
 type Tab = "needs" | "blockers" | "release";
 
 /** Owner overview: summary, then what needs the owner beside what blocks release, with a release rail. */
-export function Dashboard({ data, now, go }: { data: Snapshot; now: number; go: Navigate }) {
+export function Dashboard({
+  data,
+  now,
+  go,
+  briefingsDay,
+}: {
+  data: Snapshot;
+  now: number;
+  go: Navigate;
+  briefingsDay?: BriefingsDayResponse | null;
+}) {
   const [tab, setTab] = useState<Tab>("needs");
   const asked = useAskedTasks();
   const briefing = data.briefing;
@@ -490,7 +572,7 @@ export function Dashboard({ data, now, go }: { data: Snapshot; now: number; go: 
     <div className="@container">
       <div className="grid gap-4 @[60rem]:grid-cols-[minmax(0,1fr)_minmax(15rem,18rem)]">
         <div className="grid min-w-0 gap-4 @[60rem]:grid-rows-[auto_1fr]">
-          <SummaryPanel data={data} now={now} go={go} />
+          <SummaryPanel data={data} now={now} go={go} briefingsDay={briefingsDay} />
           <div role="group" aria-label="Overview sections" className="coord-panel flex gap-1 p-1 @[60rem]:hidden">
             {tabs.map(([id, name, n]) => (
               <button

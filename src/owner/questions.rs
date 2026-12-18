@@ -359,6 +359,16 @@ fn session_uuid(raw: &str) -> Option<String> {
     (agent.len() == 36 && Uuid::try_parse(agent).is_ok()).then(|| agent.to_owned())
 }
 
+const NOTICE_MILLIS_CUTOFF: i64 = 10_000_000_000;
+
+fn normalize_notice_timestamp_ms(raw: Option<&Value>) -> Value {
+    match raw.and_then(Value::as_i64) {
+        Some(ts) if ts > 0 && ts < NOTICE_MILLIS_CUTOFF => json!(ts.saturating_mul(1_000)),
+        Some(ts) => json!(ts),
+        None => Value::Null,
+    }
+}
+
 fn group_notices_by_batch(raw_notices: Option<&Value>) -> BTreeMap<String, Vec<Value>> {
     let mut grouped: BTreeMap<String, Vec<Value>> = BTreeMap::new();
     let Some(items) = raw_notices.and_then(Value::as_array) else {
@@ -371,7 +381,7 @@ fn group_notices_by_batch(raw_notices: Option<&Value>) -> BTreeMap<String, Vec<V
         grouped.entry(batch.to_owned()).or_default().push(json!({
             "token": notice.get("token").cloned().unwrap_or(Value::Null),
             "state": notice.get("state").cloned().unwrap_or(Value::Null),
-            "at": notice.get("at").cloned().unwrap_or(Value::Null)
+            "at": normalize_notice_timestamp_ms(notice.get("at"))
         }));
     }
     grouped
@@ -1048,5 +1058,17 @@ mod tests {
         });
         let legacy = format_open_question(&without_explainer).unwrap();
         assert!(legacy.get("explainer").is_none());
+    }
+
+    #[test]
+    fn group_notices_by_batch_converts_unix_seconds_to_milliseconds() {
+        let raw = json!([
+            { "batch": "b1", "token": "owner-api", "state": "sent", "at": 1_797_574_000_i64 },
+            { "batch": "b1", "token": "handoff-1", "state": "sent", "at": 1_797_574_123_000_i64 }
+        ]);
+        let grouped = group_notices_by_batch(Some(&raw));
+        let notices = grouped.get("b1").expect("batch notices");
+        assert_eq!(notices[0]["at"], json!(1_797_574_000_000_i64));
+        assert_eq!(notices[1]["at"], json!(1_797_574_123_000_i64));
     }
 }

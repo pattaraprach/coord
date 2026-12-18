@@ -138,3 +138,8 @@ export const time = (seconds: number) =>
 export const words = (value: string) => value.replaceAll("_", " ");
 export const sourceName = (source: string) =>
   source.startsWith("paseo/") ? "Paseo · " + source.split("/").at(-1)?.slice(0, 8) : source;
+
+const AUTOMATED_TAG_RE =
+  /^(?:<paseo-system\b[^>]*>\s*)?\[\s*(?:ledger(?:\s[^\]]*)?|train(?:\s[^\]]*)?|coord-[^\]]+|owner-answers(?:[\s-][^\]]*)?|owner-summary(?:[\s-][^\]]*)?)\s*\]/i;
+
+export const isAutomatedSystemMessage = (text: string) => AUTOMATED_TAG_RE.test(text.trimStart());

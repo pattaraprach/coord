@@ -31,7 +31,7 @@ export const finished = (row: Tracked) => !!row.receiptOnly || ["verified", "con
 export const needsOwner = (row: Tracked) =>
   !finished(row) && ((row.stage === "proof" && !row.flag) || row.flag === "Delivery uncertain");
 
-const parked = (q: Question) => q.kind === "later" || /^P\d+$/i.test(q.ref);
+export const parked = (q: Question) => q.kind === "later" || /^P\d+$/i.test(q.ref);
 
 const lastAt = (row: Tracked) => row.history.at(-1)?.at ?? 0;
 

@@ -8,7 +8,7 @@ import { triage } from "@/questions/triage";
 import { CircleHelp, Activity, Ellipsis, Clock3 } from "lucide-react";
 import { ProjectSwitcher, Fleet } from "./components/ProjectSwitcher";
 import { FeatureFiles } from "./components/FeatureFiles";
-import { type Feed, type Snapshot, time, sourceName, words } from "./lib/snapshot";
+import { type Feed, type Snapshot, isAutomatedSystemMessage, time, sourceName, words } from "./lib/snapshot";
 import { Releases } from "./components/Releases";
 import { Operations, handoffAction } from "./components/Operations";
 import { Rotation } from "./components/Rotation";
@@ -165,9 +165,14 @@ function Board() {
   const [edit, setEdit] = useState<Editor>();
   const [now, setNow] = useState(current);
   const [unreadSummary, setUnreadSummary] = useState(0);
-  const [view, setView] = useState<{ page: Page; filter: string }>({ page: "overview", filter: "" });
+  const [briefingsDay, setBriefingsDay] = useState<BriefingsDayResponse | null>(null);
+  const [view, setView] = useState<{ page: Page; filter: string; nav: number }>({
+    page: "overview",
+    filter: "",
+    nav: 0,
+  });
   const go = (page: Page, filter = "") => {
-    setView({ page, filter });
+    setView((prev) => ({ page, filter, nav: prev.nav + 1 }));
     window.scrollTo(0, 0);
   };
   const enabled=!!key&&!!data?.questionsEnabled
@@ -189,7 +194,10 @@ function Board() {
       setError("");
       void api<BriefingsDayResponse>(token, "briefings")
         .then((res) => {
-          if (request === latest.current) setUnreadSummary(res.unread_today);
+          if (request === latest.current) {
+            setUnreadSummary(res.unread_today);
+            setBriefingsDay(res);
+          }
         })
         .catch(() => {});
     } catch (e) {
@@ -309,11 +317,13 @@ function Board() {
     await load(key);
     if (edit.action.kind === "capture" && result.receipt) await open({ kind: "resolve", id: result.receipt });
   };
-  const { page, filter } = view;
+  const { page, filter, nav } = view;
   const { briefing, feeds, requests, messages, suggestions, links, work, relays } = data;
   const seen = new Set([...relays, ...suggestions.flatMap((t) => t.evidence.map((e) => e.receipt))]);
   const intake = data.operations?.intake;
-  const pending = intake?.unresolved ?? messages.filter((m) => !seen.has(m.id)).length;
+  const pending =
+    intake?.unresolved ??
+    messages.filter((m) => !seen.has(m.id) && !isAutomatedSystemMessage(m.text)).length;
   const handoff = handoffAction(data.operations?.handoff?.state, data.rotation) || data.operations?.continuity?.problem;
   const trial = enabled && (page === "overview" || page === "questions") && data.questionsUntil &&
     data.questionsUntil <= (now + 3 * 3600) * 1000 ? data.questionsUntil : null;
@@ -505,7 +515,7 @@ function Board() {
             {enabled&&page==="questions"&&<Questions/>}
             {page === "overview" && (
               <>
-                <Dashboard data={data} now={now} go={go} />
+                <Dashboard data={data} now={now} go={go} briefingsDay={briefingsDay} />
                 <WorkerStrip data={data} now={now} />
                 {!briefing && <Button variant="outline" onClick={() => go("requests")}>Requests · {counts.requests} open</Button>}
               </>
@@ -556,7 +566,7 @@ function Board() {
             )}
             {page === "work" &&
               (briefing ? (
-                <Tracker key={page + filter} data={briefing} initial={filter} />
+                <Tracker key={`${page}:${filter}:${nav}`} data={briefing} initial={filter} />
               ) : (
                 <p>Connect a workboard to see tasks and release evidence.</p>
               ))}

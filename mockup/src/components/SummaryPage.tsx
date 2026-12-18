@@ -122,6 +122,13 @@ function editionBadgeClass(kind: EditionKind): string {
   return "border-blocked/35 bg-blocked-soft text-blocked-ink";
 }
 
+function hasPr(pr: number | string | null | undefined): boolean {
+  if (pr === null || pr === undefined) return false;
+  if (typeof pr === "number") return Number.isFinite(pr) && pr > 0;
+  const trimmed = pr.trim();
+  return trimmed.length > 0 && trimmed !== "0";
+}
+
 function EditionIcon({ kind, className = "size-3.5" }: { kind: EditionKind; className?: string }) {
   if (kind === "morning") return <Sunrise className={className} aria-hidden />;
   if (kind === "midday") return <Sun className={className} aria-hidden />;
@@ -496,8 +503,12 @@ export function SummaryPage({
               {decision.question}
             </p>
             <span className="inline-flex shrink-0 flex-wrap items-center gap-1">
-              <span className={`${badgeTone.outline} font-mono tabular`}>#{decision.pr}</span>
-              <span className={`${badgeTone.neutral} font-mono tabular`}>{decision.task_id}</span>
+              {hasPr(decision.pr) && (
+                <span className={`${badgeTone.outline} font-mono tabular`}>#{decision.pr}</span>
+              )}
+              {decision.task_id && (
+                <span className={`${badgeTone.neutral} font-mono tabular`}>{decision.task_id}</span>
+              )}
             </span>
           </div>
           <div className="min-w-0 text-[12px] leading-snug text-muted-foreground break-words [overflow-wrap:anywhere]">
@@ -532,8 +543,12 @@ export function SummaryPage({
               <span className="min-w-0">{decision.question}</span>
             </p>
             <span className="inline-flex shrink-0 flex-wrap items-center gap-1">
-              <span className={`${badgeTone.outline} font-mono tabular`}>#{decision.pr}</span>
-              <span className={`${badgeTone.neutral} font-mono tabular`}>{decision.task_id}</span>
+              {hasPr(decision.pr) && (
+                <span className={`${badgeTone.outline} font-mono tabular`}>#{decision.pr}</span>
+              )}
+              {decision.task_id && (
+                <span className={`${badgeTone.neutral} font-mono tabular`}>{decision.task_id}</span>
+              )}
             </span>
           </div>
           <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 pl-5 text-[11.5px]">
@@ -560,8 +575,12 @@ export function SummaryPage({
               <span className="min-w-0">{decision.question}</span>
             </p>
             <span className="inline-flex shrink-0 flex-wrap items-center gap-1">
-              <span className={`${badgeTone.outline} font-mono tabular`}>#{decision.pr}</span>
-              <span className={`${badgeTone.neutral} font-mono tabular`}>{decision.task_id}</span>
+              {hasPr(decision.pr) && (
+                <span className={`${badgeTone.outline} font-mono tabular`}>#{decision.pr}</span>
+              )}
+              {decision.task_id && (
+                <span className={`${badgeTone.neutral} font-mono tabular`}>{decision.task_id}</span>
+              )}
             </span>
           </div>
           <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 pl-5 text-[11.5px]">
@@ -583,8 +602,12 @@ export function SummaryPage({
               {decision.question}
             </p>
             <span className="inline-flex shrink-0 flex-wrap items-center gap-1">
-              <span className={`${badgeTone.outline} font-mono tabular`}>#{decision.pr}</span>
-              <span className={`${badgeTone.neutral} font-mono tabular`}>{decision.task_id}</span>
+              {hasPr(decision.pr) && (
+                <span className={`${badgeTone.outline} font-mono tabular`}>#{decision.pr}</span>
+              )}
+              {decision.task_id && (
+                <span className={`${badgeTone.neutral} font-mono tabular`}>{decision.task_id}</span>
+              )}
             </span>
           </div>
           <div className="min-w-0 text-[12px] leading-snug text-muted-foreground break-words [overflow-wrap:anywhere]">
@@ -631,8 +654,12 @@ export function SummaryPage({
             {decision.question}
           </p>
           <span className="inline-flex shrink-0 flex-wrap items-center gap-1">
-            <span className={`${badgeTone.outline} font-mono tabular`}>#{decision.pr}</span>
-            <span className={`${badgeTone.neutral} font-mono tabular`}>{decision.task_id}</span>
+            {hasPr(decision.pr) && (
+              <span className={`${badgeTone.outline} font-mono tabular`}>#{decision.pr}</span>
+            )}
+            {decision.task_id && (
+              <span className={`${badgeTone.neutral} font-mono tabular`}>{decision.task_id}</span>
+            )}
           </span>
         </div>
         <div className="min-w-0 text-[12px] leading-snug text-muted-foreground break-words [overflow-wrap:anywhere]">
@@ -817,17 +844,17 @@ export function SummaryPage({
               <button
                 type="button"
                 onClick={() => jumpToSection("sec-moved")}
-                className="flex min-w-0 cursor-pointer items-center justify-between gap-2 overflow-hidden rounded-lg border border-progress/30 bg-progress-soft px-2.5 py-2 text-left transition-colors hover:border-progress/50 xl:px-3 max-[440px]:flex-col max-[440px]:items-start max-[440px]:gap-0.5"
+                className="flex min-w-0 cursor-pointer items-center justify-between gap-2 overflow-hidden rounded-lg border border-progress/30 bg-progress-soft px-2.5 py-2 text-left transition-colors hover:border-progress/50 xl:px-3 max-[440px]:flex-col max-[440px]:items-stretch max-[440px]:gap-0.5"
               >
-                <span className="flex min-w-0 flex-1 flex-col">
-                  <span className="truncate text-[11px] font-semibold text-progress-ink">
+                <span className="flex min-w-0 max-w-full flex-1 flex-col max-[440px]:w-full">
+                  <span className="block max-w-full truncate text-[11px] font-semibold text-progress-ink">
                     Live in prod
                   </span>
-                  <span className="truncate text-[11px] text-muted-foreground">
+                  <span className="block max-w-full truncate text-[11px] text-muted-foreground">
                     {edition.headline.kpis.live_prod.note}
                   </span>
                 </span>
-                <span className="shrink-0 text-[17px] font-bold leading-none tracking-tight text-foreground tabular max-[440px]:order-first max-[440px]:text-base">
+                <span className="max-w-full shrink-0 truncate text-[17px] font-bold leading-none tracking-tight text-foreground tabular max-[440px]:order-first max-[440px]:text-base">
                   {edition.headline.kpis.live_prod.value}
                 </span>
               </button>
@@ -835,17 +862,17 @@ export function SummaryPage({
               <button
                 type="button"
                 onClick={() => jumpToSection("sec-moved")}
-                className="flex min-w-0 cursor-pointer items-center justify-between gap-2 overflow-hidden rounded-lg border border-border/70 bg-muted px-2.5 py-2 text-left transition-colors hover:border-border xl:px-3 max-[440px]:flex-col max-[440px]:items-start max-[440px]:gap-0.5"
+                className="flex min-w-0 cursor-pointer items-center justify-between gap-2 overflow-hidden rounded-lg border border-border/70 bg-muted px-2.5 py-2 text-left transition-colors hover:border-border xl:px-3 max-[440px]:flex-col max-[440px]:items-stretch max-[440px]:gap-0.5"
               >
-                <span className="flex min-w-0 flex-1 flex-col">
-                  <span className="truncate text-[11px] font-semibold text-muted-foreground">
+                <span className="flex min-w-0 max-w-full flex-1 flex-col max-[440px]:w-full">
+                  <span className="block max-w-full truncate text-[11px] font-semibold text-muted-foreground">
                     Merged since last
                   </span>
-                  <span className="truncate text-[11px] text-muted-foreground">
+                  <span className="block max-w-full truncate text-[11px] text-muted-foreground">
                     {edition.headline.kpis.merged_since_last.note}
                   </span>
                 </span>
-                <span className="shrink-0 text-[17px] font-bold leading-none tracking-tight text-foreground tabular max-[440px]:order-first max-[440px]:text-base">
+                <span className="max-w-full shrink-0 truncate text-[17px] font-bold leading-none tracking-tight text-foreground tabular max-[440px]:order-first max-[440px]:text-base">
                   {edition.headline.kpis.merged_since_last.value}
                 </span>
               </button>
@@ -854,7 +881,7 @@ export function SummaryPage({
                 type="button"
                 onClick={() => jumpToSection("sec-decisions")}
                 className={
-                  "flex min-w-0 cursor-pointer items-center justify-between gap-2 overflow-hidden rounded-lg border px-2.5 py-2 text-left transition-colors xl:px-3 max-[440px]:flex-col max-[440px]:items-start max-[440px]:gap-0.5 " +
+                  "flex min-w-0 cursor-pointer items-center justify-between gap-2 overflow-hidden rounded-lg border px-2.5 py-2 text-left transition-colors xl:px-3 max-[440px]:flex-col max-[440px]:items-stretch max-[440px]:gap-0.5 " +
                   (!isArchive && liveOpenTotal > 0
                     ? "border-attention/35 bg-attention-soft hover:border-attention/60"
                     : allEditionResolved
@@ -862,10 +889,10 @@ export function SummaryPage({
                       : "border-border/70 bg-muted hover:border-border")
                 }
               >
-                <span className="flex min-w-0 flex-1 flex-col">
+                <span className="flex min-w-0 max-w-full flex-1 flex-col max-[440px]:w-full">
                   <span
                     className={
-                      "truncate text-[11px] font-semibold " +
+                      "block max-w-full truncate text-[11px] font-semibold " +
                       (!isArchive && liveOpenTotal > 0
                         ? "text-attention-ink"
                         : allEditionResolved
@@ -875,11 +902,11 @@ export function SummaryPage({
                   >
                     {isArchive ? "Decisions" : "Needs your OK"}
                   </span>
-                  <span className="truncate text-[11px] text-muted-foreground">{needsNote}</span>
+                  <span className="block max-w-full truncate text-[11px] text-muted-foreground">{needsNote}</span>
                 </span>
                 <span
                   className={
-                    "shrink-0 text-[17px] font-bold leading-none tracking-tight tabular max-[440px]:order-first max-[440px]:text-base " +
+                    "max-w-full shrink-0 truncate text-[17px] font-bold leading-none tracking-tight tabular max-[440px]:order-first max-[440px]:text-base " +
                     (!isArchive && liveOpenTotal > 0
                       ? "text-attention-ink"
                       : allEditionResolved
@@ -895,28 +922,28 @@ export function SummaryPage({
                 type="button"
                 onClick={() => jumpToSection("sec-risks")}
                 className={
-                  "flex min-w-0 cursor-pointer items-center justify-between gap-2 overflow-hidden rounded-lg border px-2.5 py-2 text-left transition-colors xl:px-3 max-[440px]:flex-col max-[440px]:items-start max-[440px]:gap-0.5 " +
+                  "flex min-w-0 cursor-pointer items-center justify-between gap-2 overflow-hidden rounded-lg border px-2.5 py-2 text-left transition-colors xl:px-3 max-[440px]:flex-col max-[440px]:items-stretch max-[440px]:gap-0.5 " +
                   (hasHighRisk
                     ? "border-exception/35 bg-exception-soft hover:border-exception/60"
                     : "border-border/70 bg-muted hover:border-border")
                 }
               >
-                <span className="flex min-w-0 flex-1 flex-col">
+                <span className="flex min-w-0 max-w-full flex-1 flex-col max-[440px]:w-full">
                   <span
                     className={
-                      "truncate text-[11px] font-semibold " +
+                      "block max-w-full truncate text-[11px] font-semibold " +
                       (hasHighRisk ? "text-exception-ink" : "text-muted-foreground")
                     }
                   >
                     At risk / Held
                   </span>
-                  <span className="truncate text-[11px] text-muted-foreground">
+                  <span className="block max-w-full truncate text-[11px] text-muted-foreground">
                     {edition.headline.kpis.at_risk.note}
                   </span>
                 </span>
                 <span
                   className={
-                    "shrink-0 text-[17px] font-bold leading-none tracking-tight tabular max-[440px]:order-first max-[440px]:text-base " +
+                    "max-w-full shrink-0 truncate text-[17px] font-bold leading-none tracking-tight tabular max-[440px]:order-first max-[440px]:text-base " +
                     (hasHighRisk ? "text-exception-ink" : "text-foreground")
                   }
                 >
@@ -1172,7 +1199,9 @@ export function SummaryPage({
                             </span>
                             <span className="inline-flex min-w-0 max-w-full shrink-0 flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground tabular">
                               <span className={badgeTone.neutral}>{merged.category}</span>
-                              <span className={`${badgeTone.outline} font-mono`}>#{merged.pr}</span>
+                              {hasPr(merged.pr) && (
+                                <span className={`${badgeTone.outline} font-mono`}>#{merged.pr}</span>
+                              )}
                               <span className="font-mono">{merged.task_id}</span>
                               <span>{merged.time_display}</span>
                             </span>
@@ -1204,9 +1233,11 @@ export function SummaryPage({
                                   <span className={badgeTone[progressBadgeTone(np.tone)]}>
                                     {np.badge}
                                   </span>
-                                  <span className="font-mono text-[11px] text-muted-foreground tabular sm:order-3 sm:ml-auto">
-                                    #{np.pr}
-                                  </span>
+                                  {hasPr(np.pr) && (
+                                    <span className="font-mono text-[11px] text-muted-foreground tabular sm:order-3 sm:ml-auto">
+                                      #{np.pr}
+                                    </span>
+                                  )}
                                 </span>
                                 <span
                                   className="min-w-0 flex-1 text-foreground break-words [overflow-wrap:anywhere] sm:order-2 sm:truncate"

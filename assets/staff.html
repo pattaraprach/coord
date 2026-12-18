@@ -2878,6 +2878,13 @@ html[data-theme="paper"] .toolbar-count {
 html[data-theme="paper"] .toolbar {
   background: var(--panel);
 }
+html[data-theme="paper"] .filter-select {
+  background-color: var(--panel);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20' fill='none' stroke='%23452e26' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 7.5L10 12.5L15 7.5'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 11px center;
+  background-size: 15px 15px;
+}
 html:not([data-theme="simple"]) .timeline-step.is-active .timeline-pill {
   background: linear-gradient(#fffcf1, #ffe4a0);
   border-color: #c38a31;
@@ -2921,13 +2928,14 @@ html:not([data-theme="simple"]) .timeline-step.is-active .timeline-step-date {
 #open-roster:not([hidden]) {
   display: flex;
   flex: none;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
-  flex-wrap: wrap;
   gap: 3px;
-  width: 122px;
+  min-width: 122px;
+  width: auto;
   align-self: stretch;
-  padding: 8px 5px;
+  padding: 8px 10px;
   border: 3px double #894d19;
   border-radius: 14px;
   color: #592e09;
@@ -2941,7 +2949,9 @@ html:not([data-theme="simple"]) .timeline-step.is-active .timeline-step-date {
   cursor: pointer;
 }
 #open-roster svg {
-  width: 100%;
+  width: 34px;
+  height: 36px;
+  flex-shrink: 0;
   filter: drop-shadow(0 2px 1px #87420d66);
 }
 #open-roster:hover {
@@ -2950,8 +2960,15 @@ html:not([data-theme="simple"]) .timeline-step.is-active .timeline-step-date {
 #open-roster:active {
   box-shadow: inset 0 3px 6px #813e1955;
 }
-#open-roster span:last-child {
-  font-size: 21px;
+#open-roster .roster-label {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  white-space: nowrap;
+}
+#open-roster .roster-label span:last-child {
+  font-size: 20px;
   line-height: 1;
 }
 #roster {
@@ -3048,13 +3065,15 @@ html[data-theme="simple"] #roster-list .worker-chip {
 }
 @container (max-width:375px) {
   #open-roster:not([hidden]) {
-    width: 76px;
+    min-width: 76px;
+    padding: 6px 8px;
     font-size: 13px;
   }
-  #open-roster span:last-child {
+  #open-roster .roster-label span:last-child {
     display: none;
   }
   #open-roster svg {
+    width: auto;
     height: 25px;
   }
   .workshop-workers canvas {
@@ -3314,7 +3333,7 @@ html[data-theme="simple"] #roster-list .worker-chip {
             <path d="M3 5L20 1L37 5V24Q34 33 20 40Q6 33 3 24Z" fill="#106377" stroke="#ffe4a3" stroke-width="2"/>
             <path d="M10 31L23 14M13 26Q12 12 31 7L28 16L24 17L26 19Q21 26 13 26" fill="#fff0b9" stroke="#eeae44" stroke-width="2" stroke-linejoin="round"/>
           </svg>
-          <span id="roster-count"></span><span aria-hidden="true">›</span>
+          <span class="roster-label"><span id="roster-count"></span><span aria-hidden="true">›</span></span>
         </button>
       </section>
 
