@@ -34,6 +34,7 @@ mod legacy_import;
 pub use legacy_import::{
     DEFAULT_PROJECT, LegacyDbPaths, LegacySyncMode, SQLITE_ONLY_ENV, migrate_legacy_dbs,
 };
+pub mod mockup_sync;
 mod monitor_loop;
 pub use monitor_loop::{
     WatchConfig, WatchMode, run_watch_cycle_with_client, run_watch_loop_with_client, watch,

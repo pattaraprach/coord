@@ -4,8 +4,9 @@
 mod bus_api;
 
 use std::fmt::Write as _;
-use std::io::{Read as _, Write as _};
+use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::net::TcpStream;
+use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
 use axum::Router;
@@ -36,7 +37,7 @@ async fn call(
     body: Option<Value>,
 ) -> (u16, Value) {
     let mut request =
-        format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n");
+        format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n");
     if let Some(token) = token {
         write!(request, "Authorization: Bearer {token}\r\n").expect("write to String");
     }
@@ -537,4 +538,233 @@ async fn bus_merges_beside_an_owner_router_without_its_layers() {
         call(port, "GET", "/api/other", Some(TOKEN), None).await.0,
         403
     );
+}
+
+struct ServerGuard(Child);
+
+impl Drop for ServerGuard {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn spawn_owner_server_with_reports(
+    dir: &std::path::Path,
+    reports: &std::path::Path,
+) -> (u16, String, ServerGuard) {
+    let db = dir.join("coord.sqlite");
+    let key_file = dir.join("coord.sqlite.owner-key");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_coord"))
+        .args([
+            db.to_str().expect("db"),
+            "serve",
+            "--port",
+            "0",
+            "--owner-key-file",
+            key_file.to_str().expect("key"),
+        ])
+        .env("COORD_REPORTS", reports)
+        .env("COORD_BUS_TOKEN", TOKEN)
+        .env("COORD_PASEO_PORT", "1")
+        .env_remove("COORD_HANDOFF")
+        .env_remove("COORD_BRIEFS")
+        .env_remove("COORD_COORDINATOR_SERVER")
+        .env_remove("COORD_COORDINATOR_FILE")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn coord serve");
+
+    let stdout = child.stdout.take().expect("stdout");
+    let mut line = String::new();
+    BufReader::new(stdout)
+        .read_line(&mut line)
+        .expect("read banner");
+    let banner: Value = serde_json::from_str(line.trim()).expect("banner json");
+    let port = u16::try_from(banner["port"].as_u64().expect("port")).expect("u16");
+    let key = std::fs::read_to_string(&key_file).expect("read owner key");
+    (port, key.trim().to_owned(), ServerGuard(child))
+}
+
+const TINY_PNG_B64: &str =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+const TINY_PNG_BYTES: &[u8] = &[
+    0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x04, 0x00, 0x00, 0x00, 0xB5, 0x1C, 0x0C,
+    0x02, 0x00, 0x00, 0x00, 0x0B, 0x49, 0x44, 0x41, 0x54, 0x78, 0xDA, 0x63, 0x64, 0xF8, 0x0F, 0x00,
+    0x01, 0x05, 0x01, 0x01, 0x27, 0x18, 0xE3, 0x66, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44,
+    0xAE, 0x42, 0x60, 0x82,
+];
+
+#[tokio::test]
+async fn bus_artifact_upload_rejects_unauth_and_invalid_inputs() {
+    let dir = tempdir().expect("temp dir");
+    let reports = dir.path().join("reports");
+    std::fs::create_dir_all(&reports).expect("mkdir");
+    let db = dir
+        .path()
+        .join("coord.sqlite")
+        .to_str()
+        .expect("db")
+        .to_owned();
+    let state = bus_api::BusState::new(db, vec![TOKEN.into()]).with_reports_dir(reports);
+    let port = serve(bus_api::bus_router(state)).await;
+
+    let valid = json!({
+        "slug": "w1582-field-messages",
+        "filename": "a-new.png",
+        "content_base64": TINY_PNG_B64
+    });
+    assert_eq!(
+        call(port, "POST", "/api/bus/artifacts", None, Some(valid))
+            .await
+            .0,
+        401
+    );
+    for bad in [
+        json!({ "slug": "../escape", "filename": "a-new.png", "content_base64": TINY_PNG_B64 }),
+        json!({ "slug": "w1582", "filename": "run.sh", "content_base64": TINY_PNG_B64 }),
+        json!({ "slug": "w1582", "filename": "fake.png", "content_base64": "SGVsbG8=" }),
+        json!({ "slug": "w1582", "filename": "bad.png", "content_base64": "not!base64" }),
+    ] {
+        assert_eq!(post(port, "/api/bus/artifacts", bad).await.0, 400);
+    }
+}
+
+fn fetch_raw_bytes(port: u16, path: &str, token: &str) -> (u16, Vec<u8>) {
+    let req = format!(
+        "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n"
+    );
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("connect owner");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .expect("timeout");
+    stream.write_all(req.as_bytes()).expect("send");
+    let mut raw = Vec::new();
+    stream.read_to_end(&mut raw).expect("read response");
+    let sep = raw
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .expect("http header split");
+    let head = String::from_utf8_lossy(&raw[..sep]);
+    let status = head
+        .split_whitespace()
+        .nth(1)
+        .expect("status")
+        .parse()
+        .expect("u16");
+    (status, raw[sep + 4..].to_vec())
+}
+
+#[tokio::test]
+async fn bus_artifact_upload_matches_artifact_store_file_id_and_feeds_oq_add() {
+    let dir = tempdir().expect("temp dir");
+    let reports = dir.path().join("reports");
+    std::fs::create_dir_all(reports.join("mockups/pat-dev/field-messages")).expect("mkdir");
+    std::fs::write(
+        reports.join("mockups/pat-dev/field-messages/a-new.png"),
+        TINY_PNG_BYTES,
+    )
+    .expect("write synced png");
+
+    let db_str = dir
+        .path()
+        .join("coord.sqlite")
+        .to_str()
+        .expect("db")
+        .to_owned();
+    let state = bus_api::BusState::new(db_str.clone(), vec![TOKEN.into()])
+        .with_reports_dir(reports.clone());
+    let bus_port = serve(bus_api::bus_router(state)).await;
+
+    let (st_new, uploaded_new) = post(
+        bus_port,
+        "/api/bus/artifacts",
+        json!({
+            "slug": "w1582-field-messages",
+            "filename": "a-new.png",
+            "content_base64": TINY_PNG_B64
+        }),
+    )
+    .await;
+    assert_eq!(st_new, 200, "{uploaded_new}");
+    assert_eq!(uploaded_new["ok"], true);
+    assert_eq!(
+        uploaded_new["path"],
+        "reports/mockups/uploads/w1582-field-messages/a-new.png"
+    );
+    assert_eq!(uploaded_new["bytes"], TINY_PNG_BYTES.len());
+    let uploaded_new_id = uploaded_new["file_id"].as_str().expect("id").to_owned();
+
+    let (st_today, uploaded_today) = post(
+        bus_port,
+        "/api/bus/artifacts",
+        json!({
+            "slug": "w1582-field-messages",
+            "filename": "a-today.png",
+            "content_base64": TINY_PNG_B64
+        }),
+    )
+    .await;
+    assert_eq!(st_today, 200, "{uploaded_today}");
+    let uploaded_today_id = uploaded_today["file_id"].as_str().expect("id").to_owned();
+
+    // Verify BIT-FOR-BIT fileId parity between mockup_sync.rs and real ArtifactStore (`GET /api/files`).
+    let synced_calc_id = coord_intake::mockup_sync::compute_report_file_id(
+        &reports,
+        "mockups/pat-dev/field-messages/a-new.png",
+    )
+    .expect("computed synced fileId");
+    let (owner_port, owner_key, _guard) = spawn_owner_server_with_reports(dir.path(), &reports);
+    let (files_status, catalog) =
+        call(owner_port, "GET", "/api/files", Some(&owner_key), None).await;
+    assert_eq!(files_status, 200, "{catalog}");
+    let items = catalog["items"].as_array().expect("catalog items");
+
+    let synced_item = items
+        .iter()
+        .find(|item| item["path"] == "reports/mockups/pat-dev/field-messages/a-new.png")
+        .expect("synced PNG indexed by ArtifactStore");
+    assert_eq!(synced_item["id"].as_str(), Some(synced_calc_id.as_str()));
+
+    let uploaded_item = items
+        .iter()
+        .find(|item| item["path"] == "reports/mockups/uploads/w1582-field-messages/a-new.png")
+        .expect("uploaded PNG indexed by ArtifactStore");
+    assert_eq!(uploaded_item["id"].as_str(), Some(uploaded_new_id.as_str()));
+
+    let (raw_status, raw_body) = fetch_raw_bytes(
+        owner_port,
+        &format!("/api/files/{uploaded_new_id}"),
+        &owner_key,
+    );
+    assert_eq!(raw_status, 200);
+    assert_eq!(raw_body, TINY_PNG_BYTES);
+
+    // `coord oq add --mockup <slug>` immediately pairs the uploaded PNGs with exact fileIds.
+    let oq_out = Command::new(env!("CARGO_BIN_EXE_coord"))
+        .args([
+            &db_str,
+            "oq",
+            "add",
+            "T1582.9",
+            "Approve uploaded field messages mockup?",
+            "--mockup",
+            "w1582-field-messages",
+        ])
+        .env("COORD_REPORTS", &reports)
+        .env_remove("COORD_MOCKUP_SYNC_HOSTS")
+        .output()
+        .expect("run coord oq add");
+    assert!(
+        oq_out.status.success(),
+        "coord oq add failed: {}",
+        String::from_utf8_lossy(&oq_out.stdout)
+    );
+    let oq_doc: Value = serde_json::from_slice(&oq_out.stdout).expect("oq json");
+    let compare = &oq_doc["explainer"]["blocks"][0];
+    assert_eq!(compare["type"], "ScreenshotCompare", "{oq_doc}");
+    assert_eq!(compare["before"]["fileId"], uploaded_today_id);
+    assert_eq!(compare["after"]["fileId"], uploaded_new_id);
 }

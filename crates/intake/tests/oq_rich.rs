@@ -3,7 +3,8 @@
 
 use std::borrow::Cow;
 
-use coord_intake::oq_rich::oq_cli_rich;
+use coord_intake::mockup_sync::{DEFAULT_REMOTE_DIR, MockupSyncConfig, compute_report_file_id};
+use coord_intake::oq_rich::{oq_cli_rich, oq_cli_rich_with_mockups};
 use serde_json::{Value, json};
 use sqlx::{Connection, SqliteConnection};
 use tempfile::tempdir;
@@ -397,4 +398,169 @@ async fn migration_0022_preserves_existing_questions_and_pre22_reads_degrade_cle
     let old = after.iter().find(|q| q["ref"] == "T21.1").unwrap();
     assert_eq!(old["title"], "Pre-22 question?");
     assert!(old.get("explainer").is_none());
+}
+
+fn seed_field_messages_mockups(dir: &std::path::Path) -> (std::path::PathBuf, MockupSyncConfig) {
+    let reports = dir.join("reports");
+    let slug_dir = reports.join("mockups/pat-dev/field-messages");
+    std::fs::create_dir_all(&slug_dir).expect("create mockup fixture dir");
+    let png_bytes = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR";
+    for name in [
+        "a-today.png",
+        "a-new.png",
+        "c-section.png",
+        "dark-a-new.png",
+        "dark-b-new.png",
+    ] {
+        std::fs::write(slug_dir.join(name), png_bytes).expect("write mockup fixture png");
+    }
+    let cfg = MockupSyncConfig {
+        hosts: Vec::new(),
+        remote_dir: DEFAULT_REMOTE_DIR.to_owned(),
+        reports_root: Some(reports.clone()),
+    };
+    (reports, cfg)
+}
+
+#[tokio::test]
+async fn oq_auto_detects_mockups_from_body_and_merges_with_caller_explainer() {
+    let dir = tempdir().unwrap();
+    let db = dir.path().join("coord.sqlite");
+    let db = db.to_str().unwrap();
+    let (reports, cfg) = seed_field_messages_mockups(dir.path());
+
+    let expected_today_id =
+        compute_report_file_id(&reports, "mockups/pat-dev/field-messages/a-today.png").unwrap();
+    let expected_new_id =
+        compute_report_file_id(&reports, "mockups/pat-dev/field-messages/a-new.png").unwrap();
+    let expected_section_id =
+        compute_report_file_id(&reports, "mockups/pat-dev/field-messages/c-section.png").unwrap();
+
+    // Body prose auto-detection builds a fresh coord.question_explainer.v1 envelope.
+    let added = oq_cli_rich_with_mockups(
+        db,
+        &args(&[
+            "add",
+            "T1582.1",
+            "Approve new field message layout?",
+            "--body",
+            "Compare mockups on pat-dev in /home/pat/mockups/field-messages/ before shipping.",
+        ]),
+        200,
+        &cfg,
+    )
+    .await;
+    assert!(added.succeeded(), "{}", added.json());
+    let stored = parse(&added);
+    assert_eq!(stored["explainer"]["schema"], "coord.question_explainer.v1");
+    let blocks = stored["explainer"]["blocks"].as_array().unwrap();
+    assert_eq!(blocks.len(), 3, "{blocks:?}");
+    assert_eq!(blocks[0]["type"], "ScreenshotCompare");
+    assert_eq!(blocks[0]["before"]["fileId"], expected_today_id);
+    assert_eq!(blocks[0]["after"]["fileId"], expected_new_id);
+    assert_eq!(blocks[1]["type"], "ScreenshotCompare");
+    assert_eq!(blocks[1]["title"], "Dark Mode");
+    assert_eq!(blocks[2]["type"], "FileRef");
+    assert_eq!(blocks[2]["fileId"], expected_section_id);
+
+    // Caller-supplied --explainer-json without visual blocks merges cleanly by appending screenshots.
+    let caller_explainer = json!({
+        "schema": "coord.question_explainer.v1",
+        "summary": "Field layout options",
+        "blocks": [
+            {
+                "type": "OptionMatrix",
+                "criteria": [{ "id": "clarity", "label": "Clarity" }],
+                "options": [
+                    { "choiceKey": "new-layout", "label": "Use new layout", "scores": { "clarity": { "text": "High", "tone": "good" } } }
+                ]
+            },
+            {
+                "type": "RiskList",
+                "items": [{ "title": "Long labels", "severity": "low", "detail": "Wraps cleanly" }]
+            }
+        ]
+    });
+    let merged = oq_cli_rich_with_mockups(
+        db,
+        &args(&[
+            "add",
+            "T1582.2",
+            "Pick layout option?",
+            "--choice",
+            "new-layout:Use new layout",
+            "--body",
+            "Screenshots in /home/pat/mockups/field-messages/",
+            "--explainer-json",
+            &caller_explainer.to_string(),
+        ]),
+        201,
+        &cfg,
+    )
+    .await;
+    assert!(merged.succeeded(), "{}", merged.json());
+    let merged_doc = parse(&merged);
+    let merged_blocks = merged_doc["explainer"]["blocks"].as_array().unwrap();
+    assert_eq!(merged_blocks.len(), 5, "{merged_blocks:?}");
+    assert_eq!(merged_blocks[0]["type"], "OptionMatrix");
+    assert_eq!(merged_blocks[1]["type"], "RiskList");
+    assert_eq!(merged_blocks[2]["type"], "ScreenshotCompare");
+    assert_eq!(merged_blocks[2]["after"]["fileId"], expected_new_id);
+}
+
+#[tokio::test]
+async fn oq_explicit_mockup_updates_degrades_on_missing_and_rejects_traversal() {
+    let dir = tempdir().unwrap();
+    let db = dir.path().join("coord.sqlite");
+    let db = db.to_str().unwrap();
+    let (reports, cfg) = seed_field_messages_mockups(dir.path());
+    let expected_new_id =
+        compute_report_file_id(&reports, "mockups/pat-dev/field-messages/a-new.png").unwrap();
+
+    let plain =
+        oq_cli_rich_with_mockups(db, &args(&["add", "T1582.3", "Plain question?"]), 202, &cfg)
+            .await;
+    assert!(plain.succeeded(), "{}", plain.json());
+    assert!(parse(&plain).get("explainer").is_none());
+
+    let updated = oq_cli_rich_with_mockups(
+        db,
+        &args(&["update", "T1582.3", "--mockup", "field-messages"]),
+        203,
+        &cfg,
+    )
+    .await;
+    assert!(updated.succeeded(), "{}", updated.json());
+    assert_eq!(
+        parse(&updated)["explainer"]["blocks"][0]["after"]["fileId"],
+        expected_new_id
+    );
+
+    // Missing mockup folder degrades gracefully without failing `oq add`.
+    let missing = oq_cli_rich_with_mockups(
+        db,
+        &args(&[
+            "add",
+            "T1582.4",
+            "Missing folder?",
+            "--body",
+            "See /home/pat/mockups/does-not-exist/",
+        ]),
+        204,
+        &cfg,
+    )
+    .await;
+    assert!(missing.succeeded(), "{}", missing.json());
+    assert!(parse(&missing).get("explainer").is_none());
+
+    // Path-traversal --mockup is rejected cleanly.
+    let bad = oq_cli_rich_with_mockups(
+        db,
+        &args(&["add", "T1582.5", "Traversal?", "--mockup", "../etc"]),
+        205,
+        &cfg,
+    )
+    .await;
+    assert!(!bad.succeeded(), "traversal --mockup must fail");
+    assert!(bad.json().contains("invalid --mockup"), "{}", bad.json());
 }

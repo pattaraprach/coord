@@ -81,13 +81,16 @@ struct RequiredArgs {
     args: Vec<String>,
 }
 
-/// `oq` write words with an optional structured `coord.question_explainer.v1` JSON object.
+/// `oq` write words with an optional structured `coord.question_explainer.v1` JSON object
+/// and optional `mockup` slug/host-path reference.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct OqWriteArgs {
     args: Vec<String>,
     #[serde(default)]
     explainer: Option<serde_json::Value>,
+    #[serde(default)]
+    mockup: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -355,7 +358,7 @@ impl Monitor {
     }
 
     #[tool(
-        description = "Pass fields in input. Coordinator: ready(checkpoint), note(id,kind,text), work|oq|followup(args: CLI words, e.g. [\"set\",\"W1\",\"--state\",\"done\"] or [\"set\",\"W1\",\"--pr\",\"812\"]; oq add|update also accepts --explainer-json or a structured explainer object for coord.question_explainer.v1), staff_copy_set(task_id,title,update), gh_deployed(sha,repo?), feedback_write(args: seen|reported|ack|queue-launch|stack-want|stack-free ...), briefing_publish(BriefingEdition or {edition}), briefing_miss(date,slot,reason,project?). Worker: pickup(action), progress(action,text), result(action,text,sha256,environment).",
+        description = "Pass fields in input. Coordinator: ready(checkpoint), note(id,kind,text), work|oq|followup(args: CLI words, e.g. [\"set\",\"W1\",\"--state\",\"done\"] or [\"set\",\"W1\",\"--pr\",\"812\"]; oq add|update also accepts --explainer-json / explainer object for coord.question_explainer.v1 and --mockup / mockup slug or host:path), staff_copy_set(task_id,title,update), gh_deployed(sha,repo?), feedback_write(args: seen|reported|ack|queue-launch|stack-want|stack-free ...), briefing_publish(BriefingEdition or {edition}), briefing_miss(date,slot,reason,project?). Worker: pickup(action), progress(action,text), result(action,text,sha256,environment).",
         annotations(destructive_hint = true, idempotent_hint = true)
     )]
     async fn coord_write(
@@ -540,6 +543,7 @@ impl Monitor {
             let Parameters(OqWriteArgs {
                 mut args,
                 explainer,
+                mockup,
             }) = call.args()?;
             if tracker.reads_only(&args) {
                 return Err(ErrorData::invalid_params(
@@ -562,6 +566,23 @@ impl Monitor {
                 }
                 args.push("--explainer-json".to_owned());
                 args.push(explainer.to_string());
+            }
+            if let Some(mockup) = mockup {
+                let trimmed = mockup.trim();
+                if trimmed.is_empty() {
+                    return Err(ErrorData::invalid_params(
+                        "oq mockup must be a non-empty string",
+                        None,
+                    ));
+                }
+                if !matches!(args.first().map(String::as_str), Some("add" | "update")) {
+                    return Err(ErrorData::invalid_params(
+                        "oq mockup is only supported for add and update",
+                        None,
+                    ));
+                }
+                args.push("--mockup".to_owned());
+                args.push(trimmed.to_owned());
             }
             args
         } else {
@@ -1237,5 +1258,34 @@ mod tests {
         .await
         .unwrap_err();
         assert!(wrong_subcmd.contains("add and update"), "{wrong_subcmd}");
+
+        let ok_mockup = write(
+            &m,
+            "oq",
+            json!({ "args": ["update", "T1218M.7"], "mockup": "field-messages" }),
+        )
+        .await;
+        assert!(ok_mockup.is_ok(), "{ok_mockup:?}");
+
+        let empty_mockup = write(
+            &m,
+            "oq",
+            json!({ "args": ["update", "T1218M.7"], "mockup": "   " }),
+        )
+        .await
+        .unwrap_err();
+        assert!(empty_mockup.contains("non-empty"), "{empty_mockup}");
+
+        let bad_mockup_subcmd = write(
+            &m,
+            "oq",
+            json!({ "args": ["answer", "T1218M.7"], "mockup": "field-messages" }),
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            bad_mockup_subcmd.contains("add and update"),
+            "{bad_mockup_subcmd}"
+        );
     }
 }
