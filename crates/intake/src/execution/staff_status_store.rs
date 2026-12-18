@@ -1325,7 +1325,9 @@ fn join_workers(
                 step: step_override,
                 fallback_pr_title,
             }) => {
-                live_assigned_tasks.insert(task.id.clone());
+                if is_working_agent_status(&agent.status) {
+                    live_assigned_tasks.insert(task.id.clone());
+                }
                 let title = matching_copy(task, copy_map)
                     .map_or_else(|| task.title.clone(), |copy| copy.staff_title.clone());
                 let pr_summary = prs.by_task.get(&task.id);
@@ -1756,8 +1758,7 @@ fn join_inputs(
                         )
                     },
                 );
-            let worker_assignment = if !task.who.trim().is_empty()
-                || live_assigned_tasks.contains(&task.id)
+            let worker_assignment = if live_assigned_tasks.contains(&task.id)
                 || has_draft_pr
                 || !playbook_step.is_empty()
             {
@@ -2373,5 +2374,119 @@ mod tests {
             badge.activity,
             "Buttons follow the density, one height per place"
         );
+    }
+
+    fn stage_classification_tasks() -> Vec<StaffTaskRow> {
+        vec![
+            sample_task(
+                "W1575",
+                "Guest meal preference missing on voucher",
+                "",
+                "waiting",
+            ),
+            sample_task(
+                "W1577",
+                "Hotel room list sorts by check-in date",
+                "main",
+                "planned",
+            ),
+            sample_task(
+                "W1543",
+                "Guide pickup email includes flight code",
+                "main",
+                "waiting",
+            ),
+            sample_task(
+                "W1452",
+                "Invoice batch export skips empty credit lines",
+                "PPC3 (pp), after W1429 + W1448",
+                "waiting",
+            ),
+            sample_task(
+                "W1453",
+                "Booking summary PDF keeps hotel phone number",
+                "PPC3 (pp), after W1429 + W1448",
+                "waiting",
+            ),
+            sample_task(
+                "W1576",
+                "Bug: Package transfer vehicle count resets on save",
+                "WERP2134",
+                "building",
+            ),
+            sample_task(
+                "W1582",
+                "Itinerary preview hides empty day notes",
+                "WACT9",
+                "waiting",
+            ),
+            sample_task(
+                "W1583",
+                "Supplier voucher keeps room category",
+                "WIDLE9",
+                "waiting",
+            ),
+        ]
+    }
+
+    #[test]
+    fn waiting_and_planned_who_notes_classify_as_received_while_building_stays_working() {
+        let tasks = stage_classification_tasks();
+        let pr_lookup = summarize_prs(Vec::new());
+        let playbooks = index_playbooks(Vec::new(), &pr_lookup.pr_to_task);
+        let agents = vec![
+            sample_agent("aaaa1111", "WACT9", "running"),
+            sample_agent("bbbb2222", "WIDLE9", "idle"),
+        ];
+        let (worker_inputs, live_assigned) = join_workers(
+            &agents,
+            &tasks,
+            &pr_lookup,
+            &playbooks,
+            &PrOwnerLookup::default(),
+            &WaitingTsvLookup::default(),
+            &BTreeMap::new(),
+        );
+        assert!(live_assigned.contains("W1582"));
+        assert!(!live_assigned.contains("W1583"));
+
+        let inputs = join_inputs(
+            tasks,
+            &pr_lookup.by_task,
+            &playbooks,
+            &BTreeMap::new(),
+            &live_assigned,
+        );
+        let snapshot = build_staff_status(&inputs, &worker_inputs, 1_797_494_400);
+        let by_title: BTreeMap<&str, &str> = snapshot
+            .items
+            .iter()
+            .map(|item| (item.title.as_str(), item.stage_key))
+            .collect();
+
+        for title in [
+            "Guest meal preference missing on voucher",
+            "Hotel room list sorts by check-in date",
+            "Guide pickup email includes flight code",
+            "Invoice batch export skips empty credit lines",
+            "Booking summary PDF keeps hotel phone number",
+            "Supplier voucher keeps room category",
+        ] {
+            assert_eq!(
+                by_title.get(title),
+                Some(&"received"),
+                "{title}: {by_title:?}"
+            );
+        }
+        assert_eq!(
+            by_title.get("Package transfer vehicle count resets on save"),
+            Some(&"working")
+        );
+        assert_eq!(
+            by_title.get("Itinerary preview hides empty day notes"),
+            Some(&"working")
+        );
+        assert_eq!(snapshot.summary.received, 6);
+        assert_eq!(snapshot.summary.working, 2);
     }
 }

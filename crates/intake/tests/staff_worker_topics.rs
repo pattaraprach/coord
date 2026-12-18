@@ -397,3 +397,139 @@ async fn all_seven_live_vps_workers_get_specific_distinct_plain_english_topics()
     .collect();
     assert_eq!(badges, expected, "{snapshot}");
 }
+
+async fn seed_stage_regression_workboard(db: &str, now_ms: i64, w1577_touched: &str) {
+    let tasks = vec![
+        json!({
+            "id": "W85",
+            "title": "Ancient hotel room label alignment from November",
+            "who": "",
+            "state": "merged",
+            "created": "2026-11-10T03:00:00Z",
+            "touched": "2026-12-17T03:00:00Z"
+        }),
+        json!({
+            "id": "W1570",
+            "title": "Older hotel room allotment fix awaiting deploy",
+            "who": "",
+            "state": "merged",
+            "created": "2026-11-10T03:00:00Z",
+            "touched": "2026-12-17T03:00:00Z"
+        }),
+        json!({
+            "id": "W1575",
+            "title": "Transfer pickup note missing guest phone on voucher",
+            "who": "",
+            "state": "waiting",
+            "created": "2026-12-17T02:00:00Z",
+            "touched": "2026-12-17T03:10:00Z"
+        }),
+        json!({
+            "id": "W1577",
+            "title": "Guide roster filter keeps selected language",
+            "who": "main",
+            "state": "planned",
+            "created": "2026-12-17T02:00:00Z",
+            "touched": w1577_touched
+        }),
+        json!({
+            "id": "W1452",
+            "title": "Invoice export preserves zero-tax line items",
+            "who": "PPC3 (pp), after W1429 + W1448",
+            "state": "waiting",
+            "created": "2026-12-16T02:00:00Z",
+            "touched": "2026-12-17T03:25:00Z"
+        }),
+        json!({
+            "id": "W1576",
+            "title": "Bug: Package transfer vehicle picker resets selection",
+            "who": "WERP2134",
+            "state": "building",
+            "created": "2026-12-17T01:00:00Z",
+            "touched": "2026-12-17T03:30:00Z"
+        }),
+    ];
+    let prs = vec![json!({
+        "n": 2950,
+        "task": "W1570",
+        "title": "Hotel room allotment deploy",
+        "state": "merged",
+        "draft": false,
+        "live": ""
+    })];
+    admin(
+        db,
+        json!({
+            "kind": "sync_workboard",
+            "project": "royalsilkholidays/rsh-erp",
+            "attempt_at": now_ms - 5_000,
+            "completed_at": now_ms,
+            "tasks": tasks,
+            "prs": prs
+        }),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn staff_status_keeps_received_visible_preserves_copy_and_hides_stale_prless_merged() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("coord.sqlite");
+    let db = path.to_str().unwrap();
+    let now_secs = 1_797_480_000_i64;
+    let now_ms = now_secs * 1_000;
+
+    seed_stage_regression_workboard(db, now_ms, "2026-12-17T03:20:00Z").await;
+
+    let saved = coord_intake::staff_copy_set(
+        db,
+        "W1577",
+        "Guide roster keeps selected language",
+        "We logged this guide roster request and queued it for the team.",
+        now_secs,
+    )
+    .await;
+    assert!(saved.succeeded(), "{}", saved.json());
+
+    // Updating only `touched` must not drop curated staff_copy.
+    seed_stage_regression_workboard(db, now_ms + 1_000, "2026-12-17T03:55:00Z").await;
+
+    let reply = coord_intake::staff_status(db, now_secs).await;
+    assert!(reply.succeeded(), "{}", reply.json());
+    let snapshot: Value = serde_json::from_str(reply.json()).unwrap();
+    let items = snapshot["items"].as_array().unwrap();
+    let by_title: std::collections::BTreeMap<&str, &str> = items
+        .iter()
+        .map(|i| {
+            (
+                i["title"].as_str().unwrap(),
+                i["stage_key"].as_str().unwrap(),
+            )
+        })
+        .collect();
+
+    assert!(!by_title.contains_key("Ancient hotel room label alignment from November"));
+    assert_eq!(
+        by_title.get("Older hotel room allotment fix awaiting deploy"),
+        Some(&"almost_ready")
+    );
+    assert_eq!(
+        by_title.get("Guide roster keeps selected language"),
+        Some(&"received")
+    );
+    assert_eq!(
+        by_title.get("Transfer pickup note missing guest phone on voucher"),
+        Some(&"received")
+    );
+    assert_eq!(
+        by_title.get("Invoice export preserves zero-tax line items"),
+        Some(&"received")
+    );
+    assert_eq!(
+        by_title.get("Package transfer vehicle picker resets selection"),
+        Some(&"working")
+    );
+    assert_eq!(snapshot["summary"]["received"], 3);
+    assert_eq!(snapshot["summary"]["working"], 1);
+    assert_eq!(snapshot["summary"]["almost_ready"], 1);
+}

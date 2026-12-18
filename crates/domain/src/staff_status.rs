@@ -16,14 +16,22 @@ pub const RECENT_LIVE_WINDOW_SECS: i64 = 7 * 86_400;
 pub const LIVE_TODAY_WINDOW_SECS: i64 = 86_400;
 
 /// Maximum number of staff-facing items returned in one snapshot.
-pub const MAX_STAFF_ITEMS: usize = 36;
+pub const MAX_STAFF_ITEMS: usize = 72;
 
 /// Maximum number of sanitized worker badges returned in one snapshot.
 pub const MAX_STAFF_WORKERS: usize = 16;
 
-const MAX_ACTIVE_STAFF_ITEMS: usize = 24;
-const MAX_LIVE_STAFF_ITEMS: usize = 12;
+const STAGE_FLOOR_ALMOST_READY: usize = 16;
+const STAGE_FLOOR_WORKING: usize = 16;
+const STAGE_FLOOR_CHECKING: usize = 12;
+const STAGE_FLOOR_RECEIVED: usize = 16;
+const MAX_ACTIVE_STAFF_ITEMS: usize =
+    STAGE_FLOOR_ALMOST_READY + STAGE_FLOOR_WORKING + STAGE_FLOOR_CHECKING + STAGE_FLOOR_RECEIVED;
+const MAX_LIVE_STAFF_ITEMS: usize = MAX_STAFF_ITEMS - MAX_ACTIVE_STAFF_ITEMS;
 const MAX_IDLE_STAFF_WORKERS: usize = 2;
+
+/// Maximum age in seconds (14 days) for a PR-less `merged` task to appear as `Almost ready`.
+const STALE_UNLINKED_MERGED_SECS: i64 = 14 * DAY_SECS;
 
 /// Maximum character length for a simplified staff-facing work title.
 pub const MAX_STAFF_TITLE_CHARS: usize = 84;
@@ -485,17 +493,7 @@ pub fn build_staff_status(
     let mut merged = merge_duplicate_items(ranked, now_secs);
     merged.sort_by(compare_ranked_items);
 
-    let mut active = Vec::new();
-    let mut live = Vec::new();
-    for entry in merged {
-        if entry.stage == StaffStage::Live {
-            live.push(entry.item);
-        } else {
-            active.push(entry.item);
-        }
-    }
-
-    let items = merge_balanced_buckets(active, live);
+    let items = select_balanced_items(merged);
     let summary = summarize_items(&items);
     let (projected_workers, workers_active) = project_workers(workers);
 
@@ -544,8 +542,13 @@ fn merge_duplicate_items(ranked: Vec<RankedItem>, now_secs: i64) -> Vec<RankedIt
             if freshest > keep.touched_secs {
                 keep.touched_secs = freshest;
                 keep.item.updated_label = format_relative_time(Some(freshest), now_secs);
-                keep.priority_bucket =
-                    stage_priority_bucket(keep.stage, keep.kind, Some(freshest), now_secs);
+                keep.priority_bucket = stage_priority_bucket(
+                    keep.stage,
+                    keep.kind,
+                    keep.copy_source,
+                    Some(freshest),
+                    now_secs,
+                );
             }
             Some(keep)
         })
@@ -706,23 +709,77 @@ fn dedup_keys(input: &RawStaffTaskInput, title: &str) -> DedupKeys {
 fn compare_ranked_items(left: &RankedItem, right: &RankedItem) -> std::cmp::Ordering {
     left.priority_bucket
         .cmp(&right.priority_bucket)
-        .then_with(|| left.kind_rank.cmp(&right.kind_rank))
-        .then_with(|| Reverse(left.touched_secs).cmp(&Reverse(right.touched_secs)))
+        .then_with(|| {
+            if left.stage == StaffStage::Received && right.stage == StaffStage::Received {
+                Reverse(left.touched_secs)
+                    .cmp(&Reverse(right.touched_secs))
+                    .then_with(|| left.kind_rank.cmp(&right.kind_rank))
+            } else {
+                left.kind_rank
+                    .cmp(&right.kind_rank)
+                    .then_with(|| Reverse(left.touched_secs).cmp(&Reverse(right.touched_secs)))
+            }
+        })
         .then_with(|| left.item.title.cmp(&right.item.title))
 }
 
-fn merge_balanced_buckets(active: Vec<StaffItem>, live: Vec<StaffItem>) -> Vec<StaffItem> {
-    let live_reserve = live.len().min(MAX_LIVE_STAFF_ITEMS);
-    let active_limit = MAX_STAFF_ITEMS
-        .saturating_sub(live_reserve)
-        .max(MAX_ACTIVE_STAFF_ITEMS)
-        .min(active.len());
-    let live_limit = MAX_STAFF_ITEMS.saturating_sub(active_limit).min(live.len());
+fn select_balanced_items(merged: Vec<RankedItem>) -> Vec<StaffItem> {
+    let mut almost_ready = Vec::new();
+    let mut working = Vec::new();
+    let mut checking = Vec::new();
+    let mut received = Vec::new();
+    let mut live = Vec::new();
 
-    let mut items = Vec::with_capacity(active_limit + live_limit);
-    items.extend(active.into_iter().take(active_limit));
-    items.extend(live.into_iter().take(live_limit));
+    for entry in merged {
+        match entry.stage {
+            StaffStage::AlmostReady => almost_ready.push(entry),
+            StaffStage::Working => working.push(entry),
+            StaffStage::Checking => checking.push(entry),
+            StaffStage::Received => received.push(entry),
+            StaffStage::Live => live.push(entry),
+        }
+    }
+
+    let total_active = almost_ready.len() + working.len() + checking.len() + received.len();
+    let live_reserve = live.len().min(MAX_LIVE_STAFF_ITEMS);
+    let active_budget = MAX_STAFF_ITEMS
+        .saturating_sub(live_reserve)
+        .min(total_active);
+    let live_budget = MAX_STAFF_ITEMS
+        .saturating_sub(active_budget)
+        .min(live.len());
+
+    let mut kept_active = Vec::with_capacity(active_budget);
+    let mut overflow = Vec::new();
+    for (bucket, floor) in [
+        (almost_ready, STAGE_FLOOR_ALMOST_READY),
+        (working, STAGE_FLOOR_WORKING),
+        (checking, STAGE_FLOOR_CHECKING),
+        (received, STAGE_FLOOR_RECEIVED),
+    ] {
+        let mut iter = bucket.into_iter();
+        kept_active.extend(iter.by_ref().take(floor));
+        overflow.extend(iter);
+    }
+
+    let remaining_active = active_budget.saturating_sub(kept_active.len());
+    if remaining_active > 0 {
+        overflow.sort_by(compare_ranked_items);
+        kept_active.extend(overflow.into_iter().take(remaining_active));
+    }
+
+    kept_active.sort_by(compare_ranked_items);
+
+    let mut items = Vec::with_capacity(kept_active.len() + live_budget);
+    items.extend(kept_active.into_iter().map(|entry| entry.item));
+    items.extend(live.into_iter().take(live_budget).map(|entry| entry.item));
     items
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CopySource {
+    Curated,
+    Generated,
 }
 
 struct RankedItem {
@@ -731,31 +788,39 @@ struct RankedItem {
     touched_secs: i64,
     stage: StaffStage,
     kind: StaffWorkKind,
+    copy_source: CopySource,
     dedup: DedupKeys,
     item: StaffItem,
 }
 
 fn project_item(input: &RawStaffTaskInput, now_secs: i64) -> Option<RankedItem> {
     let stage = classify_stage(input, now_secs)?;
-    let title = input
+    let curated_title = input
         .cached_title
         .as_deref()
-        .and_then(sanitize_staff_cached_title)
-        .or_else(|| simplify_staff_title(&input.title))?;
-    let kind = classify_kind(input.bug_hint, &input.title);
-    let area = infer_staff_area(&title);
-    let latest_update = input
+        .and_then(sanitize_staff_cached_title);
+    let curated_update = input
         .cached_update
         .as_deref()
-        .and_then(sanitize_staff_update)
-        .unwrap_or_else(|| generate_latest_update(stage, kind, area, &title));
+        .and_then(sanitize_staff_update);
+    let copy_source = if curated_title.is_some() || curated_update.is_some() {
+        CopySource::Curated
+    } else {
+        CopySource::Generated
+    };
+    let title = curated_title.or_else(|| simplify_staff_title(&input.title))?;
+    let kind = classify_kind(input.bug_hint, &input.title);
+    let area = infer_staff_area(&title);
+    let latest_update =
+        curated_update.unwrap_or_else(|| generate_latest_update(stage, kind, area, &title));
     let received_label = input.created_secs.or(input.touched_secs).map_or_else(
         || "Recently".to_owned(),
         |ts| format_bkk_date_label(ts, now_secs),
     );
     let updated_label = format_relative_time(input.touched_secs, now_secs);
     let timeline = build_timeline(stage, input.created_secs, input.touched_secs, now_secs);
-    let priority_bucket = stage_priority_bucket(stage, kind, input.touched_secs, now_secs);
+    let priority_bucket =
+        stage_priority_bucket(stage, kind, copy_source, input.touched_secs, now_secs);
     let kind_rank = match kind {
         StaffWorkKind::BugFix => 0,
         StaffWorkKind::Improvement => 1,
@@ -768,6 +833,7 @@ fn project_item(input: &RawStaffTaskInput, now_secs: i64) -> Option<RankedItem> 
         touched_secs: input.touched_secs.unwrap_or(0),
         stage,
         kind,
+        copy_source,
         dedup,
         item: StaffItem {
             id: opaque_item_id(area, &title),
@@ -1235,7 +1301,17 @@ fn classify_stage(input: &RawStaffTaskInput, now_secs: i64) -> Option<StaffStage
 
     let step = input.playbook_step.trim().to_ascii_lowercase();
     match state.as_str() {
-        "merged" => Some(StaffStage::AlmostReady),
+        "merged" => {
+            if input.pr_numbers.is_empty()
+                && input.created_secs.is_some_and(|created| {
+                    now_secs.saturating_sub(created) > STALE_UNLINKED_MERGED_SECS
+                })
+            {
+                None
+            } else {
+                Some(StaffStage::AlmostReady)
+            }
+        }
         "review" => {
             if input.pr_presence == PrPresence::Open
                 && input.pr_checks == PrChecksState::Passing
@@ -1307,6 +1383,7 @@ fn classify_kind(bug_hint: BugHint, raw_title: &str) -> StaffWorkKind {
 fn stage_priority_bucket(
     stage: StaffStage,
     kind: StaffWorkKind,
+    copy_source: CopySource,
     touched_secs: Option<i64>,
     now_secs: i64,
 ) -> u8 {
@@ -1320,9 +1397,9 @@ fn stage_priority_bucket(
             StaffWorkKind::BugFix => 2,
             StaffWorkKind::Improvement => 3,
         },
-        StaffStage::Received => match kind {
-            StaffWorkKind::BugFix => 5,
-            StaffWorkKind::Improvement => 6,
+        StaffStage::Received => match copy_source {
+            CopySource::Curated => 5,
+            CopySource::Generated => 6,
         },
         StaffStage::Live => {
             let is_today = touched_secs
@@ -2543,11 +2620,11 @@ mod tests {
     #[test]
     fn active_bugs_are_not_crowded_out_by_many_recent_live_items() {
         let mut inputs = Vec::new();
-        for idx in 1..=40 {
+        for idx in 1..=(MAX_STAFF_ITEMS + 8) {
             let mut live_item =
                 sample_input(&format!("Bug: Hotel voucher print bug {idx}"), "live");
             live_item.live_status = LiveStatus::Live;
-            live_item.touched_secs = Some(NOW - 1_800 - i64::from(idx));
+            live_item.touched_secs = Some(NOW - 1_800 - i64::try_from(idx).unwrap());
             inputs.push(live_item);
         }
         inputs.push(sample_input(
@@ -2994,7 +3071,7 @@ mod tests {
     #[test]
     fn caps_output_to_max_and_deduplicates_identical_titles() {
         let mut inputs = Vec::new();
-        for idx in 1..=45 {
+        for idx in 1..=(MAX_STAFF_ITEMS + 10) {
             inputs.push(sample_input(
                 &format!("Bug: Booking screen option {idx} stays blank"),
                 "building",
@@ -3318,5 +3395,181 @@ mod tests {
                 "expected forbidden jargon detector to reject: {forbidden}"
             );
         }
+    }
+
+    #[test]
+    fn received_items_are_not_starved_by_other_active_stages_and_prioritize_curated_or_fresh() {
+        let mut inputs = Vec::new();
+        for idx in 1..=15 {
+            let mut item = sample_input(
+                &format!("Hotel room allotment notice {idx} updated"),
+                "merged",
+            );
+            item.touched_secs = Some(NOW - 600 - i64::from(idx));
+            inputs.push(item);
+        }
+        for idx in 1..=5 {
+            let mut item =
+                sample_input(&format!("Transfer pickup manifest {idx} checked"), "review");
+            item.pr_presence = PrPresence::Open;
+            item.touched_secs = Some(NOW - 900 - i64::from(idx));
+            inputs.push(item);
+        }
+        for idx in 1..=5 {
+            let mut item = sample_input(
+                &format!("Bug: Invoice credit total {idx} miscalculates"),
+                "building",
+            );
+            item.touched_secs = Some(NOW - 1_200 - i64::from(idx));
+            inputs.push(item);
+        }
+        for idx in 1..=10 {
+            let mut item = sample_input(
+                &format!("Guide schedule export request {idx} logged"),
+                "waiting",
+            );
+            item.touched_secs = Some(NOW - 60 * i64::from(idx));
+            if idx <= 3 {
+                item.cached_title = Some(format!("Curated guide schedule request {idx}"));
+                item.cached_update = Some(
+                    "We logged this guide schedule improvement and queued it for the team."
+                        .to_owned(),
+                );
+            }
+            inputs.push(item);
+        }
+
+        let snapshot = build_staff_status(&inputs, &[], NOW);
+        assert_eq!(snapshot.summary.almost_ready, 15);
+        assert_eq!(snapshot.summary.checking, 5);
+        assert_eq!(snapshot.summary.working, 5);
+        assert!(
+            snapshot.summary.received >= 10,
+            "received items must not be starved: {:?}",
+            snapshot.summary
+        );
+        assert_eq!(snapshot.summary.all, snapshot.items.len());
+
+        let received_titles: Vec<&str> = snapshot
+            .items
+            .iter()
+            .filter(|item| item.stage_key == "received")
+            .map(|item| item.title.as_str())
+            .collect();
+        assert_eq!(received_titles.len(), 10);
+        assert_eq!(
+            &received_titles[..3],
+            &[
+                "Curated guide schedule request 1",
+                "Curated guide schedule request 2",
+                "Curated guide schedule request 3",
+            ]
+        );
+        assert_eq!(received_titles[3], "Guide schedule export request 4 logged");
+        assert_eq!(
+            received_titles[9],
+            "Guide schedule export request 10 logged"
+        );
+    }
+
+    #[test]
+    fn per_stage_floors_prevent_starvation_under_heavy_load_across_all_stages() {
+        let mut inputs = Vec::new();
+        for idx in 1..=25 {
+            inputs.push(sample_input(
+                &format!("Voucher header adjustment {idx} ready"),
+                "merged",
+            ));
+            inputs.push(sample_input(
+                &format!("Bug: Booking rate editor glitch {idx}"),
+                "building",
+            ));
+            let mut checking =
+                sample_input(&format!("Transfer driver note {idx} under check"), "review");
+            checking.pr_presence = PrPresence::Open;
+            inputs.push(checking);
+
+            let mut received = sample_input(
+                &format!("Hotel check-in memo request {idx} logged"),
+                "waiting",
+            );
+            received.touched_secs = Some(NOW - 300 - i64::from(idx) * 60);
+            if idx == 25 {
+                received.cached_title = Some("Curated hotel check-in memo request".to_owned());
+            }
+            inputs.push(received);
+
+            let mut live = sample_input(&format!("Itinerary meal badge {idx} shipped"), "live");
+            live.live_status = LiveStatus::Live;
+            live.touched_secs = Some(NOW - 1_800 - i64::from(idx));
+            inputs.push(live);
+        }
+
+        let snapshot = build_staff_status(&inputs, &[], NOW);
+        assert_eq!(snapshot.items.len(), MAX_STAFF_ITEMS);
+        assert_eq!(snapshot.summary.all, MAX_STAFF_ITEMS);
+        assert_eq!(snapshot.summary.almost_ready, STAGE_FLOOR_ALMOST_READY);
+        assert_eq!(snapshot.summary.working, STAGE_FLOOR_WORKING);
+        assert_eq!(snapshot.summary.checking, STAGE_FLOOR_CHECKING);
+        assert_eq!(snapshot.summary.received, STAGE_FLOOR_RECEIVED);
+        assert_eq!(snapshot.summary.ready, MAX_LIVE_STAFF_ITEMS);
+        assert_eq!(
+            snapshot.summary.almost_ready
+                + snapshot.summary.working
+                + snapshot.summary.checking
+                + snapshot.summary.received
+                + snapshot.summary.ready,
+            snapshot.summary.all
+        );
+        let first_received = snapshot
+            .items
+            .iter()
+            .find(|item| item.stage_key == "received")
+            .expect("at least one received item");
+        assert_eq!(first_received.title, "Curated hotel check-in memo request");
+    }
+
+    #[test]
+    fn stale_pr_less_merged_task_does_not_resurrect_into_almost_ready() {
+        let mut stale_unlinked = sample_input(
+            "Old transfer report column alignment from last month",
+            "merged",
+        );
+        stale_unlinked.created_secs = Some(NOW - 30 * DAY_SECS);
+        stale_unlinked.touched_secs = Some(NOW - HOUR_SECS);
+        stale_unlinked.pr_numbers = Vec::new();
+
+        let mut recent_unlinked =
+            sample_input("Recent voucher print margin fix without link", "merged");
+        recent_unlinked.created_secs = Some(NOW - 3 * DAY_SECS);
+        recent_unlinked.touched_secs = Some(NOW - HOUR_SECS);
+        recent_unlinked.pr_numbers = Vec::new();
+
+        let mut stale_with_unshipped_pr =
+            sample_input("Older hotel room allotment fix awaiting deploy", "merged");
+        stale_with_unshipped_pr.created_secs = Some(NOW - 30 * DAY_SECS);
+        stale_with_unshipped_pr.touched_secs = Some(NOW - HOUR_SECS);
+        stale_with_unshipped_pr.pr_numbers = vec![2950];
+        stale_with_unshipped_pr.live_status = LiveStatus::NotLive;
+
+        let snapshot = build_staff_status(
+            &[stale_unlinked, recent_unlinked, stale_with_unshipped_pr],
+            &[],
+            NOW,
+        );
+        let titles: Vec<&str> = snapshot.items.iter().map(|i| i.title.as_str()).collect();
+        assert!(
+            !titles.contains(&"Old transfer report column alignment from last month"),
+            "stale PR-less merged task must not resurrect: {titles:?}"
+        );
+        assert!(
+            titles.contains(&"Recent voucher print margin fix without link"),
+            "recent PR-less merged task should stay in almost_ready: {titles:?}"
+        );
+        assert!(
+            titles.contains(&"Older hotel room allotment fix awaiting deploy"),
+            "merged task with an unshipped PR should stay in almost_ready: {titles:?}"
+        );
+        assert_eq!(snapshot.summary.almost_ready, 2);
     }
 }
