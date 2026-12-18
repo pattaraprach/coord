@@ -23,7 +23,7 @@ use tokio::net::TcpListener;
 use tower_http::compression::CompressionLayer;
 use tower_http::compression::predicate::{NotForContentType, Predicate as _, SizeAbove};
 
-use crate::owner::artifacts::{ARTIFACT_CSP, ArtifactStore};
+use crate::owner::artifacts::{ARTIFACT_CSP, ArtifactStore, CacheMode};
 use crate::owner::questions;
 use crate::owner::sse::QuestionEventBus;
 use crate::owner::summaries;
@@ -246,6 +246,7 @@ where
     )?;
     let shutdown_bus = question_events.clone();
     let bus = crate::bus_api::BusState::from_env(config.db_path.clone(), Some(owner_key.clone()));
+    let artifacts = ArtifactStore::with_db_path(config.db_path.clone());
     let state = Arc::new(AppState {
         db_path: config.db_path,
         monitor_json_path: config.monitor_json_path,
@@ -256,7 +257,7 @@ where
         allowed_tailscale_hosts,
         allowed_tailscale_users,
         train: TrainReader::from_env(),
-        artifacts: ArtifactStore::from_env(),
+        artifacts,
         question_events,
     });
     axum::serve(
@@ -684,8 +685,21 @@ async fn handle_briefings_read(
     res
 }
 
-async fn handle_files_list(State(state): State<Arc<AppState>>) -> Response {
-    match state.artifacts.list().await {
+#[derive(Debug, Default, serde::Deserialize)]
+struct FilesListQuery {
+    #[serde(default)]
+    refresh: Option<String>,
+}
+
+async fn handle_files_list(
+    State(state): State<Arc<AppState>>,
+    Query(query): Query<FilesListQuery>,
+) -> Response {
+    let mode = match query.refresh.as_deref().map(str::trim) {
+        Some("1" | "true") => CacheMode::Refresh,
+        _ => CacheMode::Cached,
+    };
+    match state.artifacts.list_with_mode(mode).await {
         Some(view) => match serde_json::to_value(view) {
             Ok(body) => json_response(StatusCode::OK, body),
             Err(_) => json_response(

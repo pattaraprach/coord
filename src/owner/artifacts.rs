@@ -12,6 +12,7 @@ use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
+use coord_intake::ReferenceRows;
 use serde::Serialize;
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
@@ -35,6 +36,29 @@ const MAX_BODY_SCAN_CHARS: usize = 16_000;
 const MAX_MARKDOWN_LINE_LEN: usize = 12_000;
 const MAX_REFS_BASE: usize = 12;
 const MAX_REFS_LINKED: usize = 16;
+/// Maximum bytes read from the start of an on-disk HTML file for title/heading/ref indexing.
+const MAX_HTML_HEAD_BYTES: u64 = 8 * 1024;
+/// Maximum bytes read from each sibling markdown or text file for directory ref indexing.
+const MAX_SIBLING_DOC_BYTES: u64 = 16 * 1024;
+/// Maximum sibling markdown/text files inspected per directory.
+const MAX_SIBLING_DOCS_PER_DIR: usize = 3;
+/// Maximum linked reference neighbors retained per key in `catalog.references`.
+const MAX_REF_GRAPH_NEIGHBORS: usize = 32;
+/// Generic leaf directory names that should inherit their parent directory name as group label.
+const GENERIC_ARTIFACT_SUBDIRS: [&str; 12] = [
+    "mockup",
+    "mockups",
+    "preview",
+    "previews",
+    "plan",
+    "plans",
+    "screenshots",
+    "images",
+    "assets",
+    "html",
+    "out",
+    "output",
+];
 
 #[cfg(target_os = "macos")]
 const UNIX_OPEN_FLAGS: i32 = 0x0100 | 0x0004;
@@ -209,17 +233,35 @@ struct CachedCatalog {
     files: BTreeMap<String, IndexedFile>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CacheMode {
+    Cached,
+    Refresh,
+}
+
 #[derive(Debug)]
 pub(crate) struct ArtifactStore {
     fixed_config: Option<ArtifactConfig>,
+    db_path: Option<String>,
     ttl: Duration,
     cache: Mutex<Option<CachedCatalog>>,
 }
 
 impl ArtifactStore {
+    #[cfg(test)]
     pub(crate) fn from_env() -> Self {
         Self {
             fixed_config: None,
+            db_path: None,
+            ttl: CACHE_TTL,
+            cache: Mutex::new(None),
+        }
+    }
+
+    pub(crate) fn with_db_path(db_path: String) -> Self {
+        Self {
+            fixed_config: None,
+            db_path: Some(db_path),
             ttl: CACHE_TTL,
             cache: Mutex::new(None),
         }
@@ -229,12 +271,32 @@ impl ArtifactStore {
     pub(crate) fn with_config(config: ArtifactConfig, ttl: Duration) -> Self {
         Self {
             fixed_config: Some(config),
+            db_path: None,
             ttl,
             cache: Mutex::new(None),
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn with_config_and_db(
+        config: ArtifactConfig,
+        db_path: String,
+        ttl: Duration,
+    ) -> Self {
+        Self {
+            fixed_config: Some(config),
+            db_path: Some(db_path),
+            ttl,
+            cache: Mutex::new(None),
+        }
+    }
+
+    #[cfg(test)]
     pub(crate) async fn list(&self) -> Option<ArtifactCatalogView> {
+        self.list_with_mode(CacheMode::Cached).await
+    }
+
+    pub(crate) async fn list_with_mode(&self, mode: CacheMode) -> Option<ArtifactCatalogView> {
         let config = self
             .fixed_config
             .clone()
@@ -244,7 +306,8 @@ impl ArtifactStore {
             *guard = None;
             return None;
         }
-        let catalog = ensure_cached(&mut guard, config, self.ttl);
+        let catalog =
+            ensure_cached(&mut guard, config, self.db_path.as_deref(), self.ttl, mode).await;
         Some(catalog.view.clone())
     }
 
@@ -262,7 +325,14 @@ impl ArtifactStore {
                 *guard = None;
                 return None;
             }
-            let catalog = ensure_cached(&mut guard, config, self.ttl);
+            let catalog = ensure_cached(
+                &mut guard,
+                config,
+                self.db_path.as_deref(),
+                self.ttl,
+                CacheMode::Cached,
+            )
+            .await;
             catalog.files.get(id).cloned()
         }?;
         let data = read_verified_file(
@@ -284,17 +354,24 @@ impl ArtifactStore {
     }
 }
 
-fn ensure_cached(
-    slot: &mut Option<CachedCatalog>,
+async fn ensure_cached<'a>(
+    slot: &'a mut Option<CachedCatalog>,
     config: ArtifactConfig,
+    db_path: Option<&str>,
     ttl: Duration,
-) -> &CachedCatalog {
-    let needs_refresh = match slot.as_ref() {
-        Some(cached) => cached.config != config || Instant::now() >= cached.expires_at,
-        None => true,
-    };
+    mode: CacheMode,
+) -> &'a CachedCatalog {
+    let needs_refresh = mode == CacheMode::Refresh
+        || match slot.as_ref() {
+            Some(cached) => cached.config != config || Instant::now() >= cached.expires_at,
+            None => true,
+        };
     if needs_refresh {
-        let built = build_index(&config);
+        let reference_rows = match db_path {
+            Some(path) => coord_intake::load_artifact_reference_rows(path).await,
+            None => ReferenceRows::default(),
+        };
+        let built = build_index(&config, &reference_rows);
         *slot = Some(CachedCatalog {
             config,
             expires_at: Instant::now() + ttl,
@@ -338,13 +415,19 @@ struct IndexBuilder {
     metadata_budget: usize,
     task_prefix: String,
     issue_prefix: String,
+    dir_docs: BTreeMap<(SourceKind, String), Vec<String>>,
+    dir_doc_refs: BTreeMap<(SourceKind, String), Vec<String>>,
+    references: BTreeMap<String, Vec<String>>,
 }
 
-fn build_index(config: &ArtifactConfig) -> BuiltIndex {
+fn build_index(config: &ArtifactConfig, reference_rows: &ReferenceRows) -> BuiltIndex {
     let mut builder = IndexBuilder::new(config.clone());
+    builder.references =
+        build_reference_graph(reference_rows, &builder.task_prefix, &builder.issue_prefix);
     builder.resolve_roots();
     builder.scan_owner_questions();
     builder.scan_all_sources();
+    builder.enrich_on_disk_entries();
     builder.group_approved_handoff_images();
     builder.finish()
 }
@@ -359,6 +442,9 @@ impl IndexBuilder {
             metadata_budget: MAX_METADATA_BUDGET,
             task_prefix: validated_prefix("COORD_TASK_PREFIX", "W"),
             issue_prefix: validated_prefix("COORD_ISSUE_PREFIX", "ERP-"),
+            dir_docs: BTreeMap::new(),
+            dir_doc_refs: BTreeMap::new(),
+            references: BTreeMap::new(),
         }
     }
 
@@ -494,6 +580,16 @@ impl IndexBuilder {
     }
 
     fn visit_scanned_file(&mut self, source: SourceKind, rel_path: &str) {
+        if source != SourceKind::Briefs
+            && is_sibling_doc_path(rel_path)
+            && let Some(dir) = rel_dirname(rel_path)
+            && !matches!(dir, "main" | "flows")
+        {
+            self.dir_docs
+                .entry((source, dir.to_owned()))
+                .or_default()
+                .push(rel_path.to_owned());
+        }
         if Path::new(rel_path)
             .extension()
             .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
@@ -501,7 +597,8 @@ impl IndexBuilder {
         {
             self.scan_markdown(source, rel_path);
         } else if source != SourceKind::Briefs
-            && (source == SourceKind::Handoff || is_report_artifact_path(rel_path))
+            && (source == SourceKind::Handoff
+                || is_report_artifact_path(rel_path, &self.task_prefix, &self.issue_prefix))
         {
             self.add_entry(source, rel_path, LinkDetail::default());
         }
@@ -658,10 +755,7 @@ impl IndexBuilder {
         let base = rel_basename(rel_path);
         let stem = base.rsplit_once('.').map_or(base, |(s, _)| s);
         let title = stem.replace(['-', '_'], " ");
-        let group = match rel_dirname(rel_path) {
-            Some(dir) => rel_basename(dir).replace(['-', '_'], " "),
-            None => source.as_str().to_owned(),
-        };
+        let group = derive_group_name(source, rel_path);
         FoundEntry {
             item: ArtifactItem {
                 id: String::new(),
@@ -695,17 +789,9 @@ impl IndexBuilder {
     ) {
         let was_linked = entry.linkage == Linkage::Linked;
         if detail.linkage == Some(Linkage::Linked) {
-            let mut merged = if was_linked {
-                std::mem::take(&mut entry.item.refs)
-            } else {
-                Vec::new()
-            };
-            for r in detail.refs {
-                if !merged.contains(&r) {
-                    merged.push(r);
-                }
-            }
-            merged.truncate(MAX_REFS_LINKED);
+            let previous = std::mem::take(&mut entry.item.refs);
+            let mut merged = if was_linked { previous } else { Vec::new() };
+            merge_refs(&mut merged, detail.refs, MAX_REFS_LINKED);
             entry.item.refs = merged;
             if !was_linked && let Some(group) = detail.group {
                 entry.item.group = group;
@@ -737,6 +823,86 @@ impl IndexBuilder {
                     .insert("An approved preview changed. Verify the current file.".to_owned());
             }
         }
+    }
+
+    fn enrich_on_disk_entries(&mut self) {
+        for docs in self.dir_docs.values_mut() {
+            docs.sort_by(|a, b| {
+                let a_name = rel_basename(a);
+                let b_name = rel_basename(b);
+                sibling_doc_priority(a_name)
+                    .cmp(&sibling_doc_priority(b_name))
+                    .then_with(|| a.cmp(b))
+            });
+            docs.truncate(MAX_SIBLING_DOCS_PER_DIR);
+        }
+        let mut found = std::mem::take(&mut self.found);
+        for entry in found.values_mut() {
+            let Some(fp) = entry.fingerprint else {
+                continue;
+            };
+            let path_refs = extract_refs(&entry.rel_path, &self.task_prefix, &self.issue_prefix);
+            merge_refs(&mut entry.item.refs, path_refs, MAX_REFS_LINKED);
+            if entry.item.kind == ArtifactKind::Html.as_str() {
+                self.enrich_html_entry(entry, fp);
+            }
+            if let Some(dir) = rel_dirname(&entry.rel_path) {
+                let same_dir_refs = self.cached_dir_doc_refs(entry.source, dir);
+                merge_refs(&mut entry.item.refs, same_dir_refs, MAX_REFS_LINKED);
+                if let Some(parent_dir) = rel_dirname(dir) {
+                    let parent_refs = self.cached_dir_doc_refs(entry.source, parent_dir);
+                    merge_refs(&mut entry.item.refs, parent_refs, MAX_REFS_LINKED);
+                }
+            }
+        }
+        self.found = found;
+    }
+
+    fn enrich_html_entry(&mut self, entry: &mut FoundEntry, fp: FileFingerprint) {
+        if self.metadata_budget == 0 {
+            return;
+        }
+        let Some(root) = self.roots.get(&entry.source) else {
+            return;
+        };
+        let Some(bytes) =
+            read_verified_prefix(root, &entry.rel_path, MAX_HTML_HEAD_BYTES, Some(fp))
+        else {
+            return;
+        };
+        self.metadata_budget = self.metadata_budget.saturating_sub(bytes.len());
+        let head = String::from_utf8_lossy(&bytes);
+        let (caption, refs) =
+            extract_html_head_metadata(&head, &self.task_prefix, &self.issue_prefix);
+        if entry.item.caption.is_none() && caption.is_some() {
+            entry.item.caption = caption;
+        }
+        merge_refs(&mut entry.item.refs, refs, MAX_REFS_LINKED);
+    }
+
+    fn cached_dir_doc_refs(&mut self, source: SourceKind, dir: &str) -> Vec<String> {
+        let key = (source, dir.to_owned());
+        if let Some(cached) = self.dir_doc_refs.get(&key) {
+            return cached.clone();
+        }
+        let mut refs = Vec::new();
+        if let (Some(root), Some(docs)) = (self.roots.get(&source), self.dir_docs.get(&key)) {
+            for doc_rel in docs {
+                if self.metadata_budget == 0 {
+                    break;
+                }
+                let Some(bytes) = read_verified_prefix(root, doc_rel, MAX_SIBLING_DOC_BYTES, None)
+                else {
+                    continue;
+                };
+                self.metadata_budget = self.metadata_budget.saturating_sub(bytes.len());
+                let text = String::from_utf8_lossy(&bytes);
+                let extracted = extract_refs(&text, &self.task_prefix, &self.issue_prefix);
+                merge_refs(&mut refs, extracted, MAX_REFS_LINKED);
+            }
+        }
+        self.dir_doc_refs.insert(key, refs.clone());
+        refs
     }
 
     fn group_approved_handoff_images(&mut self) {
@@ -827,7 +993,7 @@ impl IndexBuilder {
                     reports: self.config.reports,
                     handoff: self.config.handoff,
                 },
-                references: BTreeMap::new(),
+                references: self.references,
             },
             files,
         }
@@ -977,6 +1143,36 @@ fn read_verified_file(
     Some(data)
 }
 
+fn read_verified_prefix(
+    root: &Path,
+    rel_path: &str,
+    max_bytes: u64,
+    expected: Option<FileFingerprint>,
+) -> Option<Vec<u8>> {
+    let stat = inspect_file(root, rel_path, PathPolicy::Standard)?;
+    if let Some(exp) = expected
+        && (exp.ino != stat.ino || exp.mtime_ms != stat.mtime_ms || exp.size != stat.size)
+    {
+        return None;
+    }
+    let full = root.join(rel_path);
+    let file = open_nofollow_readonly(&full)?;
+    let actual_meta = file.metadata().ok()?;
+    let actual = fingerprint_of(&actual_meta);
+    if actual.dev != stat.dev
+        || actual.ino != stat.ino
+        || actual.size != stat.size
+        || actual.mtime_ms != stat.mtime_ms
+    {
+        return None;
+    }
+    let to_read = actual.size.min(max_bytes);
+    let cap = usize::try_from(to_read).ok()?;
+    let mut data = Vec::with_capacity(cap);
+    (&file).take(to_read).read_to_end(&mut data).ok()?;
+    Some(data)
+}
+
 fn open_nofollow_readonly(path: &Path) -> Option<File> {
     let mut opts = OpenOptions::new();
     opts.read(true);
@@ -1026,7 +1222,7 @@ fn content_type_for_path(path: &str) -> Option<(&'static str, ArtifactKind)> {
     }
 }
 
-fn is_report_artifact_path(path: &str) -> bool {
+fn is_report_artifact_path(path: &str, task_prefix: &str, issue_prefix: &str) -> bool {
     if Path::new(path)
         .extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("html"))
@@ -1034,13 +1230,27 @@ fn is_report_artifact_path(path: &str) -> bool {
         return true;
     }
     let lower = path.to_ascii_lowercase();
-    if lower.contains("mock") || lower.contains("preview") {
+    if lower.contains("mock")
+        || lower.contains("preview")
+        || lower.contains("design")
+        || lower.contains("screenshot")
+    {
         return true;
     }
     let bytes = lower.as_bytes();
     for (idx, _) in lower.match_indices("plan") {
         if idx == 0 || matches!(bytes[idx - 1], b'/' | b'_' | b'-') {
             return true;
+        }
+    }
+    if let Some(dir) = rel_dirname(path) {
+        for segment in dir.split('/') {
+            let upper = segment.to_ascii_uppercase();
+            if let Some((end, _)) = match_ref_at(&upper, 0, task_prefix, issue_prefix)
+                && (end == upper.len() || !upper.as_bytes()[end].is_ascii_alphanumeric())
+            {
+                return true;
+            }
         }
     }
     false
@@ -1081,13 +1291,431 @@ fn extract_pr_refs(raw: Option<&Value>) -> Vec<String> {
         Some(Value::String(s)) => s.as_str(),
         _ => return Vec::new(),
     };
-    text.split([' ', ','])
+    parse_pr_numbers(text)
+}
+
+fn parse_pr_numbers(text: &str) -> Vec<String> {
+    text.split([' ', ',', ';'])
         .filter_map(|part| {
-            let digits = part.strip_prefix('#').unwrap_or(part);
-            (!digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
-                .then(|| format!("#{digits}"))
+            let trimmed = part.trim();
+            let digits = trimmed.strip_prefix('#').unwrap_or(trimmed);
+            positive_digits_len(digits)
+                .filter(|&len| len == digits.len())
+                .map(|_| format!("#{digits}"))
         })
         .collect()
+}
+
+fn derive_group_name(source: SourceKind, rel_path: &str) -> String {
+    let Some(dir) = rel_dirname(rel_path) else {
+        return source.as_str().to_owned();
+    };
+    let leaf = rel_basename(dir);
+    let chosen = if GENERIC_ARTIFACT_SUBDIRS
+        .iter()
+        .any(|generic| leaf.eq_ignore_ascii_case(generic))
+        && let Some(parent) = rel_dirname(dir)
+    {
+        rel_basename(parent)
+    } else {
+        leaf
+    };
+    chosen.replace(['-', '_'], " ")
+}
+
+fn is_sibling_doc_path(rel_path: &str) -> bool {
+    Path::new(rel_path)
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("txt"))
+}
+
+fn sibling_doc_priority(name: &str) -> u8 {
+    let lower = name.to_ascii_lowercase();
+    if lower == "readme.md" {
+        0
+    } else if lower.contains("note") || lower.contains("plan") || lower.contains("spec") {
+        1
+    } else if Path::new(&lower)
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
+    {
+        2
+    } else {
+        3
+    }
+}
+
+fn merge_refs(target: &mut Vec<String>, extra: impl IntoIterator<Item = String>, limit: usize) {
+    for r in extra {
+        if target.len() >= limit {
+            break;
+        }
+        if !target.contains(&r) {
+            target.push(r);
+        }
+    }
+}
+
+type TaskPrMap = BTreeMap<(String, String), Vec<(i64, String)>>;
+type TaskQuestionMap = BTreeMap<String, Vec<(String, Vec<String>, Vec<String>)>>;
+
+fn build_reference_graph(
+    rows: &ReferenceRows,
+    task_prefix: &str,
+    issue_prefix: &str,
+) -> BTreeMap<String, Vec<String>> {
+    let mut graph: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let prs_by_task = index_prs_by_task(&rows.prs, task_prefix, issue_prefix, &mut graph);
+    let questions_by_task =
+        index_questions_by_task(&rows.questions, task_prefix, issue_prefix, &mut graph);
+    for task in &rows.tasks {
+        link_task_references(
+            task,
+            &prs_by_task,
+            &questions_by_task,
+            task_prefix,
+            issue_prefix,
+            &mut graph,
+        );
+    }
+    graph
+        .into_iter()
+        .filter(|(_, neighbors)| !neighbors.is_empty())
+        .map(|(key, neighbors)| {
+            let bounded: Vec<String> = neighbors
+                .into_iter()
+                .take(MAX_REF_GRAPH_NEIGHBORS)
+                .collect();
+            (key, bounded)
+        })
+        .collect()
+}
+
+fn index_prs_by_task(
+    prs: &[coord_intake::ReferencePrRow],
+    task_prefix: &str,
+    issue_prefix: &str,
+    graph: &mut BTreeMap<String, BTreeSet<String>>,
+) -> TaskPrMap {
+    let mut by_task: TaskPrMap = BTreeMap::new();
+    for pr in prs {
+        if pr.n <= 0 {
+            continue;
+        }
+        let task_key = pr.task.trim().to_ascii_uppercase();
+        if task_key.is_empty() {
+            let pr_token = format!("#{}", pr.n);
+            for r in extract_refs(&pr.title, task_prefix, issue_prefix) {
+                link_pair(graph, &pr_token, &r);
+            }
+        } else {
+            by_task
+                .entry((pr.project.clone(), task_key))
+                .or_default()
+                .push((pr.n, pr.title.clone()));
+        }
+    }
+    by_task
+}
+
+fn index_questions_by_task(
+    questions: &[coord_intake::ReferenceQuestionRow],
+    task_prefix: &str,
+    issue_prefix: &str,
+    graph: &mut BTreeMap<String, BTreeSet<String>>,
+) -> TaskQuestionMap {
+    let mut by_task: TaskQuestionMap = BTreeMap::new();
+    for q in questions {
+        let q_ref = q.item_ref.trim().to_ascii_uppercase();
+        let q_prs = parse_pr_numbers(&q.prs);
+        let q_title_refs = extract_refs(&q.title, task_prefix, issue_prefix);
+        let task_key = q.task_id.trim().to_ascii_uppercase();
+        let mut q_cluster = BTreeSet::new();
+        if !q_ref.is_empty() {
+            q_cluster.insert(q_ref.clone());
+        }
+        for pr_token in &q_prs {
+            q_cluster.insert(pr_token.clone());
+        }
+        if !task_key.is_empty() {
+            q_cluster.insert(task_key.clone());
+            by_task
+                .entry(task_key)
+                .or_default()
+                .push((q_ref, q_prs, q_title_refs.clone()));
+        }
+        for r in &q_title_refs {
+            if !is_task_ref(r, task_prefix) {
+                q_cluster.insert(r.clone());
+            }
+        }
+        link_cluster(graph, &q_cluster);
+    }
+    by_task
+}
+
+fn link_task_references(
+    task: &coord_intake::ReferenceTaskRow,
+    prs_by_task: &TaskPrMap,
+    questions_by_task: &TaskQuestionMap,
+    task_prefix: &str,
+    issue_prefix: &str,
+    graph: &mut BTreeMap<String, BTreeSet<String>>,
+) {
+    let task_id = task.id.trim().to_ascii_uppercase();
+    if task_id.is_empty() {
+        return;
+    }
+    let mut core = BTreeSet::new();
+    let mut related_tasks = BTreeSet::new();
+    core.insert(task_id.clone());
+
+    if let Some(prs) = prs_by_task.get(&(task.project.clone(), task_id.clone())) {
+        for (pr_n, pr_title) in prs {
+            core.insert(format!("#{pr_n}"));
+            classify_task_refs(
+                extract_refs(pr_title, task_prefix, issue_prefix),
+                &task_id,
+                task_prefix,
+                &mut core,
+                &mut related_tasks,
+            );
+        }
+    }
+    for text in [&task.title, &task.next] {
+        classify_task_refs(
+            extract_refs(text, task_prefix, issue_prefix),
+            &task_id,
+            task_prefix,
+            &mut core,
+            &mut related_tasks,
+        );
+    }
+    if let Some(questions) = questions_by_task.get(&task_id) {
+        for (q_ref, q_prs, q_title_refs) in questions {
+            if !q_ref.is_empty() {
+                core.insert(q_ref.clone());
+            }
+            for pr_token in q_prs {
+                core.insert(pr_token.clone());
+            }
+            classify_task_refs(
+                q_title_refs.clone(),
+                &task_id,
+                task_prefix,
+                &mut core,
+                &mut related_tasks,
+            );
+        }
+    }
+    link_cluster(graph, &core);
+    for other_task in related_tasks {
+        link_pair(graph, &task_id, &other_task);
+    }
+}
+
+fn classify_task_refs(
+    refs: Vec<String>,
+    own_task_id: &str,
+    task_prefix: &str,
+    core: &mut BTreeSet<String>,
+    related_tasks: &mut BTreeSet<String>,
+) {
+    for r in refs {
+        if r == own_task_id {
+            continue;
+        }
+        if is_task_ref(&r, task_prefix) {
+            related_tasks.insert(r);
+        } else {
+            core.insert(r);
+        }
+    }
+}
+
+fn is_task_ref(token: &str, task_prefix: &str) -> bool {
+    token
+        .strip_prefix(task_prefix)
+        .and_then(positive_digits_len)
+        .is_some_and(|len| len == token.len().saturating_sub(task_prefix.len()))
+}
+
+fn link_cluster(graph: &mut BTreeMap<String, BTreeSet<String>>, members: &BTreeSet<String>) {
+    if members.len() < 2 {
+        return;
+    }
+    for a in members {
+        for b in members {
+            if a != b {
+                graph.entry(a.clone()).or_default().insert(b.clone());
+            }
+        }
+    }
+}
+
+fn link_pair(graph: &mut BTreeMap<String, BTreeSet<String>>, a: &str, b: &str) {
+    if a.is_empty() || b.is_empty() || a == b {
+        return;
+    }
+    graph.entry(a.to_owned()).or_default().insert(b.to_owned());
+    graph.entry(b.to_owned()).or_default().insert(a.to_owned());
+}
+
+fn extract_html_head_metadata(
+    html: &str,
+    task_prefix: &str,
+    issue_prefix: &str,
+) -> (Option<String>, Vec<String>) {
+    let title = extract_html_tag_text(html, "title");
+    let h1 = extract_html_tag_text(html, "h1");
+    let caption = match (title.as_deref(), h1.as_deref()) {
+        (Some(t), Some(h)) if is_generic_html_title(t) => Some(h.to_owned()),
+        (Some(t), _) => Some(t.to_owned()),
+        (None, Some(h)) => Some(h.to_owned()),
+        (None, None) => None,
+    };
+    let mut refs = Vec::new();
+    for heading in [title.as_deref(), h1.as_deref()].into_iter().flatten() {
+        merge_refs(
+            &mut refs,
+            extract_refs(heading, task_prefix, issue_prefix),
+            MAX_REFS_LINKED,
+        );
+    }
+    let scannable = extract_html_scannable_text(html);
+    merge_refs(
+        &mut refs,
+        extract_refs(&scannable, task_prefix, issue_prefix),
+        MAX_REFS_LINKED,
+    );
+    (caption, refs)
+}
+
+fn is_generic_html_title(title: &str) -> bool {
+    matches!(
+        title.trim().to_ascii_lowercase().as_str(),
+        "" | "document" | "index" | "mockup" | "preview" | "vite app" | "react app" | "untitled"
+    )
+}
+
+fn extract_html_tag_text(html: &str, tag: &str) -> Option<String> {
+    let lower = html.to_ascii_lowercase();
+    let open_needle = format!("<{tag}");
+    let close_needle = format!("</{tag}>");
+    let mut cursor = 0;
+    while let Some(rel) = lower[cursor..].find(&open_needle) {
+        let start = cursor + rel;
+        let after_name = start + open_needle.len();
+        let next_byte = lower.as_bytes().get(after_name).copied();
+        if !matches!(next_byte, Some(b'>' | b' ' | b'\t' | b'\n' | b'\r' | b'/')) {
+            cursor = after_name;
+            continue;
+        }
+        let gt_rel = lower[after_name..].find('>')?;
+        let content_start = after_name + gt_rel + 1;
+        let close_rel = lower[content_start..].find(&close_needle)?;
+        let raw_inner = &html[content_start..content_start + close_rel];
+        let cleaned = sanitize_text(&collapse_whitespace(&decode_html_entities(
+            &strip_html_tags(raw_inner),
+        )));
+        if !cleaned.is_empty() {
+            return Some(cleaned);
+        }
+        cursor = content_start + close_rel + close_needle.len();
+    }
+    None
+}
+
+fn extract_html_scannable_text(html: &str) -> String {
+    let lower = html.to_ascii_lowercase();
+    let mut out = String::with_capacity(html.len().min(4096));
+    let mut i = 0;
+    while i < html.len() {
+        let rest_lower = &lower[i..];
+        if rest_lower.starts_with("<!--") {
+            let body_start = i + 4;
+            if let Some(rel_end) = lower[body_start..].find("-->") {
+                out.push(' ');
+                out.push_str(&html[body_start..body_start + rel_end]);
+                out.push(' ');
+                i = body_start + rel_end + 3;
+            } else {
+                out.push(' ');
+                out.push_str(&html[body_start..]);
+                break;
+            }
+            continue;
+        }
+        if let Some(close_tag) = skip_block_tag(rest_lower) {
+            if let Some(rel_end) = rest_lower.find(close_tag) {
+                i += rel_end + close_tag.len();
+            } else {
+                break;
+            }
+            continue;
+        }
+        if rest_lower.starts_with('<') {
+            if let Some(rel_gt) = html[i..].find('>') {
+                out.push(' ');
+                i += rel_gt + 1;
+            } else {
+                break;
+            }
+            continue;
+        }
+        let next_lt = html[i..].find('<').map_or(html.len(), |rel| i + rel);
+        out.push_str(&html[i..next_lt]);
+        i = next_lt;
+    }
+    decode_html_entities(&out)
+}
+
+fn skip_block_tag(rest_lower: &str) -> Option<&'static str> {
+    for (open, close) in [("<style", "</style>"), ("<script", "</script>")] {
+        if let Some(after) = rest_lower.strip_prefix(open)
+            && matches!(
+                after.as_bytes().first().copied(),
+                Some(b'>' | b' ' | b'\t' | b'\n' | b'\r' | b'/')
+            )
+        {
+            return Some(close);
+        }
+    }
+    None
+}
+
+fn strip_html_tags(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut in_tag = false;
+    for ch in raw.chars() {
+        match ch {
+            '<' => {
+                in_tag = true;
+                out.push(' ');
+            }
+            '>' => in_tag = false,
+            _ if !in_tag => out.push(ch),
+            _ => {}
+        }
+    }
+    out
+}
+
+fn decode_html_entities(raw: &str) -> String {
+    raw.replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&apos;", "'")
+        .replace("&nbsp;", " ")
+        .replace("&mdash;", "—")
+        .replace("&ndash;", "–")
+        .replace("&middot;", "·")
+}
+
+fn collapse_whitespace(raw: &str) -> String {
+    raw.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 fn extract_html_paths(body: &str) -> Vec<String> {
@@ -1209,16 +1837,13 @@ fn extract_refs(raw: &str, task_prefix: &str, issue_prefix: &str) -> Vec<String>
     let mut out = Vec::new();
     let mut i = 0;
     while i < bytes.len() {
-        let prev_blocked = i > 0
-            && (bytes[i - 1].is_ascii_alphanumeric() || matches!(bytes[i - 1], b'_' | b'/' | b'-'));
+        let prev_blocked = i > 0 && bytes[i - 1].is_ascii_alphanumeric();
         if bytes[i].is_ascii()
             && !prev_blocked
-            && let Some(end) = match_ref_at(&upper, i, task_prefix, issue_prefix)
+            && let Some((end, token)) = match_ref_at(&upper, i, task_prefix, issue_prefix)
         {
-            let next_ok =
-                end == bytes.len() || !(bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_');
+            let next_ok = end == bytes.len() || !bytes[end].is_ascii_alphanumeric();
             if next_ok {
-                let token = upper[i..end].to_owned();
                 if !out.contains(&token) {
                     out.push(token);
                     if out.len() >= MAX_REFS_BASE {
@@ -1234,13 +1859,29 @@ fn extract_refs(raw: &str, task_prefix: &str, issue_prefix: &str) -> Vec<String>
     out
 }
 
-fn match_ref_at(text: &str, start: usize, task_prefix: &str, issue_prefix: &str) -> Option<usize> {
+fn match_ref_at(
+    text: &str,
+    start: usize,
+    task_prefix: &str,
+    issue_prefix: &str,
+) -> Option<(usize, String)> {
     let slice = &text[start..];
-    for prefix in [issue_prefix, task_prefix, "#"] {
+    for prefix in [issue_prefix, "ERP-", "ROY-", task_prefix, "#"] {
         if let Some(rest) = slice.strip_prefix(prefix)
             && let Some(digits) = positive_digits_len(rest)
         {
-            return Some(start + prefix.len() + digits);
+            let end = start + prefix.len() + digits;
+            return Some((end, text[start..end].to_owned()));
+        }
+    }
+    if let Some(rest) = slice.strip_prefix("PR") {
+        let (sep_len, after_sep) = match rest.as_bytes().first() {
+            Some(b'-') => (1, &rest[1..]),
+            _ => (0, rest),
+        };
+        if let Some(digits) = positive_digits_len(after_sep) {
+            let end = start + 2 + sep_len + digits;
+            return Some((end, format!("#{}", &after_sep[..digits])));
         }
     }
     if let Some(rest) = slice.strip_prefix("ADR") {
@@ -1249,17 +1890,23 @@ fn match_ref_at(text: &str, start: usize, task_prefix: &str, issue_prefix: &str)
             _ => (0, rest),
         };
         if let Some(digits) = positive_digits_len(after_sep) {
-            return Some(start + 3 + sep_len + digits);
+            let end = start + 3 + sep_len + digits;
+            return Some((end, text[start..end].to_owned()));
         }
     }
-    if let Some(rest) = slice.strip_prefix('T') {
-        let bytes = rest.as_bytes();
-        if bytes.len() >= 6
-            && bytes[..4].iter().all(u8::is_ascii_digit)
-            && bytes[4] == b'.'
-            && let Some(digits) = positive_digits_len(&rest[5..])
+    if let Some(rest) = slice.strip_prefix('T')
+        && let Some(first_digits) = positive_digits_len(rest)
+    {
+        let after_digits = &rest[first_digits..];
+        let (letter_len, after_letter) = match after_digits.as_bytes().first() {
+            Some(b) if b.is_ascii_uppercase() => (1, &after_digits[1..]),
+            _ => (0, after_digits),
+        };
+        if let Some(after_dot) = after_letter.strip_prefix('.')
+            && let Some(sub_digits) = positive_digits_len(after_dot)
         {
-            return Some(start + 1 + 5 + digits);
+            let end = start + 1 + first_digits + letter_len + 1 + sub_digits;
+            return Some((end, text[start..end].to_owned()));
         }
     }
     None
@@ -1448,5 +2095,299 @@ mod tests {
 
         fs::write(&preview_path, b"<h1>Tampered</h1>").expect("tamper");
         assert!(store.read(&approved.id).await.is_none());
+    }
+
+    fn seed_on_disk_fixture(reports: &Path) {
+        for sub in [
+            "w1530-transfer-supplier",
+            "erp-165-cash-advance",
+            "pr-3024",
+            "roy-88_demo",
+            "handling-fee-restyle/mockup",
+            "fx-cleanup-mockup",
+            "main",
+        ] {
+            fs::create_dir_all(reports.join(sub)).expect("mkdir");
+        }
+        let files: &[(&str, &[u8])] = &[
+            (
+                "w1530-transfer-supplier/mockup.html",
+                b"<html><head><title>Transfer Supplier</title></head><body>OK</body></html>",
+            ),
+            ("erp-165-cash-advance/preview.png", b"fake-png-bytes"),
+            ("pr-3024/after-preview.png", b"fake-png-bytes"),
+            (
+                "roy-88_demo/index.html",
+                b"<!doctype html><html><head><title>ROY-88 &middot; Payment review</title>\
+                  <style>.card { color: #111827; background: #333; }</style></head>\
+                  <body><div class=\"pr-4 w-10\"><h1>Spec for W1577 &amp; #3033</h1></div></body></html>",
+            ),
+            (
+                "handling-fee-restyle/README.md",
+                b"# Handling fee restyle\nLinked to W1577, ERP-214, pr-3055 and T1218M.9.\n",
+            ),
+            (
+                "handling-fee-restyle/mockup/Main.dc.html",
+                b"<html><head><title>Document</title></head><body><h1>Handling Fee Mockup</h1></body></html>",
+            ),
+            ("fx-cleanup-mockup/notes.md", b"Notes for W1602 cleanup.\n"),
+            (
+                "fx-cleanup-mockup/FxRule.dc.html",
+                b"<html><body>FX Rule</body></html>",
+            ),
+            ("main/w999.md", b"# W999 unrelated brief\n"),
+            (
+                "main/standalone.html",
+                b"<html><body>Standalone</body></html>",
+            ),
+        ];
+        for (rel, body) in files {
+            fs::write(reports.join(rel), body).expect("write fixture file");
+        }
+    }
+
+    #[tokio::test]
+    async fn on_disk_files_extract_refs_from_paths_html_heads_and_sibling_docs() {
+        let dir = tempdir().expect("tempdir");
+        let reports = dir.path().join("reports");
+        seed_on_disk_fixture(&reports);
+
+        let store = ArtifactStore::with_config(
+            ArtifactConfig {
+                reports: Some(reports.to_string_lossy().into_owned()),
+                handoff: None,
+                briefs: None,
+            },
+            Duration::from_secs(30),
+        );
+        let catalog = store.list().await.expect("catalog");
+        let by_path = |p: &str| {
+            catalog
+                .items
+                .iter()
+                .find(|item| item.path == p)
+                .unwrap_or_else(|| panic!("missing item {p}"))
+        };
+
+        assert_eq!(
+            by_path("reports/w1530-transfer-supplier/mockup.html").refs,
+            vec!["W1530"]
+        );
+        assert_eq!(
+            by_path("reports/erp-165-cash-advance/preview.png").refs,
+            vec!["ERP-165"]
+        );
+        assert_eq!(
+            by_path("reports/pr-3024/after-preview.png").refs,
+            vec!["#3024"]
+        );
+
+        let roy = by_path("reports/roy-88_demo/index.html");
+        assert_eq!(roy.caption.as_deref(), Some("ROY-88 · Payment review"));
+        for expected in ["ROY-88", "W1577", "#3033"] {
+            assert!(roy.refs.iter().any(|r| r == expected), "{:?}", roy.refs);
+        }
+        for forbidden in ["#111827", "#333", "#4"] {
+            assert!(
+                !roy.refs.iter().any(|r| r == forbidden),
+                "unexpected ref {forbidden} in {:?}",
+                roy.refs
+            );
+        }
+
+        let handling = by_path("reports/handling-fee-restyle/mockup/Main.dc.html");
+        assert_eq!(handling.group, "handling fee restyle");
+        assert_eq!(handling.caption.as_deref(), Some("Handling Fee Mockup"));
+        for expected in ["W1577", "ERP-214", "#3055", "T1218M.9"] {
+            assert!(
+                handling.refs.iter().any(|r| r == expected),
+                "expected {expected} in {:?}",
+                handling.refs
+            );
+        }
+        assert_eq!(
+            by_path("reports/fx-cleanup-mockup/FxRule.dc.html").refs,
+            vec!["W1602"]
+        );
+        assert!(by_path("reports/main/standalone.html").refs.is_empty());
+    }
+
+    async fn seed_reference_sqlite(db: &str) {
+        let sync_cmd = serde_json::json!({
+            "kind": "sync_workboard",
+            "project": "rsh-erp",
+            "attempt_at": 1_700_000_000,
+            "completed_at": 1_700_000_001,
+            "prs": [
+                { "n": 3033, "task": "W1577", "title": "ERP-214 Handling fee restyle", "state": "open" },
+                { "n": 3008, "task": "W1530", "title": "Transfer supplier pricing", "state": "open" }
+            ],
+            "tasks": [
+                {
+                    "id": "W1577",
+                    "title": "ERP-214 Handling fee restyle",
+                    "next": "Verify ROY-42 after #3033 lands",
+                    "state": "in-progress"
+                },
+                { "id": "W1530", "title": "Transfer supplier pricing", "next": "", "state": "in-progress" }
+            ]
+        });
+        let sync_reply = coord_intake::administer(db, &sync_cmd.to_string()).await;
+        assert!(sync_reply.succeeded(), "sync failed: {}", sync_reply.json());
+
+        let oq_cmd = serde_json::json!({
+            "kind": "import_owner_work",
+            "project": "rsh-erp",
+            "questions": [
+                {
+                    "ref": "T1218M.9",
+                    "task_id": "W1577",
+                    "prs": "3033",
+                    "title": "Approve handling fee spacing?",
+                    "status": "open",
+                    "created_at": 1_700_000_000,
+                    "updated_at": 1_700_000_001
+                }
+            ]
+        });
+        let oq_reply = coord_intake::administer(db, &oq_cmd.to_string()).await;
+        assert!(
+            oq_reply.succeeded(),
+            "oq import failed: {}",
+            oq_reply.json()
+        );
+    }
+
+    #[tokio::test]
+    async fn catalog_references_populate_bidirectionally_from_sqlite() {
+        let dir = tempdir().expect("tempdir");
+        let reports = dir.path().join("reports");
+        fs::create_dir_all(&reports).expect("mkdir");
+        fs::write(reports.join("demo.html"), b"<h1>Demo</h1>").expect("write html");
+        let db = dir
+            .path()
+            .join("coord.sqlite")
+            .to_string_lossy()
+            .into_owned();
+        seed_reference_sqlite(&db).await;
+
+        let store = ArtifactStore::with_config_and_db(
+            ArtifactConfig {
+                reports: Some(reports.to_string_lossy().into_owned()),
+                handoff: None,
+                briefs: None,
+            },
+            db,
+            Duration::from_secs(30),
+        );
+        let catalog = store.list().await.expect("catalog");
+
+        let expected_w1577: Vec<String> = ["#3033", "ERP-214", "ROY-42", "T1218M.9"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        assert_eq!(catalog.references.get("W1577"), Some(&expected_w1577));
+        for peer in ["#3033", "ERP-214", "ROY-42", "T1218M.9"] {
+            let neighbors = catalog
+                .references
+                .get(peer)
+                .unwrap_or_else(|| panic!("missing peer {peer}"));
+            assert!(
+                neighbors.iter().any(|r| r == "W1577"),
+                "{peer}: {neighbors:?}"
+            );
+            assert!(neighbors.iter().any(|r| r == "#3033") || peer == "#3033");
+        }
+        assert_eq!(
+            catalog.references.get("W1530"),
+            Some(&vec!["#3008".to_owned()])
+        );
+        assert_eq!(
+            catalog.references.get("#3008"),
+            Some(&vec!["W1530".to_owned()])
+        );
+        for (key, neighbors) in &catalog.references {
+            assert!(
+                !neighbors.contains(key),
+                "self-link found for {key}: {neighbors:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn report_images_in_task_issue_or_design_folders_index_and_refresh_bypasses_ttl() {
+        let dir = tempdir().expect("tempdir");
+        let reports = dir.path().join("reports");
+        for sub in [
+            "w1582-field-messages",
+            "erp-214-fee",
+            "billing-design",
+            "checkout/screenshots",
+            "misc",
+        ] {
+            fs::create_dir_all(reports.join(sub)).expect("mkdir");
+        }
+        for rel in [
+            "w1582-field-messages/after.png",
+            "erp-214-fee/card.png",
+            "billing-design/step1.png",
+            "checkout/screenshots/desktop.png",
+            "misc/logo.png",
+        ] {
+            fs::write(reports.join(rel), b"fake-png").expect("write png");
+        }
+
+        let store = ArtifactStore::with_config(
+            ArtifactConfig {
+                reports: Some(reports.to_string_lossy().into_owned()),
+                handoff: None,
+                briefs: None,
+            },
+            Duration::from_secs(300),
+        );
+        let first = store.list().await.expect("initial catalog");
+        let first_paths: Vec<&str> = first.items.iter().map(|i| i.path.as_str()).collect();
+        for expected in [
+            "reports/w1582-field-messages/after.png",
+            "reports/erp-214-fee/card.png",
+            "reports/billing-design/step1.png",
+            "reports/checkout/screenshots/desktop.png",
+        ] {
+            assert!(
+                first_paths.contains(&expected),
+                "expected {expected} in {first_paths:?}"
+            );
+        }
+        assert!(
+            !first_paths.contains(&"reports/misc/logo.png"),
+            "unrelated image should stay excluded: {first_paths:?}"
+        );
+        let w1582 = first
+            .items
+            .iter()
+            .find(|i| i.path == "reports/w1582-field-messages/after.png")
+            .expect("w1582 png");
+        assert_eq!(w1582.refs, vec!["W1582"]);
+
+        fs::write(reports.join("w1582-field-messages/mobile.png"), b"new-png")
+            .expect("write new png");
+        let still_cached = store.list().await.expect("cached catalog");
+        assert!(
+            !still_cached
+                .items
+                .iter()
+                .any(|i| i.path == "reports/w1582-field-messages/mobile.png")
+        );
+
+        let refreshed = store
+            .list_with_mode(CacheMode::Refresh)
+            .await
+            .expect("refreshed catalog");
+        assert!(
+            refreshed
+                .items
+                .iter()
+                .any(|i| i.path == "reports/w1582-field-messages/mobile.png")
+        );
     }
 }

@@ -33,6 +33,7 @@ import { OwnerContext } from "./Owner";
 import { Button } from "./ui/button";
 import { DetailDialog } from "./DetailDialog";
 import { blocked, conflict, failed } from "@/lib/releases";
+import { taskScope } from "@/lib/inventory";
 import type { OwnerWait } from "@/lib/owner-wait";
 import { WaitBadge } from "./WaitBadge";
 
@@ -184,7 +185,7 @@ export function WorkDetail({ task, data }: { task: Task; data: Briefings }) {
       <div className="flex flex-wrap gap-2">
         <PinButton id={task.id} />
       {files && (
-        <Button variant="outline" size="sm" onClick={() => files(task.id)}>
+        <Button variant="outline" size="sm" onClick={() => files(taskScope(task))}>
           <Images />
           Find mockups & plans
         </Button>

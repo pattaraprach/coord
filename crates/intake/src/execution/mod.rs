@@ -47,6 +47,11 @@ pub use owner_summary::{
 mod owner_work_store;
 mod placement;
 pub use placement::placement;
+mod reference_index;
+pub use reference_index::{
+    ReferencePrRow, ReferenceQuestionRow, ReferenceRows, ReferenceTaskRow,
+    load_artifact_reference_rows,
+};
 mod resume;
 mod staff_status_store;
 pub use staff_status_store::{
