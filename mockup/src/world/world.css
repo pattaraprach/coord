@@ -360,6 +360,12 @@
 .guild-fallback {
   bottom: 15%;
   font: 13px system-ui;
+  max-width: 95%;
+  white-space: normal;
+  text-align: center;
+}
+.guild-canvas:has(.guild-fallback) ~ .guild-empty {
+  display: none;
 }
 .guild-worker {
   position: absolute;

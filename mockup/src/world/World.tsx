@@ -17,7 +17,7 @@ import { motionFor, skyAt, type Artisan } from "./state";
 import { Music } from "./Music";
 import Stage from "./Stage";
 
-class Graphics extends Component<{ children: ReactNode }> {
+class Graphics extends Component<{ children: ReactNode; empty: boolean }> {
   state = { failed: false };
   static getDerivedStateFromError() {
     return { failed: true };
@@ -25,7 +25,7 @@ class Graphics extends Component<{ children: ReactNode }> {
   render() {
     return this.state.failed ? (
       <p className="guild-fallback" role="status">
-        3D unavailable · Select a name for worker details
+        3D unavailable · {this.props.empty ? "No artisans reporting yet" : "Select a name for worker details"}
       </p>
     ) : (
       this.props.children
@@ -228,7 +228,7 @@ function World({ workers: described, openRoster, syncCast, truncated, openReport
           <img src={guild.skies.sunrise.image} alt="" />
         </div>
         <div className="guild-canvas">
-          <Graphics>
+          <Graphics empty={workers.length === 0}>
             <Suspense
               fallback={
                 <p role="status" className="guild-fallback">
@@ -316,7 +316,7 @@ function World({ workers: described, openRoster, syncCast, truncated, openReport
         <label title="Auto uses local time, sunrise at 06:00 and twilight at 18:00">
           <SkyIcon />
           <select aria-label="World theme" value={mode} onChange={(e) => setMode(e.target.value)}>
-            <option value="auto">Auto · {sky === "sunrise" ? "Day" : "Night"}</option>
+            <option value="auto">Auto · {local === "sunrise" ? "Day" : "Night"}</option>
             <option value="sunrise">Sunrise</option>
             <option value="twilight">Twilight</option>
           </select>

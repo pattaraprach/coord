@@ -117,6 +117,7 @@ const check = async (page) => {
   await page.waitForSelector('.guild-frame[data-sky=twilight]')
   const evening = await skyMotion()
   await page.getByLabel('World theme').selectOption('sunrise')
+  await page.getByRole('option', {name: 'Auto · Night'}).waitFor({state:'attached'})
   await page.waitForSelector('.guild-frame[data-sky=sunrise]')
   await page.evaluate(() => {
     const start = AudioBufferSourceNode.prototype.start
@@ -361,9 +362,10 @@ const checkIdleBirds = async (page) => {
   const worker = { role: 'builder', state: 'idle', activity: 'Ready' }
   await page.route('**/api/staff-status', (route) => route.fulfill({ json: { workers: [worker, { ...worker, role: 'checker' }, { ...worker, role: 'fixer' }], items: [] } }))
   await page.emulateMedia({ reducedMotion: 'no-preference' })
-  const start = Date.parse('2026-12-18T03:00:00Z')
-  await page.clock.install({ time: new Date(start) })
+  await page.clock.install({ time: new Date('2026-12-18T03:00:00Z') })
   await page.reload()
+  await page.waitForSelector('#workshop-strip .worker-chip')
+  const start = await page.evaluate(() => Date.now())
   await page.click('#appearance')
   await page.click('#world-switch')
   await page.keyboard.press('Escape')

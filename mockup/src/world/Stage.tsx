@@ -114,7 +114,9 @@ function Bird({ seat, animate, button }: { seat: Seat; animate: boolean; button?
     const { walk, target } = trip;
     returning.current = null;
     mixer.uncacheClip(walk.getClip());
-    previous.current = target.reset().fadeIn(0.28).play();
+    target.reset();
+    if (seat.started !== undefined) target.time = Math.max(0, Date.now() - seat.started) / 1000;
+    previous.current = target.fadeIn(0.28).play();
   });
   useLayoutEffect(() => {
     const clip = seat.bird.toLowerCase() + "-" + seat.motion;
