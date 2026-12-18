@@ -820,7 +820,7 @@ fn get_board_enriches_workboard_briefing_workers_and_monitor() {
 
     let briefing = &board["briefing"];
     assert_eq!(briefing["unavailable"], Value::Bool(false));
-    assert_eq!(briefing["hours"], json!([9, 12, 15, 18]));
+    assert_eq!(briefing["hours"], json!([6, 12, 21]));
     assert_eq!(briefing["freshness"]["status"], "ok");
     assert_eq!(briefing["freshness"]["stale"], Value::Bool(false));
     assert_eq!(briefing["freshness"]["synced_at"], now_ms);

@@ -369,12 +369,12 @@ export function Questions() {
         : past.some((r) => rowId(r) === id || r.ref === id)
           ? "history"
           : undefined;
-  const [tab, setTab] = useState<Tab>(() => bucket(selected) ?? "decide");
-  const [seen, setSeen] = useState(selected);
-  if (seen !== selected) {
-    setSeen(selected);
-    const target = bucket(selected);
-    if (target && target !== tab) setTab(target);
+  const target = selected ? bucket(selected) : undefined;
+  const [tab, setTab] = useState<Tab>(() => target ?? "decide");
+  const [routed, setRouted] = useState(() => (target ? selected : ""));
+  if (selected && target && routed !== selected) {
+    setRouted(selected);
+    if (target !== tab) setTab(target);
   }
   const counts: Record<Tab, number> = { decide: decide.length, coordinator: coordinator.length, history: past.length };
   const current = decide.find((d) => d.id === selected) ?? decide.find((d) => d.q.ref === selected) ?? decide[0];
@@ -440,7 +440,7 @@ export function Questions() {
         ))}
       </div>
       {tab === "coordinator" ? (
-        <CoordinatorQueue items={coordinator} />
+        <CoordinatorQueue items={coordinator} focus={selected} />
       ) : tab === "history" ? (
         <HistoryGrid rows={past} focus={selected} />
       ) : !data.checked ? (

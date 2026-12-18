@@ -10,11 +10,14 @@ type Props = {
   children: ReactNode;
   className?: string;
   disabled?: boolean;
+  open?: boolean;
+  defaultOpen?: boolean;
+  onOpenChange?: (open: boolean) => void;
 };
 
-export function DetailDialog({ trigger, title, children, className, disabled }: Props) {
+export function DetailDialog({ trigger, title, children, className, disabled, open, defaultOpen, onOpenChange }: Props) {
   return (
-    <Dialog>
+    <Dialog open={open} defaultOpen={defaultOpen} onOpenChange={onOpenChange}>
       <DialogTrigger disabled={disabled} render={trigger} />
       <DialogContent className={cn("max-h-[90dvh] grid-rows-[auto_minmax(0,1fr)] sm:max-w-2xl", className)}>
         <DialogTitle className="max-h-[25dvh] overflow-auto pr-9 leading-snug [overflow-wrap:anywhere]">

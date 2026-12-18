@@ -5,6 +5,7 @@ import { DetailDialog } from "@/components/DetailDialog";
 import { Preview, Cover } from "@/components/FeatureFiles";
 import type { Item } from "@/lib/inventory";
 import { Answers } from "./state";
+import { actionable, parked } from "./triage";
 
 export function Gallery({
   files,
@@ -71,7 +72,10 @@ export function WorkLinks({ id, title }: { id: string; title: string }) {
   const rows = [
     ...questions
       .filter((q) => q.refs.includes(id))
-      .map((q) => ({ ref: q.ref, label: q.kind === "look" ? "Review" : "Question" })),
+      .map((q) => ({
+        ref: q.ref,
+        label: q.kind === "look" ? "Review" : parked(q) ? "Parked" : actionable(q) ? "Question" : "With coordinator",
+      })),
     ...history.filter((h) => h.question.refs.includes(id)).map((h) => ({ ref: h.ref, label: h.flag || h.stage })),
   ];
   return files.length || rows.length ? (

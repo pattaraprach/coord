@@ -3,7 +3,7 @@ import { DetailDialog } from "./DetailDialog";
 import { DialogClose } from "./ui/dialog";
 import { ChartGantt, Columns3, List, Search, SlidersHorizontal } from "lucide-react";
 import type { Briefings, Task } from "./Briefing";
-import { blocker, WorkItem, stateLabel } from "./WorkItem";
+import { blocker, WorkItem, normalizeWorkState, stateLabel } from "./WorkItem";
 import { WorkGantt } from "./WorkGantt";
 import { Input } from "./ui/input";
 import { Button } from "./ui/button";
@@ -34,7 +34,8 @@ function Board({ rows, data, ghost }: { rows: Task[]; data: Briefings; ghost: (t
     if (!check || (data.latest?.readAt ?? 0) < (check.warnAt ?? check.dueAt)) return Infinity;
     return check.dueAt;
   };
-  const group = (t: Task) => (t.decisionReview ? "Answer recorded" : ghost(t) ? "owner-stale" : t.state);
+  const group = (t: Task) =>
+    t.decisionReview ? "Answer recorded" : ghost(t) ? "owner-stale" : normalizeWorkState(t.state);
   const states = new Set(rows.map(group));
   for (const state of new Set([...Object.keys(lanes), ...states]))
     if (states.has(state))
@@ -76,12 +77,48 @@ function Board({ rows, data, ghost }: { rows: Task[]; data: Briefings; ghost: (t
   );
 }
 
+const presetFilters = new Set([
+  "open",
+  "coordinator",
+  "unassigned",
+  "all",
+  "waiting-owner",
+  "blocked",
+  "building",
+  "review",
+  "waiting",
+  ...Object.keys(lanes),
+]);
+
+function resolveInitialTarget(initial: string, tasks: Task[]) {
+  const trimmed = initial.trim();
+  if (!trimmed) return { view: "Board" as keyof typeof views, filter: "open", term: "", focusTaskId: "" };
+  if (Object.hasOwn(views, trimmed)) {
+    return { view: trimmed as keyof typeof views, filter: "open", term: "", focusTaskId: "" };
+  }
+  const lower = trimmed.toLowerCase();
+  const normalized = normalizeWorkState(trimmed);
+  const exactTask = tasks.find((t) => t.id.toLowerCase() === lower);
+  const isKnownFilter =
+    !exactTask &&
+    !/^W\d+/i.test(trimmed) &&
+    (presetFilters.has(normalized) || tasks.some((t) => normalizeWorkState(t.state) === normalized));
+  if (isKnownFilter) {
+    return { view: "List" as keyof typeof views, filter: normalized, term: "", focusTaskId: "" };
+  }
+  return {
+    view: "List" as keyof typeof views,
+    filter: "all",
+    term: trimmed,
+    focusTaskId: exactTask?.id ?? "",
+  };
+}
+
 export function Tracker({ data, initial }: { data: Briefings; initial: string }) {
-  const [view, setView] = useState<keyof typeof views>(
-    initial === "Gantt" ? "Gantt" : initial && initial !== "Board" ? "List" : "Board",
-  );
-  const [filter, setFilter] = useState(initial && !Object.hasOwn(views, initial) ? initial : "open");
-  const [term, setTerm] = useState("");
+  const target = resolveInitialTarget(initial, data.tasks);
+  const [view, setView] = useState<keyof typeof views>(target.view);
+  const [filter, setFilter] = useState(target.filter);
+  const [term, setTerm] = useState(target.term);
   const open = new Set(data.latest?.nextSteps.map((s) => s.id));
   const groups = new Set([
     "open",
@@ -93,12 +130,20 @@ export function Tracker({ data, initial }: { data: Briefings; initial: string })
     "building",
     "review",
     "waiting",
-    ...data.tasks.map((t) => t.state),
+    ...data.tasks.map((t) => normalizeWorkState(t.state)),
   ]);
   const asked = useAskedTasks();
   const waits = ownerWaits(data.tasks, data.latest?.readAt ?? Date.now(), asked);
   const waitOf = new Map(waits.all.map((w) => [w.task.id, w]));
   const ghost = (t: Task) => waitOf.get(t.id)?.active === false;
+  const needsAttentionIds = new Set(data.latest?.needsAttention ?? []);
+  const coordinatorCheckIds = new Set((data.latest?.coordinatorChecks ?? []).map((c) => c.id));
+  const isCoordinatorCheck = (t: Task) =>
+    (t.clock?.check?.actor !== "owner" &&
+      (t.clock?.check?.dueAt ?? Infinity) <= (data.latest?.readAt ?? 0)) ||
+    coordinatorCheckIds.has(t.id) ||
+    (!t.decisionReview && Boolean(t.clock?.conditions?.some((c) => c.reconciled))) ||
+    needsAttentionIds.has(t.id);
   const needle = term.trim().toLowerCase();
   const matches = (t: Task) =>
     [
@@ -114,17 +159,30 @@ export function Tracker({ data, initial }: { data: Briefings; initial: string })
   const owner = filter === "waiting-owner";
   const ghosts = owner ? waits.stale.filter((w) => matches(w.task)) : [];
   const rows = data.tasks
-    .filter(
-      (t) =>
+    .filter((t) => {
+      const state = normalizeWorkState(t.state);
+      return (
         filter === "all" ||
-        (filter === "unassigned" && open.has(t.id) && !t.who?.trim() && t.state !== "waiting-owner") ||
-        (filter === "coordinator" &&
-          t.clock?.check?.actor !== "owner" &&
-          (t.clock?.check?.dueAt ?? Infinity) <= (data.latest?.readAt ?? 0)) ||
-        (filter === "open" ? open.has(t.id) : filter === "blocked" ? !!blocker(t) : filter === t.state && (!owner || (!t.decisionReview && !ghost(t)))),
-    )
+        (filter === "unassigned" && open.has(t.id) && !t.who?.trim() && state !== "waiting-owner") ||
+        (filter === "coordinator" && isCoordinatorCheck(t)) ||
+        (filter === "open"
+          ? open.has(t.id)
+          : filter === "blocked"
+            ? !!blocker(t)
+            : filter === state && (!owner || (!t.decisionReview && !ghost(t))))
+      );
+    })
     .filter(matches);
-  if (filter === "coordinator") rows.sort((a, b) => (a.clock?.check?.dueAt ?? 0) - (b.clock?.check?.dueAt ?? 0));
+  if (filter === "coordinator") {
+    rows.sort(
+      (a, b) =>
+        (a.clock?.check?.dueAt ?? Infinity) - (b.clock?.check?.dueAt ?? Infinity) ||
+        Number(Boolean(blocker(b))) - Number(Boolean(blocker(a))) ||
+        Date.parse(b.touched) - Date.parse(a.touched),
+    );
+  } else if (target.focusTaskId) {
+    rows.sort((a, b) => Number(b.id === target.focusTaskId) - Number(a.id === target.focusTaskId));
+  }
   return (
     <section className="min-w-0 space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -183,7 +241,7 @@ export function Tracker({ data, initial }: { data: Briefings; initial: string })
         >
           <div className="grid grid-cols-2 gap-1">
             {[...groups]
-              .filter((g) => data.tasks.some((t) => t.state === g))
+              .filter((g) => data.tasks.some((t) => normalizeWorkState(t.state) === g))
               .map((g) => (
                 <DialogClose
                   key={g}
@@ -197,7 +255,9 @@ export function Tracker({ data, initial }: { data: Briefings; initial: string })
                 >
                   {lanes[g] ?? stateLabel(g)}
                   <span className="text-muted-foreground">
-                    {g === "waiting-owner" ? waits.active.length : data.tasks.filter((t) => t.state === g).length}
+                    {g === "waiting-owner"
+                      ? waits.active.length
+                      : data.tasks.filter((t) => normalizeWorkState(t.state) === g).length}
                   </span>
                 </DialogClose>
               ))}
@@ -206,9 +266,11 @@ export function Tracker({ data, initial }: { data: Briefings; initial: string })
       </div>
       {filter === "coordinator" && data.latest && (
         <p className="text-xs text-muted-foreground">
-          {data.latest.coordinatorChecks
+          {data.latest.coordinatorChecks?.length
             ? "Oldest checks first · Time starts when Coord first sees a status. A late check calls for follow-up, not release approval."
-            : "Timing unavailable. Refresh the tracker before assessing delays."}
+            : needsAttentionIds.size > 0
+              ? "Flagged workboard checks needing coordinator or owner attention · matches Reconciliation checks."
+              : "Timing unavailable. Refresh the tracker before assessing delays."}
         </p>
       )}
       {owner && (
@@ -226,7 +288,13 @@ export function Tracker({ data, initial }: { data: Briefings; initial: string })
       ) : (
         <div className="divide-y border-y">
           {rows.map((task) => (
-            <WorkItem key={task.id} task={task} data={data} wait={waitOf.get(task.id)} />
+            <WorkItem
+              key={task.id}
+              task={task}
+              data={data}
+              wait={waitOf.get(task.id)}
+              defaultOpen={Boolean(target.focusTaskId && task.id === target.focusTaskId)}
+            />
           ))}
         </div>
       )}

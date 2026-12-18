@@ -1723,7 +1723,7 @@ fn is_internal_jargon(raw: &str) -> bool {
     {
         return true;
     }
-    INTERNAL_WORD_RE.is_match(raw)
+    INTERNAL_WORD_RE.is_match(raw) || INTERNAL_RELEASE_RE.is_match(raw)
 }
 
 fn strip_technical_tokens(raw: &str) -> String {
@@ -1816,10 +1816,16 @@ fn strip_leading_article(input: &str) -> String {
 }
 
 fn condense_to_limit(input: &str, max_chars: usize) -> String {
-    if input.chars().count() <= max_chars {
-        return input.to_owned();
+    let balanced = strip_unclosed_paren(input);
+    let source = if balanced == input {
+        balanced
+    } else {
+        strip_dangling_tail(&balanced)
+    };
+    if source.chars().count() <= max_chars {
+        return source;
     }
-    let without_aside = strip_trailing_parenthetical(input);
+    let without_aside = strip_trailing_parenthetical(&source);
     if without_aside.chars().count() <= max_chars {
         return without_aside;
     }
@@ -1981,13 +1987,34 @@ fn strip_dangling_tail(input: &str) -> String {
 }
 
 fn clean_clause_tail(input: &str) -> String {
-    let mut current = strip_unclosed_quote(input.trim_end());
+    let balanced = strip_unclosed_paren(input.trim_end());
+    let mut current = strip_unclosed_quote(&balanced);
     current = current
         .trim_end_matches(|ch: char| {
             ch.is_whitespace() || matches!(ch, ':' | '-' | '—' | '–' | ',' | ';' | '.' | '/' | '(')
         })
         .to_owned();
     current
+}
+
+fn strip_unclosed_paren(input: &str) -> String {
+    let mut open_positions: Vec<usize> = Vec::new();
+    for (idx, ch) in input.char_indices() {
+        match ch {
+            '(' => open_positions.push(idx),
+            ')' => {
+                open_positions.pop();
+            }
+            _ => {}
+        }
+    }
+    if let Some(&first_unclosed) = open_positions.first() {
+        let before = input[..first_unclosed].trim_end();
+        if before.chars().count() >= MIN_STAFF_TITLE_CHARS {
+            return before.to_owned();
+        }
+    }
+    input.to_owned()
 }
 
 fn strip_unclosed_quote(input: &str) -> String {
@@ -2013,89 +2040,113 @@ fn strip_unclosed_quote(input: &str) -> String {
     input.to_owned()
 }
 
+const DANGLING_STOP_WORDS: &[&str] = &[
+    "in",
+    "on",
+    "of",
+    "to",
+    "for",
+    "a",
+    "an",
+    "the",
+    "and",
+    "or",
+    "with",
+    "after",
+    "from",
+    "is",
+    "are",
+    "as",
+    "by",
+    "not",
+    "that",
+    "when",
+    "while",
+    "its",
+    "their",
+    "his",
+    "her",
+    "one",
+    "every",
+    "this",
+    "these",
+    "those",
+    "at",
+    "into",
+    "onto",
+    "than",
+    "be",
+    "can",
+    "will",
+    "would",
+    "could",
+    "should",
+    "has",
+    "have",
+    "had",
+    "was",
+    "were",
+    "but",
+    "if",
+    "so",
+    "about",
+    "under",
+    "over",
+    "between",
+    "without",
+    "including",
+    "some",
+    "any",
+    "each",
+    "all",
+    "both",
+    "my",
+    "our",
+    "your",
+    "very",
+    "still",
+    "also",
+    "only",
+    "just",
+    "which",
+    "who",
+    "whose",
+    "where",
+    "during",
+    "before",
+    "until",
+    "through",
+    "per",
+    "outside",
+    "inside",
+    "within",
+    "across",
+    "around",
+    "behind",
+    "below",
+    "above",
+    "against",
+    "among",
+    "along",
+    "toward",
+    "towards",
+    "via",
+    "plus",
+    "maybe",
+    "whether",
+    "because",
+    "unless",
+    "although",
+    "though",
+];
+
 fn is_dangling_stop_word(raw_word: &str) -> bool {
     let trimmed = raw_word.trim_matches(|ch: char| !ch.is_ascii_alphanumeric());
     if trimmed.is_empty() {
         return true;
     }
-    matches!(
-        trimmed.to_ascii_lowercase().as_str(),
-        "in" | "on"
-            | "of"
-            | "to"
-            | "for"
-            | "a"
-            | "an"
-            | "the"
-            | "and"
-            | "or"
-            | "with"
-            | "after"
-            | "from"
-            | "is"
-            | "are"
-            | "as"
-            | "by"
-            | "not"
-            | "that"
-            | "when"
-            | "while"
-            | "its"
-            | "their"
-            | "his"
-            | "her"
-            | "one"
-            | "every"
-            | "this"
-            | "these"
-            | "those"
-            | "at"
-            | "into"
-            | "onto"
-            | "than"
-            | "be"
-            | "can"
-            | "will"
-            | "would"
-            | "could"
-            | "should"
-            | "has"
-            | "have"
-            | "had"
-            | "was"
-            | "were"
-            | "but"
-            | "if"
-            | "so"
-            | "about"
-            | "under"
-            | "over"
-            | "between"
-            | "without"
-            | "including"
-            | "some"
-            | "any"
-            | "each"
-            | "all"
-            | "both"
-            | "my"
-            | "our"
-            | "your"
-            | "very"
-            | "still"
-            | "also"
-            | "only"
-            | "just"
-            | "which"
-            | "who"
-            | "whose"
-            | "where"
-            | "during"
-            | "before"
-            | "until"
-            | "through"
-            | "per"
-    )
+    let lower = trimmed.to_ascii_lowercase();
+    DANGLING_STOP_WORDS.contains(&lower.as_str())
 }
 
 fn has_surviving_jargon(title: &str) -> bool {
@@ -2168,7 +2219,15 @@ const INTERNAL_SUBSTRINGS: &[&str] = &[
     "--waive",
     "capture ui",
     "cli flag",
+    "registry:",
+    "ui standard:",
+    "release 0.",
+    "release to production",
 ];
+
+static INTERNAL_RELEASE_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\brelease\s+v?\d+\.\d+(?:\.\d+)?\b").expect("valid internal release regex")
+});
 
 static INTERNAL_WORD_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
@@ -2351,7 +2410,7 @@ static WORKER_DEFECT_SIGNAL_RE: LazyLock<Regex> = LazyLock::new(|| {
 
 static BUG_SIGNAL_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?i)\b(?:bug|bugfix|hotfix|fix|fixes|fixed|broken|error|errors|crash|crashes|crashing|fails|failing|failed|missing|wrong|cannot|can't|unable|stuck|duplicate|duplicates|blank|freeze|frozen|timeout|mismatch|incorrect|regression|prevent|overlapping)\b",
+        r"(?i)(?:\b(?:bug|bugfix|hotfix|fix|fixes|fixed|broken|error|errors|crash|crashes|crashing|fails|failing|failed|missing|wrong|cannot|can't|unable|stuck|duplicate|duplicates|blank|freeze|frozen|timeout|mismatch|incorrect|regression|prevent|overlapping|misaligned|2x)\b|\b(?:loads?|prints?|saves?|fires?|runs?|sends?|opens?|renders?|calls?|fetches?|submits?|appears?|shows?)\s+twice\b|\b(?:does\s+not|doesn['’]t|do\s+not|don['’]t)\s+(?:line\s+up|work|save|load|open|show|update|match|sync|refresh|clear|close)\b|\bnot\s+lin(?:e|ing)\s+up\b|\blists?\s+every\b.{0,80}\bas\s+needs\s+approval\b)",
     )
     .expect("valid bug signal regex")
 });
@@ -3767,5 +3826,67 @@ mod tests {
         assert_eq!(snapshot.items[0].stage_key, "almost_ready");
         assert_eq!(snapshot.items[0].stage, "On staging");
         assert_eq!(snapshot.items[0].updated_label, "10m ago");
+    }
+
+    #[test]
+    fn filters_registry_release_and_ui_standard_internal_titles() {
+        for raw in [
+            "Registry: after merges sync the lookup table",
+            "Release 0.27.0 to production",
+            "Release 1.4.2 to production",
+            "Prepare release to production checklist",
+            "UI standard: enforce button token spacing",
+        ] {
+            assert_eq!(
+                simplify_staff_title(raw),
+                None,
+                "internal engineering title must be hidden from staff: {raw:?}"
+            );
+            assert_eq!(
+                sanitize_staff_cached_title(raw),
+                None,
+                "cached internal engineering title must be rejected: {raw:?}"
+            );
+        }
+        assert!(
+            simplify_staff_title("Release held hotel room allotments automatically").is_some(),
+            "normal staff wording using 'release' must stay visible"
+        );
+    }
+
+    #[test]
+    fn strips_unclosed_parenthetical_clauses_when_condensing_titles() {
+        let long_title = "Itinerary v5 days for manual custom tour groups (and maybe FIT lines outside standard package templates)";
+        assert_eq!(
+            simplify_staff_title(long_title).as_deref(),
+            Some("Itinerary v5 days for manual custom tour groups")
+        );
+
+        let already_cut =
+            "Itinerary v5 days for manual custom tour groups (and maybe FIT lines outside";
+        assert_eq!(
+            simplify_staff_title(already_cut).as_deref(),
+            Some("Itinerary v5 days for manual custom tour groups")
+        );
+    }
+
+    #[test]
+    fn detects_expanded_bug_signals_for_staff_kind() {
+        for raw in [
+            "Booking editor loads twice on initial open",
+            "Invoice totals column does not line up on print view",
+            "2x hotel pickup charge shown after saving transfer",
+            "Approval screen lists every confirmed booking as Needs approval",
+        ] {
+            assert_eq!(
+                classify_kind(BugHint::Normal, raw),
+                StaffWorkKind::BugFix,
+                "expected BugFix for {raw:?}"
+            );
+        }
+        assert_eq!(
+            classify_kind(BugHint::Normal, "Add quick filter for confirmed bookings"),
+            StaffWorkKind::Improvement
+        );
     }
 }

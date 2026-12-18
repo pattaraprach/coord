@@ -14,6 +14,8 @@ const labels: Record<string, string> = {
   verified: "Verified",
   conflict: "Changed · Review again",
 };
+const toMs = (at: number) => (at > 0 && at < 1e11 ? at * 1000 : at);
+
 export const status = (row: Tracked) => {
   if (row.reviewOutcome)
     return row.reviewOutcome.reference === row.ref ? "Merged" : "Replaced by " + row.reviewOutcome.reference;
@@ -109,13 +111,13 @@ export function Timeline({ row }: { row: Tracked }) {
       <h3 className="font-semibold">Timeline</h3>
       <ol className="space-y-4">
         {[
-          ...row.history,
+          ...row.history.map((h) => ({ ...h, at: toMs(h.at) })),
           ...(row.reviewOutcome ? [{
-            at: row.reviewOutcome.at, stage: status(row),
+            at: toMs(row.reviewOutcome.at), stage: status(row),
             detail: "Coord matched this review to the approved revision on GitHub."
           }] : []),
           ...row.notices.map((n) => ({
-            at: n.at,
+            at: toMs(n.at),
             stage: n.token.startsWith("handoff") ? "Handoff" : "Reminder",
             detail:
               n.state === "sent" ? "Paseo accepted the follow-up." : "Receipt uncertain. Check before retrying.",
@@ -126,6 +128,7 @@ export function Timeline({ row }: { row: Tracked }) {
             <li key={n} className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
               <time className="w-24 shrink-0 text-xs tabular-nums text-muted-foreground">
                 {new Date(e.at).toLocaleString("en-GB", {
+                  timeZone: "Asia/Bangkok",
                   month: "short",
                   day: "numeric",
                   hour: "2-digit",

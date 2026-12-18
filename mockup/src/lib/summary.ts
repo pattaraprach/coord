@@ -653,25 +653,26 @@ export function editionToMarkdown(
   const openCount = reconciled
     ? reconciled.liveOpenCount + reconciled.extraOpenCount
     : edition.decisions.filter((d) => !readStaticResolution(d)).length;
+  const prTag = (pr: number | null | undefined) => (pr && Number(pr) > 0 ? ` (#${pr})` : "");
   const decisionLines =
     reconciled && reconciled.items.length > 0
       ? reconciled.items.map((item) => {
           const d = item.decision;
           if (item.liveStatus === "answered") {
-            return `- **${d.question}** (#${d.pr}) — Answered: ${item.answerLabel ?? "Resolved"}`;
+            return `- **${d.question}**${prTag(d.pr)} — Answered: ${item.answerLabel ?? "Resolved"}`;
           }
           if (item.liveStatus === "closed") {
-            return `- **${d.question}** (#${d.pr}) — Resolved`;
+            return `- **${d.question}**${prTag(d.pr)} — Resolved`;
           }
           if (item.liveStatus === "queued") {
-            return `- **${d.question}** (#${d.pr}) — Queued to send`;
+            return `- **${d.question}**${prTag(d.pr)} — Queued to send`;
           }
-          return `- **${d.question}** (#${d.pr}) — Main recommends ${d.recommendation}`;
+          return `- **${d.question}**${prTag(d.pr)} — Main recommends ${d.recommendation}`;
         })
       : edition.decisions.length > 0
         ? edition.decisions.map((d) => {
             const res = readStaticResolution(d);
-            return `- **${d.question}** (#${d.pr}) — ${res ? res.label : "Main recommends " + d.recommendation}`;
+            return `- **${d.question}**${prTag(d.pr)} — ${res ? res.label : "Main recommends " + d.recommendation}`;
           })
         : ["- Nothing waiting on you."];
   const lines = [

@@ -15,7 +15,7 @@ use serde_json::{Map, Value, json};
 const HOUR_MS: i64 = 3_600_000;
 const DAY_MS: i64 = 24 * HOUR_MS;
 const BANGKOK_OFFSET_MS: i64 = 7 * HOUR_MS;
-const BRIEFING_HOURS: [i64; 4] = [9, 12, 15, 18];
+const BRIEFING_HOURS: [i64; 3] = [6, 12, 21];
 const RECENT_BRIEFINGS_LIMIT: usize = 8;
 const WORKER_FRESH_SECS: i64 = 120;
 const MONITOR_STALE_SECS: i64 = 180;
@@ -101,13 +101,14 @@ async fn enrich_board_at(
     let monitor_state = load_monitor_state(db_path, monitor_json_path);
     let configured = configured_coordinator_source(read_env);
     let monitor = build_monitor(&base_board, &monitor_state, configured.as_deref(), now_secs);
-    let operations = build_operations(&base_board, &monitor_state, &briefing, now_secs);
+    let relay_ids = classify_automated_relays(&base_board);
+    let operations = build_operations(&base_board, &monitor_state, &briefing, &relay_ids, now_secs);
 
     if let Some(obj) = base_board.as_object_mut() {
         obj.insert("operations".to_owned(), operations);
         obj.insert("briefing".to_owned(), briefing.value);
         obj.insert("monitor".to_owned(), monitor);
-        obj.insert("relays".to_owned(), json!([]));
+        obj.insert("relays".to_owned(), json!(relay_ids));
         obj.insert("links".to_owned(), json!([]));
         obj.insert("related".to_owned(), json!({}));
         obj.insert("questionsEnabled".to_owned(), Value::Bool(true));
@@ -663,7 +664,6 @@ fn next_briefing_slot_ms(now_ms: i64) -> i64 {
         BRIEFING_HOURS[0],
         BRIEFING_HOURS[1],
         BRIEFING_HOURS[2],
-        BRIEFING_HOURS[3],
         BRIEFING_HOURS[0] + 24,
     ];
     for hour in candidates {
@@ -717,6 +717,7 @@ fn build_operations(
     base_board: &Value,
     monitor: &MonitorState,
     briefing: &LoadedBriefing,
+    relay_ids: &[i64],
     now_secs: i64,
 ) -> Value {
     let workers = extract_workers(monitor, now_secs);
@@ -729,7 +730,7 @@ fn build_operations(
             .unwrap_or_else(|| json!({})),
         MonitorState::Absent | MonitorState::Corrupt => json!({}),
     };
-    let intake = build_intake(base_board, briefing);
+    let intake = build_intake(base_board, briefing, relay_ids);
 
     let mut ops = Map::new();
     ops.insert("workers".to_owned(), Value::Array(workers));
@@ -925,7 +926,49 @@ fn make_alert(kind: &str, id: &str, actor: &str, action: &str, detail: &str) -> 
     })
 }
 
-fn build_intake(base_board: &Value, briefing: &LoadedBriefing) -> Value {
+fn is_automated_system_message(text: &str) -> bool {
+    let mut trimmed = text.trim_start();
+    if let Some(after_open) = trimmed.strip_prefix("<paseo-system")
+        && let Some(close) = after_open.find('>')
+    {
+        trimmed = after_open[close + 1..].trim_start();
+    }
+    let Some(rest) = trimmed.strip_prefix('[') else {
+        return false;
+    };
+    let Some(end) = rest.find(']') else {
+        return false;
+    };
+    let tag = rest[..end].trim().to_ascii_lowercase();
+    tag == "ledger"
+        || tag.starts_with("ledger ")
+        || tag == "train"
+        || tag.starts_with("train ")
+        || tag.starts_with("coord-")
+        || tag == "owner-answers"
+        || tag.starts_with("owner-answers ")
+        || tag.starts_with("owner-answers-")
+        || tag == "owner-summary"
+        || tag.starts_with("owner-summary ")
+        || tag.starts_with("owner-summary-")
+}
+
+fn classify_automated_relays(base_board: &Value) -> Vec<i64> {
+    let messages = base_board
+        .get("messages")
+        .and_then(Value::as_array)
+        .map_or(&[][..], Vec::as_slice);
+    messages
+        .iter()
+        .filter_map(|msg| {
+            let id = msg.get("id").and_then(Value::as_i64)?;
+            let text = msg.get("text").and_then(Value::as_str)?;
+            is_automated_system_message(text).then_some(id)
+        })
+        .collect()
+}
+
+fn build_intake(base_board: &Value, briefing: &LoadedBriefing, relay_ids: &[i64]) -> Value {
     let mut linked_receipts = BTreeSet::new();
     if let Some(suggestions) = base_board.get("suggestions").and_then(Value::as_array) {
         for suggestion in suggestions {
@@ -939,6 +982,7 @@ fn build_intake(base_board: &Value, briefing: &LoadedBriefing) -> Value {
         }
     }
 
+    let relay_set: BTreeSet<i64> = relay_ids.iter().copied().collect();
     let messages = base_board
         .get("messages")
         .and_then(Value::as_array)
@@ -946,7 +990,7 @@ fn build_intake(base_board: &Value, briefing: &LoadedBriefing) -> Value {
     let remaining: Vec<Value> = messages
         .iter()
         .filter_map(|msg| msg.get("id").and_then(Value::as_i64))
-        .filter(|id| !linked_receipts.contains(id))
+        .filter(|id| !linked_receipts.contains(id) && !relay_set.contains(id))
         .map(|receipt| {
             json!({
                 "receipt": receipt,
@@ -960,7 +1004,7 @@ fn build_intake(base_board: &Value, briefing: &LoadedBriefing) -> Value {
 
     json!({
         "pending": messages.len(),
-        "relays": 0,
+        "relays": relay_set.len(),
         "unresolved": remaining.len(),
         "remaining": remaining,
         "context": [],
@@ -1241,6 +1285,50 @@ mod tests {
         let at_1030_bkk = base_day_utc + 3 * HOUR_MS + 1_800_000;
         let expected_1200_bkk = base_day_utc + 5 * HOUR_MS;
         assert_eq!(next_briefing_slot_ms(at_1030_bkk), expected_1200_bkk);
+        // 15:00 Bangkok (08:00Z) -> next slot is 21:00 Bangkok (14:00Z).
+        let at_1500_bkk = base_day_utc + 8 * HOUR_MS;
+        let expected_2100_bkk = base_day_utc + 14 * HOUR_MS;
+        assert_eq!(next_briefing_slot_ms(at_1500_bkk), expected_2100_bkk);
+    }
+
+    #[test]
+    fn automated_system_messages_classify_as_relays_not_unresolved() {
+        let board = json!({
+            "messages": [
+                { "id": 1, "source": "s", "text": "[ledger] 12 events delivered" },
+                { "id": 2, "source": "s", "text": "[train] PR #42 queued" },
+                { "id": 3, "source": "s", "text": "[coord-checks] 3 open checks, digest abc123" },
+                { "id": 4, "source": "s", "text": "[owner-answers batch=a7960320] 2 owner decision(s)" },
+                { "id": 5, "source": "s", "text": "[coord-platform-update] restarted worker" },
+                { "id": 6, "source": "s", "text": "[coord-platform-rule] policy updated" },
+                { "id": 7, "source": "s", "text": "[coord-followup] reminder sent" },
+                { "id": 8, "source": "s", "text": "[owner-summary-trigger] 12:00 slot" },
+                { "id": 9, "source": "s", "text": "<paseo-system version=\"1\">\n[ledger] wrapped relay\n</paseo-system>" },
+                { "id": 10, "source": "s", "text": "Please fix the booking invoice print layout" },
+                { "id": 11, "source": "s", "text": "[urgent] Customer cannot save transfer pickup time" }
+            ],
+            "suggestions": []
+        });
+        let relays = classify_automated_relays(&board);
+        assert_eq!(relays, vec![1, 2, 3, 4, 5, 6, 7, 8, 9]);
+
+        let briefing = LoadedBriefing {
+            value: json!({}),
+            availability: WorkboardAvailability::Available,
+            freshness_state: "fresh".to_owned(),
+            freshness_status: "ok".to_owned(),
+            freshness_error: None,
+        };
+        let intake = build_intake(&board, &briefing, &relays);
+        assert_eq!(intake["relays"], 9);
+        assert_eq!(intake["unresolved"], 2);
+        let remaining_ids: Vec<i64> = intake["remaining"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|r| r["receipt"].as_i64())
+            .collect();
+        assert_eq!(remaining_ids, vec![10, 11]);
     }
 
     #[test]

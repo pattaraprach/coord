@@ -55,7 +55,14 @@ export function WorkIcon({ task }: { task: Task }) {
   );
 }
 export const label = (task: Task) => task.display?.title || task.title;
-export const stateLabel = (state: string) => (state === "waiting-owner" ? "Needs you" : state.replaceAll("-", " "));
+export const normalizeWorkState = (state: string) =>
+  state.trim().toLowerCase() === "active" ? "building" : state;
+export const stateLabel = (state: string) => {
+  const normalized = normalizeWorkState(state);
+  if (normalized === "waiting-owner") return "Needs you";
+  const text = normalized.replaceAll("-", " ");
+  return text ? text[0].toUpperCase() + text.slice(1) : text;
+};
 export function blocker(task: Task) {
   const pr = task.prs.find(blocked);
   return pr ? (conflict(pr) ? "Conflict" : failed(pr) ? "CI failed" : "Merge blocked") + " · #" + pr.n : "";
@@ -326,12 +333,14 @@ export function WorkItem({
   compact = false,
   decision = false,
   wait,
+  defaultOpen = false,
 }: {
   task: Task;
   data: Briefings;
   compact?: boolean;
   decision?: boolean;
   wait?: OwnerWait;
+  defaultOpen?: boolean;
 }) {
   const desk = useContext(Answers);
   if (compact) return <BoardCard task={task} data={data} />;
@@ -348,6 +357,7 @@ export function WorkItem({
     <div className="py-3">
       <DetailDialog
         title={label(task)}
+        defaultOpen={defaultOpen}
         trigger={
           <button
             type="button"
