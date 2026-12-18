@@ -299,14 +299,17 @@ fn extract_messages(
                 "ambiguous user message".to_owned(),
             ));
         }
-        let text = item
-            .text
-            .as_deref()
-            .filter(|body| !body.trim().is_empty())
-            .ok_or_else(|| PageNormalizeError::HistoryGap("unreadable message".to_owned()))?;
+        let Some(raw_text) = item.text.as_deref() else {
+            return Err(PageNormalizeError::HistoryGap(
+                "unreadable message".to_owned(),
+            ));
+        };
+        if raw_text.trim().is_empty() {
+            continue;
+        }
         messages.push(NormalizedMessage {
             seq: seq_start,
-            text: text.to_owned(),
+            text: raw_text.to_owned(),
         });
     }
     messages.sort_by_key(|msg| msg.seq);
@@ -466,6 +469,54 @@ mod tests {
         )
         .unwrap_err();
         assert!(matches!(err, PageNormalizeError::HistoryGap(_)));
+    }
+
+    #[test]
+    fn skips_empty_or_whitespace_user_messages_without_history_gap() {
+        let mut page = sample_page();
+        page.end_cursor = Some(TimelineCursor {
+            epoch: "e".to_owned(),
+            seq: 14,
+        });
+        page.entries = Some(vec![
+            entry(11, "tool_call"),
+            RawTimelineEntry {
+                seq_start: Some(12),
+                seq_end: Some(12),
+                item: Some(RawTimelineItem {
+                    item_type: Some("user_message".to_owned()),
+                    text: Some(String::new()),
+                }),
+                timestamp: Some("1970-01-01T00:00:46Z".to_owned()),
+            },
+            RawTimelineEntry {
+                seq_start: Some(13),
+                seq_end: Some(13),
+                item: Some(RawTimelineItem {
+                    item_type: Some("user_message".to_owned()),
+                    text: Some("   \n\t ".to_owned()),
+                }),
+                timestamp: Some("1970-01-01T00:00:47Z".to_owned()),
+            },
+            entry(14, "user_message"),
+        ]);
+        let out = normalize_page(
+            &page,
+            &sample_target(),
+            Some(&sample_prior()),
+            50,
+            &sample_agent(),
+        )
+        .expect("empty-text user_message must not poison the timeline as a gap");
+        assert_eq!(out.through, Some(14));
+        assert_eq!(out.activity_at, Some(47));
+        assert_eq!(
+            out.messages,
+            vec![NormalizedMessage {
+                seq: 14,
+                text: "hello".to_owned()
+            }]
+        );
     }
 
     #[test]

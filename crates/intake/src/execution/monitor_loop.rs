@@ -207,6 +207,7 @@ async fn deliver_watch_answers(config: &WatchConfig, now_secs: i64) -> Value {
         .unwrap_or_else(|_| json!({ "error": "invalid answer delivery response" }))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PaseoSyncOutcome {
     Synced,
     Failed,
@@ -227,6 +228,34 @@ fn classify_paseo_sync_reply(reply: &Reply) -> PaseoSyncOutcome {
         Some("unavailable" | "gap") | None => PaseoSyncOutcome::Failed,
         Some(_) => PaseoSyncOutcome::Synced,
     }
+}
+
+/// Maximum number of consecutive timeline pages drained in one watch cycle when catching up.
+const MAX_PASEO_CATCHUP_PAGES: usize = 25;
+
+fn paseo_reply_has_backlog(reply: &Reply) -> bool {
+    reply.succeeded()
+        && serde_json::from_str::<Value>(reply.json())
+            .ok()
+            .and_then(|parsed| parsed.get("feed")?.get("backlog")?.as_bool())
+            .unwrap_or(false)
+}
+
+async fn sync_paseo_until_caught_up(
+    db_path: &str,
+    config: &PaseoSyncConfig,
+    now_secs: i64,
+) -> Reply {
+    let mut last = sync_paseo_session(db_path, config, now_secs).await;
+    for _ in 1..MAX_PASEO_CATCHUP_PAGES {
+        if classify_paseo_sync_reply(&last) != PaseoSyncOutcome::Synced
+            || !paseo_reply_has_backlog(&last)
+        {
+            break;
+        }
+        last = sync_paseo_session(db_path, config, now_secs).await;
+    }
+    last
 }
 
 fn paseo_session_timeout(interval_secs: u64) -> Duration {
@@ -251,7 +280,7 @@ async fn sync_optional_paseo(
         let sync_cfg = PaseoSyncConfig::for_port(port, target);
         if let Ok(reply) = tokio::time::timeout(
             session_timeout,
-            sync_paseo_session(db_path, &sync_cfg, now_secs),
+            sync_paseo_until_caught_up(db_path, &sync_cfg, now_secs),
         )
         .await
         {
