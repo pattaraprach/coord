@@ -2769,10 +2769,10 @@
 
   <dialog id="roster" aria-labelledby="roster-title">
     <div class="story-portrait" id="worker-portrait" aria-hidden="true"></div>
+    <div class="speaker" aria-live="polite"><strong id="worker-name"></strong><span id="worker-status"></span></div>
     <div class="story-page">
       <button class="guild-close" aria-label="Close workshop roster">×</button>
       <div class="worker-speech" aria-live="polite">
-        <div class="speaker"><strong id="worker-name"></strong><span id="worker-status"></span></div>
         <p id="worker-task"></p>
       </div>
       <h2 id="roster-title">Workshop Roster</h2>
@@ -3375,7 +3375,6 @@
 
   {{STAFF:world.js}}
   rosterButton.onclick = () => openWorkshop();
-  $("#roster .guild-close").onclick = () => roster.close();
   roster.addEventListener("close", () => renderArtisans(rosterList, rosterCrew, []));
 
   function mountBird(canvas, role, initial) {
@@ -3848,6 +3847,10 @@
     if (!state.openItemId) {
       return;
     }
+    dismissStory(el.modalBackdrop, finishCloseModal);
+  }
+
+  function finishCloseModal() {
     var closingId = state.openItemId;
     state.openItemId = null;
     el.modalBackdrop.classList.remove("is-open");
@@ -4009,7 +4012,6 @@
   // Boot
   setupAppearance(THEME_STORAGE_KEY, applyTheme);
   setupWorld();
-  $("#themes .guild-close").onclick = () => $("#themes").close();
   spritesReady.then(() => {
     coordinator = mountBird($("#coordinator"),"coordinator","Idling");
     renderWorkshop();

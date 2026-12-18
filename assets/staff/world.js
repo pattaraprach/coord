@@ -160,7 +160,30 @@ sheet.addEventListener("close", () => {
   restoreBoard();
   updateWorld();
 });
-$("#world-return").onclick = () => sheet.close();
+
+function dismissStory(panel, finish) {
+  if (panel.classList.contains("is-leaving")) return;
+  if (!worldEnabled) return finish();
+  panel.classList.add("is-leaving");
+  const exit = panel.getAnimations().find(animation => animation.animationName === "close-ledger");
+  function done() {
+    panel.classList.remove("is-leaving");
+    finish();
+  }
+  if (exit) exit.finished.then(done, done);
+  else done();
+}
+
+for (const panel of [roster, $("#themes"), sheet]) {
+  const dismiss = () => dismissStory(panel, () => panel.close());
+  const button = panel === sheet ? $("#world-return") : panel.querySelector(".guild-close");
+  button.onclick = dismiss;
+  panel.addEventListener("cancel", event => {
+    if (!worldEnabled) return;
+    event.preventDefault();
+    dismiss();
+  });
+}
 
 let loading;
 async function loadWorld() {

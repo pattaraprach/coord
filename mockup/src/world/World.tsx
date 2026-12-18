@@ -216,6 +216,7 @@ function World({ workers: described, openRoster, syncCast, truncated, openReport
         className="guild-frame"
         data-sky={sky}
         data-moving={animate}
+        data-motion-enabled={motionEnabled}
         onPointerMove={(event) => {
           if (!animate || event.pointerType !== "mouse") return;
           const rect = event.currentTarget.getBoundingClientRect();

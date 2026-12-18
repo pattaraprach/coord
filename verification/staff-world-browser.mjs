@@ -222,6 +222,10 @@ const checkCrew = async (page) => {
     node.getAnimations({subtree:true}).some(a => a.playState === 'running' && a.effect.getTiming().iterations === Infinity)
   )
   const working = await animation()
+  const pulse = () => page.locator('#worker-status').evaluate(node =>
+    node.getAnimations({subtree:true}).some(a => a.playState === 'running' && a.effect.getTiming().iterations === Infinity)
+  )
+  const glowing = await pulse()
   const selected = await page.locator('#worker-task').textContent()
   await page.keyboard.press('ArrowLeft')
   const previous = await page.locator('#worker-task').textContent()
@@ -236,13 +240,44 @@ const checkCrew = async (page) => {
       })
   })
   const desktop = await fits()
+  const layout = await page.evaluate(() => {
+    const rect = selector => document.querySelector(selector).getBoundingClientRect()
+    const badge = rect('#roster .speaker')
+    const portrait = rect('#worker-portrait')
+    const list = document.querySelector('#roster-list')
+    list.scrollTop = 0
+    const visible = Array.from(list.children).filter(button =>
+      button.getBoundingClientRect().bottom <= list.getBoundingClientRect().bottom)
+    return badge.top > portrait.top + portrait.height / 2 && badge.right < rect('#roster-list').left &&
+      rect('#worker-task').top < rect('#roster-summary').bottom && visible.length >= 8
+  })
+  await page.waitForFunction(() => {
+    const frame = document.querySelector('.guild-frame')
+    return frame.getBoundingClientRect().top < 0 && !frame.getAnimations().some(a => a.playState === 'running')
+  })
+  const closing = await page.evaluate(() => {
+    const roster = document.querySelector('#roster')
+    const frame = document.querySelector('.guild-frame')
+    const button = roster.querySelector('button.guild-close')
+    button.click()
+    button.click()
+    return roster.open && roster.getAnimations().some(a => a.playState === 'running') &&
+      frame.getAnimations().some(a => a.transitionProperty === 'translate')
+  })
+  await page.waitForSelector('#roster[open]', {state:'detached'})
+  await page.waitForFunction(() => getComputedStyle(document.querySelector('.guild-frame')).translate === 'none')
+  await page.getByRole('button', { name: 'All 20 artisans' }).click()
   await page.emulateMedia({reducedMotion:'reduce'})
   await page.waitForSelector('.guild-frame[data-moving=false]')
-  const reduced = await animation()
+  const reduced = await animation() || await pulse()
   await page.setViewportSize({width:390, height:844})
   await page.waitForFunction(() => document.querySelector('#worker-portrait').getBoundingClientRect().bottom < innerHeight)
   const mobile = await fits()
-  return { stations, mobileStations: await actors.count(), selected, previous, desktop, mobile, working, reduced, canvases: await page.locator('.guild canvas').count() }
+  const immediate = await page.locator('#roster').evaluate(roster => {
+    roster.querySelector('button.guild-close').click()
+    return !roster.open
+  })
+  return { layout, closing, immediate, glowing, stations, mobileStations: await actors.count(), selected, previous, desktop, mobile, working, reduced, canvases: await page.locator('.guild canvas').count() }
 }
 
 const checkRosterSprites = async (page) => {
@@ -463,7 +498,7 @@ try {
     assert.ok(crew.startsWith('{'), crew)
     assert.deepEqual(JSON.parse(crew), {
       stations: 3, mobileStations: 3, selected: 'Workshop task 20', previous: 'Workshop task 19',
-      desktop: true, mobile: true, working: true, reduced: false, canvases: 1,
+      layout: true, closing: true, immediate: true, glowing: true, desktop: true, mobile: true, working: true, reduced: false, canvases: 1,
     })
     await cli('close')
     await cli('open', 'http://127.0.0.1:' + server.address().port)
