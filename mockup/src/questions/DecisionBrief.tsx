@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { ClipboardList, Monitor, PauseCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { DetailDialog } from "@/components/DetailDialog";
@@ -35,9 +36,21 @@ export function decisionFiles(q: Question, catalog?: Item[]) {
   });
 }
 
-export function DecisionBrief({ q, files, token }: { q: Question; files: Item[]; token: string }) {
+export function DecisionBrief({
+  q,
+  files,
+  token,
+  explainerSlot,
+  explainerValid = false,
+}: {
+  q: Question;
+  files: Item[];
+  token: string;
+  explainerSlot?: ReactNode;
+  explainerValid?: boolean;
+}) {
   const { prompt, example, holds, report, builds, isLong } = decisionLayout(q.body);
-  const brief = isLong && q.kind === "q" && !q.external;
+  const brief = !explainerValid && isLong && q.kind === "q" && !q.external;
   const focus = brief && (example ? "How should we handle the repeated wording?" : prompt);
   const missing = q.images.length - files.length;
   return (
@@ -46,37 +59,65 @@ export function DecisionBrief({ q, files, token }: { q: Question; files: Item[];
         <h2 className="question-title">{focus || q.title}</h2>
         {focus && <p className="max-w-[70ch] text-sm text-pretty text-muted-foreground">{q.title}</p>}
       </div>
-      {brief && example && (
-        <div className="space-y-1 rounded-lg bg-muted/70 px-4 py-3">
-          <p className="text-xs font-medium text-muted-foreground">Current wording</p>
-          <blockquote className="question-copy">{example}</blockquote>
-        </div>
-      )}
-      {brief && !focus && report.length > 0 && (
-        <p className="question-copy line-clamp-3">{report[0]}</p>
-      )}
-      {!brief && q.body && <p className="question-copy whitespace-pre-wrap">{q.body}</p>}
-      {brief && holds.map((line,i) => (
-        <p key={i} className="flex items-start gap-2 text-sm font-medium text-pretty text-attention-ink">
-          <PauseCircle className="mt-0.5 size-4 shrink-0" />{line}
-        </p>
-      ))}
-      {(brief || files.length > 0) && (
-        <div className="flex flex-wrap items-center gap-2">
-          <Gallery files={files} token={token} title={q.title} inline={q.kind === "look"} evidence={q.kind === "q"} />
-          {brief && report.length > 0 && (
-            <DetailDialog title={q.title} trigger={
-              <Button size="sm" variant="outline"><ClipboardList />{builds.length ? "QA report" : "Full details"}</Button>
-            }>
-              <DecisionReport lines={report} original={q.body} />
-            </DetailDialog>
+      {explainerSlot}
+      {explainerValid ? (
+        <>
+          {q.body && (
+            <details className="ex-drawer" data-original-body-disclosure>
+              <summary>
+                <span>
+                  <span className="ex-drawer-chevron" aria-hidden>
+                    ▸
+                  </span>
+                  Original coordinator text
+                </span>
+              </summary>
+              <div className="ex-drawer-body">
+                <p className="question-copy m-0 whitespace-pre-wrap text-sm">{q.body}</p>
+              </div>
+            </details>
           )}
-          {brief && builds.length > 0 && (
-            <DetailDialog title="Test build" trigger={<Button size="sm" variant="outline"><Monitor />Test build</Button>}>
-              <div className="question-copy space-y-4">{builds.map((line,i) => <BuildInstructions line={line} key={i} />)}</div>
-            </DetailDialog>
+          {files.length > 0 && (
+            <div className="flex flex-wrap items-center gap-2">
+              <Gallery files={files} token={token} title={q.title} inline={q.kind === "look"} evidence={q.kind === "q"} />
+            </div>
           )}
-        </div>
+        </>
+      ) : (
+        <>
+          {brief && example && (
+            <div className="space-y-1 rounded-lg bg-muted/70 px-4 py-3">
+              <p className="text-xs font-medium text-muted-foreground">Current wording</p>
+              <blockquote className="question-copy">{example}</blockquote>
+            </div>
+          )}
+          {brief && !focus && report.length > 0 && (
+            <p className="question-copy line-clamp-3">{report[0]}</p>
+          )}
+          {!brief && q.body && <p className="question-copy whitespace-pre-wrap">{q.body}</p>}
+          {brief && holds.map((line,i) => (
+            <p key={i} className="flex items-start gap-2 text-sm font-medium text-pretty text-attention-ink">
+              <PauseCircle className="mt-0.5 size-4 shrink-0" />{line}
+            </p>
+          ))}
+          {(brief || files.length > 0) && (
+            <div className="flex flex-wrap items-center gap-2">
+              <Gallery files={files} token={token} title={q.title} inline={q.kind === "look"} evidence={q.kind === "q"} />
+              {brief && report.length > 0 && (
+                <DetailDialog title={q.title} trigger={
+                  <Button size="sm" variant="outline"><ClipboardList />{builds.length ? "QA report" : "Full details"}</Button>
+                }>
+                  <DecisionReport lines={report} original={q.body} />
+                </DetailDialog>
+              )}
+              {brief && builds.length > 0 && (
+                <DetailDialog title="Test build" trigger={<Button size="sm" variant="outline"><Monitor />Test build</Button>}>
+                  <div className="question-copy space-y-4">{builds.map((line,i) => <BuildInstructions line={line} key={i} />)}</div>
+                </DetailDialog>
+              )}
+            </div>
+          )}
+        </>
       )}
       {missing > 0 && (
         <p className="text-sm text-attention-ink" role="status">
