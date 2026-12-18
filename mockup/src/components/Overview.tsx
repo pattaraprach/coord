@@ -13,6 +13,7 @@ import {
   Hammer,
   Waypoints,
   MessageCircle,
+  Newspaper,
   TriangleAlert,
   Ghost,
 } from "lucide-react";
@@ -25,16 +26,6 @@ import { Button } from "./ui/button";
 import { DetailDialog } from "./DetailDialog";
 import { WorkItem, stateLabel, duration } from "./WorkItem";
 import { blocked, conflict, failed, deployed, onMain, open, releaseRows, nextAction } from "@/lib/releases";
-import {
-  Timeline,
-  TimelineContent,
-  TimelineDate,
-  TimelineHeader,
-  TimelineIndicator,
-  TimelineItem,
-  TimelineSeparator,
-  TimelineTitle,
-} from "./reui/timeline";
 
 function HistoryEntry({ report }: { report: Summary }) {
   const groups: [string, number[]][] = [
@@ -95,53 +86,12 @@ function HistoryEntry({ report }: { report: Summary }) {
   );
 }
 
-function BriefingLog({ data }: { data: Briefings }) {
+function BriefingLink({ go }: { go: Navigate }) {
   return (
-    <DetailDialog
-      title="Briefing history · Bangkok"
-      trigger={
-        <Button size="xs" variant="outline">
-          <History />
-          Briefings
-        </Button>
-      }
-    >
-      <p className="mb-3 text-xs text-muted-foreground">Scheduled {data.hours?.map(h => String(h).padStart(2, "0") + ":00").join(" · ")} Bangkok. Each report uses the first successful check in its interval.</p>
-      {data.history.length ? (
-        <Timeline>
-          {data.history.map((r, i) => (
-            <TimelineItem key={r.slot} step={i + 1}>
-              <TimelineHeader>
-                <TimelineDate>{time(r.slot)}</TimelineDate>
-                <TimelineTitle>
-                  {r.nextSteps.length} open · {r.blockers.length} blocked PRs
-                </TimelineTitle>
-              </TimelineHeader>
-              <TimelineIndicator />
-              {i + 1 < data.history.length && <TimelineSeparator />}
-              <TimelineContent>
-                <p className="mb-2 text-xs text-muted-foreground">
-                  {r.comparedAt ? time(r.comparedAt) + " → " : "First snapshot · "}{time(r.readAt)}
-                  {r.readAt - r.slot >= 60000 && " · captured " + duration(r.readAt - r.slot) + " late"}
-                </p>
-                <DetailDialog
-                  title={"Briefing · " + time(r.slot) + " Bangkok"}
-                  trigger={
-                    <Button variant="outline" size="sm">
-                      Read briefing
-                    </Button>
-                  }
-                >
-                  <HistoryEntry report={r} />
-                </DetailDialog>
-              </TimelineContent>
-            </TimelineItem>
-          ))}
-        </Timeline>
-      ) : (
-        <p>No saved briefings yet.</p>
-      )}
-    </DetailDialog>
+    <Button size="xs" variant="outline" onClick={() => go("summary")}>
+      <Newspaper />
+      Briefings
+    </Button>
   );
 }
 
@@ -255,7 +205,7 @@ function SummaryPanel({ data, now, go }: { data: Snapshot; now: number; go: Navi
           })}
           <span className="hidden sm:inline">· {ms >= briefing.next ? "Overdue since" : "Next"} {time(briefing.next)}</span>
         </div>
-        <BriefingLog data={briefing} />
+        <BriefingLink go={go} />
       </div>
       {ms - report.modified > 1800000 && (
         <p role="alert" className="text-xs text-attention-ink">
@@ -525,7 +475,7 @@ export function Dashboard({ data, now, go }: { data: Snapshot; now: number; go: 
         <p role="alert" className="text-sm">
           {briefing ? "Workboard unavailable. Current progress is unknown." : "No workboard comparison available for this project."}
         </p>
-        {briefing && <BriefingLog data={briefing} />}
+        {briefing && <BriefingLink go={go} />}
       </section>
     );
   const rows = releaseRows(briefing);

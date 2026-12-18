@@ -15,7 +15,9 @@ import { Rotation } from "./components/Rotation";
 import { Requests } from "./components/Requests";
 import { Messages } from "./components/Messages";
 import { Dashboard } from "./components/Overview";
+import { SummaryPage } from "./components/SummaryPage";
 import { Tracker } from "./components/WorkViews";
+import type { BriefingsDayResponse } from "./lib/summary";
 import { DetailDialog } from "./components/DetailDialog";
 import { Suggestions } from "@/components/Suggestions";
 import { useEffect, useRef, useState } from "react";
@@ -24,6 +26,7 @@ import { OwnerContext, OwnerDialog, PROXY_AUTH_TOKEN, api, editor, type Action, 
 import { Input } from "@/components/ui/input";
 import {
   LayoutDashboard,
+  Newspaper,
   ListChecks,
   GitPullRequest,
   MessageSquareText,
@@ -92,6 +95,7 @@ function Session({ feed, now, main }: { feed: Feed; now: number; main: boolean }
 
 const pages = [
   ["overview", "Overview", LayoutDashboard],
+  ["summary", "Summary", Newspaper],
   ["questions", "Questions", CircleHelp],
   ["work", "Work", ListChecks],
   ["releases", "Releases", GitPullRequest],
@@ -160,6 +164,7 @@ function Board() {
   }, [notice]);
   const [edit, setEdit] = useState<Editor>();
   const [now, setNow] = useState(current);
+  const [unreadSummary, setUnreadSummary] = useState(0);
   const [view, setView] = useState<{ page: Page; filter: string }>({ page: "overview", filter: "" });
   const go = (page: Page, filter = "") => {
     setView({ page, filter });
@@ -182,6 +187,11 @@ function Board() {
       setNow(current());
       setData(fresh);
       setError("");
+      void api<BriefingsDayResponse>(token, "briefings")
+        .then((res) => {
+          if (request === latest.current) setUnreadSummary(res.unread_today);
+        })
+        .catch(() => {});
     } catch (e) {
       if (request !== latest.current) return;
       if (e instanceof Error && e.message === "Owner key required") {
@@ -309,6 +319,7 @@ function Board() {
     data.questionsUntil <= (now + 3 * 3600) * 1000 ? data.questionsUntil : null;
   const counts = {
     overview: 0,
+    summary: unreadSummary,
     questions: triage(desk.questions, desk.history).decide.length,
     files: 0,
     work: briefing?.latest?.nextSteps.length,
@@ -498,6 +509,16 @@ function Board() {
                 <WorkerStrip data={data} now={now} />
                 {!briefing && <Button variant="outline" onClick={() => go("requests")}>Requests · {counts.requests} open</Button>}
               </>
+            )}
+            {page === "summary" && (
+              <SummaryPage
+                key={workspace?.current ?? "local"}
+                token={key}
+                projectName={project?.name}
+                questionsEnabled={enabled}
+                go={go}
+                onUnreadChange={setUnreadSummary}
+              />
             )}
             {page === "operations" && (
               <>

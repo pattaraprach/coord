@@ -223,8 +223,9 @@ html[data-theme] :focus-visible { outline: 2px solid var(--ring); outline-offset
   padding: clamp(12px, 1.7vw, 30px);
 }
 .coord-page > * + * { margin-top: 16px; }
-.coord-page:not(.overview) { max-width: 1340px; }
-.coord-page:not(.overview) > :where(section,div:not([role]),article) {
+.coord-page:not(.overview, .summary) { max-width: 1340px; }
+.coord-page.summary { max-width: 1360px; padding: clamp(10px, 1.1vw, 14px) clamp(12px, 1.5vw, 22px) 18px; }
+.coord-page:not(.overview, .summary) > :where(section,div:not([role]),article) {
   background: var(--background);
   border: var(--edge);
   border-radius: var(--corner);
@@ -288,4 +289,10 @@ html[data-theme] [role="progressbar"] { border-radius: var(--radius); }
   .coord-page > * + * { margin-top: 12px; }
   .coord-nav { background: var(--background); }
   .coord-nav button { min-height: 48px; }
+}
+@media print {
+  .coord-sidebar, .coord-top { display: none !important; }
+  .coord-shell { display: block !important; background: #fff !important; }
+  .coord-page { max-width: 100% !important; padding: 0 !important; }
+  .coord-panel { box-shadow: none !important; break-inside: avoid; }
 }
