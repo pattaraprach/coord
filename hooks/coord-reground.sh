@@ -1,0 +1,128 @@
+#!/usr/bin/env bash
+# SessionStart hook (covers startup, resume, and post-compaction).
+# Queries COORD_DB in read-only mode and emits a <=80-token state card.
+# Fails open (exit 0 silently) if DB or python3 is unavailable.
+set -uo pipefail
+
+DB="${COORD_DB:-/var/lib/coord/coord.sqlite}"
+[ -f "$DB" ] || exit 0
+command -v python3 >/dev/null 2>&1 || exit 0
+
+PY_CODE=$(cat <<'PY'
+import datetime
+import json
+import os
+import sqlite3
+import sys
+import urllib.parse
+
+db_path = sys.argv[1]
+
+ev = "SessionStart"
+try:
+    raw = sys.stdin.read()
+    if raw.strip():
+        data = json.loads(raw)
+        if isinstance(data, dict) and data.get("hook_event_name"):
+            ev = str(data["hook_event_name"])
+except Exception:
+    pass
+
+try:
+    uri = f"file:{urllib.parse.quote(os.path.abspath(db_path))}?mode=ro"
+    conn = sqlite3.connect(uri, uri=True, timeout=0.5)
+except Exception:
+    sys.exit(0)
+
+
+def query_all(sql: str, params: tuple = ()) -> list[tuple]:
+    try:
+        return conn.execute(sql, params).fetchall()
+    except sqlite3.Error:
+        return []
+
+
+def parse_now_utc() -> datetime.datetime:
+    override = os.environ.get("COORD_NOW_UTC", "").strip()
+    if override:
+        try:
+            if override.isdigit():
+                return datetime.datetime.fromtimestamp(int(override), tz=datetime.timezone.utc)
+            iso = override[:-1] + "+00:00" if override.endswith("Z") else override
+            dt = datetime.datetime.fromisoformat(iso)
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=datetime.timezone.utc)
+            return dt.astimezone(datetime.timezone.utc)
+        except Exception:
+            pass
+    return datetime.datetime.now(datetime.timezone.utc)
+
+
+lines: list[str] = []
+
+# 1. Pending owner answer items
+pending_answers = query_all(
+    "SELECT batch, ref, stage FROM answer_items "
+    "WHERE stage IN ('sent', 'ack', 'progress') "
+    "ORDER BY at DESC LIMIT 6"
+)
+if pending_answers:
+    items = ", ".join(f"{b}/{r}({s})" for b, r, s in pending_answers)
+    lines.append(f"Pending answers ({len(pending_answers)}): {items}")
+
+# 2. Open owner questions count
+open_oq_rows = query_all("SELECT COUNT(*) FROM owner_questions WHERE status = 'open'")
+open_oq = open_oq_rows[0][0] if open_oq_rows else 0
+if open_oq:
+    lines.append(f"Open OQs: {open_oq}")
+
+# 3. Unstaffed building tasks
+unstaffed = query_all(
+    "SELECT id FROM tracker_tasks "
+    "WHERE state = 'building' AND trim(who) = '' "
+    "ORDER BY id ASC LIMIT 6"
+)
+if unstaffed:
+    ids = ", ".join(r[0] for r in unstaffed)
+    lines.append(f"Unstaffed building: {ids}")
+
+# 4. Owner summaries (Asia/Bangkok slots: 06:00, 12:00, 21:00)
+bkk = datetime.timezone(datetime.timedelta(hours=7))
+now_bkk = parse_now_utc().astimezone(bkk)
+today_str = now_bkk.strftime("%Y-%m-%d")
+hhmm = now_bkk.strftime("%H:%M")
+passed_slots = [s for s in ("06:00", "12:00", "21:00") if s <= hhmm]
+
+latest_rows = query_all(
+    "SELECT date, slot FROM owner_summaries "
+    "WHERE status = 'published' "
+    "ORDER BY date DESC, slot DESC LIMIT 1"
+)
+today_pub = {
+    r[0]
+    for r in query_all(
+        "SELECT slot FROM owner_summaries WHERE date = ? AND status = 'published'",
+        (today_str,),
+    )
+}
+missing_slots = [s for s in passed_slots if s not in today_pub]
+
+if latest_rows or missing_slots:
+    summary_parts: list[str] = []
+    if latest_rows:
+        summary_parts.append(f"latest {latest_rows[0][0]} {latest_rows[0][1]}")
+    if missing_slots:
+        summary_parts.append("missing today: " + ", ".join(missing_slots))
+    lines.append("Summary: " + "; ".join(summary_parts))
+
+conn.close()
+
+lines.append("Coord skill: skills/coord/SKILL.md (+ vps.md).")
+out = "\n".join(lines)
+
+print(json.dumps({"hookSpecificOutput": {"hookEventName": ev, "additionalContext": out}}))
+sys.exit(0)
+PY
+)
+
+exec python3 -c "$PY_CODE" "$DB"
