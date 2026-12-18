@@ -20,7 +20,7 @@ import { Tracker } from "./components/WorkViews";
 import type { BriefingsDayResponse } from "./lib/summary";
 import { DetailDialog } from "./components/DetailDialog";
 import { Suggestions } from "@/components/Suggestions";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { OwnerContext, OwnerDialog, PROXY_AUTH_TOKEN, api, editor, type Action, type Editor } from "@/components/Owner";
 import { Input } from "@/components/ui/input";
@@ -47,15 +47,28 @@ restoreTheme();
 
 const current = () => Math.floor(Date.now() / 1000);
 const stale = (at: number | null, now: number) => at === null || at - now > 30 || now - at > 240;
+const SILENT_MIN_GAP_MS = 1200;
+
+function feedStatusLabel(signal: string, liveAction?: string | null): string {
+  if (signal === "running") {
+    const action = liveAction?.trim();
+    return action || "Working";
+  }
+  if (signal === "idle") return "Idle";
+  const text = words(signal);
+  return text ? text[0].toUpperCase() + text.slice(1) : text;
+}
+
 function Session({ feed, now, main }: { feed: Feed; now: number; main: boolean }) {
   const signal = stale(feed.observed_at, now) ? "stale" : feed.signal;
   const active = signal === "running" || signal === "idle";
+  const statusLabel = feedStatusLabel(signal, feed.liveAction);
   return (
     <li className="flex min-w-0 items-center gap-2 border-b py-3">
       {active && main ? (
         <CoordinatorIcon signal={signal} />
       ) : active ? (
-        <WorkerIcon state={signal === "running" ? "running" : "held"} label={words(signal)} />
+        <WorkerIcon state={signal === "running" ? "running" : "held"} label={statusLabel} />
       ) : (
         <span className="grid h-12 w-14 shrink-0 place-items-center text-muted-foreground">
           <Radio size={18} />
@@ -69,8 +82,10 @@ function Session({ feed, now, main }: { feed: Feed; now: number; main: boolean }
           <Badge
             size="sm"
             variant={signal === "running" ? "success-light" : signal === "idle" ? "secondary" : "warning-light"}
+            className="max-w-full min-w-0"
+            title={statusLabel}
           >
-            {words(signal)}
+            <span className="truncate">{statusLabel}</span>
           </Badge>
         </div>
         <p className="mt-1 text-xs text-muted-foreground tabular">
@@ -163,6 +178,10 @@ function Board() {
     return () => window.clearTimeout(timer);
   }, [notice]);
   const [edit, setEdit] = useState<Editor>();
+  const editRef = useRef<Editor | undefined>(edit);
+  editRef.current = edit;
+  const keyRef = useRef(key);
+  keyRef.current = key;
   const [now, setNow] = useState(current);
   const [unreadSummary, setUnreadSummary] = useState(0);
   const [briefingsDay, setBriefingsDay] = useState<BriefingsDayResponse | null>(null);
@@ -175,31 +194,64 @@ function Board() {
     setView((prev) => ({ page, filter, nav: prev.nav + 1 }));
     window.scrollTo(0, 0);
   };
-  const enabled=!!key&&!!data?.questionsEnabled
-  const desk=useAnswers(enabled?key:"",go)
-  const queued = enabled && desk.queue.length > 0;
   const latest = useRef(0);
-  const load = async (token: string, silentOnUnauthorized = false) => {
+  const latestManual = useRef(0);
+  const manualInFlight = useRef(false);
+  const silentInFlight = useRef(false);
+  const lastSilentAt = useRef(0);
+  const silentTimer = useRef<number | undefined>(undefined);
+  const loadRef = useRef<(token: string, silentOnUnauthorized?: boolean, silent?: boolean) => Promise<void>>(
+    async () => {},
+  );
+  const load = async (token: string, silentOnUnauthorized = false, silent = false) => {
+    if (silent) {
+      if (!token || document.hidden || editRef.current || document.querySelector('[role="dialog"]')) return;
+      const nowMs = Date.now();
+      const elapsed = nowMs - lastSilentAt.current;
+      if (manualInFlight.current || silentInFlight.current || elapsed < SILENT_MIN_GAP_MS) {
+        if (silentTimer.current === undefined) {
+          const delay = Math.max(200, SILENT_MIN_GAP_MS - elapsed);
+          silentTimer.current = window.setTimeout(() => {
+            silentTimer.current = undefined;
+            const currentKey = keyRef.current;
+            if (currentKey) void loadRef.current(currentKey, false, true);
+          }, delay);
+        }
+        return;
+      }
+      lastSilentAt.current = nowMs;
+      silentInFlight.current = true;
+    } else {
+      if (silentTimer.current !== undefined) {
+        window.clearTimeout(silentTimer.current);
+        silentTimer.current = undefined;
+      }
+      manualInFlight.current = true;
+      setLoading(true);
+    }
     const request = ++latest.current;
-    setLoading(true);
+    if (!silent) latestManual.current = request;
     try {
       const fresh = await api<Snapshot>(token, "board");
       if (request !== latest.current) return;
+      if (silent && (document.hidden || editRef.current || document.querySelector('[role="dialog"]'))) return;
       const route = location.pathname.match(/^\/p\/([a-z][a-z0-9-]*)\/$/);
       if (route && fresh.workspace?.current !== route[1]) throw new Error("Project mismatch. Reopen the workspace.");
       remember(token, fresh);
-      if (token !== key) setKey(token);
+      if (token !== keyRef.current) setKey(token);
       setNow(current());
       setData(fresh);
       setError("");
-      void api<BriefingsDayResponse>(token, "briefings")
-        .then((res) => {
-          if (request === latest.current) {
-            setUnreadSummary(res.unread_today);
-            setBriefingsDay(res);
-          }
-        })
-        .catch(() => {});
+      if (!silent) {
+        void api<BriefingsDayResponse>(token, "briefings")
+          .then((res) => {
+            if (request === latestManual.current) {
+              setUnreadSummary(res.unread_today);
+              setBriefingsDay(res);
+            }
+          })
+          .catch(() => {});
+      }
     } catch (e) {
       if (request !== latest.current) return;
       if (e instanceof Error && e.message === "Owner key required") {
@@ -211,11 +263,32 @@ function Board() {
           return;
         }
       }
-      setError(e instanceof Error ? e.message : "Refresh failed.");
+      if (!silent) setError(e instanceof Error ? e.message : "Refresh failed.");
     } finally {
-      if (request === latest.current) setLoading(false);
+      if (silent) {
+        silentInFlight.current = false;
+      } else if (request === latestManual.current) {
+        manualInFlight.current = false;
+        setLoading(false);
+      }
     }
   };
+  loadRef.current = load;
+  useEffect(() => {
+    return () => {
+      if (silentTimer.current !== undefined) {
+        window.clearTimeout(silentTimer.current);
+        silentTimer.current = undefined;
+      }
+    };
+  }, []);
+  const onBoardEvent = useCallback(() => {
+    const currentKey = keyRef.current;
+    if (currentKey) void loadRef.current(currentKey, false, true);
+  }, []);
+  const enabled = !!key && !!data?.questionsEnabled;
+  const desk = useAnswers(enabled ? key : "", go, onBoardEvent);
+  const queued = enabled && desk.queue.length > 0;
   const probedProxy = useRef(false);
   useEffect(() => {
     if (key && !latest.current) {
@@ -348,6 +421,7 @@ function Board() {
     ? configured
     : feeds.find((feed) => watching.includes(feed.source) && live(feed)) ?? feeds.find(live) ?? configured;
   const coordinatorSignal = coordinator && (stale(coordinator.observed_at, now) ? "stale" : coordinator.signal);
+  const coordinatorStatus = coordinatorSignal ? feedStatusLabel(coordinatorSignal, coordinator?.liveAction) : "";
   const previous = feeds.filter((f) => !watching.includes(f.source));
   const sessions = (
     <>
@@ -444,11 +518,20 @@ function Board() {
           </nav>
           <div className="mt-auto hidden px-4 pb-5 md:block">
             {page !== "operations" && coordinatorSignal && (
-              <button onClick={() => go("operations")} className="flex w-full items-center gap-2 border-b py-3 text-left">
+              <button
+                onClick={() => go("operations")}
+                className="flex w-full min-w-0 items-center gap-2 border-b py-3 text-left"
+                title={`Coordinator · ${coordinatorStatus}`}
+              >
                 {coordinatorSignal === "running" || coordinatorSignal === "idle"
                   ? <CoordinatorIcon signal={coordinatorSignal} />
-                  : <Radio size={18}/>}
-                <span className="text-xs font-medium">Coordinator<span className="block capitalize text-muted-foreground">{words(coordinatorSignal)}</span></span>
+                  : <Radio size={18} className="shrink-0" />}
+                <span className="min-w-0 flex-1 text-xs font-medium">
+                  Coordinator
+                  <span className="block truncate text-muted-foreground" title={coordinatorStatus}>
+                    {coordinatorStatus}
+                  </span>
+                </span>
               </button>
             )}
             <p className="mt-4 text-xs text-muted-foreground">{key ? "Private workspace" : "Read-only snapshot"}</p>

@@ -5421,6 +5421,7 @@ export function player(canvas, role, initial, readout, { trigger = canvas, pause
     searchQuery: "",
     items: [],
     summary: null,
+    coordinator: null,
     workers: [],
     workersActive: null,
     swallowSeq: 0,
@@ -6244,21 +6245,59 @@ function setupWorld() {
     return bird;
   }
 
+  function resolveCoordinatorWorking(s) {
+    if (s && s.coordinator && typeof s.coordinator.state === "string") {
+      var cState = s.coordinator.state.trim().toLowerCase();
+      if (cState === "working" || cState === "blocked") return true;
+      if (cState === "idle") return false;
+    }
+    var workers = s && Array.isArray(s.workers) ? s.workers : [];
+    var active = (s && typeof s.workersActive === "number")
+      ? s.workersActive
+      : workers.filter(function (w) { return w && w.working; }).length;
+    return active > 0;
+  }
+
+  function resolveCoordinatorMode(s, quietSinceMs, nowMs) {
+    if (resolveCoordinatorWorking(s)) return "Working";
+    var since = typeof quietSinceMs === "number" ? quietSinceMs : nowMs;
+    return (nowMs - since) >= QUIET_MS ? "Slacking" : "Idling";
+  }
+
+  function resolveCoordinatorLabel(s, working) {
+    var c = s && s.coordinator && typeof s.coordinator === "object" ? s.coordinator : null;
+    var action = c && typeof c.live_action === "string" ? c.live_action.trim() : "";
+    if (working) {
+      if (action) return "Coordinator · " + action;
+      if (c && c.state === "blocked") return "Coordinator · Waiting";
+      return "Coordinator · Working";
+    }
+    return "Coordinator · Resting";
+  }
+
   function renderWorkshop() {
     if (!state.hasLoadedOnce) return;
     const active = state.workersActive ?? state.workers.filter(w => w.working).length;
     el.workshopActiveLabel.textContent = active ? active + (active === 1 ? " artisan active" : " artisans active") : "Workshop resting";
     updateWorld();
+    const coordWorking = resolveCoordinatorWorking(state);
+    const coordEl = $("#coordinator");
+    if (coordEl) {
+      const coordLabel = resolveCoordinatorLabel(state, coordWorking);
+      coordEl.setAttribute("aria-label", coordLabel);
+      coordEl.title = coordLabel;
+    }
     if (!coordinator) return;
     clearTimeout(quietTimer);
-    quietSince = active ? null : quietSince ?? Date.now();
-    const remaining = active ? 0 : QUIET_MS - (Date.now() - quietSince);
-    coordinator.set(active ? "Working" : remaining > 0 ? "Idling" : "Slacking");
+    const nowMs = Date.now();
+    quietSince = coordWorking ? null : quietSince ?? nowMs;
+    const remaining = coordWorking ? 0 : QUIET_MS - (nowMs - quietSince);
+    coordinator.set(resolveCoordinatorMode(state, quietSince, nowMs));
     const workers = state.workers;
     let nextChange = remaining > 0 ? remaining : Infinity;
     for (const worker of workers) {
       if (worker.idleSince == null) continue;
-      const untilNap = worker.idleSince + WORKER_NAP_MS - Date.now();
+      const untilNap = worker.idleSince + WORKER_NAP_MS - nowMs;
       if (untilNap > 0) nextChange = Math.min(nextChange, untilNap);
     }
     if (Number.isFinite(nextChange)) quietTimer = setTimeout(renderWorkshop, nextChange);
@@ -6758,6 +6797,7 @@ function setupWorld() {
 
     state.items = parsed;
     state.summary = (data.summary || data.counts) || null;
+    state.coordinator = data.coordinator && typeof data.coordinator === "object" ? data.coordinator : null;
     state.workers = parseWorkers(data);
     state.workersActive = (typeof data.workers_active === "number") ? data.workers_active : null;
     state.swallowSeq = Number(data.swallow_seq || 0) || 0;

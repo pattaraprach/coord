@@ -8,6 +8,8 @@ export type Feed = {
   position: number;
   activity_at: number | null;
   backlog: boolean;
+  livePhase?: string | null;
+  liveAction?: string | null;
 };
 type Wait = {
   id: string;

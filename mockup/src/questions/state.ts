@@ -71,7 +71,17 @@ const read = (key: string): Record<string, Draft> => {
     return {};
   }
 };
-export function useAnswers(token: string, go: Navigate) {
+export function parseSseEventName(frame: string): string | null {
+  let name: string | null = null;
+  for (const line of frame.split(/\r?\n/)) {
+    if (line.startsWith("event:")) {
+      name = line.slice(6).trim();
+    }
+  }
+  return name;
+}
+
+export function useAnswers(token: string, go: Navigate, onBoardEvent?: () => void) {
   const storage = "coord.unsent.2/" + location.pathname;
   const [data, setData] = useState(empty),
     [drafts, setDrafts] = useState(() => read(storage));
@@ -81,6 +91,8 @@ export function useAnswers(token: string, go: Navigate) {
   const [catalog, files] = useState<Catalog>();
   const serial = useRef(0);
   const sending = useRef(false);
+  const onBoardEventRef = useRef(onBoardEvent);
+  onBoardEventRef.current = onBoardEvent;
   const [selected, select] = useState("");
   const [showReview, review] = useState(false);
   const [list, toggle] = useState(false);
@@ -120,6 +132,14 @@ export function useAnswers(token: string, go: Navigate) {
         });
     const controller = new AbortController();
     let retry: number | undefined;
+    let boardTimer: number | undefined;
+    const scheduleBoardEvent = () => {
+      if (!onBoardEventRef.current || boardTimer !== undefined) return;
+      boardTimer = window.setTimeout(() => {
+        boardTimer = undefined;
+        if (active && !document.hidden) onBoardEventRef.current?.();
+      }, 150);
+    };
     async function listen() {
       try {
         const response = await fetch("./api/question-events", {
@@ -134,9 +154,17 @@ export function useAnswers(token: string, go: Navigate) {
         while (active) {
           const { done, value } = await reader.read();
           if (done) break;
-          const events = (buffer + value).split("\n\n");
-          buffer = events.pop() ?? "";
-          if (events.some(event => event.startsWith("event: refresh")) && active && !document.hidden) await load();
+          const frames = (buffer + value).split(/\r?\n\r?\n/);
+          buffer = frames.pop() ?? "";
+          let refreshQuestions = false;
+          let refreshBoard = false;
+          for (const frame of frames) {
+            const eventName = parseSseEventName(frame);
+            if (eventName === "refresh") refreshQuestions = true;
+            else if (eventName === "board") refreshBoard = true;
+          }
+          if (refreshBoard && active && !document.hidden) scheduleBoardEvent();
+          if (refreshQuestions && active && !document.hidden) await load();
         }
       } catch {
         if (active && !document.hidden) await load();
@@ -155,6 +183,7 @@ export function useAnswers(token: string, go: Navigate) {
       active = false;
       controller.abort();
       window.clearTimeout(retry);
+      window.clearTimeout(boardTimer);
       document.removeEventListener("visibilitychange", visible);
       clearInterval(timer);
       clearInterval(index);
