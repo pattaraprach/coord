@@ -2856,6 +2856,7 @@
     summary: null,
     workers: [],
     workersActive: null,
+    swallowSeq: 0,
     lastFetchedAtMs: 0,
     serverUpdatedAtMs: 0,
     hasLoadedOnce: false,
@@ -3218,8 +3219,10 @@
       const status = ["working","blocked","completed","idle"].includes(w.state) ? w.state : "idle";
       const working = status === "working";
       const activity = sanitizePlainText(w.activity || "") || (working ? "Working on an update" : "");
+      const livePhase = typeof w.live_phase === "string" ? w.live_phase.trim().toLowerCase() : "";
+      const liveAction = sanitizePlainText(w.live_action || "");
       const idleSince = status === "idle" ? (last?.activity === activity ? last.idleSince ?? now : now) : null;
-      return {key, role, state: status, working, activity, idleSince, number: last?.role === role ? last.number : null};
+      return {key, role, state: status, working, activity, livePhase, liveAction, idleSince, number: last?.role === role ? last.number : null};
     });
     const reserved = new Set(workers.filter(w => w.number).map(w => w.role + w.number));
     for (const worker of workers) {
@@ -3477,7 +3480,10 @@
       const ready = worker.state === "idle" && (!worker.activity || /^ready for (the )?next task[.!]?$/i.test(worker.activity));
       entry.activity.textContent = ready ? name : worker.activity;
       entry.activity.title = entry.activity.textContent;
-      entry.label.textContent = ready ? "Idle" : name + " · " + worker.state[0].toUpperCase() + worker.state.slice(1);
+      const statusText = worker.working && worker.liveAction
+        ? worker.liveAction
+        : worker.state[0].toUpperCase() + worker.state.slice(1);
+      entry.label.textContent = ready ? "Idle" : name + " · " + statusText;
     }
     for (const [key,entry] of entries) {
       if (!seen.has(key)) {
@@ -3889,8 +3895,121 @@
   }
 
   /* ==========================================================================
-     Live Data Polling (/api/staff-status)
+     Live Data Polling & SSE Stream (/api/staff-status, /api/staff-status/stream)
      ========================================================================== */
+  var SSE_BACKOFF_MS = [5000, 15000, 30000];
+  var statusStream = null;
+  var sseConnected = false;
+  var sseReconnectTimer = null;
+  var sseRetryIdx = 0;
+
+  function applyStatusPayload(data) {
+    if (!data || typeof data !== "object") {
+      return;
+    }
+    var rawItems = Array.isArray(data.items)
+      ? data.items
+      : (Array.isArray(data.work) ? data.work : (Array.isArray(data.entries) ? data.entries : []));
+
+    var parsed = [];
+    for (var i = 0; i < rawItems.length; i++) {
+      var item = parseItem(rawItems[i], i);
+      if (item) {
+        parsed.push(item);
+      }
+    }
+
+    state.items = parsed;
+    state.summary = (data.summary || data.counts) || null;
+    state.workers = parseWorkers(data);
+    state.workersActive = (typeof data.workers_active === "number") ? data.workers_active : null;
+    state.swallowSeq = Number(data.swallow_seq || 0) || 0;
+    state.serverUpdatedAtMs = parseTimestampMs(data.generated_at || data.updated_at || data.as_of || data.now_secs);
+    state.lastFetchedAtMs = Date.now();
+    state.hasLoadedOnce = true;
+
+    el.livePill.classList.remove("is-soft");
+    el.liveStatus.textContent = "Live updates";
+    renderAll();
+
+    if (state.openItemId) {
+      var refreshed = findItemById(state.openItemId);
+      if (refreshed) {
+        renderModalContent(refreshed);
+      }
+    }
+  }
+
+  function disconnectStatusStream() {
+    if (sseReconnectTimer) {
+      clearTimeout(sseReconnectTimer);
+      sseReconnectTimer = null;
+    }
+    if (statusStream) {
+      try {
+        statusStream.close();
+      } catch (_e) {}
+      statusStream = null;
+    }
+    sseConnected = false;
+  }
+
+  function scheduleStatusStreamReconnect() {
+    if (document.hidden || sseReconnectTimer || typeof window.EventSource !== "function") {
+      return;
+    }
+    var delay = SSE_BACKOFF_MS[Math.min(sseRetryIdx, SSE_BACKOFF_MS.length - 1)];
+    sseRetryIdx = Math.min(sseRetryIdx + 1, SSE_BACKOFF_MS.length - 1);
+    sseReconnectTimer = window.setTimeout(function () {
+      sseReconnectTimer = null;
+      connectStatusStream();
+    }, delay);
+  }
+
+  function connectStatusStream() {
+    if (document.hidden || typeof window.EventSource !== "function") {
+      return;
+    }
+    if (statusStream) {
+      return;
+    }
+    if (sseReconnectTimer) {
+      clearTimeout(sseReconnectTimer);
+      sseReconnectTimer = null;
+    }
+    var es;
+    try {
+      es = new window.EventSource("/api/staff-status/stream");
+    } catch (_e) {
+      sseConnected = false;
+      scheduleStatusStreamReconnect();
+      return;
+    }
+    statusStream = es;
+    es.onopen = function () {
+      if (statusStream !== es) return;
+      sseConnected = true;
+      sseRetryIdx = 0;
+    };
+    es.addEventListener("status", function (ev) {
+      if (statusStream !== es) return;
+      sseConnected = true;
+      sseRetryIdx = 0;
+      try {
+        applyStatusPayload(JSON.parse(ev.data));
+      } catch (_e) {}
+    });
+    es.onerror = function () {
+      if (statusStream !== es) return;
+      sseConnected = false;
+      try {
+        es.close();
+      } catch (_e) {}
+      statusStream = null;
+      scheduleStatusStreamReconnect();
+    };
+  }
+
   function fetchStatus() {
     if (state.isFetching) {
       return;
@@ -3910,36 +4029,7 @@
         return res.json();
       })
       .then(function (data) {
-        var rawItems = Array.isArray(data && data.items)
-          ? data.items
-          : (Array.isArray(data && data.work) ? data.work : (Array.isArray(data && data.entries) ? data.entries : []));
-
-        var parsed = [];
-        for (var i = 0; i < rawItems.length; i++) {
-          var item = parseItem(rawItems[i], i);
-          if (item) {
-            parsed.push(item);
-          }
-        }
-
-        state.items = parsed;
-        state.summary = (data && (data.summary || data.counts)) || null;
-        state.workers = parseWorkers(data);
-        state.workersActive = (data && typeof data.workers_active === "number") ? data.workers_active : null;
-        state.serverUpdatedAtMs = parseTimestampMs(data && (data.generated_at || data.updated_at || data.as_of || data.now_secs));
-        state.lastFetchedAtMs = Date.now();
-        state.hasLoadedOnce = true;
-
-        el.livePill.classList.remove("is-soft");
-        el.liveStatus.textContent = "Live updates";
-        renderAll();
-
-        if (state.openItemId) {
-          var refreshed = findItemById(state.openItemId);
-          if (refreshed) {
-            renderModalContent(refreshed);
-          }
-        }
+        applyStatusPayload(data);
       })
       .catch(function () {
         el.livePill.classList.add("is-soft");
@@ -4019,8 +4109,12 @@
   });
 
   document.addEventListener("visibilitychange", function () {
-    if (document.visibilityState === "visible" && Date.now() - state.lastFetchedAtMs > 15000) {
+    if (document.hidden) {
+      disconnectStatusStream();
+    } else {
+      sseRetryIdx = 0;
       fetchStatus();
+      connectStatusStream();
     }
   });
 
@@ -4032,7 +4126,12 @@
     renderWorkshop();
   });
   fetchStatus();
-  window.setInterval(fetchStatus, POLL_MS);
+  connectStatusStream();
+  window.setInterval(function () {
+    if (!sseConnected) {
+      fetchStatus();
+    }
+  }, POLL_MS);
   window.setInterval(updateClockText, CLOCK_MS);
 })();
 </script>

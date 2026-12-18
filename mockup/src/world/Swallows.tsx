@@ -30,12 +30,40 @@ function visitor(scene: Group, clips: AnimationClip[]) {
   };
 }
 
-export function Swallows({ animate, tilt, shade }: { animate: boolean; tilt: number; shade: Texture }) {
+export function Swallows({
+  animate,
+  tilt,
+  shade,
+  swallowSeq,
+}: {
+  animate: boolean;
+  tilt: number;
+  shade: Texture;
+  swallowSeq?: number;
+}) {
   const shadows = useRef<(Mesh | null)[]>([]);
   const { scene, animations } = use((flock ??= loadModel(guild.swallow)));
   const birds = useMemo(() => Array.from({ length: 3 }, () => visitor(scene, animations)), [scene, animations]);
   const clock = useRef(0);
   const schedule = useRef<ReturnType<typeof visits> | null>(null);
+  const lastSwallowSeq = useRef(swallowSeq ?? 0);
+  const lastTriggeredAt = useRef(0);
+  useEffect(() => {
+    if (swallowSeq === undefined) return;
+    if (swallowSeq < lastSwallowSeq.current) {
+      lastSwallowSeq.current = swallowSeq;
+      return;
+    }
+    if (swallowSeq > lastSwallowSeq.current) {
+      lastSwallowSeq.current = swallowSeq;
+      const now = Date.now();
+      if (animate && now - lastTriggeredAt.current >= 4000) {
+        lastTriggeredAt.current = now;
+        clock.current = 0;
+        schedule.current = visits(true);
+      }
+    }
+  }, [animate, swallowSeq]);
   useEffect(
     () => () => {
       for (const { object, mixer } of birds) {

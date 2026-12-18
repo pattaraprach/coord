@@ -1,4 +1,4 @@
-import { patrolSeconds } from "./eagle-route";
+import { patrolSeconds } from "./eagle-route.ts";
 
 export type Pose = "idle" | "working" | "blocked" | "completed";
 
@@ -8,6 +8,8 @@ export type Artisan = {
   role: "builder" | "checker" | "fixer";
   state: string;
   activity: string;
+  livePhase?: string;
+  liveAction?: string;
   idleSince: number | null;
 };
 
@@ -48,6 +50,18 @@ export function motionFor(
   next: number;
   started?: number;
 } {
+  switch (worker.livePhase?.trim().toLowerCase()) {
+    case "waiting":
+      return { pose: "blocked", motion: "blocked", next: Infinity };
+    case "completed":
+      return { pose: "completed", motion: "completed", next: Infinity };
+    case "inspecting":
+    case "thinking":
+      return { pose: "working", motion: "thinking", next: Infinity };
+    case "writing":
+    case "testing":
+      return { pose: "working", motion: "working", next: Infinity };
+  }
   const pose = poseFor(worker.state);
   if (pose !== "idle" || worker.idleSince == null || !animate) {
     return { pose, motion: pose, next: Infinity };

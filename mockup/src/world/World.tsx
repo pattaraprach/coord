@@ -35,6 +35,7 @@ class Graphics extends Component<{ children: ReactNode; empty: boolean }> {
 
 type Workshop = {
   workers: Artisan[];
+  swallowSeq?: number;
   openRoster: (key: string | undefined, paused: boolean) => void;
   syncCast: (cast: Record<string, string>) => void;
   truncated: boolean;
@@ -143,7 +144,16 @@ function usePatrolStart(eagle: Artisan | undefined, visible: boolean, now: numbe
   return clock;
 }
 
-function World({ workers: described, openRoster, syncCast, truncated, openReports, appearance, covered }: Workshop) {
+function World({
+  workers: described,
+  swallowSeq,
+  openRoster,
+  syncCast,
+  truncated,
+  openReports,
+  appearance,
+  covered,
+}: Workshop) {
   const [local, setLocal] = useState(localSky);
   const [mode, setMode] = useState("auto");
   const sky = mode === "auto" ? local : mode === "twilight" ? "twilight" : "sunrise";
@@ -243,6 +253,7 @@ function World({ workers: described, openRoster, syncCast, truncated, openReport
                 sky={sky}
                 visible={showing}
                 animate={motionEnabled}
+                swallowSeq={swallowSeq}
               />
             </Suspense>
           </Graphics>

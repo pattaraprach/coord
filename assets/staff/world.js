@@ -13,6 +13,7 @@ function birdFor(worker) {
 }
 
 function statusFor(worker) {
+  if (worker.liveAction) return worker.liveAction;
   return worker.role === "checker" && worker.working
     ? "Checking" : worker.state[0].toUpperCase() + worker.state.slice(1);
 }
@@ -224,6 +225,7 @@ function updateWorld() {
     worldEnabled
       ? {
           workers: state.workers,
+          swallowSeq: state.swallowSeq || 0,
           openRoster: openWorkshop,
           syncCast,
           truncated: state.workersActive > state.workers.filter(worker => worker.working).length,
