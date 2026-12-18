@@ -13,7 +13,7 @@ import { Badge } from "@/components/reui/badge";
 import { sortable } from "@/components/SortHeader";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { meaning, type Tracked } from "./state";
+import { isManualChoice, meaning, type Tracked } from "./state";
 import { Timeline } from "./Timeline";
 import { answeredAt, outcome, rowId } from "./triage";
 
@@ -56,12 +56,24 @@ const columns: ColumnDef<DataGridFeatures, Row>[] = [
     id: "decision",
     accessorKey: "decision",
     header: sortable<Row>("Decision"),
-    size: 220,
-    cell: ({ row }) => (
-      <span className="block truncate text-muted-foreground" title={row.original.decision}>
-        {row.original.decision || "—"}
-      </span>
-    ),
+    size: 260,
+    cell: ({ row }) => {
+      const { record, decision } = row.original;
+      const note = record.note.trim();
+      if (isManualChoice(record.choice) && note) {
+        return (
+          <span className="block truncate" title={decision}>
+            <span className="font-medium text-foreground">Manual reply</span>
+            <span className="text-muted-foreground"> · {note}</span>
+          </span>
+        );
+      }
+      return (
+        <span className="block truncate text-muted-foreground" title={decision}>
+          {decision || "—"}
+        </span>
+      );
+    },
   },
   {
     id: "status",
@@ -131,15 +143,19 @@ export function HistoryGrid({ rows, focus }: { rows: Tracked[]; focus: string })
   const data = useMemo(
     () =>
       rows.map(
-        (record): Row => ({
-          id: rowId(record),
-          ref: record.ref,
-          title: record.question.title,
-          decision: meaning(record.question, record.choice),
-          status: outcome(record),
-          at: answeredAt(record),
-          record,
-        }),
+        (record): Row => {
+          const label = meaning(record.question, record.choice);
+          const note = record.note.trim();
+          return {
+            id: rowId(record),
+            ref: record.ref,
+            title: record.question.title,
+            decision: isManualChoice(record.choice) && note ? `${label} · ${note}` : label,
+            status: outcome(record),
+            at: answeredAt(record),
+            record,
+          };
+        },
       ),
     [rows],
   );

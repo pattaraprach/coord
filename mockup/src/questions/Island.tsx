@@ -37,7 +37,7 @@ export function Island() {
                 <section key={q.ref} className="space-y-2 py-4 [overflow-wrap:anywhere]">
                   <small className="text-xs tabular-nums text-muted-foreground">{q.ref}</small>
                   <h3 className="text-base leading-snug font-semibold text-balance">{q.title}</h3>
-                  <p className="question-copy">{meaning(q, d.key)}</p>
+                  <p className="question-copy font-medium">{meaning(q, d.key)}</p>
                   {d.note && <blockquote className="border-l-2 pl-3 whitespace-pre-wrap">{d.note}</blockquote>}
                   <div className="flex gap-2">
                     <Button disabled={busy} variant="outline" size="sm" onClick={() => open(q.ref)}>

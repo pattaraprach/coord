@@ -23,6 +23,10 @@ const PASEO_PORT_ENV: &str = "COORD_PASEO_PORT";
 const DEFAULT_PASEO_PORT: u16 = 6767;
 /// Title prefix older board builds wrote in place of a missing question.
 const SYNTHESIZED_TITLE_PREFIX: &str = "Selected · ";
+/// Canonical choice key for an owner-written manual reply.
+const MANUAL_CHOICE_KEY: &str = "manual";
+/// Legacy/alternate alias accepted for a manual reply.
+const MANUAL_CHOICE_ALIAS: &str = "custom";
 const NO_TARGET_WARNING: &str = "No live coordinator found. Sending is paused.";
 /// Title phrases the board treats as information or a parked wait, never a decision.
 const NOT_A_DECISION: &[&str] = &["no action", "info", "waits until", "counts them first"];
@@ -249,7 +253,7 @@ fn normalize_send_answers(
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .ok_or(())?;
-        let choice = item
+        let raw_choice = item
             .get("choice")
             .or_else(|| item.get("key"))
             .and_then(Value::as_str)
@@ -257,6 +261,14 @@ fn normalize_send_answers(
             .filter(|s| !s.is_empty())
             .ok_or(())?;
         let note = item.get("note").and_then(Value::as_str).unwrap_or("");
+        let choice = if is_manual_choice(raw_choice) {
+            if note.trim().is_empty() {
+                return Err(());
+            }
+            MANUAL_CHOICE_KEY
+        } else {
+            raw_choice
+        };
         let question = match item.get("question").filter(|v| v.is_object()) {
             Some(explicit) => explicit.clone(),
             None => open_by_ref.get(item_ref).cloned().unwrap_or_else(|| {
@@ -420,8 +432,16 @@ fn ensure_question_title(entry: &mut Value, titles: &BTreeMap<String, String>) {
     q.insert("title".to_owned(), Value::String(title));
 }
 
+fn is_manual_choice(choice: &str) -> bool {
+    choice.eq_ignore_ascii_case(MANUAL_CHOICE_KEY)
+        || choice.eq_ignore_ascii_case(MANUAL_CHOICE_ALIAS)
+}
+
 fn is_placeholder_title(title: &str, item_ref: &str) -> bool {
-    title.is_empty() || title == item_ref || title.starts_with(SYNTHESIZED_TITLE_PREFIX)
+    title.is_empty()
+        || title == item_ref
+        || title.starts_with(SYNTHESIZED_TITLE_PREFIX)
+        || is_manual_choice(title)
 }
 
 /// Every stored owner question's title by ref (open, answered and closed).
@@ -944,5 +964,58 @@ mod tests {
         assert_eq!(config.paseo_port, DEFAULT_PASEO_PORT);
         assert_eq!(config.coordinator_server, None);
         assert_eq!(config.fallback_target, None);
+    }
+
+    #[test]
+    fn manual_answers_require_non_empty_note_and_canonicalize_custom() {
+        let open = BTreeMap::from([(
+            "T5.1".to_owned(),
+            json!({ "ref": "T5.1", "revision": "v10", "title": "Which cache?", "kind": "q", "choices": [] }),
+        )]);
+
+        let ok = normalize_send_answers(
+            &[
+                json!({ "ref": "T5.1", "revision": "v10", "key": "manual", "note": "Hold until Monday" }),
+                json!({ "ref": "T5.1", "revision": "v10", "key": "custom", "note": "Use Redis in staging" }),
+            ],
+            &open,
+        )
+        .expect("manual and custom with notes must normalize");
+        assert_eq!(ok[0]["choice"], "manual");
+        assert_eq!(ok[0]["note"], "Hold until Monday");
+        assert_eq!(ok[1]["choice"], "manual");
+        assert_eq!(ok[1]["note"], "Use Redis in staging");
+
+        for key in ["manual", "custom", "MANUAL"] {
+            assert!(
+                normalize_send_answers(
+                    &[json!({ "ref": "T5.1", "revision": "v10", "key": key, "note": "   " })],
+                    &open,
+                )
+                .is_err(),
+                "{key} with blank note must fail validation"
+            );
+        }
+
+        let mut manual_history = json!({
+            "ref": "T5.1",
+            "choice": "manual",
+            "note": "Hold until Monday",
+            "question": { "ref": "T5.1", "title": "Selected · manual" }
+        });
+        ensure_question_title(
+            &mut manual_history,
+            &BTreeMap::from([("T5.1".to_owned(), "Which cache?".to_owned())]),
+        );
+        assert_eq!(manual_history["question"]["title"], "Which cache?");
+
+        let mut raw_manual_title = json!({
+            "ref": "T5.2",
+            "choice": "manual",
+            "note": "Hold",
+            "question": { "ref": "T5.2", "title": "manual" }
+        });
+        ensure_question_title(&mut raw_manual_title, &BTreeMap::new());
+        assert_eq!(raw_manual_title["question"]["title"], "Decision T5.2");
     }
 }

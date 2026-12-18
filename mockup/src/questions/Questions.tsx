@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ExternalLink,
   ArrowRight,
@@ -19,7 +19,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { time } from "@/components/Briefing";
 import "./questions.css";
-import { type Question, useDesk, options } from "./state";
+import { isManualChoice, MANUAL_CHOICE_KEY, type Question, useDesk, options } from "./state";
 import { Visual } from "./Visual";
 import { DecisionBrief, decisionFiles } from "./DecisionBrief";
 import { Timeline } from "./Timeline";
@@ -53,13 +53,23 @@ export function Summary() {
 function Decide({ q }: { q: Question }) {
   const { get, edit, remove, valid, busy, queue, questions, token, catalog, go, open, review } = useDesk();
   const d = get(q),
-    picked = queue.includes(q);
-  const [note, expand] = useState(!!d.note);
+    picked = queue.includes(q),
+    isManual = isManualChoice(d.key);
+  const [note, expand] = useState(() => !!d.note || isManual);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const focusNoteRef = useRef(false);
   const next = questions.find((x) => actionable(x) && !queue.includes(x) && !get(x).saved && x.ref !== q.ref);
   const files = decisionFiles(q, catalog?.items);
   const choices = options(q);
   const reporting = !!q.external?.report && d.key === q.external.report;
   const needsNote = q.kind === "look" && d.key === "change";
+  const showNote = note || needsNote || reporting || isManual || !!d.note;
+  useEffect(() => {
+    if (focusNoteRef.current && showNote && textareaRef.current) {
+      focusNoteRef.current = false;
+      textareaRef.current.focus();
+    }
+  }, [showNote, isManual]);
   return (
     <section className="@container min-w-0 space-y-3 [overflow-wrap:anywhere]">
       <div className="flex flex-wrap items-center gap-2 text-xs tabular-nums text-muted-foreground">
@@ -134,6 +144,25 @@ function Decide({ q }: { q: Question }) {
                 {q.kind === "q" && <Visual question={q} index={index} />}
               </label>
             ))}
+            <label className="min-w-0 cursor-pointer space-y-1.5 rounded-xl border border-dashed p-4 text-sm leading-normal hover:border-ring has-[:checked]:border-solid has-[:checked]:border-ring has-[:checked]:bg-accent/50 @min-[40rem]:col-span-2">
+              <span className="flex items-start gap-2.5 text-base leading-snug font-semibold text-pretty">
+                <input
+                  className="mt-1 size-4 shrink-0 accent-primary"
+                  type="radio"
+                  name="choice"
+                  checked={isManual}
+                  onChange={() => {
+                    focusNoteRef.current = true;
+                    expand(true);
+                    edit(q, { key: MANUAL_CHOICE_KEY });
+                  }}
+                />
+                Write a manual reply
+              </span>
+              <p className="pl-6.5 text-sm text-muted-foreground">
+                Type your own decision or instruction to Main coordinator
+              </p>
+            </label>
           </fieldset>
           {q.rec && choices.some(([k]) => k === q.rec) && (
             <p className="flex max-w-[75ch] items-start gap-2 text-sm leading-relaxed text-pretty">
@@ -146,28 +175,73 @@ function Decide({ q }: { q: Question }) {
               The asker did not include trade-offs for these options.
             </p>
           )}
-          {(note || needsNote || reporting || d.note) && (
-            <textarea
-              disabled={busy}
-              maxLength={2500}
-              placeholder={needsNote ? "Describe the required changes" : "Optional note"}
-              aria-label="Answer note"
-              className="min-h-20 w-full rounded-md border p-3 text-base leading-normal"
-              value={d.note}
-              onChange={(e) => edit(q, { note: e.target.value })}
-            />
+          {showNote && (
+            <div className="space-y-1.5">
+              {isManual && (
+                <label htmlFor={`note-${q.ref}`} className="block text-sm font-medium text-foreground">
+                  Manual reply
+                </label>
+              )}
+              <textarea
+                ref={textareaRef}
+                id={`note-${q.ref}`}
+                disabled={busy}
+                maxLength={2500}
+                placeholder={
+                  isManual
+                    ? "Type your manual reply to Main coordinator…"
+                    : needsNote
+                      ? "Describe the required changes"
+                      : "Optional note"
+                }
+                aria-label={isManual ? "Manual reply" : "Answer note"}
+                className="min-h-20 w-full rounded-md border p-3 text-base leading-normal"
+                value={d.note}
+                onChange={(e) => {
+                  const value = e.target.value;
+                  if (!d.key && value.trim().length > 0) {
+                    edit(q, { key: MANUAL_CHOICE_KEY, note: value });
+                  } else {
+                    edit(q, { note: value });
+                  }
+                }}
+              />
+            </div>
           )}
           <div className="flex flex-wrap items-center gap-2 border-t pt-4">
             <span className="mr-auto text-sm text-muted-foreground">
-              {d.saved ? "Draft · excluded" : picked ? "Ready to send" : "Select an answer to queue it"}
+              {d.saved
+                ? "Draft · excluded"
+                : picked
+                  ? "Ready to send"
+                  : isManual
+                    ? "Write your reply to queue it"
+                    : needsNote
+                      ? "Describe the required changes to queue it"
+                      : "Select an answer to queue it"}
             </span>
-            {!note && !d.note && !needsNote && !reporting && (
-              <Button size="sm" variant="ghost" onClick={() => expand(true)}>
+            {!showNote && (
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => {
+                  focusNoteRef.current = true;
+                  expand(true);
+                }}
+              >
                 Add note
               </Button>
             )}
             {(d.note || d.key) && (
-              <Button size="sm" disabled={busy} variant="ghost" onClick={() => remove(q.ref)}>
+              <Button
+                size="sm"
+                disabled={busy}
+                variant="ghost"
+                onClick={() => {
+                  expand(false);
+                  remove(q.ref);
+                }}
+              >
                 <Undo2 />
                 Clear
               </Button>
@@ -307,7 +381,7 @@ export function Questions() {
           <div className="rounded-lg border p-3" key={ref}>
             Held · {ref} changed or closed. Check your draft before answering again.
             <p className="whitespace-pre-wrap">
-              {drafts[ref].key} {drafts[ref].note}
+              {isManualChoice(drafts[ref].key) ? "Manual reply" : drafts[ref].key} {drafts[ref].note}
             </p>
             <Button variant="outline" size="sm" onClick={() => remove(ref)}>
               Discard held draft

@@ -1,9 +1,12 @@
 import { useState } from "react";
-import { Search } from "lucide-react";
+import { ArrowRight, Search, Undo2 } from "lucide-react";
 import { Badge } from "@/components/reui/badge";
 import { DetailDialog } from "@/components/DetailDialog";
+import { Button } from "@/components/ui/button";
+import { DialogClose } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { ago } from "@/lib/age";
+import { MANUAL_CHOICE_KEY, useDesk } from "./state";
 import { Timeline } from "./Timeline";
 import type { Prep, Waiting } from "./triage";
 
@@ -17,20 +20,92 @@ const tone: Record<Prep, "secondary" | "outline" | "info-light" | "warning-light
 
 function Detail({ item }: { item: Waiting }) {
   if (item.kind === "followup") return <Timeline row={item.row} />;
+  return <WaitingQuestionDetail item={item} />;
+}
+
+function WaitingQuestionDetail({ item }: { item: Extract<Waiting, { kind: "question" }> }) {
+  const { get, edit, remove, valid, busy, queue, review } = useDesk();
+  const d = get(item.q);
+  const queued = queue.includes(item.q);
+  const [reply, setReply] = useState(d.note);
+  const trimmed = reply.trim();
+  const canQueue = valid(item.q) && !busy && trimmed.length > 0 && (!queued || reply !== d.note);
+  const fieldId = `manual-reply-${item.ref}`;
   return (
-    <div className="space-y-3 text-sm">
+    <div className="space-y-4 text-sm">
       <p className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground tabular-nums">
         <Badge variant={tone[item.prep]}>{item.prep}</Badge>
+        {queued && <Badge variant="success-light">Queued</Badge>}
         {item.ref} · Updated {item.q.updated.slice(0, 10)}
         {item.q.refs.length > 0 && " · " + item.q.refs.join(" · ")}
       </p>
       <p className="question-copy whitespace-pre-wrap">{item.q.body || item.title}</p>
       <p className="text-muted-foreground">{item.detail} When options are ready it moves to Needs your decision.</p>
+      {!valid(item.q) ? (
+        <p role="alert" className="text-exception-ink">
+          The question or recipient changed. Check the held draft above.
+        </p>
+      ) : (
+        <div className="space-y-2.5 rounded-xl border bg-muted/30 p-3.5">
+          <div className="space-y-0.5">
+            <label htmlFor={fieldId} className="block text-sm font-medium text-foreground">
+              Manual reply
+            </label>
+            <p className="text-xs text-muted-foreground">
+              Send your own decision or instruction to Main coordinator without waiting for options.
+            </p>
+          </div>
+          <textarea
+            id={fieldId}
+            disabled={busy}
+            maxLength={2500}
+            placeholder="Type your manual reply to Main coordinator…"
+            aria-label="Manual reply"
+            className="min-h-24 w-full rounded-md border bg-background p-3 text-sm leading-normal"
+            value={reply}
+            onChange={(e) => setReply(e.target.value)}
+          />
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              size="sm"
+              variant={queued ? "outline" : "default"}
+              disabled={!canQueue}
+              onClick={() => edit(item.q, { key: MANUAL_CHOICE_KEY, note: reply, saved: false })}
+            >
+              {queued && reply !== d.note ? "Update queued reply" : "Queue manual reply"}
+            </Button>
+            {queued && (
+              <DialogClose render={<Button size="sm" disabled={busy} />} onClick={() => review(true)}>
+                Review &amp; send
+                <ArrowRight />
+              </DialogClose>
+            )}
+            {(queued || d.note || d.key) && (
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={busy}
+                onClick={() => {
+                  remove(item.q.ref);
+                  setReply("");
+                }}
+              >
+                <Undo2 />
+                Clear
+              </Button>
+            )}
+            <span className="ml-auto text-xs text-muted-foreground">
+              {queued ? "Queued to send" : d.saved ? "Saved in drafts" : "Not queued yet"}
+            </span>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
 
 export function CoordinatorQueue({ items }: { items: Waiting[] }) {
+  const { queue } = useDesk();
   const [text, search] = useState("");
   const [filter, setFilter] = useState<Prep | "">("");
   const now = Date.now();
@@ -46,7 +121,8 @@ export function CoordinatorQueue({ items }: { items: Waiting[] }) {
   return (
     <section className="min-w-0 space-y-3">
       <p className="text-sm text-muted-foreground">
-        The coordinator owns these. Nothing here needs your answer; they move to Needs your decision once options are ready.
+        The coordinator owns these. Nothing here needs your answer; they move to Needs your decision once options are
+        ready, or open any item to send a manual reply.
       </p>
       <div className="flex flex-wrap items-center gap-2">
         <div className="relative min-w-48 flex-1 sm:max-w-xs">
@@ -90,6 +166,9 @@ export function CoordinatorQueue({ items }: { items: Waiting[] }) {
                   </span>
                   <span className="col-start-2 flex flex-wrap items-center gap-2 sm:col-start-auto">
                     <Badge variant={tone[item.prep]}>{item.prep}</Badge>
+                    {item.kind === "question" && queue.includes(item.q) && (
+                      <Badge variant="success-light">Queued</Badge>
+                    )}
                     {item.kind === "followup" && (
                       <span className="text-xs text-muted-foreground">{item.detail}</span>
                     )}

@@ -22,6 +22,14 @@ const MIN_NOTICE_SCHEMA_VERSION: i64 = 16;
 const MAX_NOTICE_BATCH_LEN: usize = 128;
 const MAX_NOTICE_TOKEN_LEN: usize = 256;
 const MAX_NOTICE_STATE_LEN: usize = 64;
+const MANUAL_CHOICE_KEY: &str = "manual";
+const MANUAL_CHOICE_ALIAS: &str = "custom";
+const MANUAL_CHOICE_LABEL: &str = "Manual reply";
+
+fn is_manual_choice(choice: &str) -> bool {
+    choice.eq_ignore_ascii_case(MANUAL_CHOICE_KEY)
+        || choice.eq_ignore_ascii_case(MANUAL_CHOICE_ALIAS)
+}
 
 /// Payload to enqueue an owner answer batch atomically into `coord.sqlite`.
 #[derive(Debug, Deserialize, Serialize)]
@@ -144,9 +152,11 @@ fn validate_enqueue(input: &EnqueueBatchInput) -> Result<String, AppError> {
         return Err(AppError::Invalid("Check recipient or count".into()));
     }
     for item in &input.answers {
+        let choice = item.choice.trim();
         if item.item_ref.trim().is_empty()
             || item.revision.trim().is_empty()
-            || item.choice.trim().is_empty()
+            || choice.is_empty()
+            || (is_manual_choice(choice) && item.note.trim().is_empty())
             || item.note.len() > MAX_ANSWER_NOTE_CHARS
             || item.note.contains('\0')
         {
@@ -1276,6 +1286,9 @@ fn compact(raw: &str, max_chars: usize) -> String {
 
 /// The label the owner saw for `choice`, from board `[key, label]` pairs or `{key, label}` objects.
 fn choice_label(question: &Value, choice: &str) -> Option<String> {
+    if is_manual_choice(choice.trim()) {
+        return Some(MANUAL_CHOICE_LABEL.to_owned());
+    }
     if question.get("kind").and_then(Value::as_str) == Some("look") {
         let label = if choice == "ok" {
             "Review accepted"
@@ -1308,15 +1321,28 @@ fn answer_line(item: &DeliveryItemRow) -> String {
         .map(str::trim)
         .filter(|t| !t.is_empty() && *t != item.item_ref)
         .unwrap_or("(question text not stored)");
-    let decision = match choice_label(&question, &item.choice) {
-        Some(label) if label != item.choice => format!("{label} (key {})", item.choice),
-        _ => item.choice.clone(),
+    let note = item.note.trim();
+    let line = if is_manual_choice(item.choice.trim()) {
+        if note.is_empty() {
+            format!("{} · Q: {title} → {MANUAL_CHOICE_LABEL}", item.item_ref)
+        } else {
+            format!(
+                "{} · Q: {title} → {MANUAL_CHOICE_LABEL}: {note}",
+                item.item_ref
+            )
+        }
+    } else {
+        let decision = match choice_label(&question, &item.choice) {
+            Some(label) if label != item.choice => format!("{label} (key {})", item.choice),
+            _ => item.choice.clone(),
+        };
+        let mut out = format!("{} · Q: {title} → {decision}", item.item_ref);
+        if !note.is_empty() {
+            out.push_str(" · note: ");
+            out.push_str(note);
+        }
+        out
     };
-    let mut line = format!("{} · Q: {title} → {decision}", item.item_ref);
-    if !item.note.trim().is_empty() {
-        line.push_str(" · note: ");
-        line.push_str(item.note.trim());
-    }
     format!("- {}", compact(&line, MAX_ANSWER_LINE_CHARS))
 }
 

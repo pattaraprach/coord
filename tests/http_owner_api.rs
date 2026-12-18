@@ -1331,3 +1331,95 @@ fn briefings_cli_and_authenticated_http_endpoints_work_end_to_end() {
     let (status, _) = get_json(port, "/api/briefings/search?limit=abc", &key);
     assert_eq!(status, 400);
 }
+
+#[test]
+fn questions_manual_reply_validates_note_accepts_manual_and_closes_open_question() {
+    let dir = tempdir().expect("tempdir");
+    let db = dir.path().join("coord.sqlite");
+    run_cli_args(
+        &db,
+        &[
+            "oq",
+            "add",
+            "T1217M.20",
+            "Which cache should checkout use?",
+            "--task",
+            "W1540",
+        ],
+    );
+
+    let (port, key, _guard) = spawn_server(
+        dir.path(),
+        &SpawnOptions {
+            envs: &[],
+            unset_envs: &[],
+            board_html: None,
+        },
+    );
+
+    let (q_status, initial) = get_json(port, "/api/questions", &key);
+    assert_eq!(q_status, 200);
+    let open = initial["questions"].as_array().expect("questions");
+    assert_eq!(open.len(), 1);
+    assert_eq!(open[0]["ref"], "T1217M.20");
+    assert_eq!(open[0]["choices"], json!([]));
+    let revision = open[0]["revision"].as_str().expect("revision").to_owned();
+
+    let target = "ebc9cd5f-0a78-466a-9c07-6e7caf200936";
+    let (blank_status, blank_body) = post_json(
+        port,
+        "/api/questions",
+        &key,
+        &json!({
+            "op": "send",
+            "id": "22222222-2222-4333-8444-555555555555",
+            "target": target,
+            "answers": [{ "ref": "T1217M.20", "revision": revision, "key": "manual", "note": "   " }]
+        }),
+    );
+    assert_eq!(
+        blank_status, 400,
+        "blank manual note must fail: {blank_body}"
+    );
+    assert_eq!(blank_body["error"], "invalid answer");
+
+    let (custom_blank_status, _) = post_json(
+        port,
+        "/api/questions",
+        &key,
+        &json!({
+            "op": "send",
+            "id": "33333333-2222-4333-8444-555555555555",
+            "target": target,
+            "answers": [{ "ref": "T1217M.20", "revision": revision, "key": "custom", "note": "" }]
+        }),
+    );
+    assert_eq!(custom_blank_status, 400);
+
+    let batch = "44444444-2222-4333-8444-555555555555";
+    let (send_status, sent) = post_json(
+        port,
+        "/api/questions",
+        &key,
+        &json!({
+            "op": "send",
+            "id": batch,
+            "target": target,
+            "answers": [{
+                "ref": "T1217M.20",
+                "revision": revision,
+                "key": "manual",
+                "note": "Hold until Monday"
+            }]
+        }),
+    );
+    assert_eq!(send_status, 200, "manual reply must succeed: {sent}");
+    assert_eq!(sent["questions"], json!([]));
+    assert_eq!(sent["history"].as_array().expect("history").len(), 1);
+    assert_eq!(sent["history"][0]["choice"], "manual");
+    assert_eq!(sent["history"][0]["note"], "Hold until Monday");
+    assert_eq!(
+        sent["history"][0]["question"]["title"],
+        "Which cache should checkout use?"
+    );
+}

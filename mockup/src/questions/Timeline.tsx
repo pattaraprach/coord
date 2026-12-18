@@ -1,7 +1,7 @@
 import { Check, CircleAlert, CircleCheck, Clock3 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { DetailDialog } from "@/components/DetailDialog";
-import { meaning, useDesk, type Tracked } from "./state";
+import { isManualChoice, meaning, useDesk, type Tracked } from "./state";
 
 const labels: Record<string, string> = {
   recording: "Checking source",
@@ -57,9 +57,15 @@ export function Timeline({ row }: { row: Tracked }) {
         </DetailDialog>
       </div>
       <h2 className="question-title">{row.question.title}</h2>
-      <div className="space-y-1 rounded-lg bg-muted/60 p-3">
-        <p className="question-copy font-medium">{meaning(row.question, row.choice)}</p>
-        <p className="question-copy whitespace-pre-wrap">{row.note}</p>
+      <div className="space-y-1.5 rounded-lg bg-muted/60 p-3">
+        <p className={isManualChoice(row.choice) ? "text-xs font-semibold uppercase tracking-wide text-muted-foreground" : "question-copy font-medium"}>
+          {meaning(row.question, row.choice)}
+        </p>
+        {row.note && (
+          <p className={isManualChoice(row.choice) ? "question-copy font-medium whitespace-pre-wrap" : "question-copy whitespace-pre-wrap"}>
+            {row.note}
+          </p>
+        )}
       </div>
       {row.stage === "sent" && <p className="text-sm text-muted-foreground" role="status">{row.history.at(-1)?.detail}</p>}
       {row.flag || i < 0 ? (

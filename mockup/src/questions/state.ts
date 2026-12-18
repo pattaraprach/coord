@@ -51,6 +51,8 @@ export type Draft = {
   target: string;
 };
 type Catalog = { items: Item[]; references: Record<string, string[]> };
+export const MANUAL_CHOICE_KEY = "manual";
+export const isManualChoice = (key: string) => key === MANUAL_CHOICE_KEY || key === "custom";
 export const options = (q: Question): [string, string][] =>
   q.kind === "look"
     ? [
@@ -58,7 +60,8 @@ export const options = (q: Question): [string, string][] =>
         ["change", "Request changes"],
       ]
     : q.choices;
-export const meaning = (q: Question, key: string) => options(q).find(([k]) => k === key)?.[1] ?? key;
+export const meaning = (q: Question, key: string) =>
+  isManualChoice(key) ? "Manual reply" : (options(q).find(([k]) => k === key)?.[1] ?? key);
 const empty: Data = { target: "", checked: 0, error: "", questions: [], history: [] };
 const read = (key: string): Record<string, Draft> => {
   try {
@@ -165,9 +168,9 @@ export function useAnswers(token: string, go: Navigate) {
   };
   const queue = questions.filter((q) => {
     const d = get(q);
+    if (!valid(q) || d.saved) return false;
+    if (isManualChoice(d.key)) return d.note.trim().length > 0;
     return (
-      valid(q) &&
-      !d.saved &&
       !q.external?.keys.includes(d.key) &&
       options(q).some(([k]) => k === d.key) &&
       !(

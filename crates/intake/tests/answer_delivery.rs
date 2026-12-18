@@ -243,3 +243,99 @@ async fn only_batches_the_owner_api_queued_are_delivered() {
     assert_eq!(result["batches"].as_array().expect("batches").len(), 1);
     assert_eq!(transport.last().0, MAIN);
 }
+
+#[tokio::test]
+async fn manual_and_custom_replies_format_cleanly_close_questions_and_reject_blank_notes() {
+    let dir = tempdir().expect("tempdir");
+    let db = dir.path().join("coord.sqlite");
+    let db = db.to_str().expect("db path").to_owned();
+    let title = "Which cache should checkout use?";
+    let add_args: Vec<String> = ["add", "T1217M.15", title]
+        .iter()
+        .map(|s| (*s).to_owned())
+        .collect();
+    parse(&oq_cli_rich(&db, &add_args, NOW - 60).await);
+
+    let blank = json!({
+        "kind": "enqueue_answers",
+        "id": "cccccccc-1111-4222-8333-444444444444",
+        "target": MAIN,
+        "now_ms": (NOW - 10) * 1_000,
+        "answers": [{
+            "ref": "T1217M.15",
+            "revision": "v1797479940",
+            "question": { "ref": "T1217M.15", "title": title, "kind": "q", "choices": [] },
+            "choice": "manual",
+            "note": "   "
+        }]
+    });
+    assert!(
+        !administer(&db, &blank.to_string()).await.succeeded(),
+        "manual reply without note text must be rejected"
+    );
+
+    let batch_manual = "dddddddd-1111-4222-8333-444444444444";
+    let enqueue = json!({
+        "kind": "enqueue_answers",
+        "id": batch_manual,
+        "target": MAIN,
+        "now_ms": (NOW - 10) * 1_000,
+        "answers": [
+            {
+                "ref": "T1217M.15",
+                "revision": "v1797479940",
+                "question": { "ref": "T1217M.15", "title": title, "kind": "q", "choices": [] },
+                "choice": "manual",
+                "note": "Hold until Monday"
+            },
+            {
+                "ref": "T1217M.16",
+                "revision": "v1797479940",
+                "question": { "ref": "T1217M.16", "title": "Review screenshot", "kind": "look", "choices": [] },
+                "choice": "custom",
+                "note": "Check mobile header spacing"
+            }
+        ]
+    });
+    parse(&administer(&db, &enqueue.to_string()).await);
+    parse(
+        &record_answer_notice(
+            &db,
+            batch_manual,
+            OWNER_API_NOTICE_TOKEN,
+            "queued",
+            NOW - 10,
+        )
+        .await,
+    );
+
+    let transport = FakeTransport::default();
+    let sent = deliver(&db, NOW, &transport).await;
+    assert_eq!(sent["sent"], 1, "{sent}");
+    let (_, _, text, _) = transport.last();
+    assert!(
+        text.contains(&format!(
+            "- T1217M.15 · Q: {title} → Manual reply: Hold until Monday"
+        )),
+        "{text}"
+    );
+    assert!(
+        text.contains(
+            "- T1217M.16 · Q: Review screenshot → Manual reply: Check mobile header spacing"
+        ),
+        "{text}"
+    );
+    assert!(!text.contains("→ manual · note:"), "{text}");
+    assert!(!text.contains("→ custom · note:"), "{text}");
+
+    let list_args = vec!["ls".to_owned(), "--all".to_owned()];
+    let doc = parse(&oq_cli_rich(&db, &list_args, NOW).await);
+    let status = doc["items"]
+        .as_array()
+        .expect("items")
+        .iter()
+        .find(|q| q["ref"] == "T1217M.15")
+        .and_then(|q| q["status"].as_str())
+        .expect("T1217M.15 stored");
+    assert_eq!(status, "answered");
+}
