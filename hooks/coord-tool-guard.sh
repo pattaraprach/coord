@@ -1,0 +1,407 @@
+#!/usr/bin/env bash
+# PreToolUse hook (matcher: Bash|mcp__coord__coord_write)
+# Enforces 3 zero-false-positive blocks:
+#   a) Obsolete Mac oq flags (--tradeoff, oq question <REF>)
+#   b) Raw worker mockup paths in oq add/update without --mockup
+#   c) Control-plane VPS local heavy-build & worktree-add guard
+set -uo pipefail
+
+command -v python3 >/dev/null 2>&1 || exit 0
+
+PY_CODE=$(cat <<'PY'
+import json
+import os
+import re
+import shlex
+import socket
+import sys
+
+
+def deny(reason: str) -> None:
+    sys.stderr.write(f"BLOCKED by coord-tool-guard: {reason}\n")
+    sys.exit(2)
+
+
+try:
+    raw = sys.stdin.read()
+    if not raw.strip():
+        sys.exit(0)
+    payload = json.loads(raw)
+except Exception:
+    sys.exit(0)
+
+if not isinstance(payload, dict):
+    sys.exit(0)
+
+tool_name = payload.get("tool_name") or ""
+tool_input = payload.get("tool_input")
+if not isinstance(tool_input, dict):
+    sys.exit(0)
+
+OBSOLETE_OQ_MSG = (
+    'Use current VPS syntax: coord oq add/update REF ... '
+    '--choice "key:Label|..." --rec <key> --why "<reason>"'
+)
+MOCKUP_PATH_MSG = (
+    "Attach pictures with --mockup <slug> (or MCP input.mockup) instead of "
+    "pasting raw worker paths; coord auto-syncs and attaches them."
+)
+CONTROL_PLANE_MSG = (
+    "rsh-coord-vps is a 5.8 GiB control-plane VPS — do not run worktrees, "
+    "builds, installs, or test suites locally (causes OOM). Run them on "
+    "worker hosts (pat-dev / pat-dev2 / pat-dev3) via ssh or paseo run."
+)
+
+RAW_MOCKUP_RE = re.compile(r"/home/(?:pat|limitrack)/mockups/")
+
+
+def check_oq_args(args: list[str], extra_text: str = "", has_mcp_mockup: bool = False) -> None:
+    # Rule (a): obsolete Mac oq flags
+    for tok in args:
+        if tok == "--tradeoff" or tok.startswith("--tradeoff="):
+            deny(OBSOLETE_OQ_MSG)
+    if len(args) >= 2 and args[0] == "question":
+        deny(OBSOLETE_OQ_MSG)
+
+    # Rule (b): raw worker mockup path in oq add/update without --mockup
+    if args and args[0] in ("add", "update"):
+        has_mockup_flag = has_mcp_mockup
+        for idx, t in enumerate(args):
+            if t == "--mockup" and idx + 1 < len(args) and args[idx + 1].strip():
+                has_mockup_flag = True
+                break
+            if t.startswith("--mockup=") and t.split("=", 1)[1].strip():
+                has_mockup_flag = True
+                break
+        if not has_mockup_flag:
+            combined = " ".join(args) + " " + extra_text
+            if RAW_MOCKUP_RE.search(combined):
+                deny(MOCKUP_PATH_MSG)
+
+
+# Handle MCP coord_write
+if tool_name == "mcp__coord__coord_write":
+    workflow = tool_input.get("workflow")
+    inp = tool_input.get("input")
+    if workflow == "oq" and isinstance(inp, dict):
+        raw_args = inp.get("args")
+        if isinstance(raw_args, list):
+            args = [str(a) for a in raw_args]
+        elif isinstance(raw_args, str):
+            try:
+                args = shlex.split(raw_args)
+            except ValueError:
+                args = raw_args.split()
+        else:
+            args = []
+        mockup_val = inp.get("mockup")
+        has_mockup = isinstance(mockup_val, str) and bool(mockup_val.strip())
+        explainer = inp.get("explainer")
+        extra = json.dumps(explainer) if explainer is not None else ""
+        check_oq_args(args, extra_text=extra, has_mcp_mockup=has_mockup)
+    sys.exit(0)
+
+if tool_name != "Bash":
+    sys.exit(0)
+
+cmd = tool_input.get("command")
+if not isinstance(cmd, str) or not cmd.strip():
+    sys.exit(0)
+
+
+def strip_heredocs(script: str) -> str:
+    """Replace heredoc bodies with empty lines so brief text never false-triggers."""
+    lines = script.splitlines(keepends=True)
+    out: list[str] = []
+    pending: list[tuple[str, bool]] = []
+    heredoc_re = re.compile(r"<<(-?)\s*(?:'([^']+)'|\"([^\"]+)\"|\\?([A-Za-z0-9_.-]+))")
+
+    for line in lines:
+        if pending:
+            delim, strip_tabs = pending[0]
+            candidate = line.rstrip("\r\n")
+            if strip_tabs:
+                candidate = candidate.lstrip("\t")
+            if candidate == delim:
+                pending.pop(0)
+            continue
+        out.append(line)
+        masked = re.sub(r"<<<", "   ", line)
+        for m in heredoc_re.finditer(masked):
+            strip_tabs = m.group(1) == "-"
+            delim = m.group(2) or m.group(3) or m.group(4)
+            if delim:
+                pending.append((delim, strip_tabs))
+    return "".join(out)
+
+
+def split_segments(script: str) -> list[list[str]]:
+    """Split shell script into top-level command segments respecting quotes and escapes."""
+    cleaned = strip_heredocs(script)
+    lexer = shlex.shlex(cleaned, posix=True, punctuation_chars=";&|\n(){}")
+    lexer.whitespace = " \t\r"
+    lexer.whitespace_split = True
+    lexer.commenters = "#"
+
+    segments: list[list[str]] = []
+    current: list[str] = []
+    sep_chars = set(";&|\n(){}")
+
+    try:
+        for tok in lexer:
+            if tok and all(ch in sep_chars for ch in tok):
+                if current:
+                    segments.append(current)
+                    current = []
+            else:
+                current.append(tok)
+    except ValueError:
+        if current:
+            segments.append(current)
+            current = []
+    if current:
+        segments.append(current)
+    return segments
+
+
+ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+
+
+def unwrap_command(tokens: list[str]) -> list[str]:
+    """Strip leading env assignments and wrappers (env, timeout, nice, nohup, flock, command, exec)."""
+    i = 0
+    n = len(tokens)
+    while i < n:
+        tok = tokens[i]
+        if tok in ("!", "time", "then", "do", "else", "elif"):
+            i += 1
+            continue
+        if ENV_ASSIGN_RE.match(tok):
+            i += 1
+            continue
+        base = os.path.basename(tok)
+        if base in ("nohup", "command", "exec"):
+            i += 1
+            while i < n and tokens[i].startswith("-") and tokens[i] != "--":
+                i += 1
+            if i < n and tokens[i] == "--":
+                i += 1
+            continue
+        if base == "env":
+            i += 1
+            while i < n:
+                t = tokens[i]
+                if t == "--":
+                    i += 1
+                    break
+                if t in ("-u", "--unset", "-C", "--chdir", "-S", "--split-string"):
+                    i += 2
+                    continue
+                if t.startswith("-") or ENV_ASSIGN_RE.match(t):
+                    i += 1
+                    continue
+                break
+            continue
+        if base == "timeout":
+            i += 1
+            while i < n and tokens[i].startswith("-"):
+                t = tokens[i]
+                if t == "--":
+                    i += 1
+                    break
+                if t in ("-k", "--kill-after", "-s", "--signal"):
+                    i += 2
+                    continue
+                i += 1
+            if i < n:
+                i += 1
+            continue
+        if base == "nice":
+            i += 1
+            while i < n and tokens[i].startswith("-"):
+                t = tokens[i]
+                if t == "--":
+                    i += 1
+                    break
+                if t in ("-n", "--adjustment"):
+                    i += 2
+                    continue
+                i += 1
+            continue
+        if base == "flock":
+            i += 1
+            while i < n and tokens[i].startswith("-"):
+                t = tokens[i]
+                if t == "--":
+                    i += 1
+                    break
+                if t in ("-w", "--wait", "--timeout", "-E", "--conflict-exit-code"):
+                    i += 2
+                    continue
+                i += 1
+            if i < n:
+                i += 1
+            if i < n and tokens[i] == "-c":
+                i += 1
+                if i < n:
+                    try:
+                        inner = shlex.split(tokens[i])
+                    except ValueError:
+                        inner = tokens[i].split()
+                    tokens = inner + tokens[i + 1 :]
+                    i = 0
+                    n = len(tokens)
+                continue
+            continue
+        break
+    return tokens[i:]
+
+
+def is_control_plane_guard_active() -> bool:
+    override = os.environ.get("COORD_CONTROL_PLANE_GUARD")
+    if override == "0":
+        return False
+    if override == "1":
+        return True
+    short_host = socket.gethostname().split(".")[0]
+    return short_host == "rsh-coord-vps"
+
+
+guard_active = is_control_plane_guard_active()
+segments = split_segments(cmd)
+
+# First pass: check oq rules (a & b) on any coord/oq invocation
+for seg in segments:
+    unwrapped = unwrap_command(seg)
+    if not unwrapped:
+        continue
+    base = os.path.basename(unwrapped[0])
+    if base in ("ssh", "scp", "rsync"):
+        continue
+    if base == "oq":
+        check_oq_args(unwrapped[1:])
+    elif base == "coord" and len(unwrapped) >= 2 and unwrapped[1] == "oq":
+        check_oq_args(unwrapped[2:])
+
+if not guard_active:
+    sys.exit(0)
+
+# Second pass: control-plane VPS heavy-build & worktree guard (c)
+ALWAYS_BLOCKED_BINS = {
+    "bunx",
+    "npm",
+    "npx",
+    "pnpm",
+    "yarn",
+    "next",
+    "playwright",
+    "vitest",
+    "jest",
+    "tsc",
+    "eslint",
+    "model-proof",
+    "model_proof.py",
+    "tear",
+}
+BUN_BLOCKED = {"install", "i", "add", "test", "run", "x", "build"}
+DOTNET_BLOCKED = {"build", "test", "restore", "run", "publish", "format"}
+CARGO_BLOCKED = {"build", "test", "check", "clippy", "run"}
+
+GIT_FLAGS_WITH_ARG = {
+    "-C",
+    "-c",
+    "--git-dir",
+    "--work-tree",
+    "--namespace",
+    "--super-prefix",
+    "--config-env",
+}
+
+
+def first_git_subcommands(args: list[str]) -> list[str]:
+    i = 0
+    n = len(args)
+    while i < n:
+        t = args[i]
+        if t in GIT_FLAGS_WITH_ARG:
+            i += 2
+            continue
+        if t.startswith("-"):
+            i += 1
+            continue
+        return args[i:]
+    return []
+
+
+def first_subcommand(
+    args: list[str],
+    allow_plus_prefix: bool = False,
+    flags_with_arg: set[str] | None = None,
+) -> str:
+    i = 0
+    n = len(args)
+    while i < n:
+        t = args[i]
+        if allow_plus_prefix and t.startswith("+"):
+            i += 1
+            continue
+        if flags_with_arg and t in flags_with_arg:
+            i += 2
+            continue
+        if t.startswith("-"):
+            i += 1
+            continue
+        return t
+    return ""
+
+
+for seg in segments:
+    unwrapped = unwrap_command(seg)
+    if not unwrapped:
+        continue
+    base = os.path.basename(unwrapped[0])
+
+    # Remote execution and paseo dispatch are always allowed
+    if base in ("ssh", "scp", "rsync", "paseo"):
+        continue
+
+    if base in ALWAYS_BLOCKED_BINS:
+        deny(CONTROL_PLANE_MSG)
+
+    if base == "git":
+        sub = first_git_subcommands(unwrapped[1:])
+        if len(sub) >= 2 and sub[0] == "worktree" and sub[1] == "add":
+            deny(CONTROL_PLANE_MSG)
+        continue
+
+    if base == "bun":
+        sub = first_subcommand(unwrapped[1:], flags_with_arg={"--cwd", "--config", "-c"})
+        if sub in BUN_BLOCKED:
+            deny(CONTROL_PLANE_MSG)
+        continue
+
+    if base == "dotnet":
+        sub = first_subcommand(unwrapped[1:])
+        if sub in DOTNET_BLOCKED:
+            deny(CONTROL_PLANE_MSG)
+        continue
+
+    if base == "cargo":
+        sub = first_subcommand(unwrapped[1:], allow_plus_prefix=True)
+        if sub in CARGO_BLOCKED:
+            deny(CONTROL_PLANE_MSG)
+        continue
+
+    if base in ("python", "python3"):
+        for arg in unwrapped[1:]:
+            if arg.startswith("-"):
+                continue
+            if os.path.basename(arg) in ("model_proof.py", "model-proof"):
+                deny(CONTROL_PLANE_MSG)
+            break
+
+sys.exit(0)
+PY
+)
+
+exec python3 -c "$PY_CODE"
