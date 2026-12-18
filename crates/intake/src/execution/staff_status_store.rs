@@ -15,17 +15,17 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use coord_domain::{
-    BugHint, LiveStatus, PrChecksState, PrPresence, RawStaffTaskInput, StaffStatusSnapshot,
-    WorkerAssignment, build_staff_status, parse_touched_secs, sanitize_staff_cached_title,
-    sanitize_staff_update,
+    BugHint, LiveStatus, PrChecksState, PrPresence, RawStaffTaskInput, StaffCoordinatorStatus,
+    StaffStatusSnapshot, WorkerAssignment, build_staff_status, parse_touched_secs,
+    sanitize_staff_cached_title, sanitize_staff_update,
 };
-use serde_json::json;
+use serde_json::{Value, json};
 use sqlx::SqliteConnection;
 
 use crate::{
     Reply, db,
     error::{AppError, CommandReply},
-    paseo::LivePresenceSnapshot,
+    paseo::{LivePresenceSnapshot, PaseoSessionTarget, PaseoSessionsConfig, resolve_sessions},
 };
 
 use super::legacy_import::resolve_project;
@@ -35,6 +35,7 @@ use super::worker_roster::{
 };
 
 static SNAPSHOT_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+const LIVE_FEED_SIGNALS: [&str; 4] = ["running", "idle", "catching_up", "quiet"];
 
 /// Read a sanitized, jargon-free staff status snapshot from `coord.sqlite` (read-only).
 pub async fn staff_status(db_path: &str, now_secs: i64) -> Reply {
@@ -100,14 +101,24 @@ async fn load_staff_status(
     if !Path::new(db_path).try_exists()? {
         let mut snapshot = build_staff_status(&[], &[], now_secs);
         apply_snapshot_swallow_seq(&mut snapshot, presence);
+        snapshot.coordinator = resolve_staff_coordinator(read_env, None, &[], presence);
         return serialize_snapshot(&snapshot);
     }
 
     let mut conn = db::open_reader(db_path).await?;
     let version = db::version(&mut conn).await?;
+    let feeds = if version >= 4 {
+        crate::messaging::checkpoints::list(&mut conn, now_secs).await?
+    } else {
+        Vec::new()
+    };
+    let rotation = super::summary(&mut conn, now_secs).await?;
+    let rotation_session = extract_rotation_session(&rotation);
     if version < MIN_TRACKER_SCHEMA_VERSION {
         let mut snapshot = build_staff_status(&[], &[], now_secs);
         apply_snapshot_swallow_seq(&mut snapshot, presence);
+        snapshot.coordinator =
+            resolve_staff_coordinator(read_env, rotation_session.as_deref(), &feeds, presence);
         return serialize_snapshot(&snapshot);
     }
 
@@ -125,6 +136,8 @@ async fn load_staff_status(
     );
     let mut snapshot = build_staff_status(&inputs, &worker_inputs, now_secs);
     apply_snapshot_swallow_seq(&mut snapshot, presence);
+    snapshot.coordinator =
+        resolve_staff_coordinator(read_env, rotation_session.as_deref(), &feeds, presence);
     serialize_snapshot(&snapshot)
 }
 
@@ -135,6 +148,150 @@ fn apply_snapshot_swallow_seq(
     if let Some(seq) = presence.map(|snap| snap.swallow_seq).filter(|&n| n > 0) {
         snapshot.swallow_seq = Some(seq);
     }
+}
+
+struct CoordinatorRef {
+    source: Option<String>,
+    agent_id: String,
+}
+
+fn read_env(name: &str) -> Option<String> {
+    std::env::var(name)
+        .ok()
+        .map(|raw| raw.trim().to_owned())
+        .filter(|raw| !raw.is_empty())
+}
+
+fn extract_rotation_session(rotation: &Value) -> Option<String> {
+    rotation
+        .get("active")
+        .and_then(|active| active.get("session"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+}
+
+fn extract_agent_id(raw: &str) -> Option<String> {
+    let id = raw.trim().rsplit('/').next()?.trim();
+    (!id.is_empty()).then(|| id.to_owned())
+}
+
+fn configured_coordinator_ref(get_env: impl Fn(&str) -> Option<String>) -> Option<CoordinatorRef> {
+    if let Some(file) = get_env("COORD_COORDINATOR_FILE") {
+        if let Some(server) = get_env("COORD_COORDINATOR_SERVER")
+            && let Ok(config) =
+                PaseoSessionsConfig::from_options(Some(&server), Some(Path::new(&file)), &[])
+            && let Some(source) = resolve_sessions(&config).coordinator
+            && let Some(agent_id) = extract_agent_id(&source)
+        {
+            return Some(CoordinatorRef {
+                source: Some(source),
+                agent_id,
+            });
+        }
+        if let Ok(raw) = fs::read_to_string(&file)
+            && let Some(agent_id) = extract_agent_id(&raw)
+            && coord_domain::is_valid_uuid(&agent_id)
+        {
+            return Some(CoordinatorRef {
+                source: None,
+                agent_id,
+            });
+        }
+    }
+    if let Some(raw_agent) = get_env("COORD_PASEO_AGENT")
+        && let Some(agent_id) = extract_agent_id(&raw_agent)
+    {
+        let source = get_env("COORD_PASEO_SERVER").and_then(|server| {
+            PaseoSessionTarget::new(&server, &agent_id)
+                .ok()
+                .map(|target| target.source)
+        });
+        return Some(CoordinatorRef { source, agent_id });
+    }
+    None
+}
+
+fn active_coordinator_source<'a>(
+    rotation_session: Option<&'a str>,
+    feeds: &'a [Value],
+) -> Option<&'a str> {
+    let is_live = |feed: &Value| {
+        feed.get("signal")
+            .and_then(Value::as_str)
+            .is_some_and(|signal| LIVE_FEED_SIGNALS.contains(&signal))
+    };
+    let source_of = |feed: &'a Value| feed.get("source").and_then(Value::as_str);
+    if let Some(session) = rotation_session
+        && feeds
+            .iter()
+            .any(|feed| source_of(feed) == Some(session) && is_live(feed))
+    {
+        return Some(session);
+    }
+    feeds
+        .iter()
+        .filter(|feed| is_live(feed))
+        .filter(|feed| source_of(feed).is_some_and(|s| s.starts_with("paseo/")))
+        .max_by_key(|feed| feed.get("observed_at").and_then(Value::as_i64))
+        .and_then(source_of)
+        .or(rotation_session)
+}
+
+fn resolve_coordinator_ref(
+    get_env: impl Fn(&str) -> Option<String>,
+    rotation_session: Option<&str>,
+    feeds: &[Value],
+) -> Option<CoordinatorRef> {
+    if let Some(configured) = configured_coordinator_ref(get_env) {
+        return Some(configured);
+    }
+    let source = active_coordinator_source(rotation_session, feeds)?;
+    let agent_id = extract_agent_id(source)?;
+    Some(CoordinatorRef {
+        source: Some(source.to_owned()),
+        agent_id,
+    })
+}
+
+fn find_coordinator_feed<'a>(target: &CoordinatorRef, feeds: &'a [Value]) -> Option<&'a Value> {
+    if let Some(source) = target.source.as_deref()
+        && let Some(exact) = feeds.iter().find(|feed| {
+            feed.get("source")
+                .and_then(Value::as_str)
+                .is_some_and(|src| src.eq_ignore_ascii_case(source))
+        })
+    {
+        return Some(exact);
+    }
+    feeds
+        .iter()
+        .filter(|feed| {
+            feed.get("source")
+                .and_then(Value::as_str)
+                .and_then(extract_agent_id)
+                .is_some_and(|id| id.eq_ignore_ascii_case(&target.agent_id))
+        })
+        .max_by_key(|feed| feed.get("observed_at").and_then(Value::as_i64))
+}
+
+fn resolve_staff_coordinator(
+    get_env: impl Fn(&str) -> Option<String>,
+    rotation_session: Option<&str>,
+    feeds: &[Value],
+    presence: Option<&LivePresenceSnapshot>,
+) -> Option<StaffCoordinatorStatus> {
+    let target = resolve_coordinator_ref(get_env, rotation_session, feeds)?;
+    if let Some(live) = presence.and_then(|snap| snap.lookup(Some(&target.agent_id), None, None)) {
+        return Some(StaffCoordinatorStatus::from_live(
+            &live.status,
+            live.live_phase,
+        ));
+    }
+    let feed = find_coordinator_feed(&target, feeds)?;
+    let raw_state = feed.get("state").and_then(Value::as_str)?;
+    StaffCoordinatorStatus::from_checkpoint_state(raw_state)
 }
 
 async fn write_staff_snapshot(
@@ -418,8 +575,7 @@ fn serialize_snapshot(snapshot: &StaffStatusSnapshot) -> Result<CommandReply, Ap
 #[cfg(test)]
 mod tests {
     use super::*;
-    use coord_domain::{RawStaffWorkerInput, StaffWorkerBadge};
-    use serde_json::Value;
+    use coord_domain::{LiveWorkerPhase, RawStaffWorkerInput, StaffWorkerBadge};
     use worker_roster::{
         AgentDuty, LoadedWorkboardData, MAX_WAITING_TSV_TAIL_LINES, ObservedAgent, PlaybookLookup,
         PrLookup, PrOwnerLookup, StaffPlaybookRow, StaffPrRow, WaitingTsvLookup, code_duty,
@@ -1206,5 +1362,109 @@ mod tests {
         assert_eq!(doc_done["workers"][0]["live_phase"], "completed");
         assert_eq!(doc_done["workers"][0]["live_action"], "Finished a step");
         assert_eq!(doc_done["swallow_seq"], 1);
+    }
+
+    #[test]
+    fn staff_coordinator_resolves_precedence_live_presence_and_checkpoint_fallback() {
+        let dir = tempfile::tempdir().unwrap();
+        let coord_uuid = "81a6317a-0000-4000-8000-000000000001";
+        let fallback_uuid = "ebc9cd5f-0a78-466a-9c07-6e7caf200936";
+        let coord_source = format!("paseo/srv_7tuFhuo86P5u/{coord_uuid}");
+        let fallback_source = format!("paseo/srv_old/{fallback_uuid}");
+        let pointer = dir.path().join("coordinator-id");
+        fs::write(&pointer, format!("{coord_uuid}\n")).unwrap();
+        let pointer_str = pointer.to_str().unwrap().to_owned();
+
+        let now = 1_797_600_000_i64;
+        let feeds = vec![
+            json!({
+                "source": coord_source,
+                "observed_at": now - 600,
+                "state": "idle",
+                "signal": "stale"
+            }),
+            json!({
+                "source": fallback_source,
+                "observed_at": now - 10,
+                "state": "running",
+                "signal": "running"
+            }),
+        ];
+
+        // 1. Live presence wins over stale idle checkpoint and exposes zero jargon/UUIDs.
+        let store = crate::paseo::LivePresenceStore::new();
+        assert!(store.apply_session_frame(
+            "srv_7tuFhuo86P5u",
+            "agent_stream",
+            &json!({
+                "agentId": coord_uuid,
+                "event": {
+                    "type": "timeline",
+                    "item": { "type": "tool_call", "name": "run_command", "status": "running" }
+                }
+            }),
+            now - 1,
+        ));
+        let snap = store.snapshot_at(now);
+        let file_env = |name: &str| match name {
+            "COORD_COORDINATOR_SERVER" => Some("srv_7tuFhuo86P5u".to_owned()),
+            "COORD_COORDINATOR_FILE" => Some(pointer_str.clone()),
+            "COORD_PASEO_AGENT" => Some(fallback_uuid.to_owned()),
+            _ => None,
+        };
+        let working =
+            resolve_staff_coordinator(file_env, Some(&fallback_source), &feeds, Some(&snap))
+                .expect("working coordinator");
+        assert_eq!(working.state, "working");
+        assert_eq!(working.live_phase, Some(LiveWorkerPhase::Testing));
+        assert_eq!(working.live_action.as_deref(), Some("Running checks"));
+        let raw_json = serde_json::to_string(&working).unwrap();
+        for forbidden in [coord_uuid, "srv_7tuFhuo86P5u", "run_command", "paseo/"] {
+            assert!(
+                !raw_json.contains(forbidden),
+                "leaked {forbidden}: {raw_json}"
+            );
+        }
+
+        // 2. Permission request flips coordinator to blocked.
+        assert!(store.apply_session_frame(
+            "srv_7tuFhuo86P5u",
+            "agent_stream",
+            &json!({ "agentId": coord_uuid, "event": { "type": "permission_request" } }),
+            now,
+        ));
+        let blocked = resolve_staff_coordinator(
+            file_env,
+            Some(&fallback_source),
+            &feeds,
+            Some(&store.snapshot_at(now)),
+        )
+        .expect("blocked coordinator");
+        assert_eq!(blocked.state, "blocked");
+        assert_eq!(blocked.live_phase, Some(LiveWorkerPhase::Waiting));
+        assert_eq!(blocked.live_action.as_deref(), Some("Waiting for approval"));
+
+        // 3. When absent from live presence, falls back to feed_checkpoints row.
+        let empty_snap = crate::paseo::LivePresenceSnapshot::default();
+        let idle_fallback =
+            resolve_staff_coordinator(file_env, Some(&fallback_source), &feeds, Some(&empty_snap))
+                .expect("checkpoint fallback");
+        assert_eq!(idle_fallback.state, "idle");
+        assert_eq!(idle_fallback.live_phase, None);
+        assert_eq!(idle_fallback.live_action, None);
+
+        // 4. COORD_PASEO_AGENT fallback when COORD_COORDINATOR_FILE is unset.
+        let agent_env = |name: &str| match name {
+            "COORD_PASEO_AGENT" => Some(fallback_uuid.to_owned()),
+            _ => None,
+        };
+        let from_paseo_agent = resolve_staff_coordinator(agent_env, None, &feeds, None)
+            .expect("COORD_PASEO_AGENT fallback");
+        assert_eq!(from_paseo_agent.state, "working");
+
+        // 5. Rotation / live feed fallback when no env vars are configured.
+        let from_live_feed =
+            resolve_staff_coordinator(|_| None, None, &feeds, None).expect("live feed fallback");
+        assert_eq!(from_live_feed.state, "working");
     }
 }

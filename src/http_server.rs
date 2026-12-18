@@ -44,6 +44,9 @@ const MIN_COMPRESS_BYTES: u16 = 1024;
 /// Longest a cached `/api/board` snapshot is served before it is rebuilt, so time-derived
 /// fields (staleness, next briefing slot) never lag by more than this.
 const BOARD_CACHE_TTL: Duration = Duration::from_secs(10);
+/// Minimum debounce window coalescing live Paseo presence bursts into at most one `event: board`
+/// SSE push per second (matching the Staff live-presence debouncer).
+const BOARD_LIVE_PRESENCE_DEBOUNCE: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Clone)]
 pub(crate) struct ServeConfig {
@@ -251,6 +254,14 @@ where
         })
     )?;
     let shutdown_bus = question_events.clone();
+    let cleanup_bus = question_events.clone();
+    let presence_task = live_presence.as_ref().map(|store| {
+        tokio::spawn(run_presence_board_notifier(
+            Arc::clone(store),
+            question_events.clone(),
+            BOARD_LIVE_PRESENCE_DEBOUNCE,
+        ))
+    });
     let artifacts = ArtifactStore::with_db_path(config.db_path.clone());
     let state = Arc::new(AppState {
         db_path: config.db_path,
@@ -270,13 +281,21 @@ where
         crate::bus_api::BusState::from_env(state.db_path.clone(), Some(state.owner_key.clone()))
             .with_artifact_invalidator({
                 let s = Arc::clone(&state);
-                move || s.artifacts.invalidate()
+                move || {
+                    s.artifacts.invalidate();
+                    s.board_cache.invalidate();
+                    s.question_events.notify_board();
+                }
             })
             .with_train_invalidator({
                 let s = Arc::clone(&state);
-                move || s.train.invalidate()
+                move || {
+                    s.train.invalidate();
+                    s.board_cache.invalidate();
+                    s.question_events.notify_board();
+                }
             });
-    axum::serve(
+    let serve_result = axum::serve(
         listener,
         build_router(state).merge(crate::bus_api::bus_router(bus)),
     )
@@ -284,8 +303,82 @@ where
         shutdown.await;
         shutdown_bus.shutdown();
     })
-    .await?;
+    .await;
+    cleanup_bus.shutdown();
+    if let Some(handle) = presence_task {
+        let _ = handle.await;
+    }
+    serve_result?;
     Ok(ExitCode::SUCCESS)
+}
+
+async fn run_presence_board_notifier(
+    store: Arc<coord_intake::LivePresenceStore>,
+    question_events: QuestionEventBus,
+    debounce: Duration,
+) {
+    let mut version_rx = store.subscribe_version();
+    let mut shutdown_rx = question_events.subscribe_shutdown();
+    if *shutdown_rx.borrow_and_update() {
+        return;
+    }
+    let mut debounce_deadline: Option<tokio::time::Instant> = None;
+
+    loop {
+        let expiry_deadline = if debounce_deadline.is_none() {
+            next_presence_expiry_deadline(&store, now_unix_secs())
+        } else {
+            None
+        };
+        let listen_change = debounce_deadline.is_none();
+
+        tokio::select! {
+            biased;
+            () = wait_shutdown_flag(&mut shutdown_rx) => break,
+            () = wait_optional_instant(debounce_deadline) => {
+                debounce_deadline = None;
+                let _ = *version_rx.borrow_and_update();
+                question_events.notify_board();
+            }
+            () = wait_optional_instant(expiry_deadline) => {
+                let _ = store.expire_stale(now_unix_secs());
+            }
+            changed = version_rx.changed(), if listen_change => {
+                if changed.is_err() {
+                    break;
+                }
+                let _ = *version_rx.borrow_and_update();
+                debounce_deadline = Some(tokio::time::Instant::now() + debounce);
+            }
+        }
+    }
+}
+
+fn next_presence_expiry_deadline(
+    store: &coord_intake::LivePresenceStore,
+    now_secs: i64,
+) -> Option<tokio::time::Instant> {
+    let expiry_at = store.next_expiry_at()?;
+    let wait_secs = u64::try_from(expiry_at.saturating_sub(now_secs).max(1)).unwrap_or(1);
+    Some(tokio::time::Instant::now() + Duration::from_secs(wait_secs))
+}
+
+async fn wait_optional_instant(deadline: Option<tokio::time::Instant>) {
+    match deadline {
+        Some(at) => tokio::time::sleep_until(at).await,
+        None => std::future::pending::<()>().await,
+    }
+}
+
+async fn wait_shutdown_flag(shutdown_rx: &mut tokio::sync::watch::Receiver<bool>) {
+    if *shutdown_rx.borrow_and_update() {
+        return;
+    }
+    while shutdown_rx.changed().await.is_ok() {
+        if *shutdown_rx.borrow_and_update() {
+            return;
+        }
+    }
 }
 
 fn build_router(state: Arc<AppState>) -> Router {
@@ -646,6 +739,7 @@ async fn handle_briefings_read(
     let res = summaries::handle_mark_read(&state.db_path, &data, now_unix_secs()).await;
     if res.status().is_success() {
         state.board_cache.invalidate();
+        state.question_events.notify_board();
     }
     res
 }
@@ -755,7 +849,14 @@ async fn handle_post(
         }
         _ => return json_response(StatusCode::NOT_FOUND, json!({})),
     };
+    let is_answers = matches!(
+        endpoint.as_str(),
+        "answers/enqueue" | "answers/move" | "answers/report"
+    );
     state.board_cache.invalidate();
+    if !is_answers && res.status().is_success() {
+        state.question_events.notify_board();
+    }
     res
 }
 
@@ -1427,6 +1528,75 @@ mod tests {
                 .expect("missing header rejected")
                 .status(),
             StatusCode::UNAUTHORIZED
+        );
+    }
+
+    #[tokio::test]
+    async fn presence_board_notifier_debounces_burst_into_board_sse_and_exits_on_shutdown() {
+        let store = Arc::new(coord_intake::LivePresenceStore::new());
+        let bus = QuestionEventBus::new();
+        let response = bus.subscribe_sse().into_response();
+        let handle = tokio::spawn(run_presence_board_notifier(
+            Arc::clone(&store),
+            bus.clone(),
+            Duration::from_millis(60),
+        ));
+        tokio::task::yield_now().await;
+
+        let coord_uuid = "81a6317a-0000-4000-8000-000000000001";
+        let now = now_unix_secs();
+        assert!(store.apply_session_frame(
+            "srv_local",
+            "agent_stream",
+            &json!({ "agentId": coord_uuid, "event": { "type": "turn_started" } }),
+            now,
+        ));
+        assert!(store.apply_session_frame(
+            "srv_local",
+            "agent_stream",
+            &json!({
+                "agentId": coord_uuid,
+                "event": {
+                    "type": "timeline",
+                    "item": { "type": "tool_call", "name": "run_command", "status": "running" }
+                }
+            }),
+            now,
+        ));
+        assert!(store.apply_session_frame(
+            "srv_local",
+            "agent_stream",
+            &json!({
+                "agentId": coord_uuid,
+                "event": {
+                    "type": "timeline",
+                    "item": { "type": "tool_call", "name": "edit_file", "status": "running" }
+                }
+            }),
+            now,
+        ));
+
+        tokio::time::sleep(Duration::from_millis(140)).await;
+        bus.shutdown();
+
+        tokio::time::timeout(Duration::from_secs(1), handle)
+            .await
+            .expect("presence notifier exits promptly on shutdown")
+            .expect("notifier join");
+
+        let body = tokio::time::timeout(
+            Duration::from_secs(1),
+            axum::body::to_bytes(response.into_body(), 64 * 1024),
+        )
+        .await
+        .expect("SSE stream closes promptly")
+        .expect("SSE bytes");
+        let wire = String::from_utf8(body.to_vec()).expect("utf8 wire");
+        assert!(wire.contains(": ready"), "missing ready:\n{wire}");
+        assert_eq!(
+            wire.matches("event: board\ndata: 1").count(),
+            1,
+            "burst of 3 updates should coalesce into 1 board event:\n{wire}"
         );
     }
 }

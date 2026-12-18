@@ -452,4 +452,69 @@ fn architecture_ratchet_enforces_single_server_worker_roster_resolver() {
         main_rs.contains("LivePresenceStore::new()") && main_rs.contains("watch_with_presence"),
         "src/main.rs must share one Arc<LivePresenceStore> between http_server and watch_with_presence"
     );
+
+    assert!(
+        owner_view.contains("overlay_live_coordinator_feed"),
+        "src/owner/view.rs must overlay live presence onto the coordinator feed"
+    );
+    let http_server =
+        fs::read_to_string(repo_root.join("src/http_server.rs")).expect("read src/http_server.rs");
+    assert!(
+        http_server.contains("subscribe_version()") && http_server.contains("notify_board()"),
+        "src/http_server.rs must subscribe to LivePresenceStore::subscribe_version() and push board SSE events"
+    );
+}
+
+#[tokio::test]
+async fn staff_status_exposes_live_coordinator_without_jargon_or_ids() {
+    let _env_lock = ENV_LOCK.lock().await;
+    let dir = tempdir().unwrap();
+    let db_path = dir.path().join("coord.sqlite");
+    let db = db_path.to_str().unwrap();
+    let now = 1_797_580_000_i64;
+    let coord_uuid = "81a6317a-0000-4000-8000-000000000001";
+    let coord_file = dir.path().join("coordinator-id");
+    fs::write(&coord_file, format!("{coord_uuid}\n")).unwrap();
+    let _srv_guard = EnvVarGuard::set("COORD_COORDINATOR_SERVER", "srv_7tuFhuo86P5u");
+    let _file_guard = EnvVarGuard::set("COORD_COORDINATOR_FILE", coord_file.to_str().unwrap());
+
+    let sync = coord_intake::sync(
+        db,
+        &json!({
+            "source": format!("paseo/srv_7tuFhuo86P5u/{coord_uuid}"),
+            "observed_at": now - 600,
+            "state": "idle",
+            "epoch": "ep1",
+            "after": 0,
+            "through": 0
+        })
+        .to_string(),
+    )
+    .await;
+    assert!(sync.succeeded(), "{}", sync.json());
+
+    let store = LivePresenceStore::new();
+    assert!(store.apply_session_frame(
+        "srv_7tuFhuo86P5u",
+        "agent_stream",
+        &json!({
+            "agentId": coord_uuid,
+            "event": {
+                "type": "timeline",
+                "item": { "type": "tool_call", "name": "edit_file", "status": "running" }
+            }
+        }),
+        now - 1,
+    ));
+    let reply =
+        coord_intake::staff_status_with_presence(db, now, Some(&store.snapshot_at(now))).await;
+    assert!(reply.succeeded(), "{}", reply.json());
+    let raw = reply.json();
+    let doc: Value = serde_json::from_str(raw).unwrap();
+    assert_eq!(doc["coordinator"]["state"], "working");
+    assert_eq!(doc["coordinator"]["live_phase"], "writing");
+    assert_eq!(doc["coordinator"]["live_action"], "Writing code");
+    for forbidden in [coord_uuid, "srv_7tuFhuo86P5u", "edit_file", "paseo/"] {
+        assert!(!raw.contains(forbidden), "leaked {forbidden}: {raw}");
+    }
 }

@@ -113,6 +113,9 @@ async fn enrich_board_at(
     let monitor_state = load_monitor_snapshot(Some(db_path), monitor_json_path);
     let configured = configured_coordinator_source(read_env);
     let monitor = build_monitor(&base_board, &monitor_state, configured.as_deref(), now_secs);
+    if let Some(presence_snap) = presence {
+        overlay_live_coordinator_feed(&mut base_board, &monitor, presence_snap, now_secs);
+    }
     let relay_ids = classify_automated_relays(&base_board);
     let operations = build_operations(
         &base_board,
@@ -1144,6 +1147,86 @@ fn is_monitor_missing(monitor: &MonitorSnapshotLoad, now_secs: i64) -> bool {
     }
 }
 
+/// Overlay real-time Paseo presence onto the active coordinator's feed entry in `base_board["feeds"]`.
+///
+/// Preserves `"gap"` and `"unavailable"` discontinuities without masking them.
+fn overlay_live_coordinator_feed(
+    base_board: &mut Value,
+    monitor: &Value,
+    presence: &LivePresenceSnapshot,
+    now_secs: i64,
+) {
+    let Some(coordinator_source) = monitor
+        .get("coordinator")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return;
+    };
+    let Some(agent_uuid) = coordinator_source
+        .rsplit('/')
+        .next()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return;
+    };
+    let Some(live) = presence.lookup(Some(agent_uuid), None, None) else {
+        return;
+    };
+    let Some(feeds) = base_board.get_mut("feeds").and_then(Value::as_array_mut) else {
+        return;
+    };
+    let (phase_str, phase_action, phase_working) = match live.live_phase {
+        Some(phase) => (
+            Some(phase.as_str()),
+            Some(phase.plain_english_action()),
+            phase.is_working(),
+        ),
+        None => (None, None, false),
+    };
+    let next_status =
+        if live.status.eq_ignore_ascii_case("permission") || phase_str == Some("waiting") {
+            "permission"
+        } else if live.status.eq_ignore_ascii_case("running") || phase_working {
+            "running"
+        } else {
+            "idle"
+        };
+
+    for feed in feeds {
+        let matches_source = feed
+            .get("source")
+            .and_then(Value::as_str)
+            .is_some_and(|src| src.eq_ignore_ascii_case(coordinator_source));
+        if !matches_source {
+            continue;
+        }
+        let Some(obj) = feed.as_object_mut() else {
+            continue;
+        };
+        let current_state = obj
+            .get("state")
+            .and_then(Value::as_str)
+            .map(|s| s.trim().to_ascii_lowercase());
+        if matches!(current_state.as_deref(), Some("gap" | "unavailable")) {
+            continue;
+        }
+        obj.insert("state".to_owned(), Value::String(next_status.to_owned()));
+        obj.insert("signal".to_owned(), Value::String(next_status.to_owned()));
+        let existing_obs = obj.get("observed_at").and_then(Value::as_i64).unwrap_or(0);
+        obj.insert("observed_at".to_owned(), json!(existing_obs.max(now_secs)));
+        if let (Some(phase), Some(action)) = (phase_str, phase_action) {
+            obj.insert("livePhase".to_owned(), Value::String(phase.to_owned()));
+            obj.insert("liveAction".to_owned(), Value::String(action.to_owned()));
+        } else {
+            obj.remove("livePhase");
+            obj.remove("liveAction");
+        }
+    }
+}
+
 fn read_env(name: &str) -> Option<String> {
     std::env::var(name)
         .ok()
@@ -1679,5 +1762,152 @@ mod tests {
         assert_eq!(agent["prNumber"], 3041);
         assert_eq!(agent["livePhase"], "testing");
         assert_eq!(agent["liveAction"], "Running checks");
+    }
+
+    #[test]
+    fn live_coordinator_overlay_flips_stale_idle_feed_and_never_masks_gap() {
+        let now = 1_797_580_000_i64;
+        let coord_uuid = "81a6317a-0000-4000-8000-000000000001";
+        let coord_source = format!("paseo/srv_7tuFhuo86P5u/{coord_uuid}");
+        let store = coord_intake::LivePresenceStore::new();
+        assert!(store.apply_session_frame(
+            "srv_7tuFhuo86P5u",
+            "agent_stream",
+            &json!({
+                "agentId": coord_uuid.to_ascii_uppercase(),
+                "event": {
+                    "type": "timeline",
+                    "item": { "type": "tool_call", "name": "run_command", "status": "running" }
+                }
+            }),
+            now - 1,
+        ));
+        let snap = store.snapshot_at(now);
+        let monitor = json!({ "coordinator": coord_source });
+
+        let mut stale_idle = json!({
+            "feeds": [{
+                "source": coord_source,
+                "observed_at": now - 900,
+                "state": "idle",
+                "signal": "stale"
+            }]
+        });
+        overlay_live_coordinator_feed(&mut stale_idle, &monitor, &snap, now);
+        let overlaid = &stale_idle["feeds"][0];
+        assert_eq!(overlaid["state"], "running");
+        assert_eq!(overlaid["signal"], "running");
+        assert_eq!(overlaid["observed_at"], now);
+        assert_eq!(overlaid["livePhase"], "testing");
+        assert_eq!(overlaid["liveAction"], "Running checks");
+
+        for discontinuity in ["gap", "unavailable"] {
+            let mut broken = json!({
+                "feeds": [{
+                    "source": coord_source,
+                    "observed_at": now - 900,
+                    "state": discontinuity,
+                    "signal": discontinuity
+                }]
+            });
+            overlay_live_coordinator_feed(&mut broken, &monitor, &snap, now);
+            assert_eq!(broken["feeds"][0]["state"], discontinuity);
+            assert_eq!(broken["feeds"][0]["signal"], discontinuity);
+            assert_eq!(broken["feeds"][0]["observed_at"], now - 900);
+            assert!(broken["feeds"][0].get("livePhase").is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn owner_board_and_staff_status_agree_on_live_coordinator_states() {
+        let dir = tempdir().unwrap();
+        let db_path = dir.path().join("coord.sqlite");
+        let db = db_path.to_str().unwrap();
+        let now = 1_797_580_000_i64;
+        let coord_uuid = "81a6317a-0000-4000-8000-000000000001";
+        let coord_source = format!("paseo/srv_7tuFhuo86P5u/{coord_uuid}");
+
+        let sync = coord_intake::sync(
+            db,
+            &json!({
+                "source": coord_source,
+                "observed_at": now - 10,
+                "state": "idle",
+                "epoch": "ep1",
+                "after": 0,
+                "through": 0
+            })
+            .to_string(),
+        )
+        .await;
+        assert!(sync.succeeded(), "{}", sync.json());
+
+        let base_board = json!({
+            "rotation": { "active": { "session": coord_source } },
+            "feeds": [{
+                "source": coord_source,
+                "observed_at": now - 10,
+                "state": "idle",
+                "signal": "idle"
+            }]
+        });
+
+        let cases = [
+            (
+                "agent_stream",
+                json!({
+                    "agentId": coord_uuid,
+                    "event": {
+                        "type": "timeline",
+                        "item": { "type": "tool_call", "name": "run_command", "status": "running" }
+                    }
+                }),
+                "running",
+                "working",
+                Some(("testing", "Running checks")),
+            ),
+            (
+                "agent_stream",
+                json!({ "agentId": coord_uuid, "event": { "type": "permission_request" } }),
+                "permission",
+                "blocked",
+                Some(("waiting", "Waiting for approval")),
+            ),
+            (
+                "agent_status",
+                json!({ "agentId": coord_uuid, "status": "idle" }),
+                "idle",
+                "idle",
+                None,
+            ),
+        ];
+
+        for (frame_type, payload, want_owner, want_staff, want_live) in cases {
+            let store = coord_intake::LivePresenceStore::new();
+            assert!(store.apply_session_frame("srv_7tuFhuo86P5u", frame_type, &payload, now - 1));
+            let snap = store.snapshot_at(now);
+
+            let board =
+                enrich_board_with_presence(db, None, base_board.clone(), Some(&snap), now).await;
+            let owner_feed = &board["feeds"][0];
+            assert_eq!(owner_feed["state"], want_owner);
+            assert_eq!(owner_feed["signal"], want_owner);
+
+            let staff_reply = coord_intake::staff_status_with_presence(db, now, Some(&snap)).await;
+            assert!(staff_reply.succeeded(), "{}", staff_reply.json());
+            let staff_doc: Value = serde_json::from_str(staff_reply.json()).unwrap();
+            let staff_coord = &staff_doc["coordinator"];
+            assert_eq!(staff_coord["state"], want_staff);
+
+            if let Some((phase, action)) = want_live {
+                assert_eq!(owner_feed["livePhase"], phase);
+                assert_eq!(owner_feed["liveAction"], action);
+                assert_eq!(staff_coord["live_phase"], phase);
+                assert_eq!(staff_coord["live_action"], action);
+            } else {
+                assert!(owner_feed.get("livePhase").is_none());
+                assert!(staff_coord.get("live_phase").is_none());
+            }
+        }
     }
 }
