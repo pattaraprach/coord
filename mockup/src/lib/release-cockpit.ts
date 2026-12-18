@@ -1,4 +1,5 @@
 import type { Briefings, Task } from "@/components/Briefing";
+import { isCiFailed, normalizeTaskState } from "./domain-constants.ts";
 import type { Pull } from "./releases";
 
 export type Group = "Bug fixes" | "Features & improvements" | "Internal · CI · tooling";
@@ -8,27 +9,30 @@ export type Shipment = { pr: Pull; task: Task; title: string; group: Group; at: 
 export type Deploy = { sha: string; semver: Semver | null; version: string | null; at: number; items: Shipment[] };
 export type CandidateStatus = "Ready to cut" | "Approvals needed" | "Checks pending" | "Checks failed" | "Nothing to ship";
 
-type Semver = [number, number, number];
+export type Semver = readonly [number, number, number];
 
 const semverPattern = /\bv?(\d{1,4})\.(\d{1,4})\.(\d{1,4})\b/g;
 const internal =
   /\b(ci|tests?|testing|verify|lint|clippy|tooling|release notes|docs?|refactor|chore|build|workflow|shards?|pipeline|guard|benchmark|budget)\b/i;
 const bug = /\b(fix(es|ed)?|bug|broken|crash|regression|wrong|stale|restore[sd]?|missing|no longer)\b/i;
-const failing = ["failure", "timed_out", "action_required", "startup_failure"];
 const running = ["in_progress", "queued", "pending", "waiting", "requested"];
 
-const compare = (a: Semver, b: Semver) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2];
-const format = (v: Semver) => v.join(".");
+export const compareSemver = (a: Semver, b: Semver) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2];
+export const formatSemver = (v: Semver) => v.join(".");
 
 const newest = (list: (Semver | null)[]) =>
-  list.filter((v): v is Semver => v !== null).sort((a, b) => compare(b, a))[0] ?? null;
+  list.filter((v): v is Semver => v !== null).sort((a, b) => compareSemver(b, a))[0] ?? null;
 
 export function releaseVersion(title: string | undefined): Semver | null {
   if (!title || !/release/i.test(title)) return null;
   return parseVersion(title);
 }
 
-function parseVersion(title?: string | null) {
+export function releaseNotesVersion(title: string | undefined): string | null {
+  return /^release notes\s+v?(\d+\.\d+\.\d+)(?=\s|$)/i.exec(title ?? "")?.[1] ?? null;
+}
+
+export function parseVersion(title?: string | null): Semver | null {
   if (!title) return null;
   return newest([...title.matchAll(semverPattern)].map((m): Semver => [Number(m[1]), Number(m[2]), Number(m[3])]));
 }
@@ -72,7 +76,7 @@ export function cockpit(data: Briefings, openGates: string[] = []) {
       return {
         sha,
         semver,
-        version: semver && format(semver),
+        version: semver && formatSemver(semver),
         at: Math.max(...items.map((i) => i.at)),
         items: items.sort((a, b) => b.at - a.at),
       };
@@ -88,7 +92,7 @@ export function cockpit(data: Briefings, openGates: string[] = []) {
     deploys.unshift({
       sha,
       semver,
-      version: semver && format(semver),
+      version: semver && formatSemver(semver),
       at: at(production.at ?? undefined) || matched?.at || 0,
       items: matched?.items ?? [],
     });
@@ -104,12 +108,12 @@ export function cockpit(data: Briefings, openGates: string[] = []) {
   const unrecorded = merged.filter((s) => s.at <= cutoff);
   const proposed = [...next.map((s) => s.pr), ...all.filter(({ pr }) => pr.rawState === "open").map(({ pr }) => pr)]
     .map((pr) => releaseVersion(pr.title))
-    .filter((v): v is Semver => v !== null && (!liveVersion || compare(v, liveVersion) > 0))
-    .sort((a, b) => compare(a, b))[0];
+    .filter((v): v is Semver => v !== null && (!liveVersion || compareSemver(v, liveVersion) > 0))
+    .sort((a, b) => compareSemver(a, b))[0];
   const nextVersion = proposed
-    ? { version: format(proposed), inferred: false }
+    ? { version: formatSemver(proposed), inferred: false }
     : liveVersion
-      ? { version: format([liveVersion[0], liveVersion[1], liveVersion[2] + 1]), inferred: true }
+      ? { version: formatSemver([liveVersion[0], liveVersion[1], liveVersion[2] + 1]), inferred: true }
       : null;
   const almost = all
     .filter(
@@ -118,9 +122,9 @@ export function cockpit(data: Briefings, openGates: string[] = []) {
     )
     .map(({ pr, task }) => ({ ...shipment(pr, task), at: at(pr.pushed) }))
     .sort((a, b) => Number(b.pr.merge === "CLEAN") - Number(a.pr.merge === "CLEAN") || b.at - a.at);
-  const checksFailed = next.filter((s) => failing.includes(s.pr.checks ?? ""));
+  const checksFailed = next.filter((s) => isCiFailed(s.pr.checks));
   const checksPending = next.filter((s) => running.includes(s.pr.checks ?? ""));
-  const approvals = next.filter((s) => s.task.state === "waiting-owner");
+  const approvals = next.filter((s) => normalizeTaskState(s.task.state) === "waiting-owner");
   const status: CandidateStatus = !next.length
     ? "Nothing to ship"
     : checksFailed.length
@@ -132,9 +136,10 @@ export function cockpit(data: Briefings, openGates: string[] = []) {
           : "Ready to cut";
   return {
     current,
-    liveVersion: liveVersion ? format(liveVersion) : null,
+    liveVersion: liveVersion ? formatSemver(liveVersion) : null,
     nextVersion,
     next,
+    waitingToShip: next.length,
     unrecorded,
     almost,
     deploys,
@@ -143,6 +148,23 @@ export function cockpit(data: Briefings, openGates: string[] = []) {
     checksPending,
     approvals,
     openGates,
+  };
+}
+
+export const buildReleaseCockpit = cockpit;
+
+export function liveProductionInfo(data: Pick<Briefings, "production" | "tasks">, openGates: string[] = []) {
+  const view = cockpit(data as Briefings, openGates);
+  return {
+    liveVersion: view.liveVersion,
+    liveCommit: view.current?.sha ?? data.production?.sha ?? null,
+    liveAt: view.current?.at ?? 0,
+    nextVersion: view.nextVersion,
+    waitingToShip: view.waitingToShip,
+    next: view.next,
+    unrecorded: view.unrecorded,
+    current: view.current,
+    status: view.status,
   };
 }
 

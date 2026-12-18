@@ -23,9 +23,10 @@ import {
   Sunrise,
   X,
 } from "lucide-react";
-import type { Navigate } from "@/components/Briefing";
+import type { Briefings, Navigate } from "@/components/Briefing";
 import { api } from "@/components/Owner";
 import { Button } from "@/components/ui/button";
+import type { Snapshot } from "@/lib/snapshot";
 import { Answers } from "@/questions/state";
 import {
   BRIEFING_SLOTS,
@@ -40,6 +41,7 @@ import {
   monthKeyFromDate,
   nextScheduledBangkokSlot,
   reconcileBriefingDecisions,
+  reconcileBriefingProduction,
   selectSlotForDay,
   shiftMonth,
   slotDisplay,
@@ -56,14 +58,27 @@ import {
   type LiveQuestionsState,
   type ReconciledBriefingDecision,
   type ReconciledBriefingDecisions,
+  type ReconciledBriefingProduction,
 } from "@/lib/summary";
 
 export interface SummaryPageProps {
   token: string;
   projectName?: string;
   questionsEnabled?: boolean;
+  briefing?: Briefings | null;
   go: Navigate;
   onUnreadChange?: (count: number) => void;
+}
+
+function readCachedLiveBriefing(): Briefings | null {
+  try {
+    const raw = sessionStorage.getItem("coord:board:v1:" + location.pathname);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Snapshot | null;
+    return parsed?.briefing ?? null;
+  } catch {
+    return null;
+  }
 }
 
 const badgeBase =
@@ -139,10 +154,14 @@ export function SummaryPage({
   token,
   projectName,
   questionsEnabled = true,
+  briefing,
   go,
   onUnreadChange,
 }: SummaryPageProps) {
   const desk = useContext(Answers);
+  const [fetchedBriefing, setFetchedBriefing] = useState<Briefings | null>(() =>
+    briefing !== undefined ? null : readCachedLiveBriefing(),
+  );
   const [day, setDay] = useState<BriefingsDayResponse | null>(null);
   const [activeSlot, setActiveSlot] = useState<BriefingSlot | null>(null);
   const [loading, setLoading] = useState(Boolean(token));
@@ -207,6 +226,21 @@ export function SummaryPage({
   useEffect(() => {
     if (token) void loadDay(undefined, undefined);
   }, [token, loadDay]);
+
+  useEffect(() => {
+    if (briefing !== undefined || !token) return;
+    let active = true;
+    void api<Snapshot>(token, "board")
+      .then((res) => {
+        if (active) setFetchedBriefing(res.briefing ?? null);
+      })
+      .catch(() => {
+        // Keep cached or edition-frozen production info when board snapshot is unavailable.
+      });
+    return () => {
+      active = false;
+    };
+  }, [briefing, token]);
 
   const loadCalendarMonth = useCallback(
     async (month: string, force = false) => {
@@ -295,12 +329,19 @@ export function SummaryPage({
     !isArchive && activeEdition && latestTodaySlot && activeEdition.slot === latestTodaySlot,
   );
 
+  const liveBriefing = briefing !== undefined ? briefing : fetchedBriefing;
+
   const activeReconciled = useMemo<ReconciledBriefingDecisions | null>(() => {
     if (!activeEdition) return null;
     return reconcileBriefingDecisions(activeEdition.decisions, liveQuestions, {
       includeExtraOpen: isLatestTodayEdition,
     });
   }, [activeEdition, liveQuestions, isLatestTodayEdition]);
+
+  const activeProduction = useMemo<ReconciledBriefingProduction | null>(() => {
+    if (!activeEdition) return null;
+    return reconcileBriefingProduction(activeEdition, liveBriefing, { archive: isArchive });
+  }, [activeEdition, liveBriefing, isArchive]);
 
   const openQuestionTarget = useCallback(
     (targetRef: string) => {
@@ -457,6 +498,7 @@ export function SummaryPage({
       activeEdition,
       projectName || activeEdition.project,
       !isArchive ? activeReconciled ?? undefined : undefined,
+      !isArchive ? activeProduction ?? undefined : undefined,
     );
     try {
       if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(md);
@@ -707,6 +749,9 @@ export function SummaryPage({
       reconcileBriefingDecisions(edition.decisions, liveQuestions, {
         includeExtraOpen: isLatestTodayEdition,
       });
+    const reconciledProd =
+      activeProduction ??
+      reconcileBriefingProduction(edition, liveBriefing, { archive: isArchive });
     const totalDecs = edition.decisions.length;
     const extraOpenCount = isArchive ? 0 : reconciled.extraOpenCount;
     const liveOpenTotal = isArchive ? 0 : reconciled.liveOpenCount + extraOpenCount;
@@ -851,11 +896,11 @@ export function SummaryPage({
                     Live in prod
                   </span>
                   <span className="block max-w-full truncate text-[11px] text-muted-foreground">
-                    {edition.headline.kpis.live_prod.note}
+                    {reconciledProd.liveNote}
                   </span>
                 </span>
                 <span className="max-w-full shrink-0 truncate text-[17px] font-bold leading-none tracking-tight text-foreground tabular max-[440px]:order-first max-[440px]:text-base">
-                  {edition.headline.kpis.live_prod.value}
+                  {reconciledProd.liveVersion}
                 </span>
               </button>
 
@@ -1112,9 +1157,9 @@ export function SummaryPage({
 
               <div className="flex min-w-0 flex-wrap items-center justify-between gap-1.5 border-b border-border/60 bg-muted px-3.5 py-1.5 text-xs">
                 <div className="flex min-w-0 flex-wrap items-center gap-1.5 font-semibold tabular text-foreground">
-                  <span>Prod {edition.release_pulse.live_version}</span>
+                  <span>Prod {reconciledProd.liveVersion}</span>
                   <span className="text-muted-foreground">→</span>
-                  <span>{edition.release_pulse.next_version}</span>
+                  <span>{reconciledProd.nextVersion}</span>
                   <span className={badgeTone[releaseBadgeTone(edition.release_pulse.candidate_status)]}>
                     {edition.release_pulse.candidate_label}
                   </span>
@@ -1178,7 +1223,7 @@ export function SummaryPage({
                     <div className="min-w-0 border-t border-border/60 px-3.5 py-2.5 first:border-t-0">
                       <h3 className="mb-1 flex items-center justify-between gap-2 text-[10.5px] font-semibold tracking-wide text-muted-foreground uppercase">
                         <span className="min-w-0 truncate">
-                          Merged &amp; ready for {edition.release_pulse.next_version}
+                          Merged &amp; ready for {reconciledProd.nextVersion}
                         </span>
                         <span className="shrink-0 tabular">
                           {edition.moved.merged_ready.length}{" "}

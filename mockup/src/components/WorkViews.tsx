@@ -3,12 +3,13 @@ import { DetailDialog } from "./DetailDialog";
 import { DialogClose } from "./ui/dialog";
 import { ChartGantt, Columns3, List, Search, SlidersHorizontal } from "lucide-react";
 import type { Briefings, Task } from "./Briefing";
-import { blocker, WorkItem, normalizeWorkState, stateLabel } from "./WorkItem";
+import { blocker, WorkItem, stateLabel } from "./WorkItem";
+import { normalizeTaskState } from "@/lib/domain-constants";
 import { WorkGantt } from "./WorkGantt";
 import { Input } from "./ui/input";
 import { Button } from "./ui/button";
 import { GhostSection } from "./OwnerWaits";
-import { ownerWaits, staleAfterDays, useAskedTasks } from "@/lib/owner-wait";
+import { ownerWaitReferenceMs, ownerWaits, staleAfterDays, useAskedTasks } from "@/lib/owner-wait";
 import { Kanban, KanbanBoard, KanbanColumn, KanbanColumnContent } from "./reui/kanban";
 
 const views = { Board: Columns3, Gantt: ChartGantt, List };
@@ -35,7 +36,7 @@ function Board({ rows, data, ghost }: { rows: Task[]; data: Briefings; ghost: (t
     return check.dueAt;
   };
   const group = (t: Task) =>
-    t.decisionReview ? "Answer recorded" : ghost(t) ? "owner-stale" : normalizeWorkState(t.state);
+    t.decisionReview ? "Answer recorded" : ghost(t) ? "owner-stale" : normalizeTaskState(t.state);
   const states = new Set(rows.map(group));
   for (const state of new Set([...Object.keys(lanes), ...states]))
     if (states.has(state))
@@ -97,12 +98,12 @@ function resolveInitialTarget(initial: string, tasks: Task[]) {
     return { view: trimmed as keyof typeof views, filter: "open", term: "", focusTaskId: "" };
   }
   const lower = trimmed.toLowerCase();
-  const normalized = normalizeWorkState(trimmed);
+  const normalized = normalizeTaskState(trimmed);
   const exactTask = tasks.find((t) => t.id.toLowerCase() === lower);
   const isKnownFilter =
     !exactTask &&
     !/^W\d+/i.test(trimmed) &&
-    (presetFilters.has(normalized) || tasks.some((t) => normalizeWorkState(t.state) === normalized));
+    (presetFilters.has(normalized) || tasks.some((t) => normalizeTaskState(t.state) === normalized));
   if (isKnownFilter) {
     return { view: "List" as keyof typeof views, filter: normalized, term: "", focusTaskId: "" };
   }
@@ -130,10 +131,10 @@ export function Tracker({ data, initial }: { data: Briefings; initial: string })
     "building",
     "review",
     "waiting",
-    ...data.tasks.map((t) => normalizeWorkState(t.state)),
+    ...data.tasks.map((t) => normalizeTaskState(t.state)),
   ]);
   const asked = useAskedTasks();
-  const waits = ownerWaits(data.tasks, data.latest?.readAt ?? Date.now(), asked);
+  const waits = ownerWaits(data.tasks, ownerWaitReferenceMs(data), asked);
   const waitOf = new Map(waits.all.map((w) => [w.task.id, w]));
   const ghost = (t: Task) => waitOf.get(t.id)?.active === false;
   const needsAttentionIds = new Set(data.latest?.needsAttention ?? []);
@@ -160,7 +161,7 @@ export function Tracker({ data, initial }: { data: Briefings; initial: string })
   const ghosts = owner ? waits.stale.filter((w) => matches(w.task)) : [];
   const rows = data.tasks
     .filter((t) => {
-      const state = normalizeWorkState(t.state);
+      const state = normalizeTaskState(t.state);
       return (
         filter === "all" ||
         (filter === "unassigned" && open.has(t.id) && !t.who?.trim() && state !== "waiting-owner") ||
@@ -241,7 +242,7 @@ export function Tracker({ data, initial }: { data: Briefings; initial: string })
         >
           <div className="grid grid-cols-2 gap-1">
             {[...groups]
-              .filter((g) => data.tasks.some((t) => normalizeWorkState(t.state) === g))
+              .filter((g) => data.tasks.some((t) => normalizeTaskState(t.state) === g))
               .map((g) => (
                 <DialogClose
                   key={g}
@@ -257,7 +258,7 @@ export function Tracker({ data, initial }: { data: Briefings; initial: string })
                   <span className="text-muted-foreground">
                     {g === "waiting-owner"
                       ? waits.active.length
-                      : data.tasks.filter((t) => normalizeWorkState(t.state) === g).length}
+                      : data.tasks.filter((t) => normalizeTaskState(t.state) === g).length}
                   </span>
                 </DialogClose>
               ))}

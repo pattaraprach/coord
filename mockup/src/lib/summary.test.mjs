@@ -13,6 +13,7 @@ import {
   nextScheduledBangkokSlot,
   openDecisionCount,
   reconcileBriefingDecisions,
+  reconcileBriefingProduction,
   selectSlotForDay,
   shiftMonth,
 } from "./summary.ts";
@@ -514,4 +515,49 @@ test("detects extraOpenDecisions opened after publish and respects unchecked/sta
   assert.equal(unchecked.items[2].answerLabel, "Held until Monday");
   assert.equal(unchecked.liveOpenCount, 1);
   assert.equal(unchecked.extraOpenCount, 0);
+});
+
+test("excludes parked P* questions even if kind is q and choices are present", () => {
+  const reconciled = reconcileBriefingDecisions([], {
+    checked: true,
+    queuedRefs: [],
+    history: [],
+    open: [
+      {
+        ref: "P12",
+        title: "Parked idea mistakenly tagged kind q",
+        kind: "q",
+        choices: [["ok", "OK"]],
+        refs: ["W1700"],
+      },
+      {
+        ref: "T1218M.20",
+        title: "Real actionable decision",
+        kind: "q",
+        choices: [["go", "Go"]],
+        refs: ["W1701"],
+      },
+    ],
+  });
+  assert.deepEqual(
+    reconciled.extraOpenDecisions.map((q) => q.ref),
+    ["T1218M.20"],
+  );
+  assert.equal(reconciled.extraOpenCount, 1);
+});
+
+test("reconciles frozen live_prod KPI and markdown export against live briefing.production", () => {
+  const live = {
+    production: { version: "0.26.5", sha: "deadbeef1234", at: "2026-12-18T11:00:00Z" },
+    tasks: [],
+  };
+  const prod = reconcileBriefingProduction(baseEdition, live);
+  assert.equal(prod.liveVersion, "0.26.5");
+  assert.equal(prod.liveCommit, "deadbee");
+  assert.equal(prod.nextVersion, "0.26.6");
+  assert.equal(prod.reconciled, true);
+  assert.match(prod.liveNote, /deadbee.*was 0\.26\.3 at 06:00/);
+
+  const md = editionToMarkdown(baseEdition, "RSH ERP", undefined, prod);
+  assert.match(md, /- \*\*Live in prod:\*\* 0\.26\.5 \(deadbee/);
 });

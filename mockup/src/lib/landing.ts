@@ -1,4 +1,5 @@
-import { cockpit } from "./release-cockpit.ts";
+import { isCiFailed, isTerminalTaskState, normalizeTaskState } from "./domain-constants.ts";
+import { compareSemver, liveProductionInfo, parseVersion, releaseNotesVersion } from "./release-cockpit.ts";
 import { z } from "zod";
 import type { Pull } from "@/lib/releases";
 import type { Briefings, Task } from "@/components/Briefing";
@@ -64,63 +65,6 @@ const clockSkew = 60000;
 const live = (pr: Pull) => pr.state === "deployed";
 const merged = (pr: Pull) => pr.state === "merged on main" || live(pr);
 
-type Semver = readonly [number, number, number];
-type ParsedVersion = { version: string; parsed: Semver };
-
-function parseExactSemver(value: string | null | undefined): ParsedVersion | null {
-  if (!value) return null;
-  const match = /^\s*v?(\d{1,5})\.(\d{1,5})\.(\d{1,5})\s*$/i.exec(value);
-  if (!match) return null;
-  const parsed: Semver = [Number(match[1]), Number(match[2]), Number(match[3])];
-  return { version: `${parsed[0]}.${parsed[1]}.${parsed[2]}`, parsed };
-}
-
-function extractReleaseSemver(value: string | null | undefined): ParsedVersion | null {
-  if (!value) return null;
-  const exact = parseExactSemver(value);
-  if (exact) return exact;
-  const titleMatch =
-    /(?:^|[\s:(/-])(?:release(?:\s+notes)?|chore\(release\)|cut|deploy(?:ed)?|prod(?:uction)?|ship(?:ped)?)\s*[:/-]?\s*v?(\d{1,5})\.(\d{1,5})\.(\d{1,5})\b/i.exec(
-      value,
-    );
-  if (titleMatch) {
-    const parsed: Semver = [Number(titleMatch[1]), Number(titleMatch[2]), Number(titleMatch[3])];
-    return { version: `${parsed[0]}.${parsed[1]}.${parsed[2]}`, parsed };
-  }
-  const branchMatch = /(?:^|\/)release[-/]v?(\d{1,5})\.(\d{1,5})\.(\d{1,5})(?:$|[-/])/i.exec(value);
-  if (branchMatch) {
-    const parsed: Semver = [Number(branchMatch[1]), Number(branchMatch[2]), Number(branchMatch[3])];
-    return { version: `${parsed[0]}.${parsed[1]}.${parsed[2]}`, parsed };
-  }
-  return null;
-}
-
-function compareSemver(a: Semver, b: Semver): number {
-  return a[0] - b[0] || a[1] - b[1] || a[2] - b[2];
-}
-
-function latestShippedVersion(data: Briefings, previous?: string): ParsedVersion | null {
-  const shipped: ParsedVersion[] = [];
-  const add = (candidate: ParsedVersion | null) => {
-    if (candidate) shipped.push(candidate);
-  };
-  add(parseExactSemver(previous));
-  for (const task of data.tasks) {
-    for (const pr of task.prs) {
-      if (!live(pr)) continue;
-      add(parseExactSemver(pr.live));
-      add(extractReleaseSemver(pr.title));
-      add(extractReleaseSemver(pr.branch));
-    }
-    if (task.state === "live" && (task.prs.length === 0 || task.prs.every(live))) {
-      add(extractReleaseSemver(task.display?.title));
-      add(extractReleaseSemver(task.title));
-    }
-  }
-  shipped.sort((a, b) => compareSemver(b.parsed, a.parsed));
-  return shipped[0] ?? null;
-}
-
 function recorded(task: Task, now: number, stale: boolean) {
   const eta = task.eta?.trim();
   if (!eta) return "No ETA";
@@ -143,10 +87,7 @@ function recorded(task: Task, now: number, stale: boolean) {
 
 function progress(prs: Pull[], task?: Task) {
   const failed = prs.find(
-    (p) =>
-      p.state === "failed checks" ||
-      (p.rawState === "open" &&
-        ["failure", "timed_out", "action_required", "startup_failure"].includes(p.checks ?? "")),
+    (p) => p.state === "failed checks" || (p.rawState === "open" && isCiFailed(p.checks)),
   );
   const conflict = prs.find((p) => p.state === "conflict");
   if (failed || conflict)
@@ -159,12 +100,13 @@ function progress(prs: Pull[], task?: Task) {
     };
   if (prs.length && prs.every(live)) return { status: "Live", next: "Deployment recorded" };
   if (prs.length && prs.every(merged)) return { status: "Merged", next: "Verify deployment" };
-  if (task && ["dropped", "parked"].includes(task.state))
-    return { status: task.state, next: "Recheck release scope", blocked: true };
+  const taskState = task ? normalizeTaskState(task.state) : "";
+  if (task && ["dropped", "parked"].includes(taskState))
+    return { status: taskState, next: "Recheck release scope", blocked: true };
   const active = prs.find((p) => p.rawState === "open" && p.merge === "BLOCKED" && !p.draft);
   if (active) return { status: "Blocked", next: "Check merge gate on #" + active.n, blocked: true };
-  if (task?.state === "waiting-owner")
-    return { status: "Owner needed", next: task.waits || task.next || "Review decision" };
+  if (taskState === "waiting-owner")
+    return { status: "Owner needed", next: task?.waits || task?.next || "Review decision" };
   const open = prs.find((p) => p.rawState === "open" || p.state === "checks passed");
   if (open) {
     const next = open.draft
@@ -180,9 +122,9 @@ function progress(prs: Pull[], task?: Task) {
   if (branch) return { status: "Merged on branch", next: "Follow " + branch.base + " to main" };
   if (prs.length) return { status: "Merge unverified", next: "Check PR link and base", blocked: true };
   if (!task) return { status: "Missing task", next: "Check task link", blocked: true };
-  const unverified = ["merged", "done", "live"].includes(task.state);
+  const unverified = isTerminalTaskState(taskState);
   return {
-    status: unverified ? "No PR evidence" : task.state,
+    status: unverified ? "No PR evidence" : taskState,
     next: unverified ? "Verify delivery" : task.waits || task.next || "Check task progress",
     blocked: unverified,
   };
@@ -240,19 +182,18 @@ export function landing(data: Briefings, now: number) {
     if (
       !prs.length &&
       (listed.has(task.id) ||
-        (!pinned.has(task.id) && (!task.eta || ["live", "merged", "done", "dropped", "parked"].includes(task.state))))
+        (!pinned.has(task.id) && (!task.eta || isTerminalTaskState(task.state))))
     )
       continue;
     items.push(row(task.id, task.display?.title || task.title, task, prs));
   }
 
   const candidates = items.filter((i) => i.item?.scope === "candidate");
-  const planSemver = parseExactSemver(plan?.version);
-  const releases = stale ? null : cockpit(data);
-  const latestShipped = stale ? null : parseExactSemver(releases?.liveVersion ?? undefined)
-    ?? latestShippedVersion(data, plan?.notes?.previous);
+  const planSemver = parseVersion(plan?.version);
+  const prod = stale ? null : liveProductionInfo(data);
+  const liveSemver = parseVersion(prod?.liveVersion);
   const versionAlreadyShipped =
-    !!planSemver && !!latestShipped && compareSemver(planSemver.parsed, latestShipped.parsed) <= 0;
+    !!planSemver && !!liveSemver && compareSemver(planSemver, liveSemver) <= 0;
   const candidatesDelivered = candidates.length > 0 && candidates.every((i) => i.scope === "live");
   const prGates = (plan?.gates ?? []).filter((g) => g.pr !== undefined);
   const gatePrsLive =
@@ -263,15 +204,11 @@ export function landing(data: Briefings, now: number) {
       return !!pr && live(pr);
     });
   const delivered = !stale && !!plan && (candidatesDelivered || versionAlreadyShipped || gatePrsLive);
-  const liveVersion = releases?.liveVersion ?? (
-    latestShipped && (!delivered || !planSemver || compareSemver(latestShipped.parsed, planSemver.parsed) >= 0)
-      ? latestShipped.version
-      : delivered
-        ? planSemver?.version
-        : latestShipped?.version);
-  const mergedWaiting = releases?.next.map(({ pr, task, title }) => ({
+  const liveVersion = prod?.liveVersion ?? null;
+  const mergedWaiting = prod?.next.map(({ pr, task, title }) => ({
     id: "#" + pr.n, title, task, prs: [pr.n],
   })) ?? [];
+  const waitingToShip = prod?.waitingToShip ?? 0;
   const gates = (plan?.gates ?? []).map((gate) => {
     const pr = gate.pr ? owners.get(gate.pr)?.prs.find((p) => p.n === gate.pr) : undefined;
     return {
@@ -307,8 +244,9 @@ export function landing(data: Briefings, now: number) {
     items,
     delivered,
     liveVersion,
-    nextVersion: releases?.nextVersion,
+    nextVersion: prod?.nextVersion ?? null,
     mergedWaiting,
+    waitingToShip,
     atRisk,
     production: delivered || (!candidates.length && !plan?.reported) ? "Not scheduled"
       : plan?.eta ? production.text
@@ -322,7 +260,7 @@ type Report = { ref: string; history: { at: number; stage: string; detail: strin
 export function releaseSignal(data: Briefings, plan: ReturnType<typeof landing>["plan"], history: Report[]) {
   const notes = data.tasks.flatMap(t => t.prs.flatMap(pr => {
     if (pr.rawState !== "open") return [];
-    const version = /^release notes\s+v?(\d+\.\d+\.\d+)(?=\s|$)/i.exec(pr.title ?? "")?.[1];
+    const version = releaseNotesVersion(pr.title);
     return version ? [{ version, n: pr.n }] : [];
   }));
   const updates = history.flatMap(answer => {
