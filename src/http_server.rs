@@ -246,6 +246,7 @@ where
     )?;
     let shutdown_bus = question_events.clone();
     let bus = crate::bus_api::BusState::from_env(config.db_path.clone(), Some(owner_key.clone()));
+    let artifacts = ArtifactStore::with_db_path(config.db_path.clone());
     let state = Arc::new(AppState {
         db_path: config.db_path,
         monitor_json_path: config.monitor_json_path,
@@ -256,7 +257,7 @@ where
         allowed_tailscale_hosts,
         allowed_tailscale_users,
         train: TrainReader::from_env(),
-        artifacts: ArtifactStore::from_env(),
+        artifacts,
         question_events,
     });
     axum::serve(

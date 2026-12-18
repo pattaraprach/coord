@@ -1,4 +1,4 @@
-import { selectFiles, types, type Group, type Item } from "@/lib/inventory";
+import { expandRefs, selectFiles, types, type Group, type Item } from "@/lib/inventory";
 import { time, type Task } from "./Briefing";
 import { DetailDialog } from "./DetailDialog";
 import { useEffect, useRef, useState } from "react";
@@ -246,9 +246,18 @@ export function FeatureFiles({ token, filter, tasks = [] }: { token: string; fil
       </p>
     );
   if (!catalog) return <p>{catalog === null ? "No feature folders connected." : "Reading feature files…"}</p>;
-  const refs = new Set(scope.toUpperCase().split(/\s+/));
-  for (const id of [...refs]) for (const ref of catalog.references[id] ?? []) refs.add(ref);
-  const { groups, results } = selectFiles(catalog.items, tasks, term, type, scope, refs);
+  const refs = expandRefs(scope.split(/\s+/).filter(Boolean), catalog.references, tasks);
+  const { groups, results, matchMode, matchedTerms } = selectFiles(
+    catalog.items,
+    tasks,
+    term,
+    type,
+    scope,
+    refs,
+    catalog.references,
+  );
+  const totalAvailable = catalog.items.filter(types.Available).length;
+  const scopeLabel = scope.trim().split(/\s+/)[0] || term.trim();
   return (
     <section className="space-y-4">
       <header className="flex items-center justify-between gap-2">
@@ -308,6 +317,32 @@ export function FeatureFiles({ token, filter, tasks = [] }: { token: string; fil
         <p className="text-xs text-muted-foreground">
           Only files matching the exact version approved by the owner appear here.
         </p>
+      )}
+      {matchMode === "related" && groups.length > 0 && (
+        <div
+          role="status"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-muted/40 px-3 py-2 text-xs text-muted-foreground"
+        >
+          <span>
+            No exact {scopeLabel} tag on disk — showing related files
+            {matchedTerms.length > 0 && ` matching '${matchedTerms.join("', '")}'`}.{" "}
+            {scope
+              ? `Clear filter to see all ${totalAvailable} available files.`
+              : `Clear search to see all ${totalAvailable} available files.`}
+          </span>
+          <Button
+            size="sm"
+            variant="ghost"
+            className="h-auto px-2 py-0.5 text-xs"
+            onClick={() => {
+              setScope("");
+              setTerm("");
+              setLimit(20);
+            }}
+          >
+            Clear filter
+          </Button>
+        </div>
       )}
       {catalog.warnings.map((w) => (
         <p role="alert" className="text-xs text-attention-ink" key={w}>
