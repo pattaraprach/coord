@@ -78,13 +78,6 @@ impl BusState {
     }
 
     /// Register a callback invoked immediately after a successful `POST /api/bus/artifacts` write.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "wired to ArtifactStore::invalidate in http_server"
-        )
-    )]
     pub(crate) fn with_artifact_invalidator<F>(self, hook: F) -> Self
     where
         F: Fn() + Send + Sync + 'static,
@@ -100,10 +93,6 @@ impl BusState {
 
     /// Register a callback invoked immediately after a successful `/api/bus/train/*` or
     /// `/api/bus/holds*` mutation.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "wired to TrainReader::invalidate in http_server")
-    )]
     pub(crate) fn with_train_invalidator<F>(self, hook: F) -> Self
     where
         F: Fn() + Send + Sync + 'static,

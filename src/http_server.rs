@@ -23,6 +23,9 @@ use tokio::net::TcpListener;
 use tower_http::compression::CompressionLayer;
 use tower_http::compression::predicate::{NotForContentType, Predicate as _, SizeAbove};
 
+use crate::host_allowlist::{
+    build_allowed_hosts_for_addr, build_remote_allowed_hosts, is_allowed_host,
+};
 use crate::owner::artifacts::{ARTIFACT_CSP, ArtifactStore, CacheMode};
 use crate::owner::questions;
 use crate::owner::sse::QuestionEventBus;
@@ -235,7 +238,7 @@ where
     }
     let local_addr = listener.local_addr()?;
     let port = local_addr.port();
-    let allowed_hosts = build_allowed_hosts(local_addr, &config.allowed_hosts);
+    let allowed_hosts = build_allowed_hosts_for_addr(local_addr, &config.allowed_hosts);
     let allowed_tailscale_hosts = build_remote_allowed_hosts(port, &config.allowed_hosts);
     let allowed_tailscale_users = normalize_tailscale_users(&config.allowed_tailscale_users);
     writeln!(
@@ -248,7 +251,6 @@ where
         })
     )?;
     let shutdown_bus = question_events.clone();
-    let bus = crate::bus_api::BusState::from_env(config.db_path.clone(), Some(owner_key.clone()));
     let artifacts = ArtifactStore::with_db_path(config.db_path.clone());
     let state = Arc::new(AppState {
         db_path: config.db_path,
@@ -264,6 +266,16 @@ where
         question_events,
         live_presence,
     });
+    let bus =
+        crate::bus_api::BusState::from_env(state.db_path.clone(), Some(state.owner_key.clone()))
+            .with_artifact_invalidator({
+                let s = Arc::clone(&state);
+                move || s.artifacts.invalidate()
+            })
+            .with_train_invalidator({
+                let s = Arc::clone(&state);
+                move || s.train.invalidate()
+            });
     axum::serve(
         listener,
         build_router(state).merge(crate::bus_api::bus_router(bus)),
@@ -400,55 +412,6 @@ fn check_request_security(state: &AppState, req: &Request) -> Option<Response> {
     None
 }
 
-fn build_allowed_hosts(local_addr: SocketAddr, configured: &[String]) -> Vec<String> {
-    let port = local_addr.port();
-    let mut allowed = Vec::new();
-    if !local_addr.ip().is_unspecified() {
-        push_unique(&mut allowed, local_addr.to_string().to_ascii_lowercase());
-    }
-    for loopback in [
-        format!("127.0.0.1:{port}"),
-        format!("localhost:{port}"),
-        format!("[::1]:{port}"),
-    ] {
-        push_unique(&mut allowed, loopback);
-    }
-    if port == 80 {
-        for bare in ["127.0.0.1", "localhost", "[::1]"] {
-            push_unique(&mut allowed, bare.to_owned());
-        }
-    }
-    for host in build_remote_allowed_hosts(port, configured) {
-        push_unique(&mut allowed, host);
-    }
-    allowed
-}
-
-fn build_remote_allowed_hosts(port: u16, configured: &[String]) -> Vec<String> {
-    let mut allowed = Vec::new();
-    for raw in configured {
-        let normalized = raw.trim().to_ascii_lowercase();
-        if normalized.is_empty() || is_loopback_host(&normalized) {
-            continue;
-        }
-        if !has_explicit_port(&normalized) {
-            push_unique(&mut allowed, format!("{normalized}:443"));
-            push_unique(&mut allowed, format!("{normalized}:80"));
-            push_unique(&mut allowed, format!("{normalized}:{port}"));
-        }
-        push_unique(&mut allowed, normalized);
-    }
-    allowed
-}
-
-fn is_loopback_host(normalized: &str) -> bool {
-    let bare = normalized
-        .strip_prefix('[')
-        .and_then(|rest| rest.split(']').next())
-        .unwrap_or_else(|| normalized.split(':').next().unwrap_or(normalized));
-    matches!(bare, "127.0.0.1" | "localhost" | "::1")
-}
-
 fn normalize_tailscale_users(configured: &[String]) -> Vec<String> {
     let mut users = Vec::new();
     for raw in configured {
@@ -488,24 +451,6 @@ fn push_unique(list: &mut Vec<String>, value: String) {
     if !list.contains(&value) {
         list.push(value);
     }
-}
-
-fn has_explicit_port(host: &str) -> bool {
-    if let Some(rest) = host.strip_prefix('[') {
-        rest.contains("]:")
-    } else {
-        host.contains(':')
-    }
-}
-
-fn is_allowed_host(allowed_hosts: &[String], candidate: &str) -> bool {
-    let trimmed = candidate.trim();
-    if trimmed.is_empty() {
-        return false;
-    }
-    allowed_hosts
-        .iter()
-        .any(|allowed| allowed.eq_ignore_ascii_case(trimmed))
 }
 
 fn is_allowed_origin(allowed_hosts: &[String], origin: &str) -> bool {
@@ -1358,7 +1303,7 @@ mod tests {
     #[test]
     fn allowed_hosts_and_origins_cover_loopback_and_tailscale() {
         let local_addr: SocketAddr = "127.0.0.1:7840".parse().expect("addr");
-        let allowed = build_allowed_hosts(
+        let allowed = build_allowed_hosts_for_addr(
             local_addr,
             &[
                 " Coord.Tailnet.ts.net ".to_owned(),
@@ -1420,7 +1365,7 @@ mod tests {
             owner_key: "a".repeat(64),
             board_html: None,
             board_cache: BoardCache::default(),
-            allowed_hosts: build_allowed_hosts(local_addr, &configured),
+            allowed_hosts: build_allowed_hosts_for_addr(local_addr, &configured),
             allowed_tailscale_hosts: build_remote_allowed_hosts(7840, &configured),
             allowed_tailscale_users: normalize_tailscale_users(&["Pattaraprach@GitHub".to_owned()]),
             train: TrainReader::from_env(),

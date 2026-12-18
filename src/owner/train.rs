@@ -127,10 +127,6 @@ impl TrainReader {
 
     /// Clear cached train and migrations snapshots immediately so `/api/bus/train/*` and
     /// `/api/bus/holds*` mutations are reflected without waiting for the 60s TTL.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "wired from bus_api invalidator in http_server")
-    )]
     pub(crate) fn invalidate(&self) {
         self.generation.fetch_add(1, Ordering::AcqRel);
         if let Ok(mut guard) = self.cache.try_lock() {

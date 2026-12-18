@@ -1,9 +1,6 @@
 //! Read-only HTTP/1.1 staff status server powered by `axum` with in-process
 //! `coord-intake` status reads.
 
-#[path = "host_allowlist.rs"]
-pub(crate) mod host_allowlist;
-
 use std::convert::Infallible;
 use std::io::{self, Write};
 use std::pin::Pin;
@@ -29,7 +26,7 @@ use tokio_stream::wrappers::errors::BroadcastStreamRecvError;
 use tokio_stream::wrappers::{BroadcastStream, WatchStream};
 use tower_http::compression::CompressionLayer;
 
-use self::host_allowlist::{
+use crate::host_allowlist::{
     build_allowed_hosts_for_addr, collect_env_allowed_hosts, is_allowed_host,
 };
 
@@ -766,8 +763,8 @@ fn now_unix_secs() -> i64 {
 mod tests {
     use std::time::Instant;
 
-    use super::host_allowlist::build_allowed_hosts;
     use super::*;
+    use crate::host_allowlist::build_allowed_hosts;
 
     #[test]
     fn default_allowed_hosts_permit_only_bound_loopback_port() {

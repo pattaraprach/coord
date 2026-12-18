@@ -1,5 +1,6 @@
 //! Local CLI and MCP host. The intake crate owns validation, transactions and all decisions.
 mod bus_api;
+mod host_allowlist;
 mod http_server;
 mod mcp;
 mod owner;
@@ -670,15 +671,8 @@ async fn run_watch(db_path: &str, m: &ArgMatches) -> io::Result<ExitCode> {
 }
 
 fn collect_allowed_hosts(m: &ArgMatches) -> Vec<String> {
-    let mut hosts = Vec::new();
-    if let Ok(raw_env) = std::env::var("COORD_ALLOW_HOSTS") {
-        for item in raw_env.split(',') {
-            let trimmed = item.trim();
-            if !trimmed.is_empty() {
-                hosts.push(trimmed.to_owned());
-            }
-        }
-    }
+    let mut hosts =
+        crate::host_allowlist::collect_env_allowed_hosts(|name| std::env::var(name).ok());
     if let Some(vals) = m.get_many::<String>("allow-host") {
         for raw in vals {
             for item in raw.split(',') {

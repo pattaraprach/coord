@@ -289,10 +289,6 @@ impl ArtifactStore {
 
     /// Clear the cached artifact catalog immediately so newly uploaded or synced files are
     /// visible on the next list or read without waiting for the 30s TTL.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "wired from bus_api invalidator in http_server")
-    )]
     pub(crate) fn invalidate(&self) {
         self.generation.fetch_add(1, Ordering::AcqRel);
         if let Ok(mut guard) = self.cache.try_lock() {

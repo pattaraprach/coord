@@ -41,8 +41,10 @@ fn spawn_server(dir: &Path, opts: &SpawnOptions<'_>) -> (u16, String, ServerGuar
     if let Some(html) = opts.board_html {
         cmd.args(["--board-html", html.to_str().expect("board html")]);
     }
-    // Sending answers delivers them over Paseo at once; a test must never reach a live daemon.
-    cmd.env("COORD_PASEO_PORT", "1")
+    // Sending answers delivers them over Paseo at once; a test must never reach a live daemon
+    // or accidentally discover the developer's `$HOME/coord/reports`.
+    cmd.env("HOME", dir)
+        .env("COORD_PASEO_PORT", "1")
         .env_remove("COORD_COORDINATOR_SERVER")
         .env_remove("COORD_COORDINATOR_FILE");
     for name in opts.unset_envs {
@@ -92,7 +94,7 @@ fn raw_http(port: u16, raw_request: &str) -> (u16, String, String) {
 
 fn get_json(port: u16, path: &str, key: &str) -> (u16, Value) {
     let req = format!(
-        "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {key}\r\n\r\n"
+        "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\nAuthorization: Bearer {key}\r\n\r\n"
     );
     let (status, _, body) = raw_http(port, &req);
     (status, serde_json::from_str(&body).unwrap_or(Value::Null))
@@ -101,7 +103,7 @@ fn get_json(port: u16, path: &str, key: &str) -> (u16, Value) {
 fn post_json(port: u16, path: &str, key: &str, payload: &Value) -> (u16, Value) {
     let body = payload.to_string();
     let req = format!(
-        "POST {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: http://127.0.0.1:{port}\r\nAuthorization: Bearer {key}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+        "POST {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\nOrigin: http://127.0.0.1:{port}\r\nAuthorization: Bearer {key}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
         body.len()
     );
     let (status, _, res_body) = raw_http(port, &req);
@@ -191,7 +193,9 @@ fn auto_creates_owner_key_and_rejects_broken_board_shell() {
     assert_eq!(board_status, 200);
     let (train_status, train_val) = get_json(port, "/api/train", &key);
     assert_eq!(train_status, 200);
-    assert_eq!(train_val, Value::Null);
+    assert_eq!(train_val["queue"], json!([]));
+    assert_eq!(train_val["held"], json!([]));
+    assert_eq!(train_val["migrations"], json!([]));
     let (files_status, files_val) = get_json(port, "/api/files", &key);
     assert_eq!(files_status, 200);
     assert_eq!(files_val, Value::Null);
@@ -324,10 +328,36 @@ fn serves_train_and_sandboxed_artifact_files_with_auth_guards() {
 
     let (train_status, train) = get_json(port, "/api/train", &key);
     assert_eq!(train_status, 200);
-    assert_eq!(train["queue"], json!([{ "n": 9, "head": head }]));
-    assert_eq!(train["held"], json!([{ "n": 7, "head": head }]));
+    // SQLite is the single source of truth for queue/held even when legacy text files exist;
+    // migration-line.txt still surfaces alongside empty SQLite tables.
+    assert_eq!(train["queue"], json!([]));
+    assert_eq!(train["held"], json!([]));
     assert_eq!(
         train["migrations"],
+        json!([{ "n": 12 }, { "n": 15, "after": 12 }])
+    );
+
+    // Mutating train/holds via the bus immediately invalidates the 60s TrainReader cache.
+    let (enq_status, _) = post_json(
+        port,
+        "/api/bus/train/enqueue",
+        &key,
+        &json!({"pr": 9, "by": "test"}),
+    );
+    assert_eq!(enq_status, 200);
+    let (hold_status, _) = post_json(
+        port,
+        "/api/bus/holds",
+        &key,
+        &json!({"pr": 7, "reason": "owner hold", "held_by": "owner"}),
+    );
+    assert_eq!(hold_status, 200);
+    let (train_status2, train2) = get_json(port, "/api/train", &key);
+    assert_eq!(train_status2, 200);
+    assert_eq!(train2["queue"][0]["n"], json!(9));
+    assert_eq!(train2["held"][0]["n"], json!(7));
+    assert_eq!(
+        train2["migrations"],
         json!([{ "n": 12 }, { "n": 15, "after": 12 }])
     );
 
