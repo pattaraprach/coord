@@ -209,6 +209,12 @@ const checkCrew = async (page) => {
   await page.click('#world-switch')
   await page.keyboard.press('Escape')
   const actors = page.locator('.guild-worker')
+  const tagText = async () => {
+    const tag = actors.first().locator('.guild-tag')
+    await tag.waitFor()
+    return (await tag.innerText()).replace(/\s+/g, ' ')
+  }
+  const activeTag = await tagText()
   await page.getByRole('button', { name: 'All 20 artisans' }).click()
   const stations = await actors.count()
   await page.locator('#roster-list button').last().click()
@@ -226,6 +232,12 @@ const checkCrew = async (page) => {
     node.getAnimations({subtree:true}).some(a => a.playState === 'running' && a.effect.getTiming().iterations === Infinity)
   )
   const glowing = await pulse()
+  const rosterLabels = () => page.evaluate(() => {
+    const role = document.querySelector('#roster-list .worker-role')
+    const status = document.querySelector('#worker-status span')
+    return [role.innerText, status.getBoundingClientRect().width > 1]
+  })
+  const activeLabels = await rosterLabels()
   const selected = await page.locator('#worker-task').textContent()
   await page.keyboard.press('ArrowLeft')
   const previous = await page.locator('#worker-task').textContent()
@@ -270,6 +282,7 @@ const checkCrew = async (page) => {
   await page.emulateMedia({reducedMotion:'reduce'})
   await page.waitForSelector('.guild-frame[data-moving=false]')
   const reduced = await animation() || await pulse()
+  const reducedLabels = await rosterLabels()
   await page.setViewportSize({width:390, height:844})
   await page.waitForFunction(() => document.querySelector('#worker-portrait').getBoundingClientRect().bottom < innerHeight)
   const mobile = await fits()
@@ -277,7 +290,7 @@ const checkCrew = async (page) => {
     roster.querySelector('button.guild-close').click()
     return !roster.open
   })
-  return { layout, closing, immediate, glowing, stations, mobileStations: await actors.count(), selected, previous, desktop, mobile, working, reduced, canvases: await page.locator('.guild canvas').count() }
+  return { activeTag, reducedTag: await tagText(), activeLabels, reducedLabels, layout, closing, immediate, glowing, stations, mobileStations: await actors.count(), selected, previous, desktop, mobile, working, reduced, canvases: await page.locator('.guild canvas').count() }
 }
 
 const checkRosterSprites = async (page) => {
@@ -498,6 +511,9 @@ try {
     assert.ok(crew.startsWith('{'), crew)
     assert.deepEqual(JSON.parse(crew), {
       stations: 3, mobileStations: 3, selected: 'Workshop task 20', previous: 'Workshop task 19',
+      activeTag: 'Builder', reducedTag: 'Builder · Working',
+      activeLabels: ['Builder', false],
+      reducedLabels: ['Builder · Working', true],
       layout: true, closing: true, immediate: true, glowing: true, desktop: true, mobile: true, working: true, reduced: false, canvases: 1,
     })
     await cli('close')

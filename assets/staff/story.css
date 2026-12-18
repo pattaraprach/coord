@@ -143,16 +143,37 @@ body.world-on :is(#roster,#themes,#report-sheet) button.guild-close:hover {
 }
 #worker-status { display: flex; align-items: center; gap: 5px; font-size: 16px; font-weight: 700; }
 .world-on .guild-tag i { width: 1.1em; height: 1.1em; background: none; }
-#worker-status[data-state=working], .guild-worker[data-pose=working] { --signal: #81efc6; --facet: 33.333%; }
+#worker-status[data-state=working], .guild-worker[data-pose=working], #roster-list [data-state=working] { --signal: #81efc6; --facet: 33.333%; }
 #worker-status[data-state=blocked], .guild-worker[data-pose=blocked] { --signal: #ffae77; --facet: 66.667%; }
 #worker-status[data-state=completed], .guild-worker[data-pose=completed] { --signal: #96dbff; --facet: 100%; }
-#worker-status::before, .world-on .guild-tag i::before {
+#worker-status::before, .world-on .guild-tag i::before,
+.world-on:has(.guild-frame[data-motion-enabled=true]) #roster-list [data-state=working] .worker-role::after {
   content: "";
   display: block;
   width: 1.1em;
   height: 1.1em;
   background: url("{{ASSET:guild-gems}}") var(--facet, 0%) center / 400% 100% no-repeat;
   filter: drop-shadow(0 1px 1px #030c19);
+}
+.world-on:has(.guild-frame[data-motion-enabled=true]) #worker-status[data-state=working] span {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+.world-on:has(.guild-frame[data-motion-enabled=true]) #roster .speaker:has([data-state=working]) {
+  width: min(var(--story-art), 300px);
+  min-height: 60px;
+  flex-direction: row;
+}
+.world-on:has(.guild-frame[data-motion-enabled=true]) #worker-status[data-state=working] { font-size: 20px; }
+.world-on:has(.guild-frame[data-motion-enabled=true]) #roster-list [data-state=working] .worker-role span { display: none; }
+.world-on:has(.guild-frame[data-motion-enabled=true]) #roster-list [data-state=working] .worker-role::after {
+  display: inline-block;
+  margin-left: .32em;
+  vertical-align: -.18em;
+  filter: none;
 }
 .world-on #roster .story-page {
   display: grid;
@@ -445,6 +466,12 @@ body.world-on #report-sheet[open] { height: 96dvh; }
     transform-origin: 47% 93%;
     animation: artisan-nod 3.4s ease-in-out infinite;
   }
+  .world-on:has(.guild-frame[data-moving=true]) #roster-list [data-state=working] .worker-role::after {
+    animation: roster-pulse 2.8s ease-in-out infinite;
+    animation-delay: var(--pulse-offset, 0s);
+  }
+  #roster-list .worker-chip:nth-child(3n+2) { --pulse-offset: -.9s; }
+  #roster-list .worker-chip:nth-child(3n) { --pulse-offset: -1.8s; }
   #worker-portrait[data-bird=Jay] { --shine-x: 20%; --shine-y: 27%; --lean: -1.4deg; }
   #worker-portrait[data-bird=Owl] { --shine-x: 46%; --shine-y: 26%; --lean: 2.4deg; }
   #worker-portrait[data-bird=Eagle] { --shine-x: 71%; --shine-y: 51%; --lean: 1.2deg; }
@@ -501,6 +528,10 @@ body.world-on #report-sheet[open] { height: 96dvh; }
 @keyframes artisan-glint {
   0%, 67%, 88%, 100% { transform: scale(0); opacity: 0; }
   77% { transform: scale(1) rotate(45deg); opacity: .95; }
+}
+@keyframes roster-pulse {
+  0%, 64%, 100% { opacity: .8; scale: 1; }
+  28% { opacity: 1; scale: 1.2; }
 }
 @keyframes artisan-pulse {
   0%, 64%, 100% { filter: drop-shadow(0 1px 1px #030c19); }

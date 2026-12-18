@@ -477,6 +477,13 @@
   .guild-tag i {
     display: none;
   }
+  .guild-frame[data-motion-enabled="true"] .guild-worker[data-pose="working"] .guild-tag {
+    flex-direction: row;
+    gap: 0.25em;
+  }
+  .guild-frame[data-motion-enabled="true"] .guild-worker[data-pose="working"] .guild-tag i {
+    display: block;
+  }
   .guild-worker {
     width: 27%;
   }

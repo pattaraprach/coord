@@ -36,7 +36,7 @@ function selectArtisan(worker) {
     }
   }
   $("#worker-name").textContent = worker.name;
-  $("#worker-status").textContent = statusFor(worker);
+  $("#worker-status span").textContent = statusFor(worker);
   $("#worker-status").dataset.state = worker.state;
   const task = $("#worker-task");
   const activity = activityFor(worker);
@@ -96,9 +96,11 @@ function renderCast() {
       } else entry.bird.set(mode);
     }
     task.textContent = activityFor(worker);
-    label.textContent = name + " · " + statusFor(worker);
+    const status = " · " + statusFor(worker);
+    label.textContent = name;
+    add(label, "span", status);
     chip.dataset.state = worker.state;
-    chip.setAttribute("aria-label", label.textContent);
+    chip.setAttribute("aria-label", name + status);
   }
   const current = workers.get(selectedArtisan) ?? state.workers[0];
   if (current) selectArtisan(current);

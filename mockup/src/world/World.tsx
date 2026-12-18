@@ -292,8 +292,8 @@ function World({ workers: described, openRoster, syncCast, truncated, openReport
               <span className="guild-tag">
                 <Icon />
                 <b>{worker.name}</b>
-                <span>· {label}</span>
-                <i />
+                {(!motionEnabled || seat.pose !== "working") && <span>· {label}</span>}
+                <i aria-hidden="true" />
               </span>
             </button>
           );
