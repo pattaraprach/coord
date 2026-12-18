@@ -1,4 +1,4 @@
-import { cockpit } from "./release-cockpit";
+import { cockpit } from "./release-cockpit.ts";
 import { z } from "zod";
 import type { Pull } from "@/lib/releases";
 import type { Briefings, Task } from "@/components/Briefing";

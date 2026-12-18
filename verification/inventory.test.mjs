@@ -17,7 +17,10 @@ test('feature search groups versions across folders and leaves multi-task files 
 })
 test('a type filter preserves search counts and exact approval scope', () => {
   const filtered = selectFiles(files, tasks, 'room', 'Approved', '', new Set())
-  assert.deepEqual(filtered.results.map(f=>f.id), ['a','b'])
+  const all = selectFiles(files, tasks, 'room', 'All', '', new Set())
+  assert.deepEqual(all.results.map(f=>f.id), ['a','b','c'])
+  assert.deepEqual(all.groups.find(g=>g.title==='Shared').files.map(f=>f.id), ['c'])
+  assert.deepEqual(filtered.results, all.results)
   assert.deepEqual(filtered.groups.flatMap(g=>g.files.map(f=>f.id)), ['a'])
   const linked = selectFiles(files, tasks, '', 'Images', 'W1', new Set(['W1']))
   assert.deepEqual(linked.groups.flatMap(g=>g.files.map(f=>f.id)), ['c','b'])
