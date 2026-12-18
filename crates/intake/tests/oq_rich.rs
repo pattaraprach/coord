@@ -714,3 +714,229 @@ async fn oq_explicit_mockup_fails_when_slug_resolves_zero_images() {
             .is_empty()
     );
 }
+
+fn minimal_explainer_json() -> String {
+    json!({
+        "schema": "coord.question_explainer.v1",
+        "blocks": [{
+            "type": "SummaryCallout",
+            "tone": "info",
+            "title": "Decision context",
+            "text": "Structured breakdown for the owner."
+        }]
+    })
+    .to_string()
+}
+
+#[tokio::test]
+async fn oq_add_enforces_explainer_on_long_decide_body() {
+    let dir = tempdir().unwrap();
+    let db = dir.path().join("coord.sqlite");
+    let db = db.to_str().unwrap();
+    let (_reports, cfg) = seed_field_messages_mockups(dir.path());
+    let body_350 = "a".repeat(350);
+    let body_351 = "a".repeat(351);
+
+    // >350 chars without explainer or mockup fails before opening/writing SQLite.
+    let rejected = oq_cli_rich_with_mockups(
+        db,
+        &args(&["add", "LONG.1", "Too long?", "--body", &body_351]),
+        400,
+        &cfg,
+    )
+    .await;
+    assert!(!rejected.succeeded(), "{}", rejected.json());
+    assert_eq!(
+        parse(&rejected)["message"],
+        "oq body is 351 chars (max 350 without --explainer-json). Shorten --body to 1-2 lead sentences or attach --explainer-json / --mockup"
+    );
+    assert!(
+        !std::path::Path::new(db).exists(),
+        "rejected add must not create or write to the database"
+    );
+
+    // Exactly 350 chars is allowed without an explainer.
+    let boundary = oq_cli_rich_with_mockups(
+        db,
+        &args(&["add", "LONG.2", "At limit?", "--body", &body_350]),
+        402,
+        &cfg,
+    )
+    .await;
+    assert!(boundary.succeeded(), "{}", boundary.json());
+
+    // Rejected >350 add against an initialized DB writes 0 rows.
+    let rejected_existing_db = oq_cli_rich_with_mockups(
+        db,
+        &args(&["add", "LONG.1B", "Still too long?", "--body", &body_351]),
+        402,
+        &cfg,
+    )
+    .await;
+    assert!(
+        !rejected_existing_db.succeeded(),
+        "{}",
+        rejected_existing_db.json()
+    );
+    let stored_after_reject = open_items(db, 402).await;
+    assert_eq!(stored_after_reject.len(), 1);
+    assert_eq!(stored_after_reject[0]["ref"], "LONG.2");
+
+    // >350 chars with --explainer-json succeeds.
+    let with_explainer = oq_cli_rich_with_mockups(
+        db,
+        &args(&[
+            "add",
+            "LONG.3",
+            "With explainer?",
+            "--body",
+            &body_351,
+            "--explainer-json",
+            &minimal_explainer_json(),
+        ]),
+        403,
+        &cfg,
+    )
+    .await;
+    assert!(with_explainer.succeeded(), "{}", with_explainer.json());
+
+    // >350 chars with --mockup (resolving blocks) succeeds.
+    let with_mockup = oq_cli_rich_with_mockups(
+        db,
+        &args(&[
+            "add",
+            "LONG.4",
+            "With mockup?",
+            "--body",
+            &body_351,
+            "--mockup",
+            "field-messages",
+        ]),
+        404,
+        &cfg,
+    )
+    .await;
+    assert!(with_mockup.succeeded(), "{}", with_mockup.json());
+
+    // >350 chars with --kind later is exempt.
+    let parked = oq_cli_rich_with_mockups(
+        db,
+        &args(&[
+            "add",
+            "LONG.5",
+            "Parked note",
+            "--body",
+            &body_351,
+            "--kind",
+            "later",
+        ]),
+        405,
+        &cfg,
+    )
+    .await;
+    assert!(parked.succeeded(), "{}", parked.json());
+}
+
+#[tokio::test]
+async fn oq_update_checks_merged_state_for_long_body_explainer_rule() {
+    let dir = tempdir().unwrap();
+    let db = dir.path().join("coord.sqlite");
+    let db = db.to_str().unwrap();
+    let (_reports, cfg) = seed_field_messages_mockups(dir.path());
+    let body_351 = "b".repeat(351);
+
+    let plain = oq_cli_rich_with_mockups(
+        db,
+        &args(&["add", "UPD.1", "Plain?", "--body", "Short lead."]),
+        500,
+        &cfg,
+    )
+    .await;
+    assert!(plain.succeeded(), "{}", plain.json());
+
+    // Updating body >350 without explainer fails and leaves DB untouched.
+    let rejected = oq_cli_rich_with_mockups(
+        db,
+        &args(&["update", "UPD.1", "--body", &body_351]),
+        501,
+        &cfg,
+    )
+    .await;
+    assert!(!rejected.succeeded(), "{}", rejected.json());
+    assert!(
+        parse(&rejected)["message"]
+            .as_str()
+            .unwrap()
+            .contains("max 350 without --explainer-json"),
+        "{}",
+        rejected.json()
+    );
+    let after_reject = open_items(db, 502).await;
+    assert_eq!(after_reject[0]["body"], "Short lead.");
+    assert_eq!(after_reject[0]["updated_at"], 500);
+
+    // Updating body >350 together with --mockup succeeds.
+    let with_mockup = oq_cli_rich_with_mockups(
+        db,
+        &args(&[
+            "update",
+            "UPD.1",
+            "--body",
+            &body_351,
+            "--mockup",
+            "field-messages",
+        ]),
+        503,
+        &cfg,
+    )
+    .await;
+    assert!(with_mockup.succeeded(), "{}", with_mockup.json());
+
+    // Updating body >350 on a question that ALREADY has a stored explainer succeeds.
+    let body_400 = "c".repeat(400);
+    let keep_explainer = oq_cli_rich_with_mockups(
+        db,
+        &args(&["update", "UPD.1", "--body", &body_400]),
+        504,
+        &cfg,
+    )
+    .await;
+    assert!(keep_explainer.succeeded(), "{}", keep_explainer.json());
+    assert_eq!(parse(&keep_explainer)["body"], body_400);
+
+    // Passing --clear-explainer on a question whose body is >350 fails loudly and leaves DB untouched.
+    let clear_rejected = oq_cli_rich_with_mockups(
+        db,
+        &args(&["update", "UPD.1", "--clear-explainer"]),
+        505,
+        &cfg,
+    )
+    .await;
+    assert!(!clear_rejected.succeeded(), "{}", clear_rejected.json());
+    assert!(
+        parse(&clear_rejected)["message"]
+            .as_str()
+            .unwrap()
+            .contains("oq body is 400 chars (max 350 without --explainer-json)"),
+        "{}",
+        clear_rejected.json()
+    );
+    let preserved = open_items(db, 506).await;
+    assert!(preserved[0].get("explainer").is_some());
+    assert_eq!(preserved[0]["updated_at"], 504);
+
+    // Promoting a long --kind later note to --kind q without an explainer fails loudly.
+    let parked = oq_cli_rich_with_mockups(
+        db,
+        &args(&[
+            "add", "UPD.2", "Parked", "--body", &body_351, "--kind", "later",
+        ]),
+        507,
+        &cfg,
+    )
+    .await;
+    assert!(parked.succeeded(), "{}", parked.json());
+    let promote_rejected =
+        oq_cli_rich_with_mockups(db, &args(&["update", "UPD.2", "--kind", "q"]), 508, &cfg).await;
+    assert!(!promote_rejected.succeeded(), "{}", promote_rejected.json());
+}

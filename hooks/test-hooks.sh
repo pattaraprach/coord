@@ -476,6 +476,49 @@ assert_blocked "Rule b) MCP oq raw mockup path without input.mockup blocked" "--
 run_hook "$TOOL_GUARD" '{"tool_name":"mcp__coord__coord_write","tool_input":{"workflow":"oq","input":{"args":["update","OQ-1","--body","Look at /home/pat/mockups/foo.png"],"mockup":"foo"}}}'
 assert_silent_pass "Rule b) MCP oq with input.mockup allowed"
 
+# Rule (d): long oq add/update --body (>350 chars) without --explainer-json or --mockup
+BODY_350="$(python3 -c 'print("a" * 350)')"
+BODY_351="$(python3 -c 'print("a" * 351)')"
+EXPECTED_LONG_BODY_ERR="BLOCKED by coord-tool-guard: oq body is 351 chars (>350) without --explainer-json. Keep --body to 1-2 short sentences (<=350 chars) and put rules, numbered points, options, or trade-offs into --explainer-json (MetricStrip, StepTimeline, OptionMatrix, RiskList, BeforeAfter)."
+
+run_hook "$TOOL_GUARD" "$(bash_payload "coord oq add OQ-1 \"Short\" --body \"$BODY_350\"")"
+assert_silent_pass "Rule d) Bash add <=350 chars allowed"
+
+run_hook "$TOOL_GUARD" "$(bash_payload "coord oq add OQ-1 \"Long\" --body \"$BODY_351\"")"
+assert_blocked "Rule d) Bash add >350 without explainer blocked" "$EXPECTED_LONG_BODY_ERR"
+
+run_hook "$TOOL_GUARD" "$(bash_payload "oq update OQ-1 --body=\"$BODY_351\"")"
+assert_blocked "Rule d) Bash update --body= >350 without explainer blocked" "$EXPECTED_LONG_BODY_ERR"
+
+run_hook "$TOOL_GUARD" "$(bash_payload "coord oq add OQ-1 \"Long\" --body \"$BODY_351\" --explainer-json @/tmp/e.json")"
+assert_silent_pass "Rule d) Bash add >350 with --explainer-json allowed"
+
+run_hook "$TOOL_GUARD" "$(bash_payload "coord oq add OQ-1 \"Long\" --body \"$BODY_351\" --mockup pricing")"
+assert_silent_pass "Rule d) Bash add >350 with --mockup allowed"
+
+run_hook "$TOOL_GUARD" "$(bash_payload "coord oq add OQ-1 \"Long\" --body \"$BODY_351\" --kind later")"
+assert_silent_pass "Rule d) Bash add >350 with --kind later allowed"
+
+MCP_OQ_LONG_NO_EXP="$(jq -n --arg b "$BODY_351" '{tool_name:"mcp__coord__coord_write",tool_input:{workflow:"oq",input:{args:["add","OQ-1","Long","--body",$b]}}}')"
+run_hook "$TOOL_GUARD" "$MCP_OQ_LONG_NO_EXP"
+assert_blocked "Rule d) MCP coord_write add >350 without explainer blocked" "$EXPECTED_LONG_BODY_ERR"
+
+MCP_OQ_UPD_LONG_NO_EXP="$(jq -n --arg b "$BODY_351" '{tool_name:"mcp__coord__coord_write",tool_input:{workflow:"oq",input:{args:["update","OQ-1","--body",$b]}}}')"
+run_hook "$TOOL_GUARD" "$MCP_OQ_UPD_LONG_NO_EXP"
+assert_blocked "Rule d) MCP coord_write update >350 without explainer blocked" "$EXPECTED_LONG_BODY_ERR"
+
+MCP_OQ_LONG_WITH_EXP="$(jq -n --arg b "$BODY_351" '{tool_name:"mcp__coord__coord_write",tool_input:{workflow:"oq",input:{args:["add","OQ-1","Long","--body",$b],explainer:{schema:"coord.question_explainer.v1",blocks:[{type:"SummaryCallout",text:"ok"}]}}}}')"
+run_hook "$TOOL_GUARD" "$MCP_OQ_LONG_WITH_EXP"
+assert_silent_pass "Rule d) MCP coord_write >350 with input.explainer allowed"
+
+MCP_OQ_LONG_WITH_MOCKUP="$(jq -n --arg b "$BODY_351" '{tool_name:"mcp__coord__coord_write",tool_input:{workflow:"oq",input:{args:["add","OQ-1","Long","--body",$b],mockup:"pricing"}}}')"
+run_hook "$TOOL_GUARD" "$MCP_OQ_LONG_WITH_MOCKUP"
+assert_silent_pass "Rule d) MCP coord_write >350 with input.mockup allowed"
+
+MCP_OQ_LONG_LATER="$(jq -n --arg b "$BODY_351" '{tool_name:"mcp__coord__coord_write",tool_input:{workflow:"oq",input:{args:["add","OQ-1","Long","--body",$b,"--kind","later"]}}}')"
+run_hook "$TOOL_GUARD" "$MCP_OQ_LONG_LATER"
+assert_silent_pass "Rule d) MCP coord_write >350 with --kind later allowed"
+
 # Rule (c): control-plane VPS guard matrix
 # Blocked local commands (COORD_CONTROL_PLANE_GUARD=1)
 BLOCKED_LOCAL_CMDS=(

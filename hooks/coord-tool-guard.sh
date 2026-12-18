@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # PreToolUse hook (matcher: Bash|mcp__coord__coord_write)
-# Enforces 3 zero-false-positive blocks:
+# Enforces 4 zero-false-positive blocks:
 #   a) Obsolete Mac oq flags (--tradeoff, oq question <REF>)
 #   b) Raw worker mockup paths in oq add/update without --mockup
 #   c) Control-plane VPS local heavy-build & worktree-add guard
+#   d) Long oq add/update --body (>350 chars) without --explainer-json or --mockup
 set -uo pipefail
 
 command -v python3 >/dev/null 2>&1 || exit 0
@@ -52,10 +53,27 @@ CONTROL_PLANE_MSG = (
     "worker hosts (pat-dev / pat-dev2 / pat-dev3) via ssh or paseo run."
 )
 
+MAX_UNSTRUCTURED_BODY_CHARS = 350
 RAW_MOCKUP_RE = re.compile(r"/home/(?:pat|limitrack)/mockups/")
+OQ_VALUE_FLAGS = {
+    "--title",
+    "--task",
+    "--prs",
+    "--pr",
+    "--rec",
+    "--why",
+    "--owned-path",
+    "--choice",
+    "--choices-json",
+}
 
 
-def check_oq_args(args: list[str], extra_text: str = "", has_mcp_mockup: bool = False) -> None:
+def check_oq_args(
+    args: list[str],
+    extra_text: str = "",
+    has_mcp_mockup: bool = False,
+    has_mcp_explainer: bool = False,
+) -> None:
     # Rule (a): obsolete Mac oq flags
     for tok in args:
         if tok == "--tradeoff" or tok.startswith("--tradeoff="):
@@ -63,20 +81,77 @@ def check_oq_args(args: list[str], extra_text: str = "", has_mcp_mockup: bool = 
     if len(args) >= 2 and args[0] == "question":
         deny(OBSOLETE_OQ_MSG)
 
-    # Rule (b): raw worker mockup path in oq add/update without --mockup
+    # Rules (b) and (d): oq add/update checks
     if args and args[0] in ("add", "update"):
         has_mockup_flag = has_mcp_mockup
-        for idx, t in enumerate(args):
-            if t == "--mockup" and idx + 1 < len(args) and args[idx + 1].strip():
-                has_mockup_flag = True
-                break
-            if t.startswith("--mockup=") and t.split("=", 1)[1].strip():
-                has_mockup_flag = True
-                break
+        has_explainer_flag = has_mcp_explainer
+        body: str | None = None
+        kind = ""
+        i = 1
+        while i < len(args):
+            t = args[i]
+            if t == "--mockup" and i + 1 < len(args):
+                if args[i + 1].strip():
+                    has_mockup_flag = True
+                i += 2
+                continue
+            if t.startswith("--mockup="):
+                if t.split("=", 1)[1].strip():
+                    has_mockup_flag = True
+                i += 1
+                continue
+            if t == "--explainer-json" and i + 1 < len(args):
+                if args[i + 1].strip():
+                    has_explainer_flag = True
+                i += 2
+                continue
+            if t.startswith("--explainer-json="):
+                if t.split("=", 1)[1].strip():
+                    has_explainer_flag = True
+                i += 1
+                continue
+            if t == "--body" and i + 1 < len(args):
+                body = args[i + 1]
+                i += 2
+                continue
+            if t.startswith("--body="):
+                body = t.split("=", 1)[1]
+                i += 1
+                continue
+            if t == "--kind" and i + 1 < len(args):
+                kind = args[i + 1].strip()
+                i += 2
+                continue
+            if t.startswith("--kind="):
+                kind = t.split("=", 1)[1].strip()
+                i += 1
+                continue
+            if t in OQ_VALUE_FLAGS and i + 1 < len(args):
+                i += 2
+                continue
+            i += 1
+
+        # Rule (b): raw worker mockup path in oq add/update without --mockup
         if not has_mockup_flag:
             combined = " ".join(args) + " " + extra_text
             if RAW_MOCKUP_RE.search(combined):
                 deny(MOCKUP_PATH_MSG)
+
+        # Rule (d): long body (>350 chars) without --explainer-json or --mockup
+        if (
+            kind != "later"
+            and body is not None
+            and not has_explainer_flag
+            and not has_mockup_flag
+        ):
+            body_len = len(body.strip())
+            if body_len > MAX_UNSTRUCTURED_BODY_CHARS:
+                deny(
+                    f"oq body is {body_len} chars (>{MAX_UNSTRUCTURED_BODY_CHARS}) without --explainer-json. "
+                    f"Keep --body to 1-2 short sentences (<={MAX_UNSTRUCTURED_BODY_CHARS} chars) and put rules, "
+                    "numbered points, options, or trade-offs into --explainer-json "
+                    "(MetricStrip, StepTimeline, OptionMatrix, RiskList, BeforeAfter)."
+                )
 
 
 # Handle MCP coord_write
@@ -97,8 +172,17 @@ if tool_name == "mcp__coord__coord_write":
         mockup_val = inp.get("mockup")
         has_mockup = isinstance(mockup_val, str) and bool(mockup_val.strip())
         explainer = inp.get("explainer")
+        has_explainer = (
+            (isinstance(explainer, dict) and bool(explainer))
+            or (isinstance(explainer, str) and bool(explainer.strip()))
+        )
         extra = json.dumps(explainer) if explainer is not None else ""
-        check_oq_args(args, extra_text=extra, has_mcp_mockup=has_mockup)
+        check_oq_args(
+            args,
+            extra_text=extra,
+            has_mcp_mockup=has_mockup,
+            has_mcp_explainer=has_explainer,
+        )
     sys.exit(0)
 
 if tool_name != "Bash":

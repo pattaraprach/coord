@@ -26,7 +26,7 @@ Every owner question goes on the question page. A question asked only in chat is
 
 1. Check the facts first. Open every picture you attach and compare it with the owner's request.
 2. Publish with `coord oq add REF TITLE --task W#### --prs N,... --body TEXT`, one `--choice "key:Label|what happens, who gains, what they give up"` per option, and `--rec KEY --why "why this fits now"`. Lead the body with the decision; put evidence below it. Never invent a trade-off. (The legacy Mac `oq.py` writer takes `--choice KEY "what happens" --tradeoff KEY "benefit" "drawback"` instead; see [the writer install](../../docs/operations.md).)
-3. For a complex question add `--explainer-json @file` (schema `coord.question_explainer.v1`; blocks `SummaryCallout`, `MetricStrip`, `OptionMatrix` whose `choiceKeys` equal the choice keys, `RiskList`, `ScreenshotCompare`, `FileRef`).
+3. For a complex question add `--explainer-json @file` (schema `coord.question_explainer.v1`; blocks `SummaryCallout`, `MetricStrip`, `OptionMatrix` whose `choiceKeys` equal the choice keys, `RiskList`, `ScreenshotCompare`, `FileRef`). Keep --body <= 350 chars; longer decisions require --explainer-json (enforced by CLI & hook).
 4. For mockups and screenshots add `--mockup SLUG` (or `HOST:PATH`). coord mirrors `/home/pat/mockups/<slug>` from every worker host and attaches `*-today`/`*-before` and `*-new`/`*-after` pairs as `ScreenshotCompare`. The Owner Board cannot open worker-host paths, so never name one as the place to look.
 5. Change a published ask with `oq update REF`; withdraw it with `oq close REF`. An answer given in chat: record it on the question at once.
 
