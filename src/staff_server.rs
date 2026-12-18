@@ -1,26 +1,44 @@
 //! Read-only HTTP/1.1 staff status server powered by `axum` with in-process
 //! `coord-intake` status reads.
 
+use std::convert::Infallible;
 use std::io::{self, Write};
+use std::pin::Pin;
 use std::process::ExitCode;
-use std::sync::{Arc, LazyLock};
-use std::time::{Duration, Instant};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, LazyLock, Weak};
+use std::task::{Context, Poll};
+use std::time::{Duration, Instant, SystemTime};
 
 use axum::extract::{DefaultBodyLimit, Request, State};
-use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
+use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::net::TcpListener;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, broadcast, watch};
+use tokio_stream::Stream;
+use tokio_stream::wrappers::errors::BroadcastStreamRecvError;
+use tokio_stream::wrappers::{BroadcastStream, WatchStream};
 use tower_http::compression::CompressionLayer;
 
 const DEFAULT_BIND_ADDR: &str = "127.0.0.1:7841";
 const CACHE_TTL: Duration = Duration::from_secs(5);
 const MAX_BODY_BYTES: usize = 4 * 1024;
+/// Poll interval for checking `snapshot_path` metadata `(len, modified, ino)`.
+const SSE_WATCH_INTERVAL: Duration = Duration::from_millis(250);
+/// Keep-alive comment cadence so Cloudflare Tunnel does not close idle tabs.
+const SSE_KEEP_ALIVE_INTERVAL: Duration = Duration::from_secs(25);
+/// Shared broadcast ring-buffer depth for live status snapshot updates.
+const SSE_BROADCAST_CAPACITY: usize = 16;
+/// Maximum concurrent SSE streams allowed on `coord-staff`.
+const MAX_SSE_CLIENTS: usize = 64;
+const SSE_CACHE_CONTROL: &str = "no-cache, no-transform";
+const X_ACCEL_BUFFERING: HeaderName = HeaderName::from_static("x-accel-buffering");
 const STAFF_HTML: &str = include_str!("../assets/staff.html");
 /// The page is built into the binary, so the browser may keep it as long as it revalidates.
 const STAFF_PAGE_CACHE: &str = "private, no-cache";
@@ -68,11 +86,196 @@ struct CachedStaffSnapshot {
     fetched_at: Instant,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SnapshotFingerprint {
+    len: u64,
+    modified: Option<SystemTime>,
+    ino: u64,
+}
+
+struct WatcherGuard(tokio::task::AbortHandle);
+
+impl Drop for WatcherGuard {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+struct SseClientGuard {
+    active_clients: Arc<AtomicUsize>,
+}
+
+impl SseClientGuard {
+    fn try_acquire(active_clients: &Arc<AtomicUsize>, max_clients: usize) -> Option<Self> {
+        let mut current = active_clients.load(Ordering::Acquire);
+        loop {
+            if current >= max_clients {
+                return None;
+            }
+            match active_clients.compare_exchange_weak(
+                current,
+                current + 1,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => {
+                    return Some(Self {
+                        active_clients: Arc::clone(active_clients),
+                    });
+                }
+                Err(observed) => current = observed,
+            }
+        }
+    }
+}
+
+impl Drop for SseClientGuard {
+    fn drop(&mut self) {
+        self.active_clients.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+struct SseHub {
+    snapshot_path: String,
+    tx: Arc<broadcast::Sender<Arc<str>>>,
+    latest_rx: watch::Receiver<Option<Arc<str>>>,
+    shutdown_rx: watch::Receiver<bool>,
+    active_clients: Arc<AtomicUsize>,
+    max_clients: usize,
+    _watcher: Option<WatcherGuard>,
+}
+
+impl SseHub {
+    fn new(snapshot_path: String, max_clients: usize, shutdown_rx: watch::Receiver<bool>) -> Self {
+        let (tx, _initial_rx) = broadcast::channel(SSE_BROADCAST_CAPACITY);
+        let tx = Arc::new(tx);
+        let (latest_tx, latest_rx) = watch::channel(None);
+        let watcher = tokio::runtime::Handle::try_current().ok().map(|handle| {
+            let task = handle.spawn(watch_snapshot_loop(
+                snapshot_path.clone(),
+                Arc::clone(&tx),
+                latest_tx,
+                shutdown_rx.clone(),
+            ));
+            WatcherGuard(task.abort_handle())
+        });
+        Self {
+            snapshot_path,
+            tx,
+            latest_rx,
+            shutdown_rx,
+            active_clients: Arc::new(AtomicUsize::new(0)),
+            max_clients,
+            _watcher: watcher,
+        }
+    }
+
+    async fn initial_snapshot(&self) -> Option<Arc<str>> {
+        if let Some(cached) = self.latest_rx.borrow().as_ref().map(Arc::clone) {
+            return Some(cached);
+        }
+        if tokio::fs::metadata(&self.snapshot_path).await.is_err() {
+            return None;
+        }
+        read_compact_snapshot(&self.snapshot_path).await
+    }
+}
+
+struct SseStatusStream {
+    initial: Option<Arc<str>>,
+    last_sent: Option<Arc<str>>,
+    tx: Weak<broadcast::Sender<Arc<str>>>,
+    rx: BroadcastStream<Arc<str>>,
+    latest_rx: watch::Receiver<Option<Arc<str>>>,
+    shutdown: WatchStream<bool>,
+    _guard: SseClientGuard,
+}
+
+impl SseStatusStream {
+    fn poll_broadcast(&mut self, cx: &mut Context<'_>) -> Poll<Option<Result<Event, Infallible>>> {
+        loop {
+            match Pin::new(&mut self.rx).poll_next(cx) {
+                Poll::Pending => return Poll::Pending,
+                Poll::Ready(None) => return Poll::Ready(None),
+                Poll::Ready(Some(Ok(payload))) => {
+                    if self.last_sent.as_ref().is_some_and(|prev| {
+                        Arc::ptr_eq(prev, &payload) || prev.as_ref() == payload.as_ref()
+                    }) {
+                        continue;
+                    }
+                    self.last_sent = Some(Arc::clone(&payload));
+                    return Poll::Ready(Some(Ok(status_event(&payload))));
+                }
+                Poll::Ready(Some(Err(BroadcastStreamRecvError::Lagged(_)))) => {
+                    let Some(tx) = self.tx.upgrade() else {
+                        return Poll::Ready(None);
+                    };
+                    self.rx = BroadcastStream::new(tx.subscribe());
+                    if let Some(payload) = self.latest_rx.borrow().as_ref().map(Arc::clone) {
+                        self.last_sent = Some(Arc::clone(&payload));
+                        return Poll::Ready(Some(Ok(status_event(&payload))));
+                    }
+                }
+            }
+        }
+    }
+}
+
+impl Stream for SseStatusStream {
+    type Item = Result<Event, Infallible>;
+
+    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        let this = self.get_mut();
+        loop {
+            match Pin::new(&mut this.shutdown).poll_next(cx) {
+                Poll::Ready(Some(false)) => {}
+                Poll::Ready(Some(true) | None) => return Poll::Ready(None),
+                Poll::Pending => break,
+            }
+        }
+        if let Some(payload) = this.initial.take() {
+            this.last_sent = Some(Arc::clone(&payload));
+            return Poll::Ready(Some(Ok(status_event(&payload))));
+        }
+        this.poll_broadcast(cx)
+    }
+}
+
 struct StaffState {
     db_path: String,
     snapshot_path: Option<String>,
     allowed_hosts: Vec<String>,
     cache: Mutex<Option<CachedStaffSnapshot>>,
+    sse: Option<SseHub>,
+    _shutdown_tx: Option<watch::Sender<bool>>,
+}
+
+impl StaffState {
+    fn new(
+        db_path: String,
+        snapshot_path: Option<String>,
+        allowed_hosts: Vec<String>,
+        max_sse_clients: usize,
+        shutdown_rx: Option<watch::Receiver<bool>>,
+    ) -> Self {
+        let (owned_shutdown_tx, effective_shutdown_rx) = if let Some(rx) = shutdown_rx {
+            (None, rx)
+        } else {
+            let (tx, rx) = watch::channel(false);
+            (Some(tx), rx)
+        };
+        let sse = snapshot_path
+            .as_ref()
+            .map(|path| SseHub::new(path.clone(), max_sse_clients, effective_shutdown_rx));
+        Self {
+            db_path,
+            snapshot_path,
+            allowed_hosts,
+            cache: Mutex::new(None),
+            sse,
+            _shutdown_tx: owned_shutdown_tx,
+        }
+    }
 }
 
 pub(crate) async fn serve_staff(config: StaffServeConfig) -> io::Result<ExitCode> {
@@ -89,6 +292,18 @@ pub(crate) async fn serve_staff(config: StaffServeConfig) -> io::Result<ExitCode
 pub(crate) async fn serve_staff_with_listener<F>(
     listener: TcpListener,
     config: StaffServeConfig,
+    shutdown: F,
+) -> io::Result<()>
+where
+    F: Future<Output = ()> + Send + 'static,
+{
+    serve_staff_with_listener_and_cap(listener, config, MAX_SSE_CLIENTS, shutdown).await
+}
+
+async fn serve_staff_with_listener_and_cap<F>(
+    listener: TcpListener,
+    config: StaffServeConfig,
+    max_sse_clients: usize,
     shutdown: F,
 ) -> io::Result<()>
 where
@@ -112,19 +327,24 @@ where
             "snapshot": snapshot_path
         })
     )?;
-    let state = Arc::new(StaffState {
-        db_path: config.db_path,
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    let state = Arc::new(StaffState::new(
+        config.db_path,
         snapshot_path,
         allowed_hosts,
-        cache: Mutex::new(None),
-    });
+        max_sse_clients,
+        Some(shutdown_rx),
+    ));
     axum::serve(listener, build_router(state))
-        .with_graceful_shutdown(shutdown)
+        .with_graceful_shutdown(async move {
+            shutdown.await;
+            let _ = shutdown_tx.send(true);
+        })
         .await
 }
 
 fn build_router(state: Arc<StaffState>) -> Router {
-    Router::new()
+    let compressed = Router::new()
         .route(
             "/",
             get(|headers: HeaderMap| std::future::ready(staff_page(&headers))),
@@ -135,6 +355,11 @@ fn build_router(state: Arc<StaffState>) -> Router {
         )
         .route("/api/health", get(|| std::future::ready(health())))
         .route("/api/staff-status", get(handle_staff_status))
+        .layer(CompressionLayer::new());
+
+    Router::new()
+        .route("/api/staff-status/stream", get(handle_staff_status_stream))
+        .merge(compressed)
         .fallback(|| std::future::ready(not_found()))
         .method_not_allowed_fallback(|| std::future::ready(method_not_allowed()))
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
@@ -142,7 +367,6 @@ fn build_router(state: Arc<StaffState>) -> Router {
             Arc::clone(&state),
             security_middleware,
         ))
-        .layer(CompressionLayer::new())
         .with_state(state)
 }
 
@@ -288,6 +512,112 @@ fn method_not_allowed() -> Response {
     res.headers_mut()
         .insert(header::ALLOW, HeaderValue::from_static("GET, HEAD"));
     res
+}
+
+async fn handle_staff_status_stream(State(state): State<Arc<StaffState>>) -> Response {
+    let Some(hub) = state.sse.as_ref() else {
+        return staff_status_unavailable();
+    };
+    let Some(guard) = SseClientGuard::try_acquire(&hub.active_clients, hub.max_clients) else {
+        return too_many_streams();
+    };
+    let rx = BroadcastStream::new(hub.tx.subscribe());
+    let initial = hub.initial_snapshot().await;
+    let stream = SseStatusStream {
+        initial,
+        last_sent: None,
+        tx: Arc::downgrade(&hub.tx),
+        rx,
+        latest_rx: hub.latest_rx.clone(),
+        shutdown: WatchStream::new(hub.shutdown_rx.clone()),
+        _guard: guard,
+    };
+    let mut res = Sse::new(stream)
+        .keep_alive(
+            KeepAlive::new()
+                .interval(SSE_KEEP_ALIVE_INTERVAL)
+                .text("keepalive"),
+        )
+        .into_response();
+    let headers = res.headers_mut();
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static(SSE_CACHE_CONTROL),
+    );
+    headers.insert(X_ACCEL_BUFFERING, HeaderValue::from_static("no"));
+    res
+}
+
+fn status_event(payload: &str) -> Event {
+    Event::default().event("status").data(payload)
+}
+
+fn too_many_streams() -> Response {
+    let mut res = json_response(
+        StatusCode::SERVICE_UNAVAILABLE,
+        json!({"error": "too_many_streams"}),
+    );
+    res.headers_mut()
+        .insert(header::RETRY_AFTER, HeaderValue::from_static("30"));
+    res
+}
+
+async fn watch_snapshot_loop(
+    path: String,
+    tx: Arc<broadcast::Sender<Arc<str>>>,
+    latest_tx: watch::Sender<Option<Arc<str>>>,
+    mut shutdown_rx: watch::Receiver<bool>,
+) {
+    let mut interval = tokio::time::interval(SSE_WATCH_INTERVAL);
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut last_fingerprint: Option<SnapshotFingerprint> = None;
+
+    loop {
+        tokio::select! {
+            biased;
+            changed = shutdown_rx.changed() => {
+                if changed.is_err() || *shutdown_rx.borrow() {
+                    break;
+                }
+            }
+            _ = interval.tick() => {
+                let Some(fingerprint) = snapshot_fingerprint(&path).await else {
+                    last_fingerprint = None;
+                    continue;
+                };
+                if last_fingerprint == Some(fingerprint) {
+                    continue;
+                }
+                last_fingerprint = Some(fingerprint);
+                if let Some(payload) = read_compact_snapshot(&path).await {
+                    let _ = latest_tx.send_replace(Some(Arc::clone(&payload)));
+                    let _ = tx.send(payload);
+                }
+            }
+        }
+    }
+}
+
+async fn snapshot_fingerprint(path: &str) -> Option<SnapshotFingerprint> {
+    let meta = tokio::fs::metadata(path).await.ok()?;
+    #[cfg(unix)]
+    let ino = {
+        use std::os::unix::fs::MetadataExt as _;
+        meta.ino()
+    };
+    #[cfg(not(unix))]
+    let ino = 0;
+    Some(SnapshotFingerprint {
+        len: meta.len(),
+        modified: meta.modified().ok(),
+        ino,
+    })
+}
+
+async fn read_compact_snapshot(path: &str) -> Option<Arc<str>> {
+    let value = read_snapshot_file(path).await?;
+    let compact = serde_json::to_string(&value).ok()?;
+    Some(Arc::from(compact))
 }
 
 async fn handle_staff_status(State(state): State<Arc<StaffState>>) -> Response {
@@ -517,16 +847,16 @@ mod tests {
         )
         .unwrap();
 
-        let state = Arc::new(StaffState {
-            db_path: dir
-                .path()
+        let state = Arc::new(StaffState::new(
+            dir.path()
                 .join("missing/coord.sqlite")
                 .display()
                 .to_string(),
-            snapshot_path: Some(snapshot_file.display().to_string()),
-            allowed_hosts: Vec::new(),
-            cache: Mutex::new(None),
-        });
+            Some(snapshot_file.display().to_string()),
+            Vec::new(),
+            MAX_SSE_CLIENTS,
+            None,
+        ));
 
         let (status, first_body) =
             read_json_response(handle_staff_status(State(Arc::clone(&state))).await).await;
@@ -654,5 +984,380 @@ mod tests {
 
         stop.send(()).unwrap();
         server.await.unwrap().unwrap();
+    }
+
+    struct SseTestClient {
+        stream: tokio::net::TcpStream,
+        raw: Vec<u8>,
+        decoded: String,
+        chunked: bool,
+    }
+
+    impl SseTestClient {
+        async fn connect(
+            addr: std::net::SocketAddr,
+            host: &str,
+            extra: &str,
+        ) -> (String, HeaderMap, Self) {
+            use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+            let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+            let request =
+                format!("GET /api/staff-status/stream HTTP/1.1\r\nHost: {host}\r\n{extra}\r\n");
+            stream.write_all(request.as_bytes()).await.unwrap();
+            let mut raw = Vec::new();
+            let mut buf = [0_u8; 4096];
+            let head_end = loop {
+                if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                    break pos;
+                }
+                let n = stream.read(&mut buf).await.unwrap();
+                assert!(n > 0, "unexpected EOF before response head");
+                raw.extend_from_slice(&buf[..n]);
+            };
+            let head = String::from_utf8(raw[..head_end].to_vec()).unwrap();
+            raw.drain(..head_end + 4);
+            let mut lines = head.split("\r\n");
+            let status = lines.next().unwrap().to_owned();
+            let mut headers = HeaderMap::new();
+            for line in lines {
+                let (name, value) = line.split_once(':').unwrap();
+                headers.append(
+                    HeaderName::from_bytes(name.trim().as_bytes()).unwrap(),
+                    HeaderValue::from_str(value.trim()).unwrap(),
+                );
+            }
+            let chunked = headers
+                .get(header::TRANSFER_ENCODING)
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|v| v.to_ascii_lowercase().contains("chunked"));
+            (
+                status,
+                headers,
+                Self {
+                    stream,
+                    raw,
+                    decoded: String::new(),
+                    chunked,
+                },
+            )
+        }
+
+        fn drain_chunks(&mut self) {
+            if !self.chunked {
+                if !self.raw.is_empty() {
+                    let text = String::from_utf8(std::mem::take(&mut self.raw)).unwrap();
+                    self.decoded.push_str(&text);
+                }
+                return;
+            }
+            while let Some(crlf) = self.raw.windows(2).position(|w| w == b"\r\n") {
+                let size_str = std::str::from_utf8(&self.raw[..crlf])
+                    .unwrap()
+                    .split(';')
+                    .next()
+                    .unwrap()
+                    .trim();
+                let size = usize::from_str_radix(size_str, 16).unwrap();
+                if size == 0 {
+                    break;
+                }
+                let needed = crlf + 2 + size + 2;
+                if self.raw.len() < needed {
+                    break;
+                }
+                let chunk = std::str::from_utf8(&self.raw[crlf + 2..crlf + 2 + size]).unwrap();
+                self.decoded.push_str(chunk);
+                self.raw.drain(..needed);
+            }
+        }
+
+        async fn next_event(&mut self, timeout: Duration) -> (String, String) {
+            use tokio::io::AsyncReadExt as _;
+            tokio::time::timeout(timeout, async {
+                let mut buf = [0_u8; 4096];
+                loop {
+                    self.drain_chunks();
+                    while let Some(end) = self.decoded.find("\n\n") {
+                        let frame = self.decoded[..end].to_owned();
+                        self.decoded.drain(..end + 2);
+                        if frame.trim().is_empty() || frame.starts_with(':') {
+                            continue;
+                        }
+                        return parse_sse_frame(&frame);
+                    }
+                    let n = self.stream.read(&mut buf).await.unwrap();
+                    assert!(n > 0, "SSE stream closed before next event");
+                    self.raw.extend_from_slice(&buf[..n]);
+                }
+            })
+            .await
+            .expect("timed out waiting for SSE event")
+        }
+
+        async fn read_body_json(mut self) -> Value {
+            use tokio::io::AsyncReadExt as _;
+            let mut buf = [0_u8; 4096];
+            loop {
+                let n = self.stream.read(&mut buf).await.unwrap();
+                if n == 0 {
+                    break;
+                }
+                self.raw.extend_from_slice(&buf[..n]);
+            }
+            self.drain_chunks();
+            serde_json::from_str(&self.decoded).unwrap()
+        }
+    }
+
+    fn parse_sse_frame(frame: &str) -> (String, String) {
+        let mut event = None;
+        let mut data_lines = Vec::new();
+        for line in frame.lines() {
+            if let Some(val) = line.strip_prefix("event:") {
+                event = Some(val.trim().to_owned());
+            } else if let Some(val) = line.strip_prefix("data:") {
+                data_lines.push(val.trim_start().to_owned());
+            }
+        }
+        assert_eq!(
+            data_lines.len(),
+            1,
+            "SSE frame must have exactly one data line: {frame:?}"
+        );
+        (
+            event.expect("SSE frame missing event line"),
+            data_lines.pop().unwrap(),
+        )
+    }
+
+    fn write_atomic(target: &std::path::Path, content: &str) {
+        let tmp = target.with_extension("json.tmp");
+        std::fs::write(&tmp, content).unwrap();
+        std::fs::rename(&tmp, target).unwrap();
+    }
+
+    async fn spawn_test_server(
+        dir: &std::path::Path,
+        snapshot: Option<String>,
+        max_sse_clients: usize,
+    ) -> (
+        std::net::SocketAddr,
+        tokio::sync::oneshot::Sender<()>,
+        tokio::task::JoinHandle<io::Result<()>>,
+    ) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let config = StaffServeConfig {
+            db_path: dir.join("missing/coord.sqlite").display().to_string(),
+            snapshot_path: snapshot,
+            bind_addr: String::new(),
+            allowed_hosts: Vec::new(),
+        };
+        let server = tokio::spawn(serve_staff_with_listener_and_cap(
+            listener,
+            config,
+            max_sse_clients,
+            async {
+                let _ = stopped.await;
+            },
+        ));
+        (addr, stop, server)
+    }
+
+    #[tokio::test]
+    async fn sse_stream_sets_uncompressed_headers_and_pushes_atomic_updates() {
+        let dir = tempfile::tempdir().unwrap();
+        let snapshot = dir.path().join("staff-status.json");
+        let pretty_v1 = serde_json::to_string_pretty(&json!({
+            "version": 1,
+            "note": "line1\nline2",
+            "items": []
+        }))
+        .unwrap();
+        write_atomic(&snapshot, &pretty_v1);
+
+        let (addr, stop, server) =
+            spawn_test_server(dir.path(), Some(snapshot.display().to_string()), 8).await;
+
+        let host = addr.to_string();
+        let (status, headers, mut client) =
+            SseTestClient::connect(addr, &host, "Accept-Encoding: br, gzip\r\n").await;
+        assert!(status.contains(" 200 "), "{status}");
+        assert_eq!(
+            headers.get(header::CONTENT_TYPE).unwrap(),
+            "text/event-stream"
+        );
+        assert_eq!(
+            headers.get(header::CACHE_CONTROL).unwrap(),
+            "no-cache, no-transform"
+        );
+        assert_eq!(headers.get(&X_ACCEL_BUFFERING).unwrap(), "no");
+        assert!(
+            headers.get(header::CONTENT_ENCODING).is_none(),
+            "SSE response must never be compressed"
+        );
+
+        let (event, data) = client.next_event(Duration::from_secs(1)).await;
+        assert_eq!(event, "status");
+        let parsed: Value = serde_json::from_str(&data).unwrap();
+        assert_eq!(parsed["version"], 1);
+        assert_eq!(parsed["note"], "line1\nline2");
+
+        write_atomic(&snapshot, "{not valid json");
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        write_atomic(
+            &snapshot,
+            &json!({"version": 2, "items": [{"id": "req-2"}]}).to_string(),
+        );
+        let (event, data) = client.next_event(Duration::from_secs(1)).await;
+        assert_eq!(event, "status");
+        let parsed: Value = serde_json::from_str(&data).unwrap();
+        assert_eq!(parsed["version"], 2);
+        assert_eq!(parsed["items"][0]["id"], "req-2");
+
+        drop(client);
+        stop.send(()).unwrap();
+        server.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn sse_stream_rejects_disallowed_host_header() {
+        let dir = tempfile::tempdir().unwrap();
+        let snapshot = dir.path().join("staff-status.json");
+        write_atomic(&snapshot, &json!({"version": 1}).to_string());
+
+        let (addr, stop, server) =
+            spawn_test_server(dir.path(), Some(snapshot.display().to_string()), 8).await;
+
+        let (status, _headers, client) = SseTestClient::connect(addr, "evil.example.com", "").await;
+        assert!(status.contains(" 403 "), "{status}");
+        let body = client.read_body_json().await;
+        assert_eq!(body["error"], "forbidden");
+
+        stop.send(()).unwrap();
+        server.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn sse_stream_enforces_client_cap_and_releases_on_disconnect() {
+        let dir = tempfile::tempdir().unwrap();
+        let snapshot = dir.path().join("staff-status.json");
+        write_atomic(&snapshot, &json!({"version": 1}).to_string());
+
+        let (addr, stop, server) =
+            spawn_test_server(dir.path(), Some(snapshot.display().to_string()), 2).await;
+        let host = addr.to_string();
+
+        let (s1, _, mut c1) = SseTestClient::connect(addr, &host, "").await;
+        assert!(s1.contains(" 200 "), "{s1}");
+        let _ = c1.next_event(Duration::from_secs(1)).await;
+
+        let (s2, _, mut c2) = SseTestClient::connect(addr, &host, "").await;
+        assert!(s2.contains(" 200 "), "{s2}");
+        let _ = c2.next_event(Duration::from_secs(1)).await;
+
+        let (s3, h3, c3) = SseTestClient::connect(addr, &host, "").await;
+        assert!(s3.contains(" 503 "), "{s3}");
+        assert_eq!(h3.get(header::RETRY_AFTER).unwrap(), "30");
+        assert_eq!(c3.read_body_json().await["error"], "too_many_streams");
+
+        drop(c1);
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut c4 = loop {
+            let (status, _, client) = SseTestClient::connect(addr, &host, "").await;
+            if status.contains(" 200 ") {
+                break client;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "client slot was not released after disconnect; last status: {status}"
+            );
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        };
+        let (event, data) = c4.next_event(Duration::from_secs(1)).await;
+        assert_eq!(event, "status");
+        assert_eq!(serde_json::from_str::<Value>(&data).unwrap()["version"], 1);
+
+        drop(c2);
+        drop(c4);
+        stop.send(()).unwrap();
+        server.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn sse_stream_recovers_from_broadcast_lag_without_disconnecting() {
+        use tokio_stream::StreamExt as _;
+
+        let (tx, _rx0) = broadcast::channel::<Arc<str>>(SSE_BROADCAST_CAPACITY);
+        let tx = Arc::new(tx);
+        let (latest_tx, latest_rx) = watch::channel(None);
+        let (_shutdown_tx, shutdown_rx) = watch::channel(false);
+        let active = Arc::new(AtomicUsize::new(0));
+        let guard = SseClientGuard::try_acquire(&active, 4).unwrap();
+        assert_eq!(active.load(Ordering::Acquire), 1);
+
+        let mut stream = SseStatusStream {
+            initial: Some(Arc::from(r#"{"version":0}"#)),
+            last_sent: None,
+            tx: Arc::downgrade(&tx),
+            rx: BroadcastStream::new(tx.subscribe()),
+            latest_rx,
+            shutdown: WatchStream::new(shutdown_rx),
+            _guard: guard,
+        };
+
+        let first = stream.next().await.unwrap().unwrap();
+        let first_debug = format!("{first:?}");
+        assert!(first_debug.contains("version"), "{first_debug}");
+
+        for version in 1..=(SSE_BROADCAST_CAPACITY + 5) {
+            let payload: Arc<str> = Arc::from(format!(r#"{{"version":{version}}}"#));
+            let _ = latest_tx.send_replace(Some(Arc::clone(&payload)));
+            let _ = tx.send(payload);
+        }
+
+        let recovered = stream
+            .next()
+            .await
+            .expect("lagged stream must not disconnect")
+            .unwrap();
+        let expected_version = SSE_BROADCAST_CAPACITY + 5;
+        let recovered_debug = format!("{recovered:?}");
+        assert!(
+            recovered_debug.contains(&format!(r#"\"version\":{expected_version}"#))
+                || recovered_debug.contains(&format!(r#""version":{expected_version}"#)),
+            "expected latest version {expected_version} after lag, got {recovered_debug}"
+        );
+
+        let after: Arc<str> = Arc::from(r#"{"version":999}"#);
+        let _ = latest_tx.send_replace(Some(Arc::clone(&after)));
+        let _ = tx.send(after);
+        let next_live = stream.next().await.unwrap().unwrap();
+        let next_debug = format!("{next_live:?}");
+        assert!(next_debug.contains("999"), "{next_debug}");
+
+        drop(stream);
+        assert_eq!(active.load(Ordering::Acquire), 0);
+    }
+
+    #[tokio::test]
+    async fn sse_stream_without_snapshot_path_returns_service_unavailable() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = Arc::new(StaffState::new(
+            dir.path()
+                .join("missing/coord.sqlite")
+                .display()
+                .to_string(),
+            None,
+            Vec::new(),
+            MAX_SSE_CLIENTS,
+            None,
+        ));
+        let (status, body) =
+            read_json_response(handle_staff_status_stream(State(state)).await).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(body["error"], "staff status unavailable");
     }
 }
