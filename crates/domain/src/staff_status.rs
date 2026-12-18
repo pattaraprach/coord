@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 
 use regex::Regex;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::github_sync::referenced_task_ids;
 
@@ -137,7 +137,8 @@ pub struct RawStaffTaskInput {
 }
 
 /// Allowlisted live activity phase observed from Paseo real-time events.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 #[non_exhaustive]
 pub enum LiveWorkerPhase {
     /// Worker is editing or writing files.
@@ -416,6 +417,57 @@ pub struct StaffSummary {
     pub live_recently: usize,
 }
 
+/// Sanitized live activity status for the main coordinator shown on the staff status page.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StaffCoordinatorStatus {
+    /// Friendly coordinator state (`"working"`, `"blocked"`, or `"idle"`).
+    pub state: String,
+    /// Allowlisted live phase when backed by real-time presence.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub live_phase: Option<LiveWorkerPhase>,
+    /// Allowlisted plain-English live action derived strictly from [`LiveWorkerPhase::plain_english_action`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub live_action: Option<String>,
+}
+
+impl StaffCoordinatorStatus {
+    /// Classify a coordinator from real-time Paseo presence (`status` and optional [`LiveWorkerPhase`]).
+    pub fn from_live(status: &str, live_phase: Option<LiveWorkerPhase>) -> Self {
+        let trimmed = status.trim();
+        let state = if trimmed.eq_ignore_ascii_case("permission")
+            || live_phase == Some(LiveWorkerPhase::Waiting)
+        {
+            "blocked"
+        } else if trimmed.eq_ignore_ascii_case("running")
+            || live_phase.is_some_and(LiveWorkerPhase::is_working)
+        {
+            "working"
+        } else {
+            "idle"
+        };
+        Self {
+            state: state.to_owned(),
+            live_phase,
+            live_action: live_phase.map(|phase| phase.plain_english_action().to_owned()),
+        }
+    }
+
+    /// Fall back to a coordinator's `feed_checkpoints` state when live presence is absent.
+    pub fn from_checkpoint_state(raw_state: &str) -> Option<Self> {
+        let state = match raw_state.trim().to_ascii_lowercase().as_str() {
+            "running" => "working",
+            "permission" => "blocked",
+            "idle" => "idle",
+            _ => return None,
+        };
+        Some(Self {
+            state: state.to_owned(),
+            live_phase: None,
+            live_action: None,
+        })
+    }
+}
+
 /// Complete read-only staff status page snapshot.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct StaffStatusSnapshot {
@@ -432,6 +484,9 @@ pub struct StaffStatusSnapshot {
     /// Monotonic completion celebration sequence incremented on live turn completions (omitted when 0).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub swallow_seq: Option<u64>,
+    /// Sanitized live activity status for the main coordinator (omitted when unavailable).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub coordinator: Option<StaffCoordinatorStatus>,
 }
 
 /// Parse a stored tracker timestamp (RFC 3339 or Unix epoch digits) into Unix epoch seconds.
@@ -584,6 +639,7 @@ pub fn build_staff_status(
         workers: projected_workers,
         items,
         swallow_seq: None,
+        coordinator: None,
     }
 }
 
@@ -4095,5 +4151,62 @@ mod tests {
         snapshot.swallow_seq = Some(7);
         let json_with = serde_json::to_string(&snapshot).expect("serialize snapshot");
         assert!(json_with.contains("\"swallow_seq\":7"), "{json_with}");
+        assert!(!json_with.contains("\"coordinator\""), "{json_with}");
+    }
+
+    #[test]
+    fn staff_coordinator_status_maps_live_phases_checkpoints_and_serializes_lowercase() {
+        let working = StaffCoordinatorStatus::from_live("idle", Some(LiveWorkerPhase::Testing));
+        assert_eq!(working.state, "working");
+        assert_eq!(working.live_phase, Some(LiveWorkerPhase::Testing));
+        assert_eq!(working.live_action.as_deref(), Some("Running checks"));
+        let serialized = serde_json::to_string(&working).expect("serialize coordinator");
+        assert_eq!(
+            serialized,
+            r#"{"state":"working","live_phase":"testing","live_action":"Running checks"}"#
+        );
+        let roundtrip: StaffCoordinatorStatus =
+            serde_json::from_str(&serialized).expect("deserialize coordinator");
+        assert_eq!(roundtrip, working);
+
+        let blocked_perm = StaffCoordinatorStatus::from_live("permission", None);
+        assert_eq!(blocked_perm.state, "blocked");
+        assert_eq!(blocked_perm.live_phase, None);
+        assert_eq!(blocked_perm.live_action, None);
+        assert_eq!(
+            serde_json::to_string(&blocked_perm).expect("serialize blocked"),
+            r#"{"state":"blocked"}"#
+        );
+
+        let blocked_wait =
+            StaffCoordinatorStatus::from_live("running", Some(LiveWorkerPhase::Waiting));
+        assert_eq!(blocked_wait.state, "blocked");
+        assert_eq!(
+            blocked_wait.live_action.as_deref(),
+            Some("Waiting for approval")
+        );
+
+        let idle_done = StaffCoordinatorStatus::from_live("idle", Some(LiveWorkerPhase::Completed));
+        assert_eq!(idle_done.state, "idle");
+        assert_eq!(idle_done.live_phase, Some(LiveWorkerPhase::Completed));
+        assert_eq!(idle_done.live_action.as_deref(), Some("Finished a step"));
+
+        assert_eq!(
+            StaffCoordinatorStatus::from_checkpoint_state("running").map(|c| c.state),
+            Some("working".to_owned())
+        );
+        assert_eq!(
+            StaffCoordinatorStatus::from_checkpoint_state("permission").map(|c| c.state),
+            Some("blocked".to_owned())
+        );
+        assert_eq!(
+            StaffCoordinatorStatus::from_checkpoint_state("idle").map(|c| c.state),
+            Some("idle".to_owned())
+        );
+        assert_eq!(StaffCoordinatorStatus::from_checkpoint_state("gap"), None);
+        assert_eq!(
+            StaffCoordinatorStatus::from_checkpoint_state("unavailable"),
+            None
+        );
     }
 }

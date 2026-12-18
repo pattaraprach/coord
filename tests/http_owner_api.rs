@@ -1536,3 +1536,90 @@ fn get_questions_returns_explainer_object_and_omits_when_empty() {
     assert!(cleared.get("explainer").is_none(), "{cleared}");
     assert_ne!(cleared["revision"].as_str().expect("rev"), rev_before);
 }
+
+#[test]
+fn sse_streams_board_events_alongside_refresh_and_closes_promptly() {
+    let dir = tempdir().expect("tempdir");
+    let (port, key, mut guard) = spawn_server(
+        dir.path(),
+        &SpawnOptions {
+            envs: &[],
+            unset_envs: &[],
+            board_html: None,
+        },
+    );
+
+    let (mut sse, headers) = open_sse_stream(port, &key);
+    assert!(headers.starts_with("http/1.1 200"));
+    assert!(headers.contains("content-type: text/event-stream"));
+    assert!(read_sse_until(&mut sse, ": ready").contains(": ready"));
+
+    let (cap_status, _) = post_json(
+        port,
+        "/api/capture",
+        &key,
+        &json!({
+            "id": "11111111-2222-3333-4444-555555555555",
+            "text": "Trigger board event over SSE"
+        }),
+    );
+    assert_eq!(cap_status, 200);
+    assert!(
+        read_sse_until(&mut sse, "data: 1").contains("event: board"),
+        "board mutation must emit event: board"
+    );
+
+    let (bus_status, _) = post_json(
+        port,
+        "/api/bus/train/enqueue",
+        &key,
+        &json!({ "pr": 42, "by": "test" }),
+    );
+    assert_eq!(bus_status, 200);
+    assert!(
+        read_sse_until(&mut sse, "data: 1").contains("event: board"),
+        "bus train invalidator must emit event: board"
+    );
+
+    let (ans_status, _) = post_json(
+        port,
+        "/api/answers/enqueue",
+        &key,
+        &json!({
+            "id": "22222222-2222-3333-4444-555555555555",
+            "target": "ebc9cd5f-0a78-466a-9c07-6e7caf200936",
+            "answers": [{
+                "ref": "main.1",
+                "revision": "r1",
+                "question": { "kind": "q", "title": "Approve release" },
+                "choice": "A",
+                "note": "Proceed"
+            }]
+        }),
+    );
+    assert_eq!(ans_status, 200);
+    assert!(
+        read_sse_until(&mut sse, "data: 1").contains("event: refresh"),
+        "answer mutation must still emit event: refresh"
+    );
+
+    #[cfg(unix)]
+    {
+        let start = Instant::now();
+        let pid = guard.0.id().to_string();
+        assert!(
+            Command::new("kill")
+                .args(["-TERM", &pid])
+                .status()
+                .expect("send SIGTERM")
+                .success()
+        );
+        let mut tail = Vec::new();
+        sse.read_to_end(&mut tail).expect("SSE closes cleanly");
+        assert!(guard.0.wait().expect("wait").success());
+        assert!(
+            start.elapsed() < Duration::from_secs(2),
+            "shutdown exceeded 2s"
+        );
+    }
+}

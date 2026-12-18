@@ -15,7 +15,7 @@ use serde::Serialize;
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 use tokio::net::TcpStream;
-use tokio::sync::Notify;
+use tokio::sync::{Notify, watch};
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async_with_config};
@@ -476,12 +476,19 @@ impl StoreInner {
 
 /// Thread-safe, bounded in-memory store for real-time Paseo agent presence.
 ///
-/// Updates trigger [`LivePresenceStore::notified`] strictly when visible staff-facing
-/// state (`status`, `live_phase`, or `swallow_seq`) changes.
-#[derive(Debug, Default)]
+/// Updates trigger [`LivePresenceStore::notified`] and [`LivePresenceStore::subscribe_version`]
+/// strictly when visible staff-facing state (`status`, `live_phase`, or `swallow_seq`) changes.
+#[derive(Debug)]
 pub struct LivePresenceStore {
     inner: Mutex<StoreInner>,
     notify: Notify,
+    version_tx: watch::Sender<u64>,
+}
+
+impl Default for LivePresenceStore {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 const _: () = {
@@ -492,12 +499,42 @@ const _: () = {
 impl LivePresenceStore {
     /// Create an empty in-memory live presence store.
     pub fn new() -> Self {
-        Self::default()
+        let (version_tx, _) = watch::channel(0_u64);
+        Self {
+            inner: Mutex::new(StoreInner::default()),
+            notify: Notify::new(),
+            version_tx,
+        }
     }
 
     /// Wait until visible presence state changes.
     pub async fn notified(&self) {
         self.notify.notified().await;
+    }
+
+    /// Subscribe to monotonic visible-presence version changes.
+    ///
+    /// Every subscriber gets an independent [`watch::Receiver`] so multiple concurrent
+    /// consumers (such as the Staff snapshot debouncer and Owner Board SSE broadcaster)
+    /// all wake reliably on every visible change.
+    pub fn subscribe_version(&self) -> watch::Receiver<u64> {
+        self.version_tx.subscribe()
+    }
+
+    fn publish_version(&self, new_version: Option<u64>) -> bool {
+        let Some(version) = new_version else {
+            return false;
+        };
+        self.version_tx.send_if_modified(|current| {
+            if version > *current {
+                *current = version;
+                true
+            } else {
+                false
+            }
+        });
+        self.notify.notify_waiters();
+        true
     }
 
     /// Monotonic version incremented whenever visible staff-facing state changes.
@@ -559,7 +596,7 @@ impl LivePresenceStore {
     /// # Panics
     /// Panics if the internal mutex is poisoned.
     pub fn expire_stale(&self, now_secs: i64) -> bool {
-        let changed = {
+        let new_version = {
             let mut guard = self.inner.lock().expect("live presence lock poisoned");
             let mut any_changed = false;
             for entry in guard.entries.values_mut() {
@@ -569,13 +606,12 @@ impl LivePresenceStore {
             }
             if any_changed {
                 guard.version = guard.version.saturating_add(1);
+                Some(guard.version)
+            } else {
+                None
             }
-            any_changed
         };
-        if changed {
-            self.notify.notify_one();
-        }
-        changed
+        self.publish_version(new_version)
     }
 
     /// Remove all tracked agents owned by `host_key` (for example when a peer tunnel closes).
@@ -583,20 +619,18 @@ impl LivePresenceStore {
     /// # Panics
     /// Panics if the internal mutex is poisoned.
     pub fn remove_host(&self, host_key: &str) -> bool {
-        let changed = {
+        let new_version = {
             let mut guard = self.inner.lock().expect("live presence lock poisoned");
             let before = guard.entries.len();
             guard.entries.retain(|_, entry| entry.host_key != host_key);
-            let removed = guard.entries.len() != before;
-            if removed {
+            if guard.entries.len() == before {
+                None
+            } else {
                 guard.version = guard.version.saturating_add(1);
+                Some(guard.version)
             }
-            removed
         };
-        if changed {
-            self.notify.notify_one();
-        }
-        changed
+        self.publish_version(new_version)
     }
 
     /// Apply one decoded Paseo session message (`fetch_agents_response`, `agent_update`,
@@ -634,7 +668,7 @@ impl LivePresenceStore {
             .chain(parsed.agents)
             .collect();
         let complete_page = records.len() < usize::try_from(FETCH_AGENTS_PAGE_LIMIT).unwrap_or(100);
-        let changed = {
+        let new_version = {
             let mut guard = self.inner.lock().expect("live presence lock poisoned");
             let mut any_changed = false;
             let mut seen_keys = BTreeSet::new();
@@ -663,13 +697,12 @@ impl LivePresenceStore {
             }
             if any_changed {
                 guard.version = guard.version.saturating_add(1);
+                Some(guard.version)
+            } else {
+                None
             }
-            any_changed
         };
-        if changed {
-            self.notify.notify_one();
-        }
-        changed
+        self.publish_version(new_version)
     }
 
     fn apply_agent_update(&self, host_key: &str, payload: &Value, now_secs: i64) -> bool {
@@ -677,7 +710,7 @@ impl LivePresenceStore {
             return false;
         };
         let kind = parsed.kind.trim().to_ascii_lowercase();
-        let changed = {
+        let new_version = {
             let mut guard = self.inner.lock().expect("live presence lock poisoned");
             let updated = if kind == "remove" {
                 let id = parsed
@@ -695,13 +728,12 @@ impl LivePresenceStore {
             };
             if updated {
                 guard.version = guard.version.saturating_add(1);
+                Some(guard.version)
+            } else {
+                None
             }
-            updated
         };
-        if changed {
-            self.notify.notify_one();
-        }
-        changed
+        self.publish_version(new_version)
     }
 
     fn apply_agent_status(&self, host_key: &str, payload: &Value, now_secs: i64) -> bool {
@@ -714,18 +746,17 @@ impl LivePresenceStore {
         }
         let status = normalize_agent_status(&parsed.status);
         let perms = info_permission_flag(parsed.info.as_ref());
-        let changed = {
+        let new_version = {
             let mut guard = self.inner.lock().expect("live presence lock poisoned");
             let updated = guard.apply_status_transition(host_key, raw_id, &status, perms, now_secs);
             if updated {
                 guard.version = guard.version.saturating_add(1);
+                Some(guard.version)
+            } else {
+                None
             }
-            updated
         };
-        if changed {
-            self.notify.notify_one();
-        }
-        changed
+        self.publish_version(new_version)
     }
 
     fn apply_agent_stream(&self, host_key: &str, payload: &Value, now_secs: i64) -> bool {
@@ -739,18 +770,17 @@ impl LivePresenceStore {
         if raw_id.is_empty() {
             return false;
         }
-        let changed = {
+        let new_version = {
             let mut guard = self.inner.lock().expect("live presence lock poisoned");
             let updated = guard.apply_stream_event(host_key, raw_id, &parsed.event, now_secs);
             if updated {
                 guard.version = guard.version.saturating_add(1);
+                Some(guard.version)
+            } else {
+                None
             }
-            updated
         };
-        if changed {
-            self.notify.notify_one();
-        }
-        changed
+        self.publish_version(new_version)
     }
 }
 
@@ -1695,5 +1725,69 @@ mod tests {
             "store exceeded hard entry cap: {}",
             snap.by_agent_id.len()
         );
+    }
+
+    #[tokio::test]
+    async fn two_concurrent_subscribers_both_wake_on_presence_change() {
+        let store = Arc::new(LivePresenceStore::new());
+        let mut sub_a = store.subscribe_version();
+        let mut sub_b = store.subscribe_version();
+        assert_eq!(*sub_a.borrow(), 0);
+        assert_eq!(*sub_b.borrow(), 0);
+
+        let notify_store_a = Arc::clone(&store);
+        let notify_store_b = Arc::clone(&store);
+        let waiter_a = tokio::spawn(async move {
+            notify_store_a.notified().await;
+        });
+        let waiter_b = tokio::spawn(async move {
+            notify_store_b.notified().await;
+        });
+        let watch_a = tokio::spawn(async move {
+            sub_a.changed().await.expect("sub_a changed");
+            *sub_a.borrow_and_update()
+        });
+        let watch_b = tokio::spawn(async move {
+            sub_b.changed().await.expect("sub_b changed");
+            *sub_b.borrow_and_update()
+        });
+
+        // Yield so both notified() waiters register before the update fires.
+        tokio::task::yield_now().await;
+        tokio::task::yield_now().await;
+
+        assert!(store.apply_session_frame(
+            "srv_local",
+            "agent_stream",
+            &json!({
+                "agentId": "81a6317a-0000-4000-8000-000000000001",
+                "event": {
+                    "type": "timeline",
+                    "item": { "type": "tool_call", "name": "run_command", "status": "running" }
+                }
+            }),
+            1_797_600_000,
+        ));
+
+        let timeout = Duration::from_secs(1);
+        let ver_a = tokio::time::timeout(timeout, watch_a)
+            .await
+            .expect("watch_a woke in time")
+            .expect("watch_a join");
+        let ver_b = tokio::time::timeout(timeout, watch_b)
+            .await
+            .expect("watch_b woke in time")
+            .expect("watch_b join");
+        assert_eq!(ver_a, 1);
+        assert_eq!(ver_b, 1);
+
+        tokio::time::timeout(timeout, waiter_a)
+            .await
+            .expect("waiter_a woke in time")
+            .expect("waiter_a join");
+        tokio::time::timeout(timeout, waiter_b)
+            .await
+            .expect("waiter_b woke in time")
+            .expect("waiter_b join");
     }
 }
