@@ -1,10 +1,18 @@
 import { useContext } from "react";
-import type { Task } from "@/components/Briefing";
+import type { Briefings, Task } from "@/components/Briefing";
 import { Answers } from "@/questions/state";
-import { actionable } from "@/questions/triage";
+import { isActionableQuestion, normalizeTaskState } from "./domain-constants.ts";
 import { ago, daysSince } from "./age";
 
 export const staleAfterDays = 7;
+
+export function ownerWaitReferenceMs(
+  data: Pick<Briefings, "latest"> | null | undefined,
+  fallbackNowMs = Date.now(),
+): number {
+  const readAt = data?.latest?.readAt;
+  return typeof readAt === "number" && Number.isFinite(readAt) ? readAt : fallbackNowMs;
+}
 
 export type OwnerWait = {
   task: Task;
@@ -49,7 +57,7 @@ export function classifyOwnerWait(task: Task, now: number, asked: ReadonlySet<st
 
 export function ownerWaits(tasks: Task[], now: number, asked: ReadonlySet<string>) {
   const all = tasks
-    .filter((t) => t.state === "waiting-owner" && !t.decisionReview)
+    .filter((t) => normalizeTaskState(t.state) === "waiting-owner" && !t.decisionReview)
     .map((t) => classifyOwnerWait(t, now, asked))
     .sort((a, b) => Date.parse(b.task.touched) - Date.parse(a.task.touched));
   return { active: all.filter((w) => w.active), stale: all.filter((w) => !w.active), all };
@@ -57,6 +65,6 @@ export function ownerWaits(tasks: Task[], now: number, asked: ReadonlySet<string
 
 export function useAskedTasks(): ReadonlySet<string> {
   const desk = useContext(Answers);
-  const refs = desk?.questions.filter(actionable).flatMap((q) => q.refs) ?? [];
+  const refs = desk?.questions.filter(isActionableQuestion).flatMap((q) => q.refs) ?? [];
   return new Set(refs);
 }

@@ -19,7 +19,8 @@ import {
 } from "lucide-react";
 import { time, type Briefings, type Navigate, type Summary } from "./Briefing";
 import type { Snapshot } from "@/lib/snapshot";
-import { ownerWaits, staleAfterDays, useAskedTasks } from "@/lib/owner-wait";
+import { normalizeTaskState } from "@/lib/domain-constants";
+import { ownerWaitReferenceMs, ownerWaits, staleAfterDays, useAskedTasks } from "@/lib/owner-wait";
 import { ReleaseRail } from "./overview/ReleaseRail";
 import { MergeTrainRail } from "./overview/MergeTrainRail";
 import { Button } from "./ui/button";
@@ -183,13 +184,19 @@ function SummaryPanel({
   const report = { ...briefing.latest!, ...briefing.sinceSaved };
   const rows = releaseRows(briefing);
   const asked = useAskedTasks();
-  const waits = ownerWaits(briefing.tasks, now * 1000, asked);
+  const waitNowMs = ownerWaitReferenceMs(briefing, now * 1000);
+  const waits = ownerWaits(briefing.tasks, waitNowMs, asked);
   const stuck = rows.filter(blocked);
   const changes = report.changed.filter((c) => c.before !== c.state);
+  const normalizedCounts = Object.entries(report.counts).reduce<Record<string, number>>((acc, [k, n]) => {
+    const key = normalizeTaskState(k);
+    acc[key] = (acc[key] ?? 0) + n;
+    return acc;
+  }, {});
   const stats = [
     {
       Icon: Hammer,
-      n: (report.counts.building ?? 0) + (report.counts.active ?? 0),
+      n: normalizedCounts.building ?? 0,
       name: "Building",
       show: () => go("work", "building"),
     },
@@ -206,43 +213,21 @@ function SummaryPanel({
           <span className="hidden sm:inline">Bangkok</span>
           {BRIEFING_SLOTS.map((slot, index) => {
             const slotInfo = briefingsDay?.slots?.[slot];
-            const hour = Number(slot.slice(0, 2));
-            const today = new Date(ms + 7 * 3600000);
-            const slotMs = Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate(), hour - 7);
-            const legacySaved = briefing.history.find((r) => r.slot === slotMs);
-            const isSaved = slotInfo?.status === "published" || (!briefingsDay && Boolean(legacySaved));
+            const isSaved = slotInfo?.status === "published";
             const isMissed = slotInfo?.status === "missed";
             const sep = index > 0 ? <span aria-hidden className="text-muted-foreground/60">·</span> : null;
             if (isSaved) {
-              if (briefingsDay) {
-                return (
-                  <Fragment key={slot}>
-                    {sep}
-                    <button
-                      type="button"
-                      onClick={() => go("summary")}
-                      className="inline-flex cursor-pointer items-center gap-1 py-1 font-medium text-primary hover:underline"
-                    >
-                      <CircleCheck className="hidden size-3 text-progress-ink sm:inline" />
-                      {slot} saved
-                    </button>
-                  </Fragment>
-                );
-              }
               return (
                 <Fragment key={slot}>
                   {sep}
-                  <DetailDialog
-                    title={"Briefing · " + time(slotMs) + " Bangkok"}
-                    trigger={
-                      <button className="inline-flex items-center gap-1 py-1 font-medium text-primary hover:underline" title={"Saved " + time(legacySaved!.readAt)}>
-                        <CircleCheck className="hidden size-3 text-progress-ink sm:inline" />
-                        {slot} saved
-                      </button>
-                    }
+                  <button
+                    type="button"
+                    onClick={() => go("summary")}
+                    className="inline-flex cursor-pointer items-center gap-1 py-1 font-medium text-primary hover:underline"
                   >
-                    <HistoryEntry report={legacySaved!} />
-                  </DetailDialog>
+                    <CircleCheck className="hidden size-3 text-progress-ink sm:inline" />
+                    {slot} saved
+                  </button>
                 </Fragment>
               );
             }
@@ -263,8 +248,8 @@ function SummaryPanel({
             return (
               <Fragment key={slot}>
                 {sep}
-                <span className={!briefingsDay && slotMs <= ms ? "text-attention-ink" : undefined}>
-                  {slot} {!briefingsDay && slotMs <= ms ? "unsaved" : "upcoming"}
+                <span>
+                  {slot} upcoming
                 </span>
               </Fragment>
             );
@@ -297,13 +282,7 @@ function SummaryPanel({
           }
         >
           <div className="grid gap-3">
-            {Object.entries(
-              Object.entries(report.counts).reduce<Record<string, number>>((acc, [k, n]) => {
-                const key = k.trim().toLowerCase() === "active" ? "building" : k;
-                acc[key] = (acc[key] ?? 0) + n;
-                return acc;
-              }, {}),
-            ).map(([key, n]) => (
+            {Object.entries(normalizedCounts).map(([key, n]) => (
               <p key={key} className="capitalize">
                 {stateLabel(key)} · {n}
               </p>
@@ -379,7 +358,7 @@ function SummaryPanel({
 
 function NeedsYou({ data, go, now }: { data: Briefings; go: Navigate; now: number }) {
   const asked = useAskedTasks();
-  const { active, stale } = ownerWaits(data.tasks, now * 1000, asked);
+  const { active, stale } = ownerWaits(data.tasks, ownerWaitReferenceMs(data, now * 1000), asked);
   return (
     <section aria-label="Needs you" className={panel + " h-full"}>
       <div className={head}>
@@ -561,7 +540,7 @@ export function Dashboard({
       </section>
     );
   const rows = releaseRows(briefing);
-  const waiting = ownerWaits(briefing.tasks, now * 1000, asked).active.length;
+  const waiting = ownerWaits(briefing.tasks, ownerWaitReferenceMs(briefing, now * 1000), asked).active.length;
   const tabs: [Tab, string, number | null][] = [
     ["needs", "Needs you", waiting],
     ["blockers", "Blockers", rows.filter(blocked).length],

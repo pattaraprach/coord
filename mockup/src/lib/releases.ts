@@ -1,4 +1,5 @@
 import type { Briefings, Task } from "@/components/Briefing";
+import { isCiFailed, isTerminalTaskState, normalizeTaskState } from "./domain-constants.ts";
 
 export const kinds = ["Bug", "Feature", "CI", "Maintenance", "Other"] as const;
 export type Kind = (typeof kinds)[number];
@@ -45,8 +46,7 @@ export type ReleasePlan = { pins?: string[]; trains: Train[]; invalid: boolean; 
 export type Release = Pull & { task: Task; train?: Train; history: Change[] };
 
 export const open = (pr: Pull) => pr.rawState === "open";
-export const failed = (pr: Pull) =>
-  open(pr) && ["failure", "timed_out", "action_required", "startup_failure"].includes(pr.checks ?? "");
+export const failed = (pr: Pull) => open(pr) && isCiFailed(pr.checks);
 export const conflict = (pr: Pull) => open(pr) && pr.merge === "DIRTY";
 export const blocked = (pr: Pull) => failed(pr) || conflict(pr);
 export const onMain = (pr: Pull) => pr.state === "merged on main";
@@ -143,13 +143,13 @@ export function nextAction(rows: Release[], stages: Stage[]) {
   if (first && failed(first)) return "Fix CI on #" + first.n;
   if (first && conflict(first)) return "Resolve conflict on #" + first.n;
   if (first && blocked(first)) return "Check merge gate on #" + first.n;
-  const owner = stages.find((s) => s.state === "waiting-owner");
+  const owner = stages.find((s) => normalizeTaskState(s.state) === "waiting-owner");
   if (owner) return "Decision needed · " + owner.label;
   if (first && open(first)) return first.draft ? "Finish draft #" + first.n : "Review #" + first.n;
   if (first && onMain(first)) return "Verify deployment of #" + first.n;
   const branch = rows.find((pr) => pr.state === "merged on branch");
   if (branch) return "Follow " + branch.base + " to main";
-  const waiting = stages.find((s) => !s.prs.length && !["merged", "live", "done", "dropped"].includes(s.state));
+  const waiting = stages.find((s) => !s.prs.length && !isTerminalTaskState(s.state));
   if (waiting) return waiting.after ? "Waiting on " + waiting.after : waiting.label;
   if (rows.length && rows.every(deployed)) return "Deployment recorded";
   return "Review remaining stages";

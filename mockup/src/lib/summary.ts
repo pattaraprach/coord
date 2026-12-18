@@ -1,3 +1,7 @@
+import type { Briefings } from "@/components/Briefing";
+import { isActionableQuestion, isManualChoiceKey, questionOptions } from "./domain-constants.ts";
+import { compareSemver, liveProductionInfo, parseVersion } from "./release-cockpit.ts";
+
 export const BRIEFING_SLOTS = ["06:00", "12:00", "21:00"] as const;
 export type BriefingSlot = (typeof BRIEFING_SLOTS)[number];
 export type EditionKind = "morning" | "midday" | "evening";
@@ -411,26 +415,71 @@ function normRef(value: string | null | undefined): string {
   return (value ?? "").trim().toLowerCase();
 }
 
-function isManualChoiceKey(key: string): boolean {
-  const k = normRef(key);
-  return k === "manual" || k === "custom";
+export interface ReconciledBriefingProduction {
+  liveVersion: string;
+  liveCommit: string;
+  liveNote: string;
+  nextVersion: string;
+  waitingToShip: number;
+  reconciled: boolean;
 }
 
-function liveQuestionOptions(question: LiveQuestionLike | undefined): readonly (readonly [string, string])[] {
-  if (!question) return [];
-  if (normRef(question.kind) === "look") {
-    return [
-      ["ok", "Looks good"],
-      ["change", "Request changes"],
-    ];
+export function reconcileBriefingProduction(
+  edition: Pick<BriefingEdition, "slot" | "headline" | "release_pulse">,
+  live: Pick<Briefings, "production" | "tasks"> | null | undefined,
+  options?: { archive?: boolean },
+): ReconciledBriefingProduction {
+  const frozenRaw = String(edition.headline.kpis.live_prod.value ?? "").trim();
+  const frozenVersion = parseVersion(frozenRaw) ? frozenRaw.replace(/^v/i, "") : frozenRaw;
+  const frozenNote = edition.headline.kpis.live_prod.note;
+  const frozenCommit = edition.release_pulse.live_commit;
+  const frozenNext = edition.release_pulse.next_version;
+  const frozenReady = edition.release_pulse.ready_pr_count;
+
+  if (options?.archive || !live) {
+    return {
+      liveVersion: frozenVersion,
+      liveCommit: frozenCommit,
+      liveNote: frozenNote,
+      nextVersion: frozenNext,
+      waitingToShip: frozenReady,
+      reconciled: false,
+    };
   }
-  return question.choices ?? [];
-}
 
-function isActionableLiveQuestion(question: LiveQuestionLike): boolean {
-  const kind = normRef(question.kind);
-  if (kind === "later") return false;
-  return kind === "look" || (question.choices?.length ?? 0) > 0;
+  const info = liveProductionInfo(live);
+  if (!info.liveVersion) {
+    return {
+      liveVersion: frozenVersion,
+      liveCommit: frozenCommit,
+      liveNote: frozenNote,
+      nextVersion: info.nextVersion?.version ?? frozenNext,
+      waitingToShip: info.waitingToShip,
+      reconciled: false,
+    };
+  }
+
+  const liveSemver = parseVersion(info.liveVersion);
+  const frozenSemver = parseVersion(frozenVersion);
+  const versionAdvanced =
+    Boolean(liveSemver) && (!frozenSemver || compareSemver(liveSemver!, frozenSemver) > 0);
+  const versionChanged = info.liveVersion !== frozenVersion;
+  const liveCommitShort = info.liveCommit ? info.liveCommit.slice(0, 7) : frozenCommit;
+  const reconciled = versionAdvanced || versionChanged;
+  const liveNote = reconciled
+    ? [liveCommitShort, frozenVersion ? `live now · was ${frozenVersion} at ${edition.slot}` : "live now"]
+        .filter(Boolean)
+        .join(" · ")
+    : frozenNote;
+
+  return {
+    liveVersion: info.liveVersion,
+    liveCommit: liveCommitShort,
+    liveNote,
+    nextVersion: info.nextVersion?.version ?? frozenNext,
+    waitingToShip: info.waitingToShip,
+    reconciled,
+  };
 }
 
 function formatLiveAnswerLabel(
@@ -445,7 +494,7 @@ function formatLiveAnswerLabel(
     return `Manual reply · ${preview}`;
   }
   const target = normRef(choice);
-  const matched = liveQuestionOptions(question).find(([key]) => normRef(key) === target);
+  const matched = questionOptions(question).find(([key]) => normRef(key) === target);
   if (matched && matched[1].trim()) return matched[1].trim();
   return choice.trim() || "Answered";
 }
@@ -537,7 +586,7 @@ export function reconcileBriefingDecisions(
 
     const openRefKey = openMatch ? normRef(openMatch.ref) : "";
     if ((idKey && queuedSet.has(idKey)) || (openRefKey && queuedSet.has(openRefKey))) {
-      const actionable = openMatch ? isActionableLiveQuestion(openMatch) : true;
+      const actionable = openMatch ? isActionableQuestion(openMatch) : true;
       return {
         decision,
         liveStatus: "queued",
@@ -548,7 +597,7 @@ export function reconcileBriefingDecisions(
     }
 
     if (openMatch) {
-      const actionable = isActionableLiveQuestion(openMatch);
+      const actionable = isActionableQuestion(openMatch);
       return {
         decision,
         liveStatus: "open",
@@ -593,7 +642,7 @@ export function reconcileBriefingDecisions(
   const extraOpenDecisions: LiveQuestionLike[] =
     live.checked && includeExtraOpen
       ? live.open.filter((q) => {
-          if (!isActionableLiveQuestion(q)) return false;
+          if (!isActionableQuestion(q)) return false;
           const qRef = normRef(q.ref);
           if (qRef && (matchedOpenRefs.has(qRef) || decisionIds.has(qRef) || decisionTaskIds.has(qRef))) {
             return false;
@@ -647,12 +696,15 @@ export function editionToMarkdown(
   edition: BriefingEdition,
   projectLabel?: string,
   reconciled?: ReconciledBriefingDecisions,
+  reconciledProd?: ReconciledBriefingProduction,
 ): string {
   const dateDisplay = edition.date_display || formatDateDisplay(edition.date);
   const headingProject = projectLabel || edition.project;
   const openCount = reconciled
     ? reconciled.liveOpenCount + reconciled.extraOpenCount
     : edition.decisions.filter((d) => !readStaticResolution(d)).length;
+  const liveProdValue = reconciledProd ? reconciledProd.liveVersion : edition.headline.kpis.live_prod.value;
+  const liveProdNote = reconciledProd ? reconciledProd.liveNote : edition.headline.kpis.live_prod.note;
   const prTag = (pr: number | null | undefined) => (pr && Number(pr) > 0 ? ` (#${pr})` : "");
   const decisionLines =
     reconciled && reconciled.items.length > 0
@@ -681,7 +733,7 @@ export function editionToMarkdown(
     "",
     `> ${edition.headline.takeaway}`,
     "",
-    `- **Live in prod:** ${edition.headline.kpis.live_prod.value} (${edition.headline.kpis.live_prod.note})`,
+    `- **Live in prod:** ${liveProdValue} (${liveProdNote})`,
     `- **Merged since last:** ${edition.headline.kpis.merged_since_last.value} (${edition.headline.kpis.merged_since_last.note})`,
     `- **Needs OK:** ${openCount}`,
     `- **At risk / Held:** ${edition.headline.kpis.at_risk.value}`,

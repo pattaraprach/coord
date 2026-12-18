@@ -33,6 +33,7 @@ import { OwnerContext } from "./Owner";
 import { Button } from "./ui/button";
 import { DetailDialog } from "./DetailDialog";
 import { blocked, conflict, failed } from "@/lib/releases";
+import { normalizeTaskState } from "@/lib/domain-constants";
 import { taskScope } from "@/lib/inventory";
 import type { OwnerWait } from "@/lib/owner-wait";
 import { WaitBadge } from "./WaitBadge";
@@ -55,10 +56,9 @@ export function WorkIcon({ task }: { task: Task }) {
   );
 }
 export const label = (task: Task) => task.display?.title || task.title;
-export const normalizeWorkState = (state: string) =>
-  state.trim().toLowerCase() === "active" ? "building" : state;
+export const normalizeWorkState = normalizeTaskState;
 export const stateLabel = (state: string) => {
-  const normalized = normalizeWorkState(state);
+  const normalized = normalizeTaskState(state);
   if (normalized === "waiting-owner") return "Needs you";
   const text = normalized.replaceAll("-", " ");
   return text ? text[0].toUpperCase() + text.slice(1) : text;
