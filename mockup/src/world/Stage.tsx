@@ -227,7 +227,14 @@ function Clock({ animate, fps }: { animate: boolean; fps: number }) {
   return null;
 }
 
-type Props = { eagleButton: EagleButton; seats: Seat[]; sky: keyof typeof skies; animate: boolean; visible: boolean };
+type Props = {
+  eagleButton: EagleButton;
+  seats: Seat[];
+  sky: keyof typeof skies;
+  animate: boolean;
+  visible: boolean;
+  swallowSeq?: number;
+};
 function Light({ sky, animate }: Pick<Props, "sky" | "animate">) {
   const target = guild.skies[sky];
   const initial = useRef(true);
@@ -265,7 +272,7 @@ function Light({ sky, animate }: Pick<Props, "sky" | "animate">) {
   );
 }
 
-export default function Stage({ seats, sky, animate, visible, eagleButton }: Props) {
+export default function Stage({ seats, sky, animate, visible, eagleButton, swallowSeq }: Props) {
   return (
     <Canvas
       shadows="percentage"
@@ -281,7 +288,7 @@ export default function Stage({ seats, sky, animate, visible, eagleButton }: Pro
         <shadowMaterial transparent color="#522e47" opacity={0.3} depthWrite={false} />
       </mesh>
       <Clock animate={animate && visible} fps={60} />
-      <Swallows shade={shade} animate={animate} tilt={tilt} />
+      <Swallows shade={shade} animate={animate} tilt={tilt} swallowSeq={swallowSeq} />
       <Light sky={sky} animate={animate} />
       {seats.map((seat) => (
         <Bird

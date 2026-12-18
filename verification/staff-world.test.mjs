@@ -5,6 +5,7 @@ import { gzipSync } from 'node:zlib'
 import { loadModel, cloneStation } from '../mockup/src/world/load-model.ts'
 import { skeletalClip } from '../mockup/src/world/skeletal-clip.ts'
 import { eagleRoute } from '../mockup/src/world/eagle-route.ts'
+import { motionFor } from '../mockup/src/world/state.ts'
 
 const bytes = await readFile(new URL('../mockup/src/world/guild.glb', import.meta.url))
 const { scene, animations } = await loadModel(gzipSync(bytes).toString('base64'))
@@ -53,4 +54,74 @@ test('constant position and rotation tracks start at zero', () => {
   const clip = skeletalClip('still', 1, { Root: [[0, 0, 0]], 'Root.position': [[0, 1, 0]], EagleArm: [0.1] })
   for (const track of clip.tracks) assert.deepEqual([...track.times], [0])
   assert.ok(clip.validate())
+})
+
+const BAKED_MOTIONS = new Set(['idle', 'working', 'blocked', 'completed', 'thinking', 'patrol', 'tired', 'sleeping'])
+
+test('motionFor maps livePhase to valid baked clips across all birds and preserves fallback', () => {
+  const clipNames = new Set(animations.map(clip => clip.name))
+  const birds = ['Jay', 'Owl', 'Eagle']
+  const cases = [
+    { livePhase: 'writing', expected: { pose: 'working', motion: 'working', next: Infinity } },
+    { livePhase: 'testing', expected: { pose: 'working', motion: 'working', next: Infinity } },
+    { livePhase: 'inspecting', expected: { pose: 'working', motion: 'thinking', next: Infinity } },
+    { livePhase: 'thinking', expected: { pose: 'working', motion: 'thinking', next: Infinity } },
+    { livePhase: 'waiting', expected: { pose: 'blocked', motion: 'blocked', next: Infinity } },
+    { livePhase: 'completed', expected: { pose: 'completed', motion: 'completed', next: Infinity } },
+  ]
+  for (const bird of birds) {
+    for (const animate of [true, false]) {
+      for (const { livePhase, expected } of cases) {
+        const worker = {
+          key: 'a1b2c3d4e5f60718',
+          name: 'Builder',
+          role: 'builder',
+          state: 'working',
+          activity: 'Synthetic task',
+          livePhase,
+          liveAction: 'Writing code',
+          idleSince: null,
+        }
+        const result = motionFor(worker, 1000, animate, bird)
+        assert.deepEqual(result, expected, `${bird} animate=${animate} livePhase=${livePhase}`)
+        assert.ok(BAKED_MOTIONS.has(result.motion), `unbaked motion ${result.motion}`)
+        assert.ok(clipNames.has(bird.toLowerCase() + '-' + result.motion), `missing clip ${bird.toLowerCase()}-${result.motion}`)
+      }
+    }
+  }
+
+  // Fallback when livePhase is undefined or empty preserves existing poseFor + idle sequence
+  const baseIdle = { key: 'a1b2c3d4e5f60718', name: 'Builder', role: 'builder', state: 'idle', activity: '', idleSince: 0 }
+  assert.equal(motionFor(baseIdle, 5_000, true, 'Jay').motion, 'idle')
+  assert.equal(motionFor(baseIdle, 25_000, true, 'Jay').motion, 'thinking')
+  assert.equal(motionFor(baseIdle, 100_000, true, 'Jay').motion, 'tired')
+  assert.equal(motionFor(baseIdle, 125_000, true, 'Jay').motion, 'sleeping')
+  assert.equal(motionFor(baseIdle, 5_000, true, 'Eagle').motion, 'patrol')
+  assert.equal(motionFor(baseIdle, 25_000, true, 'Eagle').motion, 'thinking')
+  assert.equal(motionFor({ ...baseIdle, state: 'working', idleSince: null }, 5_000, true, 'Owl').motion, 'working')
+  assert.equal(motionFor({ ...baseIdle, state: 'blocked', idleSince: null }, 5_000, false, 'Jay').motion, 'blocked')
+  assert.equal(motionFor({ ...baseIdle, livePhase: '' }, 5_000, true, 'Jay').motion, 'idle')
+
+  // Every reachable idle/fallback motion is also a valid baked clip
+  for (const bird of birds) {
+    for (const now of [0, 5_000, 25_000, 29_500, 100_000, 125_000]) {
+      const m = motionFor(baseIdle, now, true, bird).motion
+      assert.ok(BAKED_MOTIONS.has(m), `unexpected motion ${m}`)
+      assert.ok(clipNames.has(bird.toLowerCase() + '-' + m), `missing clip ${bird.toLowerCase()}-${m}`)
+    }
+  }
+})
+
+test('built staff.html wires SSE EventSource, polling fallback, visibilitychange, and live metadata', async () => {
+  const html = await readFile(new URL('../assets/staff.html', import.meta.url), 'utf8')
+  assert.match(html, /new window\.EventSource\(["']\/api\/staff-status\/stream["']\)/)
+  assert.match(html, /addEventListener\(["']status["']/)
+  assert.match(html, /applyStatusPayload\(JSON\.parse\(ev\.data\)\)/)
+  assert.match(html, /if \(!sseConnected\)\s*\{\s*fetchStatus\(\)/)
+  assert.match(html, /es\.onerror\s*=\s*function/)
+  assert.match(html, /visibilitychange[\s\S]{0,240}document\.hidden[\s\S]{0,160}disconnectStatusStream\(\)[\s\S]{0,160}fetchStatus\(\)[\s\S]{0,160}connectStatusStream\(\)/)
+  assert.match(html, /w\.live_phase/)
+  assert.match(html, /w\.live_action/)
+  assert.match(html, /data\.swallow_seq/)
+  assert.match(html, /swallowSeq:\s*state\.swallowSeq \|\| 0/)
 })
