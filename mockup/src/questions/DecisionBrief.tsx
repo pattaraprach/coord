@@ -36,6 +36,8 @@ export function decisionFiles(q: Question, catalog?: Item[]) {
   });
 }
 
+const MAX_INLINE_POINTS = 4;
+
 export function DecisionBrief({
   q,
   files,
@@ -49,9 +51,16 @@ export function DecisionBrief({
   explainerSlot?: ReactNode;
   explainerValid?: boolean;
 }) {
-  const { prompt, example, holds, report, builds, isLong } = decisionLayout(q.body);
+  const { prompt, example, lead, points, tail, holds, report, builds, isLong } = decisionLayout(q.body);
   const brief = !explainerValid && isLong && q.kind === "q" && !q.external;
   const focus = brief && (example ? "How should we handle the repeated wording?" : prompt);
+  const hasStructuredPoints = points.length >= 2;
+  const visiblePoints = hasStructuredPoints ? points.slice(0, MAX_INLINE_POINTS) : [];
+  const hiddenPointCount = hasStructuredPoints ? Math.max(0, points.length - MAX_INLINE_POINTS) : 0;
+  const showFullDetails = report.length > 0 && ((brief && isLong) || (hasStructuredPoints && (isLong || hiddenPointCount > 0)));
+  const showBuilds = (brief || hasStructuredPoints) && builds.length > 0;
+  const showHolds = (brief || hasStructuredPoints) && holds.length > 0;
+  const showActions = showFullDetails || showBuilds || files.length > 0;
   const missing = q.images.length - files.length;
   return (
     <>
@@ -91,28 +100,65 @@ export function DecisionBrief({
               <blockquote className="question-copy">{example}</blockquote>
             </div>
           )}
-          {brief && !focus && report.length > 0 && (
-            <p className="question-copy line-clamp-3">{report[0]}</p>
+          {hasStructuredPoints ? (
+            <div className="space-y-2.5">
+              {lead && (
+                <p className="question-copy line-clamp-3 text-foreground">{lead}</p>
+              )}
+              <ol className="max-w-[70ch] list-none space-y-2 border-l-2 border-border pl-3.5">
+                {visiblePoints.map((point, i) => (
+                  <li key={i} className="flex items-start gap-2.5 text-sm leading-relaxed text-foreground">
+                    <span
+                      aria-hidden="true"
+                      className="mt-0.5 inline-flex size-5 shrink-0 items-center justify-center rounded-full bg-muted text-xs font-semibold tabular-nums text-muted-foreground"
+                    >
+                      {i + 1}
+                    </span>
+                    <span className={showFullDetails ? "min-w-0 line-clamp-4 text-pretty" : "min-w-0 text-pretty"}>
+                      {point}
+                    </span>
+                  </li>
+                ))}
+              </ol>
+              {hiddenPointCount > 0 && (
+                <p className="text-xs font-medium text-muted-foreground">
+                  +{hiddenPointCount} more {hiddenPointCount === 1 ? "item" : "items"} in Full details
+                </p>
+              )}
+              {tail && (
+                <p className="question-copy line-clamp-2 text-sm text-muted-foreground">{tail}</p>
+              )}
+              {!focus && prompt && (
+                <p className="question-copy text-sm font-medium text-foreground">{prompt}</p>
+              )}
+            </div>
+          ) : (
+            <>
+              {brief && !focus && report.length > 0 && (
+                <p className="question-copy line-clamp-3">{lead ?? report[0]}</p>
+              )}
+              {!brief && q.body && <p className="question-copy whitespace-pre-wrap">{q.body}</p>}
+            </>
           )}
-          {!brief && q.body && <p className="question-copy whitespace-pre-wrap">{q.body}</p>}
-          {brief && holds.map((line,i) => (
-            <p key={i} className="flex items-start gap-2 text-sm font-medium text-pretty text-attention-ink">
-              <PauseCircle className="mt-0.5 size-4 shrink-0" />{line}
+          {showHolds && holds.map((line, i) => (
+            <p key={i} className="flex max-w-[70ch] items-start gap-2 text-sm font-medium text-pretty text-attention-ink">
+              <PauseCircle className="mt-0.5 size-4 shrink-0" />
+              <span className="min-w-0 line-clamp-3">{line}</span>
             </p>
           ))}
-          {(brief || files.length > 0) && (
+          {showActions && (
             <div className="flex flex-wrap items-center gap-2">
               <Gallery files={files} token={token} title={q.title} inline={q.kind === "look"} evidence={q.kind === "q"} />
-              {brief && report.length > 0 && (
+              {showFullDetails && (
                 <DetailDialog title={q.title} trigger={
                   <Button size="sm" variant="outline"><ClipboardList />{builds.length ? "QA report" : "Full details"}</Button>
                 }>
                   <DecisionReport lines={report} original={q.body} />
                 </DetailDialog>
               )}
-              {brief && builds.length > 0 && (
+              {showBuilds && (
                 <DetailDialog title="Test build" trigger={<Button size="sm" variant="outline"><Monitor />Test build</Button>}>
-                  <div className="question-copy space-y-4">{builds.map((line,i) => <BuildInstructions line={line} key={i} />)}</div>
+                  <div className="question-copy space-y-4">{builds.map((line, i) => <BuildInstructions line={line} key={i} />)}</div>
                 </DetailDialog>
               )}
             </div>
