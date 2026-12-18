@@ -207,7 +207,7 @@ async fn an_existing_auto_duplicate_is_folded_into_the_named_task() {
     let retired = shown(db, "W1601").await;
     assert_eq!(retired["state"], "dropped", "{retired}");
     assert_eq!(retired["next"], "duplicate of W1567: PR #3026 moved there");
-    assert!(pr_numbers(&retired).is_empty());
+    assert_eq!(pr_numbers(&retired).len(), 0);
     let owner_task = shown(db, "W1600").await;
     assert_eq!(
         owner_task["state"], "doing",

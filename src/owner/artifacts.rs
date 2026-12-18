@@ -2209,7 +2209,7 @@ mod tests {
             by_path("reports/fx-cleanup-mockup/FxRule.dc.html").refs,
             vec!["W1602"]
         );
-        assert!(by_path("reports/main/standalone.html").refs.is_empty());
+        assert_eq!(by_path("reports/main/standalone.html").refs.len(), 0);
     }
 
     async fn seed_reference_sqlite(db: &str) {

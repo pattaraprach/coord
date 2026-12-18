@@ -546,6 +546,61 @@ async fn staff_status_projects_fresh_live_workers_and_ignores_stale_monitor() {
     assert_eq!(stale_snapshot["workers"].as_array().unwrap().len(), 0);
 }
 
+#[tokio::test]
+async fn staff_keys_follow_sessions_with_a_shared_prefix_when_work_changes() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("coord.sqlite");
+    let db = path.to_str().unwrap();
+    let now = 1_797_480_000;
+    seed_single_transfer_task(db, now).await;
+    let first = "9a5aacff-bde5-4090-9a5b-48a2ec1818bd";
+    let second = "9a5aacff-1334-40ef-b3ce-48968ba6408c";
+    let publish = |a, b| {
+        fs::write(
+            format!("{db}.monitor.json"),
+            json!({"at":now, "observers":{"workers":[{"host":"private-host","agents":[
+                {"id":first,"label":"WPRIV1","status":a},
+                {"id":second,"label":"WPRIV2","status":b}
+            ]}]}})
+            .to_string(),
+        )
+        .unwrap();
+    };
+    publish("idle", "running");
+    let initial = parse(&coord_intake::staff_status(db, now).await);
+    let workers = initial["workers"].as_array().unwrap();
+    assert_eq!(workers.len(), 2);
+    assert_eq!(workers[0]["state"], "working");
+    assert_eq!(workers[1]["state"], "idle");
+    assert_ne!(workers[0]["key"], workers[1]["key"]);
+    for worker in workers {
+        let key = worker["key"].as_str().unwrap();
+        assert_eq!(key.len(), 16);
+        assert!(key.bytes().all(|b| b.is_ascii_hexdigit()));
+    }
+    publish("running", "completed");
+    let next = parse(&coord_intake::staff_status(db, now + 1).await);
+    assert_eq!(next["workers_active"], 1);
+    assert_eq!(next["workers"][0]["key"], workers[1]["key"]);
+    assert_eq!(next["workers"][1]["key"], workers[0]["key"]);
+    assert_eq!(next["workers"][1]["state"], "completed");
+    publish("blocked", "idle");
+    let stopped = parse(&coord_intake::staff_status(db, now + 2).await);
+    assert_eq!(stopped["workers_active"], 0);
+    assert_eq!(stopped["workers"][0]["state"], "blocked");
+    assert_eq!(stopped["workers"][0]["key"], workers[1]["key"]);
+    let raw = json!([initial, next, stopped]).to_string();
+    for private in [
+        "WPRIV",
+        "private-host",
+        "9a5aacff",
+        "48a2ec1818bd",
+        "48968ba6408c",
+    ] {
+        assert!(!raw.contains(private), "leaked {private}");
+    }
+}
+
 #[cfg(unix)]
 struct RestoreDirMode(std::path::PathBuf);
 

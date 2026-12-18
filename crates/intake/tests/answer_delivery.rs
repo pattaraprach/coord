@@ -43,18 +43,18 @@ impl FakeTransport {
 }
 
 impl AnswerTransport for FakeTransport {
-    async fn send(&self, message: AnswerMessage<'_>) -> Result<(), String> {
+    fn send(&self, message: AnswerMessage<'_>) -> impl Future<Output = Result<(), String>> {
         self.sent.lock().expect("lock").push((
             message.agent_id.to_owned(),
             message.server.map(str::to_owned),
             message.text.to_owned(),
             message.message_id.to_owned(),
         ));
-        if self.fail.load(Ordering::SeqCst) {
+        std::future::ready(if self.fail.load(Ordering::SeqCst) {
             Err("paseo daemon unreachable".to_owned())
         } else {
             Ok(())
-        }
+        })
     }
 }
 

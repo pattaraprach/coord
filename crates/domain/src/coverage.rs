@@ -54,6 +54,6 @@ mod properties {
                 last: i64::MAX - 1
             }]
         );
-        assert!(gaps_for(i64::MAX, &[]).is_empty());
+        assert_eq!(gaps_for(i64::MAX, &[]).len(), 0);
     }
 }

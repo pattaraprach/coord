@@ -1327,7 +1327,7 @@ mod tests {
             START,
             &limits,
         );
-        assert!(due_coordinator_checks(&c0, START).is_empty());
+        assert_eq!(due_coordinator_checks(&c0, START).len(), 0);
 
         task.who = Some("New worker".to_owned());
         task.title = Some("Updated".to_owned());
@@ -1367,7 +1367,7 @@ mod tests {
             START + 3 * HOUR - 1,
             &limits,
         );
-        assert!(due_coordinator_checks(&c3, START + 3 * HOUR - 1).is_empty());
+        assert_eq!(due_coordinator_checks(&c3, START + 3 * HOUR - 1).len(), 0);
 
         let c4 = evaluate_status_clocks(
             &c3,
@@ -1482,7 +1482,7 @@ mod tests {
             START,
             &limits,
         );
-        assert!(due_coordinator_checks(&b0, START).is_empty());
+        assert_eq!(due_coordinator_checks(&b0, START).len(), 0);
         let b1 = evaluate_status_clocks(
             &b0,
             Some(START),
@@ -1506,7 +1506,7 @@ mod tests {
         let owner_check = o0["W4"].check.as_ref().unwrap();
         assert_eq!(owner_check.actor, CheckActor::Owner);
         assert_eq!(owner_check.due_at, START + 24 * HOUR);
-        assert!(due_coordinator_checks(&o0, START + 25 * HOUR).is_empty());
+        assert_eq!(due_coordinator_checks(&o0, START + 25 * HOUR).len(), 0);
 
         let mut unrouted = base_task("W5", "waiting");
         unrouted.prs.clear();

@@ -182,7 +182,7 @@ async fn resolution_conflicts(
             "change_id": row.get::<String, _>("change_id"),
             "actor": row.get::<String, _>("actor"),
             "reason": row.get::<String, _>("reason"),
-            "detail": detail.clone(),
+            "detail": detail,
             "conflict": detail,
             "original_text": original_text,
             "text": original_text,

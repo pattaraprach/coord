@@ -1158,7 +1158,7 @@ mod tests {
             RecipientScope::Same { seen_ms: Some(NOW) },
             &empty_receipts,
         );
-        assert!(updates_29.is_empty());
+        assert_eq!(updates_29.len(), 0);
         assert_eq!(items_29[0].reason, "Worker pickup");
 
         // At 30 minutes: W5 escalates, W8 (new) is remembered without escalation.

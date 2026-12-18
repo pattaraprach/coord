@@ -355,8 +355,7 @@ fn check_request_security(state: &AppState, req: &Request) -> Option<Response> {
         if origin_count > 1
             || !val
                 .to_str()
-                .ok()
-                .is_some_and(|o| is_allowed_origin(&state.allowed_hosts, o))
+                .is_ok_and(|o| is_allowed_origin(&state.allowed_hosts, o))
         {
             origin_ok = false;
             break;

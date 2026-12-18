@@ -71,7 +71,7 @@ fn capture_survives_lost_ack_but_never_exposes_uncommitted_ingress() {
     for point in ["before_commit", "after_commit"] {
         let interrupted = cli(db, &["capture"], &input, Some(point));
         assert_eq!(interrupted.status.code(), Some(86));
-        assert!(interrupted.stdout.is_empty());
+        assert_eq!(interrupted.stdout.len(), 0);
         let view = inbox(db);
         let count = usize::from(point == "after_commit");
         assert_eq!(view["receipts"].as_array().unwrap().len(), count);
@@ -173,7 +173,7 @@ fn mixed_message_is_atomic_and_late_retry_returns_the_original_outcome() {
         serde_json::from_str(include_str!("../fixtures/3-resolve.json")).unwrap();
     let stopped = cli(db, &["resolve"], &change, Some("after_amend"));
     assert_eq!(stopped.status.code(), Some(86));
-    assert!(stopped.stdout.is_empty());
+    assert_eq!(stopped.stdout.len(), 0);
     assert_eq!(inbox(db), before);
     let reply = run(db, "resolve", &change);
     fixture(db, 4, "capture");

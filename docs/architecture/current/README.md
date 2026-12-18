@@ -161,6 +161,10 @@ The [check digest](../../../scripts/check-digest.mjs) owns the current notice, r
 
 The [coordinator helper](../../../scripts/coordinator-pass.mjs) connects already running Paseo sessions to the same bound MCP workflows. Only the selected session may accept its reviewed checkpoint. The [check digest](../../../scripts/check-digest.mjs) stores one recipient's last acknowledged list for comparison. [Host health](../../../scripts/host-health.mjs) translates local resource readings into exceptions without exposing permission payloads. Neither the digest nor an observation grants execution authority.
 
+## Staff roster
+
+[Execution](../../../crates/intake/src/execution/staff_status_store.rs) joins fresh private monitor observations to task evidence. It derives an optional Staff-only key from the full session UUID. Ambiguous session prefixes cannot select a task. [Domain](../../../crates/domain/src/staff_status.rs) owns the public badge shape, sanitized copy, state and priority. The browser uses the key to preserve selection and idle time. Numbering workers by list position alone would move a sleeping pose to another person when assignments reorder. The [snapshot test](../../../crates/intake/tests/monitor_batch_proof.rs) exercises that change without exposing private session data.
+
 ## Worker relay comparison
 
 The [ledger adapter](../../../adapters/ledger.mjs) interprets addresses, full content and legacy preview boundaries. The [trial](../../../scripts/relay-shadow.mjs) owns observations in a separate private database. The [report](../../../scripts/relay-report.mjs) matches receipts against the complete set on each read, so a later collision invalidates a previously unique match. Polling each host catches rows absent from the Mac. A Mac-only tail would hide that failure. The comparison has no sender, action grants or access to owner answers. See [recovery](recovery.md#worker-relay-comparison).

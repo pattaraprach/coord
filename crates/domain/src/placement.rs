@@ -456,6 +456,6 @@ mod tests {
             reasons: vec!["Coord monitor stopped since 03:37 UTC".into()],
         }];
         let stopped_waits = evaluate_capacity_waits(&tasks, &stopped_hosts);
-        assert!(placement_checks(&stopped_waits, &stopped_hosts).is_empty());
+        assert_eq!(placement_checks(&stopped_waits, &stopped_hosts).len(), 0);
     }
 }

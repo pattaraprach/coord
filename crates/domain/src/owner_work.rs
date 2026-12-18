@@ -623,9 +623,9 @@ mod tests {
         let empty = BTreeSet::new();
 
         // At +29 min: not overdue yet.
-        assert!(
-            check_pending_launches(std::slice::from_ref(&launch), &empty, queued_at + 1_740)
-                .is_empty()
+        assert_eq!(
+            check_pending_launches(std::slice::from_ref(&launch), &empty, queued_at + 1_740).len(),
+            0
         );
 
         // At +30 min: fires Owner work not picked W1442.
@@ -638,7 +638,10 @@ mod tests {
 
         // Once WDBG2 is running on a host: clears immediately.
         let running = BTreeSet::from(["WDBG2".to_owned()]);
-        assert!(check_pending_launches(&[launch], &running, queued_at + 2_400).is_empty());
+        assert_eq!(
+            check_pending_launches(&[launch], &running, queued_at + 2_400).len(),
+            0
+        );
     }
 
     #[test]
@@ -808,7 +811,7 @@ mod tests {
             })
             .collect();
 
-        assert!(check_dropped_owner_work(&items, now).is_empty());
+        assert_eq!(check_dropped_owner_work(&items, now).len(), 0);
     }
 
     #[test]

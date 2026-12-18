@@ -1697,7 +1697,7 @@ mod tests {
             .unwrap();
         let (_, sub5) = m5.subcommand().unwrap();
         let (pos5, mon5) = extract_feedback_args("a.db", sub5).unwrap();
-        assert!(pos5.is_empty());
+        assert_eq!(pos5.len(), 0);
         assert_eq!(mon5, "a.db.monitor.json");
 
         for (cmd, args) in [

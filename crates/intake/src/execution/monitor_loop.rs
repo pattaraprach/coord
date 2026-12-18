@@ -496,9 +496,8 @@ fn resolve_monitor_output_targets(config: &WatchConfig) -> MonitorOutputTargets 
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_owned);
-    let write_primary_env = std::env::var("COORD_RUST_MONITOR_WRITE_PRIMARY")
-        .ok()
-        .is_some_and(|v| v.trim() == "1");
+    let write_primary_env =
+        std::env::var("COORD_RUST_MONITOR_WRITE_PRIMARY").is_ok_and(|v| v.trim() == "1");
     let primary =
         explicit.or_else(|| write_primary_env.then(|| format!("{}.monitor.json", config.db_path)));
     let shadow = std::env::var("COORD_RUST_MONITOR_OUT")

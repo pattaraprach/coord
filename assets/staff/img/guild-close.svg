@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+  <defs>
+    <linearGradient id="brass" x2=".25" y2="1">
+      <stop stop-color="#fff9c5"/><stop offset=".24" stop-color="#ffc66b"/>
+      <stop offset=".49" stop-color="#a94e17"/><stop offset=".65" stop-color="#fff4ae"/>
+      <stop offset=".9" stop-color="#e09232"/><stop offset="1" stop-color="#8c421c"/>
+    </linearGradient>
+    <radialGradient id="enamel" cx=".39" cy=".2" r=".8">
+      <stop stop-color="#3694a4"/><stop offset=".46" stop-color="#116078"/>
+      <stop offset=".85" stop-color="#072e48"/><stop offset="1" stop-color="#03182d"/>
+    </radialGradient>
+    <linearGradient id="ivory" x2=".15" y2="1">
+      <stop stop-color="#fffde7"/><stop offset=".49" stop-color="#fff5ba"/>
+      <stop offset=".54" stop-color="#edaf50"/><stop offset="1" stop-color="#ffdf81"/>
+    </linearGradient>
+    <path id="cross" d="M29 34 34 28 40 32 50 43 61 31 67 28 72 34 68 40 57 50 68 61 72 67 66 72 60 68 50 57 40 68 34 72 28 66 32 60 43 50 32 40Z"/>
+    <g id="stud" stroke="#683514" stroke-width="1.5">
+      <path d="m50 1 9 11-9 10-9-10Z" fill="url(#brass)"/>
+      <path d="m50 6 4 6-4 5-4-5Z" fill="#31dad1"/>
+      <path d="m50 6-4 6h4Z" fill="#edfff0" stroke="none"/>
+    </g>
+  </defs>
+  <circle cx="50" cy="51" r="45" fill="url(#brass)" stroke="#54240c" stroke-width="4"/>
+  <circle cx="50" cy="49" r="44" fill="none" stroke="#fff0a3" stroke-width="2"/>
+  <circle cx="50" cy="50" r="38" fill="url(#enamel)" stroke="#6c3418" stroke-width="4"/>
+  <circle cx="50" cy="50" r="36" fill="none" stroke="url(#brass)" stroke-width="2"/>
+  <path d="M21 42Q27 17 52 18Q74 18 80 38Q59 23 21 42" fill="#b2ffff" opacity=".2"/>
+  <use href="#stud"/><use href="#stud" transform="rotate(90 50 50)"/>
+  <use href="#stud" transform="rotate(180 50 50)"/><use href="#stud" transform="rotate(270 50 50)"/>
+  <use href="#cross" y="3" fill="#673519" stroke="#001525" stroke-width="5" stroke-linejoin="round"/>
+  <use href="#cross" fill="url(#ivory)" stroke="url(#brass)" stroke-width="2"/>
+  <path d="m33 34 17 16 16-17-16 20Z" fill="#fffde2"/>
+</svg>

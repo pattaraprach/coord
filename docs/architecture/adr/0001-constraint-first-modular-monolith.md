@@ -48,3 +48,7 @@ Execution owns the [handoff decision](../../handoff.md). Bind an immutable sessi
 ## Execution and capacity
 
 Keep [dispatch](../../../crates/intake/src/execution/dispatch/mod.rs) within Execution. Work publishes the authorized target. Execution makes a single transactional decision about eligibility, capacity and the next attempt. The host can decline before pickup. An ambiguous outcome stays reserved. Requests alone records acceptance after checking any submitted attempt. A [restore](../current/recovery.md#recover-a-private-backup) retires copied authority. The [ownership guard](../../../crates/intake/tests/ownership.rs) restricts table writers.
+
+## Staff worker continuity
+
+Execution derives an opaque key from a full observed session UUID before projecting a Staff badge. Exposing the UUID would disclose private monitor data. Numbering by position alone would transfer a selected worker's idle timer when the roster reorders. The optional key permits older snapshots and grants no access to a session. Only the read-only [Staff roster](../current/README.md#staff-roster) consumes this signal.

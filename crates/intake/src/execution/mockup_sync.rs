@@ -1010,9 +1010,7 @@ pub fn build_mockup_blocks(images: &[ScannedImage]) -> Vec<Value> {
         .map(|(idx, _)| idx)
         .collect();
     if dark_unpaired.len() >= 2 {
-        for pair in dark_unpaired.chunks_exact(2) {
-            let left = pair[0];
-            let right = pair[1];
+        for &[left, right] in dark_unpaired.as_chunks::<2>().0 {
             used[left] = true;
             used[right] = true;
             let title = if dark_unpaired.len() <= 3 {
@@ -1268,9 +1266,9 @@ pub fn decode_base64_strict(input: &str) -> Result<Vec<u8>, MockupUploadError> {
     }
 
     let mut out = Vec::with_capacity(estimated_max);
-    let total_chunks = clean.len() / 4;
-    for (chunk_idx, chunk) in clean.chunks_exact(4).enumerate() {
-        let pos = if chunk_idx + 1 == total_chunks {
+    let (chunks, _) = clean.as_chunks::<4>();
+    for (chunk_idx, chunk) in chunks.iter().enumerate() {
+        let pos = if chunk_idx + 1 == chunks.len() {
             QuadPosition::Final
         } else {
             QuadPosition::Middle
@@ -1733,7 +1731,7 @@ mod tests {
     #[test]
     fn config_from_lookup_sanitizes_hosts_and_defaults_disabled() {
         let empty = MockupSyncConfig::from_lookup(|_| None);
-        assert!(empty.hosts.is_empty());
+        assert_eq!(empty.hosts.len(), 0);
         assert_eq!(empty.remote_dir, DEFAULT_REMOTE_DIR);
         assert!(empty.reports_root.is_none());
 

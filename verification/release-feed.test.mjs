@@ -44,7 +44,7 @@ test('the monitor reads local draft notes and replaces an old plan without chang
   assert.equal(manual.name,'Older')
   assert.equal(window.version,'2.4.1')
   assert.deepEqual(window.notes.changes,[{group:'Fixes',title:'Save orders',area:'Store',detail:'Preserve the line order.',prs:[41,42]}])
-  const view=landing({modified:now,releaseWindow:window,tasks:[{id:'X',prs:[{n:21,state:'merged on main'}]}]},now)
+  const view=landing({modified:now,releaseWindow:window,tasks:[{id:'X',title:'Review notes',prs:[{n:21,state:'merged on main'}]}]},now)
   assert.deepEqual(view.gates.map(g=>g.done),[true,false,false])
   assert.equal(view.delivered,false)
   assert.equal(view.production,'2h after #21 merges')
@@ -103,7 +103,7 @@ test('only a named prerequisite in the matching plan can report a merge, never v
 test('only a verified merge with a timestamp turns a relative lower bound into Bangkok time', () => {
   const releaseWindow = {name:'Test',reason:'Test',source:'Main',updated:new Date(now).toISOString(),reported:true,
     estimate:'2h after #21 merges',gates:[{label:'Merge',pr:21,done:false}],items:[]}
-  const view = (state, clock=now) => landing({releaseWindow,modified:now,tasks:[{id:'W1',
+  const view = (state, clock=now) => landing({releaseWindow,modified:now,tasks:[{id:'W1',title:'Repair',
     prs:[{n:21,state,mergedAt:'2026-01-04T11:15:33Z'}]}]},clock)
   assert.equal(view('merged on branch').production,'2h after #21 merges')
   assert.match(view('merged on main').production,/^0?4 Jan, 20:16 Bangkok$/)

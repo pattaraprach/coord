@@ -910,7 +910,7 @@ mod tests {
             referenced_task_ids("(W1526) and w1526 then W12"),
             vec!["W1526", "W12"]
         );
-        assert!(referenced_task_ids("AW12 w12abc #3021 W").is_empty());
+        assert_eq!(referenced_task_ids("AW12 w12abc #3021 W").len(), 0);
     }
 
     #[test]
@@ -982,7 +982,7 @@ mod tests {
         let prs_after: Vec<StoredPrSnapshot> = batch.prs.clone();
         let again = reconcile(&tasks_after, &prs_after, &open);
         assert_eq!(again.duplicate_tasks_retired, 0);
-        assert!(again.tasks.is_empty());
+        assert_eq!(again.tasks.len(), 0);
         assert_eq!(pr_task(&again, 3026), "W1567");
     }
 

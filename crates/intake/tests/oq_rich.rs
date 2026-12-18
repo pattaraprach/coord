@@ -707,11 +707,12 @@ async fn oq_explicit_mockup_fails_when_slug_resolves_zero_images() {
     )
     .await;
     assert!(add_ok.succeeded(), "{}", add_ok.json());
-    assert!(
-        !parse(&add_ok)["explainer"]["blocks"]
+    assert_ne!(
+        parse(&add_ok)["explainer"]["blocks"]
             .as_array()
             .unwrap()
-            .is_empty()
+            .len(),
+        0
     );
 }
 

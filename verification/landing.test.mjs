@@ -12,7 +12,7 @@ const plan={name:'December',updated:'2026-12-16T19:55:00+07:00',source:'Test',re
   items:[{scope:'candidate',id:'W1',title:'Repair',stage:'Review',next:'Run tests',pr:3,target:'merge',eta:'2026-12-16T20:45:00+07:00'},
     {scope:'later',id:'W2',title:'Search',stage:'Review',next:'Check',eta:'2026-12-16T19:45:00+07:00'}]}
 function fixture(state='checks passed') {
-  return { modified:now, releaseWindow:plan, tasks:[{id:'W1',state:'building',prs:[{n:3,state}]}] }
+  return { modified:now, releaseWindow:plan, tasks:[{id:'W1',title:'Repair',state:'building',prs:[{n:3,state}]}] }
 }
 test('green checks cannot complete a gate or supply a production time',()=>{
   const view=landing(fixture(),now)
@@ -50,7 +50,7 @@ test('a fresh tracker advances a single release without new manual stage notes',
   const view = (state, extra = {}) => landing({
     modified: now,
     releaseWindow,
-    tasks: [{id: 'W1', state: 'review', prs: [{n: 3, state, ...extra}]}]
+    tasks: [{id: 'W1', title: 'Repair', state: 'review', prs: [{n: 3, state, ...extra}]}]
   }, now)
   const open = view('checks passed')
   assert.equal(open.items[0].status, 'checks passed')
@@ -91,8 +91,8 @@ test('a new task estimate replaces an old merge estimate without scheduling prod
 
 test('unplanned work stays visible without borrowing release intent or deployment proof', () => {
   const tasks = [
-    {id:'A', state:'review', prs:[{n:3, state:'deployed', rawState:'merged'}, {n:4, state:'draft', rawState:'open', draft:true}]},
-    {id:'B', state:'done', prs:[{n:5, state:'merged on main', rawState:'merged'}]},
+    {id:'A', title:'Repair', state:'review', prs:[{n:3, state:'deployed', rawState:'merged'}, {n:4, state:'draft', rawState:'open', draft:true}]},
+    {id:'B', title:'Search', state:'done', prs:[{n:5, state:'merged on main', rawState:'merged'}]},
   ]
   const unplanned = landing({modified:now, tasks}, now)
   assert.deepEqual(unplanned.items.map(i => [i.scope, i.status]), [['unassigned','draft'], ['unassigned','Merged']])

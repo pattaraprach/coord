@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 40">
+  <defs>
+    <linearGradient id="brass" x2=".4" y2="1">
+      <stop stop-color="#fff9c5"/><stop offset=".3" stop-color="#f4bb58"/>
+      <stop offset=".56" stop-color="#88401b"/><stop offset=".76" stop-color="#ffed9a"/>
+      <stop offset="1" stop-color="#aa5922"/>
+    </linearGradient>
+    <g id="gem">
+      <path d="M20 1 36 16V24L20 39 4 24V16Z" fill="url(#brass)" stroke="#482109" stroke-width="1.7"/>
+      <path d="M20 6 32 19 20 34 8 19Z" fill="currentColor" stroke="#552809" stroke-width="2"/>
+      <path d="M20 6 8 19 16 17Z" fill="#fff" opacity=".76"/>
+      <path d="M20 6 16 17 24 17Z" fill="#fff" opacity=".4"/>
+      <path d="M20 6 24 17 32 19Z" fill="#002132" opacity=".23"/>
+      <path d="M8 19 16 17 20 34Z" fill="#012538" opacity=".37"/>
+      <path d="M32 19 24 17 20 34Z" fill="#001b30" opacity=".58"/>
+      <path d="M16 17H24L20 34Z" fill="#092031" opacity=".14"/>
+      <path d="m14 10 7 2-6 8-4-2Z" fill="#fff" opacity=".85"/>
+    </g>
+  </defs>
+  <use href="#gem" color="#c4d6ef"/>
+  <use href="#gem" x="40" color="#13ffc1"/>
+  <use href="#gem" x="80" color="#ff792b"/>
+  <use href="#gem" x="120" color="#31bdff"/>
+</svg>
