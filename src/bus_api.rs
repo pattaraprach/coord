@@ -39,10 +39,14 @@ const MAX_ARTIFACT_BODY_BYTES: usize = 6 * 1024 * 1024;
 #[derive(Clone)]
 pub(crate) struct BusState(Arc<Inner>);
 
+type InvalidateHook = Arc<dyn Fn() + Send + Sync>;
+
 struct Inner {
     db_path: String,
     tokens: Vec<(String, Principal)>,
     reports_dir: Option<PathBuf>,
+    on_artifact_write: Option<InvalidateHook>,
+    on_train_write: Option<InvalidateHook>,
 }
 
 /// Who a bearer token speaks for.
@@ -68,6 +72,48 @@ impl BusState {
             db_path,
             tokens,
             reports_dir: None,
+            on_artifact_write: None,
+            on_train_write: None,
+        }))
+    }
+
+    /// Register a callback invoked immediately after a successful `POST /api/bus/artifacts` write.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "wired to ArtifactStore::invalidate in http_server"
+        )
+    )]
+    pub(crate) fn with_artifact_invalidator<F>(self, hook: F) -> Self
+    where
+        F: Fn() + Send + Sync + 'static,
+    {
+        Self(Arc::new(Inner {
+            db_path: self.0.db_path.clone(),
+            tokens: self.0.tokens.clone(),
+            reports_dir: self.0.reports_dir.clone(),
+            on_artifact_write: Some(Arc::new(hook)),
+            on_train_write: self.0.on_train_write.clone(),
+        }))
+    }
+
+    /// Register a callback invoked immediately after a successful `/api/bus/train/*` or
+    /// `/api/bus/holds*` mutation.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "wired to TrainReader::invalidate in http_server")
+    )]
+    pub(crate) fn with_train_invalidator<F>(self, hook: F) -> Self
+    where
+        F: Fn() + Send + Sync + 'static,
+    {
+        Self(Arc::new(Inner {
+            db_path: self.0.db_path.clone(),
+            tokens: self.0.tokens.clone(),
+            reports_dir: self.0.reports_dir.clone(),
+            on_artifact_write: self.0.on_artifact_write.clone(),
+            on_train_write: Some(Arc::new(hook)),
         }))
     }
 
@@ -78,6 +124,8 @@ impl BusState {
             db_path: self.0.db_path.clone(),
             tokens: self.0.tokens.clone(),
             reports_dir: Some(reports_dir),
+            on_artifact_write: self.0.on_artifact_write.clone(),
+            on_train_write: self.0.on_train_write.clone(),
         }))
     }
 
@@ -100,6 +148,18 @@ impl BusState {
             .reports_dir
             .clone()
             .or_else(coord_intake::mockup_sync::reports_root_from_env)
+    }
+
+    fn notify_artifact_write(&self) {
+        if let Some(hook) = &self.0.on_artifact_write {
+            hook();
+        }
+    }
+
+    fn notify_train_write(&self) {
+        if let Some(hook) = &self.0.on_train_write {
+            hook();
+        }
     }
 
     /// Compare against every token without stopping early, each comparison constant-time.
@@ -290,14 +350,17 @@ async fn train(State(bus): State<BusState>) -> Response {
 
 async fn enqueue(State(bus): State<BusState>, body: JsonBody<TrainInput>) -> Response {
     match body {
-        Ok(Json(input)) => respond(&ledger_bus::train_enqueue(bus.db(), &input).await),
+        Ok(Json(input)) => {
+            respond_train_mutation(&bus, &ledger_bus::train_enqueue(bus.db(), &input).await)
+        }
         Err(e) => invalid(&e.body_text()),
     }
 }
 
 async fn set_train_state(State(bus): State<BusState>, body: JsonBody<TrainStateInput>) -> Response {
     match body {
-        Ok(Json(input)) => respond(
+        Ok(Json(input)) => respond_train_mutation(
+            &bus,
             &ledger_bus::train_set_state(
                 bus.db(),
                 input.pr,
@@ -322,7 +385,9 @@ fn now_unix_secs() -> i64 {
 
 async fn drop_from_train(State(bus): State<BusState>, body: JsonBody<TrainInput>) -> Response {
     match body {
-        Ok(Json(input)) => respond(&ledger_bus::train_drop(bus.db(), &input).await),
+        Ok(Json(input)) => {
+            respond_train_mutation(&bus, &ledger_bus::train_drop(bus.db(), &input).await)
+        }
         Err(e) => invalid(&e.body_text()),
     }
 }
@@ -340,7 +405,9 @@ async fn set_hold(
         return refused;
     }
     match body {
-        Ok(Json(input)) => respond(&ledger_bus::owner_hold_set(bus.db(), &input).await),
+        Ok(Json(input)) => {
+            respond_train_mutation(&bus, &ledger_bus::owner_hold_set(bus.db(), &input).await)
+        }
         Err(e) => invalid(&e.body_text()),
     }
 }
@@ -354,7 +421,9 @@ async fn clear_hold(
         return refused;
     }
     match pr {
-        Ok(Path(pr)) => respond(&ledger_bus::owner_hold_clear(bus.db(), pr).await),
+        Ok(Path(pr)) => {
+            respond_train_mutation(&bus, &ledger_bus::owner_hold_clear(bus.db(), pr).await)
+        }
         Err(e) => invalid(&e.body_text()),
     }
 }
@@ -390,16 +459,19 @@ async fn upload_artifact(
     })
     .await
     {
-        Ok(Ok(stored)) => (
-            StatusCode::OK,
-            Json(json!({
-                "ok": true,
-                "path": stored.path,
-                "file_id": stored.file_id,
-                "bytes": stored.bytes
-            })),
-        )
-            .into_response(),
+        Ok(Ok(stored)) => {
+            bus.notify_artifact_write();
+            (
+                StatusCode::OK,
+                Json(json!({
+                    "ok": true,
+                    "path": stored.path,
+                    "file_id": stored.file_id,
+                    "bytes": stored.bytes
+                })),
+            )
+                .into_response()
+        }
         Ok(Err(coord_intake::mockup_sync::MockupUploadError::InvalidInput(message))) => {
             invalid(&message)
         }
@@ -414,6 +486,13 @@ async fn upload_artifact(
             "artifact upload worker failed",
         ),
     }
+}
+
+fn respond_train_mutation(bus: &BusState, reply: &Reply) -> Response {
+    if reply.succeeded() {
+        bus.notify_train_write();
+    }
+    respond(reply)
 }
 
 /// Pass the engine's JSON through, mapping its error code to an HTTP status.
@@ -449,6 +528,7 @@ fn refusal(status: StatusCode, code: &str, message: &str) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[test]
     fn bus_state_with_reports_dir_overrides_env() {
@@ -456,5 +536,32 @@ mod tests {
         let state = BusState::new("coord.sqlite".into(), vec!["a".repeat(32)], vec![])
             .with_reports_dir(dir.clone());
         assert_eq!(state.reports_root(), Some(dir));
+    }
+
+    #[test]
+    fn bus_state_invalidator_builders_preserve_fields_and_fire_hooks() {
+        let dir = PathBuf::from("/tmp/coord-bus-invalidators-test");
+        let artifact_hits = Arc::new(AtomicUsize::new(0));
+        let train_hits = Arc::new(AtomicUsize::new(0));
+        let state = BusState::new("coord.sqlite".into(), vec!["a".repeat(32)], vec![])
+            .with_artifact_invalidator({
+                let hits = Arc::clone(&artifact_hits);
+                move || {
+                    hits.fetch_add(1, Ordering::AcqRel);
+                }
+            })
+            .with_train_invalidator({
+                let hits = Arc::clone(&train_hits);
+                move || {
+                    hits.fetch_add(1, Ordering::AcqRel);
+                }
+            })
+            .with_reports_dir(dir.clone());
+
+        assert_eq!(state.reports_root(), Some(dir));
+        state.notify_artifact_write();
+        state.notify_train_write();
+        assert_eq!(artifact_hits.load(Ordering::Acquire), 1);
+        assert_eq!(train_hits.load(Ordering::Acquire), 1);
     }
 }

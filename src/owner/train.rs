@@ -1,14 +1,17 @@
 //! Merge-train reader for `GET /api/train`.
 //!
-//! Prefers `coord.sqlite` (`train_queue` and `owner_holds`) whenever either table has active
-//! rows. When both `SQLite` tables are empty, falls back to reading `merge-train.txt`,
-//! `merge-held.txt`, and `migration-line.txt` from a local directory (`COORD_TRAIN_DIR`) or over
-//! SSH (`COORD_TRAIN_HOST`), with a 60s in-memory TTL cache matching `adapters/merge-train.mjs`.
+//! Reads `coord.sqlite` (`train_queue` and `owner_holds`) whenever a database path is configured,
+//! returning `queue: []` and `held: []` when both tables are empty so stale `merge-train.txt` or
+//! `merge-held.txt` files never resurrect old PRs. Preserves `migration-line.txt` from a local
+//! directory (`COORD_TRAIN_DIR`) or over SSH (`COORD_TRAIN_HOST`), and falls back to the legacy
+//! text files only when no database path is configured. Uses a 60s in-memory TTL cache that can
+//! be busted immediately via [`TrainReader::invalidate`].
 
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::process::Stdio;
 use std::sync::RwLock;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
@@ -46,7 +49,6 @@ pub(crate) struct TrainConfig {
     pub(crate) host: Option<String>,
     pub(crate) dir: Option<String>,
     pub(crate) db_path: Option<String>,
-    pub(crate) source: Option<String>,
 }
 
 impl TrainConfig {
@@ -56,18 +58,11 @@ impl TrainConfig {
             host: non_empty_env("COORD_TRAIN_HOST"),
             dir: non_empty_env("COORD_TRAIN_DIR"),
             db_path: registered_db.or_else(|| non_empty_env("COORD_DB")),
-            source: non_empty_env("COORD_TRAIN_SOURCE"),
         }
     }
 
     fn is_file_unconfigured(&self) -> bool {
         self.host.is_none() && self.dir.is_none()
-    }
-
-    fn force_sqlite(&self) -> bool {
-        self.source
-            .as_deref()
-            .is_some_and(|s| s.eq_ignore_ascii_case("sqlite"))
     }
 }
 
@@ -94,12 +89,14 @@ struct TrainSnapshot {
 
 #[derive(Debug, Clone)]
 struct CacheEntry {
+    generation: u64,
     fetched_at: Instant,
     payload: Value,
 }
 
 #[derive(Debug, Clone)]
 struct MigrationsCacheEntry {
+    generation: u64,
     fetched_at: Instant,
     rows: Vec<MigrationEntry>,
 }
@@ -108,6 +105,7 @@ struct MigrationsCacheEntry {
 pub(crate) struct TrainReader {
     config: TrainConfig,
     ttl: Duration,
+    generation: AtomicU64,
     cache: Mutex<Option<CacheEntry>>,
     migrations_cache: Mutex<Option<MigrationsCacheEntry>>,
 }
@@ -121,31 +119,53 @@ impl TrainReader {
         Self {
             config,
             ttl,
+            generation: AtomicU64::new(0),
             cache: Mutex::new(None),
             migrations_cache: Mutex::new(None),
         }
     }
 
-    pub(crate) async fn read(&self) -> Value {
-        if let Some(db_path) = self.config.db_path.as_deref()
-            && let Some(snapshot) = self.read_sqlite_snapshot(db_path).await
-        {
-            return serde_json::to_value(snapshot).unwrap_or_else(|_| unavailable());
+    /// Clear cached train and migrations snapshots immediately so `/api/bus/train/*` and
+    /// `/api/bus/holds*` mutations are reflected without waiting for the 60s TTL.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "wired from bus_api invalidator in http_server")
+    )]
+    pub(crate) fn invalidate(&self) {
+        self.generation.fetch_add(1, Ordering::AcqRel);
+        if let Ok(mut guard) = self.cache.try_lock() {
+            *guard = None;
         }
-        if self.config.is_file_unconfigured() {
+        if let Ok(mut guard) = self.migrations_cache.try_lock() {
+            *guard = None;
+        }
+    }
+
+    pub(crate) async fn read(&self) -> Value {
+        if self.config.db_path.is_none() && self.config.is_file_unconfigured() {
             return Value::Null;
         }
         let mut guard = self.cache.lock().await;
+        let generation = self.generation.load(Ordering::Acquire);
         if let Some(cached) = guard.as_ref()
+            && cached.generation == generation
             && cached.fetched_at.elapsed() < self.ttl
         {
             return cached.payload.clone();
         }
-        let payload = match fetch_snapshot(&self.config).await {
-            Ok(snapshot) => serde_json::to_value(snapshot).unwrap_or_else(|_| unavailable()),
-            Err(()) => unavailable(),
+        let payload = if let Some(db_path) = self.config.db_path.as_deref() {
+            match self.read_sqlite_snapshot(db_path).await {
+                Some(snapshot) => serde_json::to_value(snapshot).unwrap_or_else(|_| unavailable()),
+                None => unavailable(),
+            }
+        } else {
+            match fetch_snapshot(&self.config).await {
+                Ok(snapshot) => serde_json::to_value(snapshot).unwrap_or_else(|_| unavailable()),
+                Err(()) => unavailable(),
+            }
         };
         *guard = Some(CacheEntry {
+            generation,
             fetched_at: Instant::now(),
             payload: payload.clone(),
         });
@@ -158,10 +178,6 @@ impl TrainReader {
             return None;
         }
         let parsed: Value = serde_json::from_str(reply.json()).ok()?;
-        let has_any_rows = parsed["has_any_rows"].as_bool().unwrap_or(false);
-        if !self.config.force_sqlite() && !has_any_rows {
-            return None;
-        }
         let queue_rows = parsed["queue"].as_array()?;
         let hold_rows = parsed["holds"].as_array()?;
 
@@ -215,7 +231,9 @@ impl TrainReader {
             return Vec::new();
         };
         let mut guard = self.migrations_cache.lock().await;
+        let generation = self.generation.load(Ordering::Acquire);
         if let Some(cached) = guard.as_ref()
+            && cached.generation == generation
             && cached.fetched_at.elapsed() < self.ttl
         {
             return cached.rows.clone();
@@ -225,6 +243,7 @@ impl TrainReader {
             .and_then(|text| parse_migration_rows(&text))
             .unwrap_or_default();
         *guard = Some(MigrationsCacheEntry {
+            generation,
             fetched_at: Instant::now(),
             rows: rows.clone(),
         });
@@ -520,9 +539,14 @@ mod tests {
             Duration::ZERO,
         );
 
-        // Empty SQLite (never populated) falls back to legacy files.
-        let fallback = reader.read().await;
-        assert_eq!(fallback["queue"], json!([{ "n": 99, "head": head }]));
+        // Empty SQLite MUST return queue: [] and NEVER resurrect #99 from stale merge-train.txt.
+        let empty_sqlite = reader.read().await;
+        assert_eq!(empty_sqlite["queue"], json!([]));
+        assert_eq!(empty_sqlite["held"], json!([]));
+        assert_eq!(
+            empty_sqlite["migrations"],
+            json!([{ "n": 12 }, { "n": 15, "after": 12 }])
+        );
 
         assert!(
             coord_intake::ledger_bus::train_set_state(
@@ -575,7 +599,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn train_reader_honors_sqlite_source_and_never_reverts_when_drained() {
+    async fn train_reader_never_falls_back_on_empty_or_drained_sqlite_and_invalidate_busts_cache() {
         let dir = tempdir().expect("tempdir");
         let db = dir.path().join("coord.sqlite");
         let db_str = db.to_str().expect("utf8 db");
@@ -583,28 +607,29 @@ mod tests {
         fs::create_dir_all(&train_dir).expect("mkdir");
         let head = "d".repeat(40);
         fs::write(train_dir.join("merge-train.txt"), format!("99:{head}\n")).expect("train");
-        fs::write(train_dir.join("merge-held.txt"), "").expect("held");
+        fs::write(train_dir.join("merge-held.txt"), format!("77:{head}\n")).expect("held");
         fs::write(train_dir.join("migration-line.txt"), "12\n15 dep=12\n").expect("mig");
 
-        // Explicit COORD_TRAIN_SOURCE=sqlite stays on SQLite even on a brand-new empty DB.
-        let forced = TrainReader::new(
+        // Initialize empty SQLite schema (train_queue and owner_holds exist with 0 rows).
+        assert!(coord_intake::tick(db_str, 1_800_000_000).await.succeeded());
+
+        let reader = TrainReader::new(
             TrainConfig {
                 dir: Some(train_dir.to_string_lossy().into_owned()),
                 db_path: Some(db_str.to_owned()),
-                source: Some("sqlite".to_owned()),
                 ..TrainConfig::default()
             },
-            Duration::ZERO,
+            Duration::from_secs(60),
         );
-        let forced_snap = forced.read().await;
-        assert_eq!(forced_snap["queue"], json!([]));
-        assert_eq!(forced_snap["held"], json!([]));
+        let empty = reader.read().await;
+        assert_eq!(empty["queue"], json!([]));
+        assert_eq!(empty["held"], json!([]));
         assert_eq!(
-            forced_snap["migrations"],
+            empty["migrations"],
             json!([{ "n": 12 }, { "n": 15, "after": 12 }])
         );
 
-        // Once SQLite has any train_queue row (even after draining to merged), never revert to stale merge-train.txt.
+        // Mutate SQLite: within the 60s TTL, cached snapshot stays empty until invalidated.
         assert!(
             coord_intake::ledger_bus::train_set_state(
                 db_str,
@@ -612,11 +637,19 @@ mod tests {
                 "queued",
                 Some("main"),
                 None,
-                1_800_000_000,
+                1_800_000_001,
             )
             .await
             .succeeded()
         );
+        let still_cached = reader.read().await;
+        assert_eq!(still_cached["queue"], json!([]));
+
+        reader.invalidate();
+        let fresh = reader.read().await;
+        assert_eq!(fresh["queue"], json!([{ "n": 3001, "head": "" }]));
+
+        // After draining to merged, invalidate again: queue returns [] and never resurrects #99.
         assert!(
             coord_intake::ledger_bus::train_set_state(
                 db_str,
@@ -629,14 +662,7 @@ mod tests {
             .await
             .succeeded()
         );
-        let reader = TrainReader::new(
-            TrainConfig {
-                dir: Some(train_dir.to_string_lossy().into_owned()),
-                db_path: Some(db_str.to_owned()),
-                ..TrainConfig::default()
-            },
-            Duration::ZERO,
-        );
+        reader.invalidate();
         let drained = reader.read().await;
         assert_eq!(drained["queue"], json!([]));
         assert_eq!(drained["held"], json!([]));

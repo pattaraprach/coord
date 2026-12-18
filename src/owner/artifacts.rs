@@ -10,11 +10,11 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs::{self, File, OpenOptions};
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use coord_intake::ReferenceRows;
 use serde::Serialize;
-use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 use tokio::sync::Mutex;
 
@@ -22,7 +22,6 @@ pub(crate) const ARTIFACT_CSP: &str = "default-src 'none'; sandbox; frame-ancest
 
 const CACHE_TTL: Duration = Duration::from_secs(30);
 const MAX_ARTIFACT_BYTES: u64 = 12 * 1024 * 1024;
-const MAX_OWNER_QUESTIONS_BYTES: u64 = 6 * 1024 * 1024;
 const MAX_MARKDOWN_BYTES: u64 = 192 * 1024;
 const MAX_METADATA_BUDGET: usize = 32 * 1024 * 1024;
 const MAX_SCAN_ENTRIES: usize = 12_000;
@@ -30,9 +29,6 @@ const MAX_SCAN_DEPTH: usize = 7;
 const MAX_FOUND_ITEMS: usize = 4_800;
 const MAX_RETURNED_ITEMS: usize = 1_800;
 const MAX_REL_PATH_LEN: usize = 380;
-const MAX_QUESTIONS_ITEMS: usize = 2_500;
-const MAX_QUESTION_IMGS: usize = 24;
-const MAX_BODY_SCAN_CHARS: usize = 16_000;
 const MAX_MARKDOWN_LINE_LEN: usize = 12_000;
 const MAX_REFS_BASE: usize = 12;
 const MAX_REFS_LINKED: usize = 16;
@@ -103,13 +99,6 @@ impl SourceKind {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
-enum PathPolicy {
-    Standard,
-    AllowOwnerQuestions,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
 enum Linkage {
     Scanned,
     Linked,
@@ -148,7 +137,8 @@ pub(crate) struct ArtifactConfig {
 impl ArtifactConfig {
     pub(crate) fn from_env() -> Self {
         Self {
-            reports: non_empty_env("COORD_REPORTS"),
+            reports: coord_intake::mockup_sync::reports_root_from_env()
+                .map(|path| path.to_string_lossy().into_owned()),
             handoff: non_empty_env("COORD_HANDOFF"),
             briefs: non_empty_env("COORD_BRIEFS"),
         }
@@ -227,6 +217,7 @@ struct IndexedFile {
 
 #[derive(Debug)]
 struct CachedCatalog {
+    generation: u64,
     config: ArtifactConfig,
     expires_at: Instant,
     view: ArtifactCatalogView,
@@ -244,6 +235,7 @@ pub(crate) struct ArtifactStore {
     fixed_config: Option<ArtifactConfig>,
     db_path: Option<String>,
     ttl: Duration,
+    generation: AtomicU64,
     cache: Mutex<Option<CachedCatalog>>,
 }
 
@@ -254,6 +246,7 @@ impl ArtifactStore {
             fixed_config: None,
             db_path: None,
             ttl: CACHE_TTL,
+            generation: AtomicU64::new(0),
             cache: Mutex::new(None),
         }
     }
@@ -263,6 +256,7 @@ impl ArtifactStore {
             fixed_config: None,
             db_path: Some(db_path),
             ttl: CACHE_TTL,
+            generation: AtomicU64::new(0),
             cache: Mutex::new(None),
         }
     }
@@ -273,6 +267,7 @@ impl ArtifactStore {
             fixed_config: Some(config),
             db_path: None,
             ttl,
+            generation: AtomicU64::new(0),
             cache: Mutex::new(None),
         }
     }
@@ -287,7 +282,21 @@ impl ArtifactStore {
             fixed_config: Some(config),
             db_path: Some(db_path),
             ttl,
+            generation: AtomicU64::new(0),
             cache: Mutex::new(None),
+        }
+    }
+
+    /// Clear the cached artifact catalog immediately so newly uploaded or synced files are
+    /// visible on the next list or read without waiting for the 30s TTL.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "wired from bus_api invalidator in http_server")
+    )]
+    pub(crate) fn invalidate(&self) {
+        self.generation.fetch_add(1, Ordering::AcqRel);
+        if let Ok(mut guard) = self.cache.try_lock() {
+            *guard = None;
         }
     }
 
@@ -306,8 +315,15 @@ impl ArtifactStore {
             *guard = None;
             return None;
         }
-        let catalog =
-            ensure_cached(&mut guard, config, self.db_path.as_deref(), self.ttl, mode).await;
+        let catalog = ensure_cached(
+            &mut guard,
+            &self.generation,
+            config,
+            self.db_path.as_deref(),
+            self.ttl,
+            mode,
+        )
+        .await;
         Some(catalog.view.clone())
     }
 
@@ -327,6 +343,7 @@ impl ArtifactStore {
             }
             let catalog = ensure_cached(
                 &mut guard,
+                &self.generation,
                 config,
                 self.db_path.as_deref(),
                 self.ttl,
@@ -340,7 +357,6 @@ impl ArtifactStore {
             &entry.rel_path,
             MAX_ARTIFACT_BYTES,
             Some(entry.fingerprint),
-            PathPolicy::Standard,
         )?;
         if let Some(expected_sha) = entry.approved_sha.as_deref()
             && sha256_hex(&data) != expected_sha
@@ -356,14 +372,20 @@ impl ArtifactStore {
 
 async fn ensure_cached<'a>(
     slot: &'a mut Option<CachedCatalog>,
+    generation: &AtomicU64,
     config: ArtifactConfig,
     db_path: Option<&str>,
     ttl: Duration,
     mode: CacheMode,
 ) -> &'a CachedCatalog {
+    let current_generation = generation.load(Ordering::Acquire);
     let needs_refresh = mode == CacheMode::Refresh
         || match slot.as_ref() {
-            Some(cached) => cached.config != config || Instant::now() >= cached.expires_at,
+            Some(cached) => {
+                cached.generation != current_generation
+                    || cached.config != config
+                    || Instant::now() >= cached.expires_at
+            }
             None => true,
         };
     if needs_refresh {
@@ -373,6 +395,7 @@ async fn ensure_cached<'a>(
         };
         let built = build_index(&config, &reference_rows);
         *slot = Some(CachedCatalog {
+            generation: current_generation,
             config,
             expires_at: Instant::now() + ttl,
             view: built.view,
@@ -402,7 +425,6 @@ struct LinkDetail {
     refs: Vec<String>,
     group: Option<String>,
     caption: Option<String>,
-    answer: Option<String>,
     sha: Option<String>,
     linkage: Option<Linkage>,
 }
@@ -425,7 +447,6 @@ fn build_index(config: &ArtifactConfig, reference_rows: &ReferenceRows) -> Built
     builder.references =
         build_reference_graph(reference_rows, &builder.task_prefix, &builder.issue_prefix);
     builder.resolve_roots();
-    builder.scan_owner_questions();
     builder.scan_all_sources();
     builder.enrich_on_disk_entries();
     builder.group_approved_handoff_images();
@@ -461,96 +482,6 @@ impl IndexBuilder {
             } else {
                 self.warnings
                     .insert(format!("Cannot read {} folder.", source.as_str()));
-            }
-        }
-    }
-
-    fn scan_owner_questions(&mut self) {
-        let Some(reports_root) = self.roots.get(&SourceKind::Reports).cloned() else {
-            return;
-        };
-        let target = reports_root.join("owner-questions.html");
-        if fs::symlink_metadata(&target).is_err() {
-            return;
-        }
-        if self.parse_owner_questions_file(&reports_root).is_err() {
-            self.warnings
-                .insert("Owner question export unavailable.".to_owned());
-        }
-    }
-
-    fn parse_owner_questions_file(&mut self, reports_root: &Path) -> Result<(), ()> {
-        let bytes = read_verified_file(
-            reports_root,
-            "owner-questions.html",
-            MAX_OWNER_QUESTIONS_BYTES,
-            None,
-            PathPolicy::AllowOwnerQuestions,
-        )
-        .ok_or(())?;
-        let text = String::from_utf8(bytes).map_err(|_| ())?;
-        let raw_json = extract_owner_questions_json(&text).ok_or(())?;
-        let items: Vec<Value> = serde_json::from_str(raw_json).map_err(|_| ())?;
-        for entry in items.iter().take(MAX_QUESTIONS_ITEMS) {
-            self.ingest_owner_question_entry(entry);
-        }
-        Ok(())
-    }
-
-    fn ingest_owner_question_entry(&mut self, entry: &Value) {
-        let Some(obj) = entry.as_object() else {
-            return;
-        };
-        let prs = extract_pr_refs(obj.get("prs"));
-        let ref_text = value_as_sanitized(obj.get("ref"));
-        let title_text = value_as_sanitized(obj.get("title"));
-        let thread_text = value_as_sanitized(obj.get("th"));
-        let combined = format!("{ref_text} {} {title_text} {thread_text}", prs.join(" "));
-        let refs = extract_refs(&combined, &self.task_prefix, &self.issue_prefix);
-        let group = first_non_empty([&thread_text, &title_text, &ref_text]);
-        let answer = (obj.get("status").and_then(Value::as_str) == Some("answered"))
-            .then(|| value_as_sanitized(obj.get("answer")))
-            .filter(|s| !s.is_empty());
-
-        if let Some(imgs) = obj.get("imgs").and_then(Value::as_array) {
-            for pair in imgs.iter().take(MAX_QUESTION_IMGS) {
-                if let Some(arr) = pair.as_array()
-                    && let Some(path) = arr.first().and_then(Value::as_str)
-                {
-                    let caption = arr
-                        .get(1)
-                        .map(|v| value_as_sanitized(Some(v)))
-                        .filter(|s| !s.is_empty());
-                    self.add_entry(
-                        SourceKind::Reports,
-                        path,
-                        LinkDetail {
-                            refs: refs.clone(),
-                            group: group.clone(),
-                            caption,
-                            answer: answer.clone(),
-                            sha: None,
-                            linkage: Some(Linkage::Linked),
-                        },
-                    );
-                }
-            }
-        }
-        if let Some(body) = obj.get("body").and_then(Value::as_str) {
-            let truncated: String = body.chars().take(MAX_BODY_SCAN_CHARS).collect();
-            for rel_html in extract_html_paths(&truncated) {
-                self.add_entry(
-                    SourceKind::Reports,
-                    &rel_html,
-                    LinkDetail {
-                        refs: refs.clone(),
-                        group: group.clone(),
-                        caption: None,
-                        answer: answer.clone(),
-                        sha: None,
-                        linkage: Some(Linkage::Linked),
-                    },
-                );
             }
         }
     }
@@ -613,13 +544,7 @@ impl IndexBuilder {
         let Some(root) = self.roots.get(&source) else {
             return;
         };
-        let Some(bytes) = read_verified_file(
-            root,
-            rel_path,
-            MAX_MARKDOWN_BYTES,
-            None,
-            PathPolicy::Standard,
-        ) else {
+        let Some(bytes) = read_verified_file(root, rel_path, MAX_MARKDOWN_BYTES, None) else {
             return;
         };
         self.metadata_budget = self.metadata_budget.saturating_sub(bytes.len());
@@ -658,7 +583,6 @@ impl IndexBuilder {
                         refs: refs.clone(),
                         group: header_group,
                         caption: None,
-                        answer: None,
                         sha: Some(sha),
                         linkage: Some(Linkage::Linked),
                     },
@@ -672,7 +596,6 @@ impl IndexBuilder {
                         refs: refs.clone(),
                         group: group_label.clone(),
                         caption,
-                        answer: None,
                         sha: None,
                         linkage: Some(Linkage::Linked),
                     },
@@ -710,7 +633,7 @@ impl IndexBuilder {
     }
 
     fn add_entry(&mut self, source: SourceKind, rel_path: &str, detail: LinkDetail) {
-        if !is_allowed_rel_path(rel_path, PathPolicy::Standard) {
+        if !is_allowed_rel_path(rel_path) {
             return;
         }
         let Some(root) = self.roots.get(&source).cloned() else {
@@ -729,7 +652,7 @@ impl IndexBuilder {
                 .insert("Artifact index limit reached.".to_owned());
             return;
         }
-        let fingerprint = inspect_file(&root, rel_path, PathPolicy::Standard);
+        let fingerprint = inspect_file(&root, rel_path);
         if fingerprint.is_none()
             && (!is_linked || fs::symlink_metadata(root.join(rel_path)).is_ok())
         {
@@ -799,20 +722,11 @@ impl IndexBuilder {
             if entry.item.caption.is_none() && detail.caption.is_some() {
                 entry.item.caption = detail.caption;
             }
-            if entry.item.answer.is_none() && detail.answer.is_some() {
-                entry.item.answer = detail.answer;
-            }
             entry.linkage = Linkage::Linked;
         }
         if let (Some(expected_sha), Some(fp)) = (detail.sha, fingerprint) {
-            let matches_digest = read_verified_file(
-                root,
-                rel_path,
-                MAX_ARTIFACT_BYTES,
-                Some(fp),
-                PathPolicy::Standard,
-            )
-            .is_some_and(|data| sha256_hex(&data) == expected_sha);
+            let matches_digest = read_verified_file(root, rel_path, MAX_ARTIFACT_BYTES, Some(fp))
+                .is_some_and(|data| sha256_hex(&data) == expected_sha);
             if matches_digest {
                 entry.item.approved = true;
                 if entry.approved_sha.is_none() {
@@ -960,16 +874,7 @@ impl IndexBuilder {
             let Some(root) = self.roots.get(&entry.source) else {
                 continue;
             };
-            let id_payload = serde_json::json!([
-                root.to_string_lossy(),
-                entry.item.path,
-                entry.fingerprint.map(|fp| fp.ino),
-                entry.fingerprint.map(|fp| fp.size),
-                entry.fingerprint.map(|fp| fp.updated_ms),
-                entry.approved_sha
-            ])
-            .to_string();
-            let id = sha256_hex(id_payload.as_bytes());
+            let id = compute_entry_id(root, &entry);
             entry.item.id.clone_from(&id);
             if let Some(fp) = entry.fingerprint {
                 files.insert(
@@ -998,6 +903,26 @@ impl IndexBuilder {
             files,
         }
     }
+}
+
+fn compute_entry_id(root: &Path, entry: &FoundEntry) -> String {
+    if entry.source == SourceKind::Reports
+        && entry.fingerprint.is_some()
+        && entry.approved_sha.is_none()
+        && let Some(id) = coord_intake::mockup_sync::compute_report_file_id(root, &entry.rel_path)
+    {
+        return id;
+    }
+    let id_payload = serde_json::json!([
+        root.to_string_lossy(),
+        entry.item.path,
+        entry.fingerprint.map(|fp| fp.ino),
+        entry.fingerprint.map(|fp| fp.size),
+        entry.fingerprint.map(|fp| fp.updated_ms),
+        entry.approved_sha
+    ])
+    .to_string();
+    sha256_hex(id_payload.as_bytes())
 }
 
 fn scan_directory(root: &Path, out: &mut Vec<String>) -> Result<ScanOutcome, ()> {
@@ -1029,7 +954,7 @@ fn scan_directory(root: &Path, out: &mut Vec<String>) -> Result<ScanOutcome, ()>
             } else {
                 format!("{dir}/{name}")
             };
-            if !is_allowed_rel_path(&rel, PathPolicy::Standard) {
+            if !is_allowed_rel_path(&rel) {
                 continue;
             }
             let Ok(ft) = entry.file_type() else {
@@ -1052,10 +977,7 @@ fn is_skipped_dir(name: &str) -> bool {
     )
 }
 
-fn is_allowed_rel_path(path: &str, policy: PathPolicy) -> bool {
-    if policy == PathPolicy::AllowOwnerQuestions && path == "owner-questions.html" {
-        return true;
-    }
+fn is_allowed_rel_path(path: &str) -> bool {
     if path.is_empty() || path.len() > MAX_REL_PATH_LEN {
         return false;
     }
@@ -1080,8 +1002,8 @@ fn is_allowed_rel_path(path: &str, policy: PathPolicy) -> bool {
     !matches!(base.as_str(), "owner-questions.html" | "work.html")
 }
 
-fn inspect_file(root: &Path, rel_path: &str, policy: PathPolicy) -> Option<FileFingerprint> {
-    if !is_allowed_rel_path(rel_path, policy) {
+fn inspect_file(root: &Path, rel_path: &str) -> Option<FileFingerprint> {
+    if !is_allowed_rel_path(rel_path) {
         return None;
     }
     let full = root.join(rel_path);
@@ -1107,9 +1029,8 @@ fn read_verified_file(
     rel_path: &str,
     max_bytes: u64,
     expected: Option<FileFingerprint>,
-    policy: PathPolicy,
 ) -> Option<Vec<u8>> {
-    let stat = inspect_file(root, rel_path, policy)?;
+    let stat = inspect_file(root, rel_path)?;
     if stat.size > max_bytes {
         return None;
     }
@@ -1149,7 +1070,7 @@ fn read_verified_prefix(
     max_bytes: u64,
     expected: Option<FileFingerprint>,
 ) -> Option<Vec<u8>> {
-    let stat = inspect_file(root, rel_path, PathPolicy::Standard)?;
+    let stat = inspect_file(root, rel_path)?;
     if let Some(exp) = expected
         && (exp.ino != stat.ino || exp.mtime_ms != stat.mtime_ms || exp.size != stat.size)
     {
@@ -1261,37 +1182,6 @@ fn contains_artifact_extension(content: &str) -> bool {
     [".html", ".png", ".jpg", ".jpeg", ".webp", ".gif"]
         .iter()
         .any(|ext| lower.contains(ext))
-}
-
-fn extract_owner_questions_json(text: &str) -> Option<&str> {
-    let mut offset = 0;
-    for line in text.split_inclusive('\n') {
-        let trimmed = line.trim_start();
-        if let Some(after_prefix) = trimmed.strip_prefix("const D=") {
-            let prefix_len = line.len().saturating_sub(trimmed.len()) + "const D=".len();
-            let rest = &text[offset + prefix_len..];
-            if rest.starts_with('[')
-                && let Some(end) = rest.find("];const S=")
-            {
-                return Some(&rest[..=end]);
-            }
-            if after_prefix.starts_with('[')
-                && let Some(end) = after_prefix.find("];const S=")
-            {
-                return Some(&after_prefix[..=end]);
-            }
-        }
-        offset += line.len();
-    }
-    None
-}
-
-fn extract_pr_refs(raw: Option<&Value>) -> Vec<String> {
-    let text = match raw {
-        Some(Value::String(s)) => s.as_str(),
-        _ => return Vec::new(),
-    };
-    parse_pr_numbers(text)
 }
 
 fn parse_pr_numbers(text: &str) -> Vec<String> {
@@ -1718,42 +1608,6 @@ fn collapse_whitespace(raw: &str) -> String {
     raw.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-fn extract_html_paths(body: &str) -> Vec<String> {
-    let bytes = body.as_bytes();
-    let mut out = Vec::new();
-    let mut i = 0;
-    while i < bytes.len() {
-        let prev_ok =
-            i == 0 || bytes[i - 1].is_ascii_whitespace() || matches!(bytes[i - 1], b'(' | b'`');
-        if prev_ok && is_path_token_byte(bytes[i]) {
-            let start = i;
-            while i < bytes.len() && (is_path_token_byte(bytes[i]) || bytes[i] == b'/') {
-                i += 1;
-            }
-            let cand = &body[start..i];
-            let next_ok =
-                i == bytes.len() || !(bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_');
-            if next_ok
-                && cand.contains('/')
-                && cand.len() > 5
-                && cand[cand.len() - 5..].eq_ignore_ascii_case(".html")
-                && cand
-                    .split('/')
-                    .all(|seg| !seg.is_empty() && seg.bytes().all(is_path_token_byte))
-            {
-                out.push(cand.to_owned());
-            }
-        } else {
-            i += 1;
-        }
-    }
-    out
-}
-
-fn is_path_token_byte(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-')
-}
-
 fn extract_owner_approval(line: &str) -> Option<(String, String)> {
     let lower = line.to_ascii_lowercase();
     let rest_start = if lower.starts_with("the owner approved ") {
@@ -1932,13 +1786,6 @@ fn validated_prefix(env_name: &str, fallback: &str) -> String {
             .iter()
             .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit());
     if valid { raw } else { fallback.to_owned() }
-}
-
-fn value_as_sanitized(value: Option<&Value>) -> String {
-    value
-        .and_then(Value::as_str)
-        .map(sanitize_text)
-        .unwrap_or_default()
 }
 
 fn sanitize_text(value: &str) -> String {
@@ -2389,5 +2236,101 @@ mod tests {
                 .iter()
                 .any(|i| i.path == "reports/w1582-field-messages/mobile.png")
         );
+    }
+
+    #[tokio::test]
+    async fn artifact_store_invalidate_exposes_uploaded_file_immediately_with_matching_file_id() {
+        let dir = tempdir().expect("tempdir");
+        let reports = dir.path().join("reports");
+        fs::create_dir_all(&reports).expect("mkdir");
+
+        let store = ArtifactStore::with_config(
+            ArtifactConfig {
+                reports: Some(reports.to_string_lossy().into_owned()),
+                handoff: None,
+                briefs: None,
+            },
+            Duration::from_secs(300),
+        );
+        let initial = store.list().await.expect("initial catalog");
+        assert!(initial.items.is_empty());
+
+        let tiny_png_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+        let stored = coord_intake::mockup_sync::store_uploaded_artifact(
+            &reports,
+            "w1582-instant",
+            "after.png",
+            tiny_png_b64,
+        )
+        .expect("store uploaded png");
+
+        // Without invalidation, the 300s cache would still return None (404).
+        assert!(
+            store.read(&stored.file_id).await.is_none(),
+            "stale cache should not yet see uploaded file"
+        );
+
+        store.invalidate();
+
+        let fetched = store
+            .read(&stored.file_id)
+            .await
+            .expect("invalidated cache must serve uploaded file immediately");
+        assert_eq!(fetched.content_type, "image/png");
+        assert_eq!(fetched.data.len(), stored.bytes);
+
+        let catalog = store.list().await.expect("rebuilt catalog");
+        let item = catalog
+            .items
+            .iter()
+            .find(|i| i.path == stored.path)
+            .expect("uploaded file present in catalog");
+        assert_eq!(item.id, stored.file_id);
+    }
+
+    #[tokio::test]
+    async fn artifact_store_ignores_stale_owner_questions_html() {
+        let dir = tempdir().expect("tempdir");
+        let reports = dir.path().join("reports");
+        fs::create_dir_all(reports.join("legacy-mockup")).expect("mkdir");
+        fs::write(
+            reports.join("legacy-mockup/real.html"),
+            b"<html><body>Real</body></html>",
+        )
+        .expect("write real html");
+        // Write both a parseable legacy export referencing a phantom missing file AND an unparseable
+        // export — neither should pollute the catalog or emit warnings.
+        let legacy_html = concat!(
+            "<!doctype html><script>\n",
+            "const D=[{\"ref\":\"Q1\",\"title\":\"Old question\",\"status\":\"answered\",",
+            "\"answer\":\"Yes\",\"imgs\":[[\"legacy-mockup/phantom.png\",\"Ghost caption\"]],",
+            "\"body\":\"See legacy-mockup/missing.html\"}];const S={};\n",
+            "</script>"
+        );
+        fs::write(reports.join("owner-questions.html"), legacy_html)
+            .expect("write legacy owner-questions.html");
+
+        let store = ArtifactStore::with_config(
+            ArtifactConfig {
+                reports: Some(reports.to_string_lossy().into_owned()),
+                handoff: None,
+                briefs: None,
+            },
+            Duration::from_secs(30),
+        );
+        let catalog = store.list().await.expect("catalog");
+        assert!(
+            catalog.warnings.is_empty(),
+            "warnings: {:?}",
+            catalog.warnings
+        );
+        let paths: Vec<&str> = catalog.items.iter().map(|i| i.path.as_str()).collect();
+        assert_eq!(paths, vec!["reports/legacy-mockup/real.html"]);
+
+        // Corrupt owner-questions.html must also be ignored with no warning.
+        fs::write(reports.join("owner-questions.html"), b"not valid export").expect("corrupt");
+        store.invalidate();
+        let after = store.list().await.expect("catalog after corrupt");
+        assert!(after.warnings.is_empty(), "warnings: {:?}", after.warnings);
     }
 }

@@ -18,9 +18,15 @@ const DEFAULT_VERIFY_TEXT: &str = "Owner verified the evidence.";
 const COORDINATOR_FILE_ENV: &str = "COORD_COORDINATOR_FILE";
 /// Paseo server hosting the coordinator, as the monitor reads it.
 const COORDINATOR_SERVER_ENV: &str = "COORD_COORDINATOR_SERVER";
+/// Fixed-session Paseo server fallback (matching `owner::view::configured_coordinator_source`).
+const PASEO_SERVER_ENV: &str = "COORD_PASEO_SERVER";
+/// Fixed-session coordinator agent id (matching `owner::view::configured_coordinator_source`).
+const PASEO_AGENT_ENV: &str = "COORD_PASEO_AGENT";
 /// Local Paseo daemon port, as the monitor reads it.
 const PASEO_PORT_ENV: &str = "COORD_PASEO_PORT";
 const DEFAULT_PASEO_PORT: u16 = 6767;
+/// Feed signals that mean the session is being read right now (matching `owner::view::LIVE_FEED_SIGNALS`).
+const LIVE_FEED_SIGNALS: [&str; 4] = ["running", "idle", "catching_up", "quiet"];
 /// Title prefix older board builds wrote in place of a missing question.
 const SYNTHESIZED_TITLE_PREFIX: &str = "Selected · ";
 /// Canonical choice key for an owner-written manual reply.
@@ -219,7 +225,8 @@ where
         .and_then(|raw| raw.parse::<u16>().ok())
         .filter(|port| *port > 0)
         .unwrap_or(DEFAULT_PASEO_PORT);
-    coord_intake::AnswerDeliveryConfig::new(port, env(COORDINATOR_SERVER_ENV), session_uuid(target))
+    let server = env(COORDINATOR_SERVER_ENV).or_else(|| env(PASEO_SERVER_ENV));
+    coord_intake::AnswerDeliveryConfig::new(port, server, session_uuid(target))
 }
 
 async fn resolve_send_target(db_path: &str, data: &Value) -> Option<String> {
@@ -324,33 +331,96 @@ async fn build_questions_view(db_path: &str, now_secs: i64) -> Result<Value, Str
 /// The live coordinator's agent UUID that answers go to, or empty when none is known.
 async fn load_active_target(db_path: &str) -> String {
     let coordinator_file = std::env::var_os(COORDINATOR_FILE_ENV).map(PathBuf::from);
-    active_target(coordinator_file.as_deref(), db_path).await
+    let paseo_agent = std::env::var(PASEO_AGENT_ENV).ok();
+    active_target(coordinator_file.as_deref(), paseo_agent.as_deref(), db_path).await
 }
 
-/// Prefer the coordinator file the live host maintains; fall back to the active rotation term.
-async fn active_target(coordinator_file: Option<&Path>, db_path: &str) -> String {
+/// Resolve the active coordinator UUID in the same precedence order as `owner::view`:
+/// `COORD_COORDINATOR_FILE` -> `COORD_PASEO_AGENT` -> live rotation -> live Paseo feed -> stale rotation.
+async fn active_target(
+    coordinator_file: Option<&Path>,
+    paseo_agent: Option<&str>,
+    db_path: &str,
+) -> String {
     if let Some(id) = coordinator_file
         .and_then(|path| std::fs::read_to_string(path).ok())
         .and_then(|raw| session_uuid(&raw))
     {
         return id;
     }
+    if let Some(id) = paseo_agent.and_then(session_uuid) {
+        return id;
+    }
+    let rotation_session = load_rotation_session(db_path).await;
+    let feeds = load_feeds(db_path).await;
+    resolve_coordinator_target(rotation_session.as_deref(), &feeds).unwrap_or_default()
+}
+
+async fn load_rotation_session(db_path: &str) -> Option<String> {
     let reply = coord_intake::rotation(db_path).await;
     if !reply.succeeded() {
-        return String::new();
+        return None;
     }
     serde_json::from_str::<Value>(reply.json())
         .ok()
         .as_ref()
-        .and_then(rotation_target)
+        .and_then(rotation_session_str)
+}
+
+async fn load_feeds(db_path: &str) -> Vec<Value> {
+    let reply = coord_intake::status(db_path).await;
+    if !reply.succeeded() {
+        return Vec::new();
+    }
+    serde_json::from_str::<Value>(reply.json())
+        .ok()
+        .and_then(|doc| doc.get("feeds").and_then(Value::as_array).cloned())
         .unwrap_or_default()
 }
 
-fn rotation_target(doc: &Value) -> Option<String> {
+fn rotation_session_str(doc: &Value) -> Option<String> {
     doc.get("active")?
         .get("session")?
         .as_str()
-        .and_then(session_uuid)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+}
+
+/// Pick the coordinator agent UUID from rotation state and observed feeds, matching
+/// `owner::view::active_coordinator`: live rotation session -> most recently observed live
+/// `paseo/` feed -> stale rotation session.
+fn resolve_coordinator_target(rotation_session: Option<&str>, feeds: &[Value]) -> Option<String> {
+    fn source_of(feed: &Value) -> Option<&str> {
+        feed.get("source").and_then(Value::as_str)
+    }
+    let is_live = |feed: &Value| {
+        feed.get("signal")
+            .and_then(Value::as_str)
+            .is_some_and(|signal| LIVE_FEED_SIGNALS.contains(&signal))
+    };
+    if let Some(session) = rotation_session
+        && let Some(uuid) = session_uuid(session)
+        && feeds
+            .iter()
+            .any(|feed| source_of(feed) == Some(session) && is_live(feed))
+    {
+        return Some(uuid);
+    }
+    feeds
+        .iter()
+        .filter(|feed| is_live(feed))
+        .filter_map(|feed| {
+            let source = source_of(feed)?;
+            let uuid = source
+                .starts_with("paseo/")
+                .then(|| session_uuid(source))??;
+            let observed_at = feed.get("observed_at").and_then(Value::as_i64);
+            Some((observed_at, uuid))
+        })
+        .max_by_key(|(observed_at, _)| *observed_at)
+        .map(|(_, uuid)| uuid)
+        .or_else(|| rotation_session.and_then(session_uuid))
 }
 
 /// Read an agent UUID from a bare id or a `paseo/<server>/<agent>` session path.
@@ -826,25 +896,88 @@ mod tests {
         assert_eq!(session_uuid("paseo/srv_vps1/not-a-uuid"), None);
         assert_eq!(session_uuid(""), None);
         assert_eq!(
-            rotation_target(&json!({"active": {"session": format!("paseo/srv_mac/{VPS_MAIN}")}}))
-                .as_deref(),
-            Some(VPS_MAIN)
+            rotation_session_str(
+                &json!({"active": {"session": format!("paseo/srv_mac/{VPS_MAIN}")}})
+            )
+            .as_deref(),
+            Some(format!("paseo/srv_mac/{VPS_MAIN}").as_str())
         );
-        assert_eq!(rotation_target(&json!({"active": null})), None);
+        assert_eq!(rotation_session_str(&json!({"active": null})), None);
     }
 
     #[tokio::test]
-    async fn coordinator_file_wins_and_a_missing_target_warns() {
+    async fn coordinator_file_wins_then_paseo_agent_and_missing_target_warns() {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("coord.sqlite");
         let db = db.to_str().unwrap();
         let file = dir.path().join("coordinator-id");
+        let paseo_agent = "11111111-2222-4333-8444-555555555555";
         std::fs::write(&file, format!("{VPS_MAIN}\n")).unwrap();
-        assert_eq!(active_target(Some(&file), db).await, VPS_MAIN);
+        assert_eq!(
+            active_target(Some(&file), Some(paseo_agent), db).await,
+            VPS_MAIN,
+            "COORD_COORDINATOR_FILE beats COORD_PASEO_AGENT"
+        );
 
+        // When COORD_COORDINATOR_FILE is unset or invalid, COORD_PASEO_AGENT resolves cleanly.
+        assert_eq!(
+            active_target(None, Some(paseo_agent), db).await,
+            paseo_agent,
+            "COORD_PASEO_AGENT resolves when COORD_COORDINATOR_FILE is unset"
+        );
         std::fs::write(&file, "garbage").unwrap();
-        assert_eq!(active_target(Some(&file), db).await, "");
-        assert_eq!(active_target(None, db).await, "");
+        assert_eq!(
+            active_target(
+                Some(&file),
+                Some(&format!("paseo/srv_vps1/{paseo_agent}")),
+                db
+            )
+            .await,
+            paseo_agent
+        );
+        assert_eq!(active_target(Some(&file), None, db).await, "");
+        assert_eq!(active_target(None, None, db).await, "");
+    }
+
+    #[test]
+    fn resolve_coordinator_target_matches_view_precedence() {
+        let rot_uuid = "aaaaaaaa-1111-4222-8333-444444444444";
+        let live_old_uuid = "bbbbbbbb-1111-4222-8333-444444444444";
+        let live_new_uuid = "cccccccc-1111-4222-8333-444444444444";
+        let rot_source = format!("paseo/srv_vps1/{rot_uuid}");
+        let live_old_source = format!("paseo/srv_vps1/{live_old_uuid}");
+        let live_new_source = format!("paseo/srv_vps1/{live_new_uuid}");
+
+        // Live rotation wins over a newer live Paseo feed.
+        let feeds_with_live_rot = vec![
+            json!({ "source": rot_source, "signal": "idle", "observed_at": 100 }),
+            json!({ "source": live_new_source, "signal": "running", "observed_at": 200 }),
+        ];
+        assert_eq!(
+            resolve_coordinator_target(Some(&rot_source), &feeds_with_live_rot).as_deref(),
+            Some(rot_uuid)
+        );
+
+        // When rotation is stale, the most recently observed live Paseo feed wins.
+        let feeds_with_stale_rot = vec![
+            json!({ "source": rot_source, "signal": "stale", "observed_at": 300 }),
+            json!({ "source": live_old_source, "signal": "quiet", "observed_at": 150 }),
+            json!({ "source": live_new_source, "signal": "catching_up", "observed_at": 250 }),
+            json!({ "source": "other/non-paseo/dddddddd-1111-4222-8333-444444444444", "signal": "running", "observed_at": 999 }),
+        ];
+        assert_eq!(
+            resolve_coordinator_target(Some(&rot_source), &feeds_with_stale_rot).as_deref(),
+            Some(live_new_uuid)
+        );
+
+        // When no live Paseo feed exists, fall back to the stale rotation session.
+        let stale_only =
+            vec![json!({ "source": rot_source, "signal": "stale", "observed_at": 50 })];
+        assert_eq!(
+            resolve_coordinator_target(Some(&rot_source), &stale_only).as_deref(),
+            Some(rot_uuid)
+        );
+        assert_eq!(resolve_coordinator_target(None, &stale_only), None);
     }
 
     #[tokio::test]
