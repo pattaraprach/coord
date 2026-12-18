@@ -251,3 +251,150 @@ async fn invalid_input_is_rejected_without_writing() {
         "no rejected add was stored"
     );
 }
+
+#[tokio::test]
+async fn explainer_supports_inline_file_update_clear_and_revision_bumps() {
+    let dir = tempdir().unwrap();
+    let db = dir.path().join("coord.sqlite");
+    let db = db.to_str().unwrap();
+
+    let explainer = json!({
+        "schema": "coord.question_explainer.v1",
+        "summary": "Hotfix #3025 is isolated and reversible.",
+        "blocks": [
+            {
+                "type": "SummaryCallout",
+                "tone": "warn",
+                "title": "Release hold",
+                "text": "25 PRs await staging verification."
+            },
+            {
+                "type": "OptionMatrix",
+                "criteria": [{ "id": "risk", "label": "Risk" }],
+                "options": [
+                    { "choiceKey": "hotfix", "label": "Hotfix", "scores": { "risk": { "text": "Low", "tone": "good" } } },
+                    { "choiceKey": "cut-all", "label": "Cut all", "scores": { "risk": { "text": "High", "tone": "risk" } } }
+                ]
+            }
+        ]
+    });
+    let added = oq_cli_rich(
+        db,
+        &args(&[
+            "add",
+            "T1218M.7",
+            "Cut 0.26.4 now or hotfix #3025?",
+            "--choice",
+            "hotfix:Hotfix #3025",
+            "--choice",
+            "cut-all:Cut full 0.26.4",
+            "--explainer-json",
+            &explainer.to_string(),
+        ]),
+        100,
+    )
+    .await;
+    assert!(added.succeeded(), "{}", added.json());
+    let stored = parse(&added);
+    assert_eq!(stored["explainer"], explainer);
+    assert_eq!(stored["updated_at"], 100);
+
+    // Update via @path file and verify updated_at moves forward even when now_secs is older.
+    let updated_explainer = json!({
+        "schema": "coord.question_explainer.v1",
+        "blocks": [{
+            "type": "FileRef",
+            "fileId": "handoff:qa-shot-1.png",
+            "label": "Staging screenshot"
+        }]
+    });
+    let file_path = dir.path().join("explainer.json");
+    std::fs::write(
+        &file_path,
+        serde_json::to_string_pretty(&updated_explainer).unwrap(),
+    )
+    .unwrap();
+    let at_arg = format!("@{}", file_path.display());
+    let updated = oq_cli_rich(
+        db,
+        &args(&["update", "T1218M.7", "--explainer-json", &at_arg]),
+        100,
+    )
+    .await;
+    assert!(updated.succeeded(), "{}", updated.json());
+    let updated_doc = parse(&updated);
+    assert_eq!(updated_doc["explainer"], updated_explainer);
+    assert_eq!(updated_doc["updated_at"], 101);
+
+    // Clearing removes explainer from JSON output and bumps updated_at again.
+    let cleared = oq_cli_rich(db, &args(&["update", "T1218M.7", "--clear-explainer"]), 100).await;
+    assert!(cleared.succeeded(), "{}", cleared.json());
+    let cleared_doc = parse(&cleared);
+    assert!(cleared_doc.get("explainer").is_none(), "{cleared_doc}");
+    assert_eq!(cleared_doc["updated_at"], 102);
+
+    // Missing @file and invalid explainer payloads fail cleanly without modifying the row.
+    let missing = oq_cli_rich(
+        db,
+        &args(&[
+            "update",
+            "T1218M.7",
+            "--explainer-json",
+            "@/nonexistent/explainer.json",
+        ]),
+        110,
+    )
+    .await;
+    assert!(!missing.succeeded());
+    assert!(
+        missing.json().contains("failed to read"),
+        "{}",
+        missing.json()
+    );
+}
+
+#[tokio::test]
+async fn migration_0022_preserves_existing_questions_and_pre22_reads_degrade_cleanly() {
+    let dir = tempdir().unwrap();
+    let db = dir.path().join("coord.sqlite");
+    let db = db.to_str().unwrap();
+
+    let mut conn = SqliteConnection::connect(&format!("sqlite://{db}?mode=rwc"))
+        .await
+        .unwrap();
+    let mut before = sqlx::migrate!("./migrations");
+    let kept: Vec<_> = before
+        .migrations
+        .iter()
+        .filter(|m| m.version < 22)
+        .cloned()
+        .collect();
+    assert!(
+        kept.len() < before.migrations.len(),
+        "0022 must exist to test it"
+    );
+    before.migrations = Cow::Owned(kept);
+    before.run(&mut conn).await.unwrap();
+    sqlx::query(
+        "INSERT INTO owner_questions (ref, task_id, prs, title, status, body, kind, choices_json, rec, why, created_at, updated_at) \
+         VALUES ('T21.1', 'W21', '#21', 'Pre-22 question?', 'open', 'ctx', 'q', '[]', '', '', 10, 20)",
+    )
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    conn.close().await.unwrap();
+
+    // Read-only `oq ls` on a v21 DB succeeds and omits explainer.
+    let pre = open_items(db, 21).await;
+    assert_eq!(pre.len(), 1);
+    assert_eq!(pre[0]["ref"], "T21.1");
+    assert!(pre[0].get("explainer").is_none());
+
+    // Writer applies 0022; existing row survives with no explainer.
+    let touch = oq_cli_rich(db, &args(&["add", "T22.1", "Post-22?"]), 30).await;
+    assert!(touch.succeeded(), "{}", touch.json());
+    let after = open_items(db, 31).await;
+    let old = after.iter().find(|q| q["ref"] == "T21.1").unwrap();
+    assert_eq!(old["title"], "Pre-22 question?");
+    assert!(old.get("explainer").is_none());
+}

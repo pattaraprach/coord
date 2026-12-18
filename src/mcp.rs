@@ -81,6 +81,15 @@ struct RequiredArgs {
     args: Vec<String>,
 }
 
+/// `oq` write words with an optional structured `coord.question_explainer.v1` JSON object.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OqWriteArgs {
+    args: Vec<String>,
+    #[serde(default)]
+    explainer: Option<serde_json::Value>,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct HostFilter {
@@ -346,7 +355,7 @@ impl Monitor {
     }
 
     #[tool(
-        description = "Pass fields in input. Coordinator: ready(checkpoint), note(id,kind,text), work|oq|followup(args: CLI words, e.g. [\"set\",\"W1\",\"--state\",\"done\"] or [\"set\",\"W1\",\"--pr\",\"812\"]), staff_copy_set(task_id,title,update), gh_deployed(sha,repo?), feedback_write(args: seen|reported|ack|queue-launch|stack-want|stack-free ...), briefing_publish(BriefingEdition or {edition}), briefing_miss(date,slot,reason,project?). Worker: pickup(action), progress(action,text), result(action,text,sha256,environment).",
+        description = "Pass fields in input. Coordinator: ready(checkpoint), note(id,kind,text), work|oq|followup(args: CLI words, e.g. [\"set\",\"W1\",\"--state\",\"done\"] or [\"set\",\"W1\",\"--pr\",\"812\"]; oq add|update also accepts --explainer-json or a structured explainer object for coord.question_explainer.v1), staff_copy_set(task_id,title,update), gh_deployed(sha,repo?), feedback_write(args: seen|reported|ack|queue-launch|stack-want|stack-free ...), briefing_publish(BriefingEdition or {edition}), briefing_miss(date,slot,reason,project?). Worker: pickup(action), progress(action,text), result(action,text,sha256,environment).",
         annotations(destructive_hint = true, idempotent_hint = true)
     )]
     async fn coord_write(
@@ -526,9 +535,36 @@ impl Monitor {
         output(&reply)
     }
 
-    async fn write_board(&self, call: Workflow) -> Result<String, ErrorData> {
-        self.board()?;
-        if let Some(tracker) = Tracker::named(&call.workflow) {
+    async fn write_tracker(&self, tracker: Tracker, call: Workflow) -> Result<String, ErrorData> {
+        let args = if matches!(tracker, Tracker::Oq) {
+            let Parameters(OqWriteArgs {
+                mut args,
+                explainer,
+            }) = call.args()?;
+            if tracker.reads_only(&args) {
+                return Err(ErrorData::invalid_params(
+                    "coord_write needs a changing subcommand; use coord_read for ls, show and production",
+                    None,
+                ));
+            }
+            if let Some(explainer) = explainer {
+                if !explainer.is_object() {
+                    return Err(ErrorData::invalid_params(
+                        "oq explainer must be a JSON object",
+                        None,
+                    ));
+                }
+                if !matches!(args.first().map(String::as_str), Some("add" | "update")) {
+                    return Err(ErrorData::invalid_params(
+                        "oq explainer is only supported for add and update",
+                        None,
+                    ));
+                }
+                args.push("--explainer-json".to_owned());
+                args.push(explainer.to_string());
+            }
+            args
+        } else {
             let Parameters(RequiredArgs { args }) = call.args()?;
             if tracker.reads_only(&args) {
                 return Err(ErrorData::invalid_params(
@@ -536,7 +572,15 @@ impl Monitor {
                     None,
                 ));
             }
-            return output(&tracker.run(&self.path, &args, clock()?).await);
+            args
+        };
+        output(&tracker.run(&self.path, &args, clock()?).await)
+    }
+
+    async fn write_board(&self, call: Workflow) -> Result<String, ErrorData> {
+        self.board()?;
+        if let Some(tracker) = Tracker::named(&call.workflow) {
+            return self.write_tracker(tracker, call).await;
         }
         match call.workflow.as_str() {
             "staff_copy_set" => {
@@ -1111,5 +1155,87 @@ mod tests {
         .await
         .unwrap_err();
         assert!(bad.contains("at most 3"), "{bad}");
+    }
+
+    #[tokio::test]
+    async fn coordinator_oq_write_accepts_structured_explainer_object() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("coord.sqlite");
+        let m = coordinator(db.to_str().unwrap());
+        assert_eq!(tool_names(&m), ["coord_read", "coord_write"]);
+
+        let explainer = json!({
+            "schema": "coord.question_explainer.v1",
+            "summary": "Isolated hotfix avoids 25-PR release blast radius.",
+            "blocks": [
+                {
+                    "type": "SummaryCallout",
+                    "tone": "warn",
+                    "title": "Hold full cut",
+                    "text": "Smoke tests for 0.26.4 are still pending."
+                },
+                {
+                    "type": "OptionMatrix",
+                    "criteria": [{ "id": "risk", "label": "Blast radius" }],
+                    "options": [
+                        { "choiceKey": "hotfix", "label": "Hotfix #3025", "scores": { "risk": { "text": "Low", "tone": "good" } } },
+                        { "choiceKey": "cut-all", "label": "Cut 0.26.4", "scores": { "risk": { "text": "High", "tone": "risk" } } }
+                    ]
+                }
+            ]
+        });
+
+        let created = write(
+            &m,
+            "oq",
+            json!({
+                "args": [
+                    "add", "T1218M.7", "Cut 0.26.4 or hotfix #3025?",
+                    "--choice", "hotfix:Hotfix #3025",
+                    "--choice", "cut-all:Cut 0.26.4"
+                ],
+                "explainer": explainer
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(created["explainer"], explainer);
+
+        let updated_explainer = json!({
+            "schema": "coord.question_explainer.v1",
+            "blocks": [{ "type": "SummaryCallout", "tone": "good", "title": "Ready", "text": "Verified." }]
+        });
+        let updated = write(
+            &m,
+            "oq",
+            json!({
+                "args": ["update", "T1218M.7"],
+                "explainer": updated_explainer
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(updated["explainer"], updated_explainer);
+
+        let listed = read(&m, "oq", json!({ "args": ["ls"] })).await.unwrap();
+        assert_eq!(listed["items"][0]["explainer"], updated_explainer);
+
+        let non_obj = write(
+            &m,
+            "oq",
+            json!({ "args": ["update", "T1218M.7"], "explainer": ["bad"] }),
+        )
+        .await
+        .unwrap_err();
+        assert!(non_obj.contains("JSON object"), "{non_obj}");
+
+        let wrong_subcmd = write(
+            &m,
+            "oq",
+            json!({ "args": ["answer", "T1218M.7"], "explainer": updated_explainer }),
+        )
+        .await
+        .unwrap_err();
+        assert!(wrong_subcmd.contains("add and update"), "{wrong_subcmd}");
     }
 }

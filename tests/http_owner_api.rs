@@ -1423,3 +1423,86 @@ fn questions_manual_reply_validates_note_accepts_manual_and_closes_open_question
         "Which cache should checkout use?"
     );
 }
+
+#[test]
+fn get_questions_returns_explainer_object_and_omits_when_empty() {
+    let dir = tempdir().expect("tempdir");
+    let db = dir.path().join("coord.sqlite");
+    let explainer = json!({
+        "schema": "coord.question_explainer.v1",
+        "summary": "Hotfix #3025 is isolated and reversible.",
+        "blocks": [
+            {
+                "type": "SummaryCallout",
+                "tone": "warn",
+                "title": "Staging hold",
+                "text": "25 PRs await smoke tests."
+            },
+            {
+                "type": "OptionMatrix",
+                "criteria": [{ "id": "risk", "label": "Blast radius" }],
+                "options": [
+                    { "choiceKey": "hotfix", "label": "Hotfix #3025", "scores": { "risk": { "text": "Low", "tone": "good" } } },
+                    { "choiceKey": "cut-all", "label": "Cut 0.26.4", "scores": { "risk": { "text": "High", "tone": "risk" } } }
+                ]
+            }
+        ]
+    });
+    let explainer_str = explainer.to_string();
+    run_cli_args(
+        &db,
+        &[
+            "oq",
+            "add",
+            "T1218M.7",
+            "Cut 0.26.4 now or hotfix #3025?",
+            "--choice",
+            "hotfix:Hotfix #3025",
+            "--choice",
+            "cut-all:Cut 0.26.4",
+            "--explainer-json",
+            &explainer_str,
+        ],
+    );
+    run_cli_args(
+        &db,
+        &["oq", "add", "T1218M.8", "Approve plain yes/no question?"],
+    );
+
+    let (port, key, _guard) = spawn_server(
+        dir.path(),
+        &SpawnOptions {
+            envs: &[],
+            unset_envs: &[],
+            board_html: None,
+        },
+    );
+
+    let (status, doc) = get_json(port, "/api/questions", &key);
+    assert_eq!(status, 200);
+    let questions = doc["questions"].as_array().expect("questions");
+    assert_eq!(questions.len(), 2);
+    let with_exp = questions
+        .iter()
+        .find(|q| q["ref"] == "T1218M.7")
+        .expect("T1218M.7");
+    let plain = questions
+        .iter()
+        .find(|q| q["ref"] == "T1218M.8")
+        .expect("T1218M.8");
+    assert_eq!(with_exp["explainer"], explainer);
+    assert!(plain.get("explainer").is_none(), "{plain}");
+    let rev_before = with_exp["revision"].as_str().expect("rev").to_owned();
+
+    run_cli_args(&db, &["oq", "update", "T1218M.7", "--clear-explainer"]);
+    let (status_after, doc_after) = get_json(port, "/api/questions", &key);
+    assert_eq!(status_after, 200);
+    let cleared = doc_after["questions"]
+        .as_array()
+        .expect("questions")
+        .iter()
+        .find(|q| q["ref"] == "T1218M.7")
+        .expect("T1218M.7");
+    assert!(cleared.get("explainer").is_none(), "{cleared}");
+    assert_ne!(cleared["revision"].as_str().expect("rev"), rev_before);
+}

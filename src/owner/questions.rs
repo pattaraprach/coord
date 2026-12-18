@@ -584,6 +584,9 @@ fn format_open_question(raw: &Value) -> Option<Value> {
     if let Some(comparison) = comparison {
         question["comparison"] = comparison;
     }
+    if let Some(explainer) = raw.get("explainer").filter(|v| v.is_object()) {
+        question["explainer"] = explainer.clone();
+    }
     Some(question)
 }
 
@@ -1017,5 +1020,33 @@ mod tests {
         });
         ensure_question_title(&mut raw_manual_title, &BTreeMap::new());
         assert_eq!(raw_manual_title["question"]["title"], "Decision T5.2");
+    }
+
+    #[test]
+    fn format_open_question_passes_through_explainer_object_and_omits_when_absent() {
+        let explainer = json!({
+            "schema": "coord.question_explainer.v1",
+            "blocks": [{ "type": "SummaryCallout", "tone": "info", "title": "Heads up", "text": "Details." }]
+        });
+        let with_explainer = json!({
+            "ref": "T1218M.7",
+            "title": "Ship hotfix?",
+            "kind": "q",
+            "updated_at": 200,
+            "choices": [{ "key": "yes", "label": "Yes" }],
+            "explainer": explainer
+        });
+        let formatted = format_open_question(&with_explainer).unwrap();
+        assert_eq!(formatted["explainer"], explainer);
+
+        let without_explainer = json!({
+            "ref": "T1218M.8",
+            "title": "Ship hotfix?",
+            "kind": "q",
+            "updated_at": 201,
+            "choices": []
+        });
+        let legacy = format_open_question(&without_explainer).unwrap();
+        assert!(legacy.get("explainer").is_none());
     }
 }

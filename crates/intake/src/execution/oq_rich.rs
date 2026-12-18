@@ -4,9 +4,11 @@
 //! This is a superset of the legacy `oq add | answer | close | ls` commands, plus
 //! `oq update REF` so the coordinator can prepare choices on a question that is already open.
 
+use std::io::Read as _;
+
 use coord_domain::validate_owner_approval_paths;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use sqlx::{Row, SqliteConnection};
 
 use crate::{
@@ -20,12 +22,42 @@ use super::owner_work_store::{self, OqListFilter};
 const MAX_TRADEOFF_CHARS: usize = 195;
 /// Generated choice keys stay short enough to read in an answer receipt.
 const MAX_KEY_CHARS: usize = 32;
+/// Schema version discriminator required on structured owner question explainers.
+const EXPLAINER_SCHEMA: &str = "coord.question_explainer.v1";
+/// Maximum raw UTF-8 byte size for a structured explainer payload (24 KiB).
+const MAX_EXPLAINER_BYTES: usize = 24_576;
+/// Minimum `PRAGMA user_version` that includes `owner_questions.explainer_json`.
+const MIN_EXPLAINER_SCHEMA_VERSION: i64 = 22;
+/// Maximum number of top-level blocks in a structured explainer.
+const MAX_EXPLAINER_BLOCKS: usize = 8;
+/// Maximum JSON container nesting depth allowed in a structured explainer.
+const MAX_EXPLAINER_DEPTH: usize = 8;
+/// Maximum logical node count across blocks and nested items/nodes/options/steps.
+const MAX_EXPLAINER_NODES: usize = 40;
+/// Maximum byte length of a validated Coord catalog `fileId`.
+const MAX_FILE_ID_CHARS: usize = 64;
+/// Canonical choice key reserved for an owner-written manual reply.
+const MANUAL_CHOICE_KEY: &str = "manual";
+/// Allowlist of declarative primitives supported by `coord.question_explainer.v1`.
+const EXPLAINER_BLOCK_TYPES: &[&str] = &[
+    "SummaryCallout",
+    "MetricStrip",
+    "FlowDiagram",
+    "OptionMatrix",
+    "BeforeAfter",
+    "StepTimeline",
+    "RiskList",
+    "EvidenceDrawer",
+    "FileRef",
+    "ScreenshotCompare",
+];
 
 const ADD_USAGE: &str = "oq add REF TITLE [--task W####] [--prs N,...] [--body TEXT] [--kind q|later] \
-     [--choice \"[key:]Label[|detail]\"]... [--choices-json JSON] [--rec KEY --why TEXT] [--owned-path PATH...]";
+     [--choice \"[key:]Label[|detail]\"]... [--choices-json JSON] [--rec KEY --why TEXT] \
+     [--explainer-json JSON|@path] [--owned-path PATH...]";
 const UPDATE_USAGE: &str = "oq update REF [--title T] [--task W####] [--prs N,...] [--body TEXT] \
      [--kind q|later] [--choice \"[key:]Label[|detail]\"]... [--choices-json JSON] [--clear-choices] \
-     [--rec KEY --why TEXT] [--owned-path PATH...]";
+     [--rec KEY --why TEXT] [--explainer-json JSON|@path] [--clear-explainer] [--owned-path PATH...]";
 
 /// Run `oq add | update | answer | close | ls` against `coord.sqlite`, storing and returning
 /// `body`, `kind`, `choices`, `rec` and `why` with every question.
@@ -97,6 +129,15 @@ struct Choice {
     cost: String,
 }
 
+/// How an `oq` command mutates the structured `explainer_json` payload.
+#[derive(Debug, Default)]
+enum ExplainerPatch {
+    #[default]
+    Keep,
+    Set(String),
+    Clear,
+}
+
 /// Options shared by `oq add` and `oq update`; `None` leaves the stored value alone.
 #[derive(Debug, Default)]
 struct Fields {
@@ -108,6 +149,7 @@ struct Fields {
     choices: Option<Vec<Choice>>,
     rec: Option<String>,
     why: Option<String>,
+    explainer: ExplainerPatch,
     owned_paths: Vec<String>,
 }
 
@@ -121,6 +163,7 @@ impl Fields {
             && self.choices.is_none()
             && self.rec.is_none()
             && self.why.is_none()
+            && matches!(self.explainer, ExplainerPatch::Keep)
     }
 }
 
@@ -137,6 +180,7 @@ struct Question {
     choices: Vec<Choice>,
     rec: String,
     why: String,
+    explainer_json: String,
     created_at: i64,
     updated_at: i64,
 }
@@ -152,6 +196,7 @@ impl Question {
             choices,
             rec,
             why,
+            explainer,
             owned_paths: _,
         } = fields;
         set_trimmed(&mut self.title, title);
@@ -166,46 +211,52 @@ impl Question {
         if let Some(choices) = choices {
             self.choices = choices;
         }
+        match explainer {
+            ExplainerPatch::Keep => {}
+            ExplainerPatch::Set(raw) => self.explainer_json = raw,
+            ExplainerPatch::Clear => self.explainer_json.clear(),
+        }
     }
 
-    /// Check the row and resolve `rec` from a choice label to its key.
+    /// Check the row, resolve `rec` from a choice label to its key, and validate any explainer.
     fn validate(&mut self) -> Result<(), AppError> {
         if self.item_ref.is_empty() || self.title.is_empty() {
             return Err(AppError::Invalid(
                 "oq ref and title must not be empty".into(),
             ));
         }
-        if self.rec.is_empty() {
-            return Ok(());
-        }
-        if self.why.is_empty() {
-            return Err(AppError::Invalid(
-                "--rec needs --why: state in one sentence why you recommend it".into(),
-            ));
-        }
-        if self.choices.is_empty() {
-            return Ok(());
-        }
-        let rec = self.rec.as_str();
-        let key = self
-            .choices
-            .iter()
-            .find(|c| c.key == rec)
-            .or_else(|| {
-                self.choices
+        if !self.rec.is_empty() {
+            if self.why.is_empty() {
+                return Err(AppError::Invalid(
+                    "--rec needs --why: state in one sentence why you recommend it".into(),
+                ));
+            }
+            if !self.choices.is_empty() {
+                let rec = self.rec.as_str();
+                let key = self
+                    .choices
                     .iter()
-                    .find(|c| c.label.eq_ignore_ascii_case(rec))
-            })
-            .map(|c| c.key.clone())
-            .ok_or_else(|| {
-                AppError::Invalid(format!("--rec {rec} matches no choice key or label"))
-            })?;
-        self.rec = key;
+                    .find(|c| c.key == rec)
+                    .or_else(|| {
+                        self.choices
+                            .iter()
+                            .find(|c| c.label.eq_ignore_ascii_case(rec))
+                    })
+                    .map(|c| c.key.clone())
+                    .ok_or_else(|| {
+                        AppError::Invalid(format!("--rec {rec} matches no choice key or label"))
+                    })?;
+                self.rec = key;
+            }
+        }
+        if !self.explainer_json.is_empty() {
+            self.explainer_json = validate_explainer(&self.explainer_json, &self.choices)?;
+        }
         Ok(())
     }
 
     fn to_json(&self) -> Value {
-        json!({
+        let mut out = json!({
             "ref": self.item_ref,
             "task_id": self.task_id,
             "prs": self.prs,
@@ -218,7 +269,14 @@ impl Question {
             "why": self.why,
             "created_at": self.created_at,
             "updated_at": self.updated_at
-        })
+        });
+        if !self.explainer_json.is_empty()
+            && let Ok(explainer) = serde_json::from_str::<Value>(&self.explainer_json)
+            && explainer.is_object()
+        {
+            out["explainer"] = explainer;
+        }
+        out
     }
 }
 
@@ -245,6 +303,7 @@ async fn add(db_path: &str, rest: &[String], now_secs: i64) -> Result<CommandRep
         choices: Vec::new(),
         rec: String::new(),
         why: String::new(),
+        explainer_json: String::new(),
         created_at: now_secs,
         updated_at: now_secs,
     };
@@ -342,6 +401,11 @@ fn parse_fields(options: &[String], cmd: &str) -> Result<Fields, AppError> {
                 fields.choices.get_or_insert_default().extend(parsed);
             }
             "--clear-choices" if cmd == "update" => fields.choices = Some(Vec::new()),
+            "--explainer-json" => {
+                let raw = load_explainer_arg(&take(options, &mut i, flag)?)?;
+                fields.explainer = ExplainerPatch::Set(raw);
+            }
+            "--clear-explainer" if cmd == "update" => fields.explainer = ExplainerPatch::Clear,
             other => {
                 return Err(AppError::Invalid(format!(
                     "unknown oq {cmd} option: {other}"
@@ -535,6 +599,275 @@ fn check_unique_keys(choices: &[Choice]) -> Result<(), AppError> {
     Ok(())
 }
 
+/// Resolve an inline `--explainer-json` value or read UTF-8 JSON from `@path`.
+fn load_explainer_arg(raw: &str) -> Result<String, AppError> {
+    let loaded = if let Some(path) = raw.strip_prefix('@') {
+        let path = path.trim();
+        if path.is_empty() {
+            return Err(AppError::Invalid(
+                "--explainer-json @path requires a file path".into(),
+            ));
+        }
+        let file = std::fs::File::open(path).map_err(|err| {
+            AppError::Invalid(format!(
+                "failed to read --explainer-json file {path}: {err}"
+            ))
+        })?;
+        let limit = u64::try_from(MAX_EXPLAINER_BYTES)
+            .unwrap_or(u64::MAX)
+            .saturating_add(1);
+        let mut buf = Vec::new();
+        file.take(limit).read_to_end(&mut buf).map_err(|err| {
+            AppError::Invalid(format!(
+                "failed to read --explainer-json file {path}: {err}"
+            ))
+        })?;
+        if buf.len() > MAX_EXPLAINER_BYTES {
+            return Err(AppError::Invalid(format!(
+                "--explainer-json file {path} exceeds {MAX_EXPLAINER_BYTES} bytes"
+            )));
+        }
+        String::from_utf8(buf).map_err(|_| {
+            AppError::Invalid(format!("--explainer-json file {path} is not valid UTF-8"))
+        })?
+    } else {
+        raw.to_owned()
+    };
+    if loaded.trim().is_empty() {
+        return Err(AppError::Invalid(
+            "--explainer-json must be a JSON object (use --clear-explainer to remove)".into(),
+        ));
+    }
+    Ok(loaded)
+}
+
+/// Validate a `coord.question_explainer.v1` payload and return its canonical compacted JSON.
+fn validate_explainer(raw: &str, choices: &[Choice]) -> Result<String, AppError> {
+    if raw.len() > MAX_EXPLAINER_BYTES {
+        return Err(AppError::Invalid(format!(
+            "--explainer-json exceeds {MAX_EXPLAINER_BYTES} bytes"
+        )));
+    }
+    let value: Value = serde_json::from_str(raw)
+        .map_err(|err| AppError::Invalid(format!("--explainer-json is not valid JSON: {err}")))?;
+    let Some(obj) = value.as_object() else {
+        return Err(AppError::Invalid(
+            "--explainer-json must be a JSON object".into(),
+        ));
+    };
+    let schema = obj.get("schema").and_then(Value::as_str);
+    if schema != Some(EXPLAINER_SCHEMA) {
+        return Err(AppError::Invalid(format!(
+            "--explainer-json schema must be {EXPLAINER_SCHEMA}"
+        )));
+    }
+    let Some(blocks) = obj.get("blocks").and_then(Value::as_array) else {
+        return Err(AppError::Invalid(
+            "--explainer-json blocks must be a JSON array".into(),
+        ));
+    };
+    if blocks.is_empty() || blocks.len() > MAX_EXPLAINER_BLOCKS {
+        return Err(AppError::Invalid(format!(
+            "--explainer-json blocks must contain 1..={MAX_EXPLAINER_BLOCKS} blocks"
+        )));
+    }
+    if json_container_depth(&value) > MAX_EXPLAINER_DEPTH {
+        return Err(AppError::Invalid(format!(
+            "--explainer-json nesting depth exceeds {MAX_EXPLAINER_DEPTH}"
+        )));
+    }
+    if count_logical_nodes(blocks) > MAX_EXPLAINER_NODES {
+        return Err(AppError::Invalid(format!(
+            "--explainer-json logical node count exceeds {MAX_EXPLAINER_NODES}"
+        )));
+    }
+    for (index, block) in blocks.iter().enumerate() {
+        validate_explainer_block(block, index, choices)?;
+    }
+    validate_file_ids(&value)?;
+    let compact = serde_json::to_string(&value)?;
+    if compact.len() > MAX_EXPLAINER_BYTES {
+        return Err(AppError::Invalid(format!(
+            "--explainer-json exceeds {MAX_EXPLAINER_BYTES} bytes"
+        )));
+    }
+    Ok(compact)
+}
+
+fn validate_explainer_block(
+    block: &Value,
+    index: usize,
+    choices: &[Choice],
+) -> Result<(), AppError> {
+    let Some(obj) = block.as_object() else {
+        return Err(AppError::Invalid(format!(
+            "explainer block {index} must be a JSON object"
+        )));
+    };
+    let Some(block_type) = obj.get("type").and_then(Value::as_str) else {
+        return Err(AppError::Invalid(format!(
+            "explainer block {index} is missing string type"
+        )));
+    };
+    if !EXPLAINER_BLOCK_TYPES.contains(&block_type) {
+        return Err(AppError::Invalid(format!(
+            "explainer block {index} has unknown type: {block_type}"
+        )));
+    }
+    match block_type {
+        "OptionMatrix" => validate_option_matrix(obj, index, choices)?,
+        "FileRef" => require_file_id_field(obj, &format!("explainer block {index} FileRef"))?,
+        "ScreenshotCompare" => {
+            for side in ["before", "after"] {
+                let Some(side_obj) = obj.get(side).and_then(Value::as_object) else {
+                    return Err(AppError::Invalid(format!(
+                        "explainer block {index} ScreenshotCompare.{side} must be an object"
+                    )));
+                };
+                require_file_id_field(
+                    side_obj,
+                    &format!("explainer block {index} ScreenshotCompare.{side}"),
+                )?;
+            }
+        }
+        "BeforeAfter" => {
+            for side in ["before", "after"] {
+                if let Some(side_obj) = obj.get(side).and_then(Value::as_object)
+                    && side_obj.get("kind").and_then(Value::as_str) == Some("screenshot")
+                {
+                    require_file_id_field(
+                        side_obj,
+                        &format!("explainer block {index} BeforeAfter.{side}"),
+                    )?;
+                }
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn validate_option_matrix(
+    block: &Map<String, Value>,
+    index: usize,
+    choices: &[Choice],
+) -> Result<(), AppError> {
+    let Some(options) = block.get("options").and_then(Value::as_array) else {
+        return Err(AppError::Invalid(format!(
+            "explainer block {index} OptionMatrix requires an options array"
+        )));
+    };
+    for (opt_idx, opt) in options.iter().enumerate() {
+        let Some(opt_obj) = opt.as_object() else {
+            return Err(AppError::Invalid(format!(
+                "explainer block {index} OptionMatrix option {opt_idx} must be an object"
+            )));
+        };
+        let Some(raw_key) = opt_obj.get("choiceKey") else {
+            continue;
+        };
+        if raw_key.is_null() {
+            continue;
+        }
+        let Some(key) = raw_key.as_str() else {
+            return Err(AppError::Invalid(format!(
+                "explainer block {index} OptionMatrix option {opt_idx} choiceKey must be a string"
+            )));
+        };
+        if !is_explicit_key(key) {
+            return Err(AppError::Invalid(format!(
+                "explainer block {index} OptionMatrix invalid choiceKey: {key}"
+            )));
+        }
+        if !choices.is_empty()
+            && key != MANUAL_CHOICE_KEY
+            && !choices.iter().any(|choice| choice.key == key)
+        {
+            return Err(AppError::Invalid(format!(
+                "explainer block {index} OptionMatrix choiceKey '{key}' matches no defined choice"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn require_file_id_field(obj: &Map<String, Value>, context: &str) -> Result<(), AppError> {
+    match obj.get("fileId").and_then(Value::as_str) {
+        Some(id) if is_valid_file_id(id) => Ok(()),
+        Some(id) => Err(AppError::Invalid(format!(
+            "{context} has invalid fileId: {id}"
+        ))),
+        None => Err(AppError::Invalid(format!(
+            "{context} is missing string fileId"
+        ))),
+    }
+}
+
+fn validate_file_ids(value: &Value) -> Result<(), AppError> {
+    match value {
+        Value::Array(items) => {
+            for item in items {
+                validate_file_ids(item)?;
+            }
+        }
+        Value::Object(map) => {
+            for (key, val) in map {
+                if key == "fileId" {
+                    let Some(id) = val.as_str() else {
+                        return Err(AppError::Invalid("fileId must be a string".into()));
+                    };
+                    if !is_valid_file_id(id) {
+                        return Err(AppError::Invalid(format!("invalid fileId: {id}")));
+                    }
+                } else {
+                    validate_file_ids(val)?;
+                }
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn is_valid_file_id(id: &str) -> bool {
+    if id.is_empty() || id.len() > MAX_FILE_ID_CHARS || id.contains("..") || id.contains('/') {
+        return false;
+    }
+    let lower = id.to_ascii_lowercase();
+    if lower.starts_with("http:")
+        || lower.starts_with("https:")
+        || lower.starts_with("data:")
+        || lower.starts_with("javascript:")
+    {
+        return false;
+    }
+    let mut bytes = id.bytes();
+    bytes.next().is_some_and(|b| b.is_ascii_alphanumeric())
+        && bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'))
+}
+
+fn json_container_depth(value: &Value) -> usize {
+    match value {
+        Value::Array(items) => 1 + items.iter().map(json_container_depth).max().unwrap_or(0),
+        Value::Object(map) => 1 + map.values().map(json_container_depth).max().unwrap_or(0),
+        _ => 0,
+    }
+}
+
+fn count_logical_nodes(blocks: &[Value]) -> usize {
+    blocks
+        .iter()
+        .map(|block| {
+            let nested: usize = ["items", "nodes", "options", "steps"]
+                .iter()
+                .filter_map(|key| block.get(*key).and_then(Value::as_array))
+                .map(Vec::len)
+                .sum();
+            1 + nested
+        })
+        .sum()
+}
+
 /// Insert or replace one owner question with its full decision content, reopening it.
 async fn add_owner_question_rich(
     conn: &mut SqliteConnection,
@@ -543,12 +876,13 @@ async fn add_owner_question_rich(
     let choices_json = serde_json::to_string(&question.choices)?;
     sqlx::query(
         "INSERT INTO owner_questions \
-           (ref, task_id, prs, title, status, body, kind, choices_json, rec, why, created_at, updated_at) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
+           (ref, task_id, prs, title, status, body, kind, choices_json, rec, why, explainer_json, created_at, updated_at) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
          ON CONFLICT(ref) DO UPDATE SET \
            task_id = excluded.task_id, prs = excluded.prs, title = excluded.title, \
            status = excluded.status, body = excluded.body, kind = excluded.kind, \
            choices_json = excluded.choices_json, rec = excluded.rec, why = excluded.why, \
+           explainer_json = excluded.explainer_json, \
            updated_at = MAX(excluded.updated_at, owner_questions.updated_at + 1)",
     )
     .bind(&question.item_ref)
@@ -561,6 +895,7 @@ async fn add_owner_question_rich(
     .bind(&choices_json)
     .bind(&question.rec)
     .bind(&question.why)
+    .bind(&question.explainer_json)
     .bind(question.created_at)
     .bind(question.updated_at)
     .execute(&mut *conn)
@@ -588,7 +923,7 @@ async fn update_owner_question_rich(
     let choices_json = serde_json::to_string(&question.choices)?;
     sqlx::query(
         "UPDATE owner_questions SET task_id = ?, prs = ?, title = ?, body = ?, kind = ?, \
-           choices_json = ?, rec = ?, why = ?, updated_at = ? WHERE ref = ?",
+           choices_json = ?, rec = ?, why = ?, explainer_json = ?, updated_at = ? WHERE ref = ?",
     )
     .bind(&question.task_id)
     .bind(&question.prs)
@@ -598,6 +933,7 @@ async fn update_owner_question_rich(
     .bind(&choices_json)
     .bind(&question.rec)
     .bind(&question.why)
+    .bind(&question.explainer_json)
     .bind(question.updated_at)
     .bind(&question.item_ref)
     .execute(&mut *conn)
@@ -611,7 +947,7 @@ async fn read_question(
 ) -> Result<Option<Question>, AppError> {
     let row = sqlx::query(
         "SELECT ref, task_id, prs, title, status, body, kind, choices_json, rec, why, \
-         created_at, updated_at FROM owner_questions WHERE ref = ?",
+         explainer_json, created_at, updated_at FROM owner_questions WHERE ref = ?",
     )
     .bind(item_ref)
     .fetch_optional(conn)
@@ -633,6 +969,7 @@ fn question_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<Question, AppError
         choices: serde_json::from_str(&choices_json)?,
         rec: row.get("rec"),
         why: row.get("why"),
+        explainer_json: row.get("explainer_json"),
         created_at: row.get("created_at"),
         updated_at: row.get("updated_at"),
     })
@@ -643,14 +980,23 @@ pub(super) async fn list_owner_questions_rich(
     conn: &mut SqliteConnection,
     filter: OqListFilter,
 ) -> Result<Value, AppError> {
-    let query = match filter {
-        OqListFilter::OpenOnly => sqlx::query(
+    let has_explainer = db::version(conn).await? >= MIN_EXPLAINER_SCHEMA_VERSION;
+    let query = match (filter, has_explainer) {
+        (OqListFilter::OpenOnly, true) => sqlx::query(
             "SELECT ref, task_id, prs, title, status, body, kind, choices_json, rec, why, \
-         created_at, updated_at FROM owner_questions WHERE status = 'open' ORDER BY ref",
+         explainer_json, created_at, updated_at FROM owner_questions WHERE status = 'open' ORDER BY ref",
         ),
-        OqListFilter::All => sqlx::query(
+        (OqListFilter::All, true) => sqlx::query(
             "SELECT ref, task_id, prs, title, status, body, kind, choices_json, rec, why, \
-         created_at, updated_at FROM owner_questions ORDER BY updated_at DESC, ref",
+         explainer_json, created_at, updated_at FROM owner_questions ORDER BY updated_at DESC, ref",
+        ),
+        (OqListFilter::OpenOnly, false) => sqlx::query(
+            "SELECT ref, task_id, prs, title, status, body, kind, choices_json, rec, why, \
+         '' AS explainer_json, created_at, updated_at FROM owner_questions WHERE status = 'open' ORDER BY ref",
+        ),
+        (OqListFilter::All, false) => sqlx::query(
+            "SELECT ref, task_id, prs, title, status, body, kind, choices_json, rec, why, \
+         '' AS explainer_json, created_at, updated_at FROM owner_questions ORDER BY updated_at DESC, ref",
         ),
     };
     let rows = query.fetch_all(conn).await?;
@@ -744,6 +1090,7 @@ mod tests {
             choices: vec![parse_choice_text("go:Ship it").unwrap()],
             rec: "Ship it".into(),
             why: "It is ready".into(),
+            explainer_json: String::new(),
             created_at: 1,
             updated_at: 1,
         };
@@ -751,5 +1098,287 @@ mod tests {
         assert_eq!(question.rec, "go", "a label resolves to its key");
         question.rec = "nope".into();
         assert!(question.validate().is_err());
+    }
+
+    fn t1218m_7_explainer() -> Value {
+        json!({
+            "schema": "coord.question_explainer.v1",
+            "summary": "25 merged PRs wait on main; #3025 Language fix is isolated and reversible.",
+            "blocks": [
+                {
+                    "type": "SummaryCallout",
+                    "tone": "warn",
+                    "title": "Staging hold active on 0.26.4",
+                    "text": "25 merged PRs include 2 schema migrations not yet smoke-tested.",
+                    "badge": "Hold"
+                },
+                {
+                    "type": "OptionMatrix",
+                    "title": "Release path trade-off",
+                    "criteria": [
+                        { "id": "speed", "label": "Time to fix" },
+                        { "id": "risk", "label": "Blast radius" }
+                    ],
+                    "options": [
+                        {
+                            "choiceKey": "hotfix",
+                            "label": "Hotfix #3025 only",
+                            "recommended": true,
+                            "scores": {
+                                "speed": { "text": "Tonight", "tone": "good" },
+                                "risk": { "text": "1 PR, reversible", "tone": "good" }
+                            },
+                            "pros": ["Unblocks Language bug tonight"],
+                            "cons": ["Needs a second cut for 0.26.4"]
+                        },
+                        {
+                            "choiceKey": "cut-all",
+                            "label": "Cut full 0.26.4",
+                            "scores": {
+                                "speed": { "text": "Tomorrow", "tone": "warn" },
+                                "risk": { "text": "25 PRs + 2 migrations", "tone": "risk" }
+                            }
+                        }
+                    ]
+                },
+                {
+                    "type": "BeforeAfter",
+                    "title": "Booking language selector",
+                    "mode": "split",
+                    "before": {
+                        "kind": "wireframe",
+                        "label": "Current",
+                        "heading": "Transfer Booking",
+                        "rows": [
+                            { "label": "Language", "value": "Blank on reload", "tone": "risk" }
+                        ]
+                    },
+                    "after": {
+                        "kind": "wireframe",
+                        "label": "With #3025",
+                        "heading": "Transfer Booking",
+                        "rows": [
+                            { "label": "Language", "value": "Persisted locale", "tone": "good" }
+                        ]
+                    },
+                    "highlights": ["Fixes lost locale selection on mobile reload"]
+                }
+            ]
+        })
+    }
+
+    fn flow_and_evidence_explainer() -> Value {
+        json!({
+            "schema": "coord.question_explainer.v1",
+            "blocks": [
+                {
+                    "type": "FlowDiagram",
+                    "title": "Migration promotion graph",
+                    "direction": "LR",
+                    "defaultSelectedId": "m1",
+                    "nodes": [
+                        {
+                            "id": "m1",
+                            "label": "PR #3021",
+                            "status": "done",
+                            "detail": {
+                                "summary": "Adds nullable column",
+                                "refs": ["#3021"],
+                                "facts": [
+                                    { "key": "Lock", "value": "Metadata only" }
+                                ]
+                            }
+                        },
+                        {
+                            "id": "m2",
+                            "label": "PR #3025",
+                            "status": "current"
+                        }
+                    ],
+                    "edges": [
+                        { "from": "m1", "to": "m2", "label": "requires", "kind": "normal" }
+                    ]
+                },
+                {
+                    "type": "EvidenceDrawer",
+                    "title": "Migration SQL preview",
+                    "items": [
+                        {
+                            "kind": "kv",
+                            "title": "Impact",
+                            "pairs": [
+                                { "key": "Tables", "value": "bookings", "mono": true }
+                            ]
+                        },
+                        {
+                            "kind": "code",
+                            "language": "sql",
+                            "content": "ALTER TABLE bookings ADD COLUMN locale TEXT;"
+                        }
+                    ]
+                }
+            ]
+        })
+    }
+
+    #[test]
+    fn validate_explainer_accepts_realistic_payloads_and_compacts_json() {
+        let choices = vec![
+            parse_choice_text("hotfix:Hotfix #3025").unwrap(),
+            parse_choice_text("cut-all:Cut full 0.26.4").unwrap(),
+        ];
+        let pretty = serde_json::to_string_pretty(&t1218m_7_explainer()).unwrap();
+        let compact = validate_explainer(&pretty, &choices).unwrap();
+        assert!(!compact.contains('\n'), "stored JSON must be compacted");
+        let parsed: Value = serde_json::from_str(&compact).unwrap();
+        assert_eq!(parsed["schema"], EXPLAINER_SCHEMA);
+        assert_eq!(parsed["blocks"].as_array().unwrap().len(), 3);
+
+        let flow_raw = serde_json::to_string_pretty(&flow_and_evidence_explainer()).unwrap();
+        let flow_compact = validate_explainer(&flow_raw, &[]).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&flow_compact).unwrap()["blocks"][0]["type"],
+            "FlowDiagram"
+        );
+    }
+
+    #[test]
+    fn validate_explainer_rejects_oversize_bad_schema_unknown_block_and_bounds() {
+        let big_text = "x".repeat(MAX_EXPLAINER_BYTES);
+        let oversize = json!({
+            "schema": EXPLAINER_SCHEMA,
+            "blocks": [{ "type": "SummaryCallout", "tone": "info", "title": "t", "text": big_text }]
+        })
+        .to_string();
+        assert!(
+            validate_explainer(&oversize, &[])
+                .unwrap_err()
+                .message()
+                .contains("24576")
+        );
+
+        let bad_schema = json!({
+            "schema": "coord.question_explainer.v2",
+            "blocks": [{ "type": "SummaryCallout", "tone": "info", "title": "t", "text": "x" }]
+        })
+        .to_string();
+        assert!(
+            validate_explainer(&bad_schema, &[])
+                .unwrap_err()
+                .message()
+                .contains("schema must be")
+        );
+
+        let bad_block = json!({
+            "schema": EXPLAINER_SCHEMA,
+            "blocks": [{ "type": "RawHtml", "html": "<script>alert(1)</script>" }]
+        })
+        .to_string();
+        assert!(
+            validate_explainer(&bad_block, &[])
+                .unwrap_err()
+                .message()
+                .contains("unknown type: RawHtml")
+        );
+
+        let empty_blocks = json!({ "schema": EXPLAINER_SCHEMA, "blocks": [] }).to_string();
+        assert!(validate_explainer(&empty_blocks, &[]).is_err());
+
+        let too_deep = json!({
+            "schema": EXPLAINER_SCHEMA,
+            "blocks": [{ "type": "SummaryCallout", "extra": [[[[[[["too deep"]]]]]]] }]
+        })
+        .to_string();
+        assert!(
+            validate_explainer(&too_deep, &[])
+                .unwrap_err()
+                .message()
+                .contains("nesting depth")
+        );
+
+        let many_items: Vec<Value> = (0..10).map(|i| json!({"id": i})).collect();
+        let too_many_nodes = json!({
+            "schema": EXPLAINER_SCHEMA,
+            "blocks": [
+                { "type": "RiskList", "items": many_items },
+                { "type": "RiskList", "items": many_items },
+                { "type": "RiskList", "items": many_items },
+                { "type": "RiskList", "items": many_items }
+            ]
+        })
+        .to_string();
+        assert!(
+            validate_explainer(&too_many_nodes, &[])
+                .unwrap_err()
+                .message()
+                .contains("logical node count")
+        );
+    }
+
+    #[test]
+    fn validate_explainer_enforces_file_ids_and_choice_keys() {
+        for bad_id in [
+            "",
+            "http://evil.example/a.png",
+            "https://evil.example/a.png",
+            "data:image/png;base64,AAAA",
+            "data:abc123",
+            "javascript:alert",
+            "../secret.png",
+            "dir/file.png",
+            "has space.png",
+            &"a".repeat(65),
+        ] {
+            let payload = json!({
+                "schema": EXPLAINER_SCHEMA,
+                "blocks": [{ "type": "FileRef", "fileId": bad_id, "label": "Mockup" }]
+            })
+            .to_string();
+            assert!(
+                validate_explainer(&payload, &[]).is_err(),
+                "expected fileId rejection for {bad_id:?}"
+            );
+        }
+
+        let valid_file = json!({
+            "schema": EXPLAINER_SCHEMA,
+            "blocks": [{ "type": "FileRef", "fileId": "handoff:shot_01.png", "label": "Mockup" }]
+        })
+        .to_string();
+        assert!(validate_explainer(&valid_file, &[]).is_ok());
+
+        let choices = vec![parse_choice_text("hotfix:Hotfix").unwrap()];
+        let unknown_key = json!({
+            "schema": EXPLAINER_SCHEMA,
+            "blocks": [{
+                "type": "OptionMatrix",
+                "criteria": [{ "id": "c1", "label": "Risk" }],
+                "options": [
+                    { "choiceKey": "hotfix", "label": "Hotfix", "scores": {} },
+                    { "choiceKey": "nonexistent", "label": "Other", "scores": {} }
+                ]
+            }]
+        })
+        .to_string();
+        assert!(
+            validate_explainer(&unknown_key, &choices)
+                .unwrap_err()
+                .message()
+                .contains("matches no defined choice")
+        );
+
+        let manual_key = json!({
+            "schema": EXPLAINER_SCHEMA,
+            "blocks": [{
+                "type": "OptionMatrix",
+                "criteria": [{ "id": "c1", "label": "Risk" }],
+                "options": [
+                    { "choiceKey": "hotfix", "label": "Hotfix", "scores": {} },
+                    { "choiceKey": "manual", "label": "Custom", "scores": {} }
+                ]
+            }]
+        })
+        .to_string();
+        assert!(validate_explainer(&manual_key, &choices).is_ok());
     }
 }
