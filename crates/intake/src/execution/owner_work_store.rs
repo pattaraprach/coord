@@ -371,16 +371,7 @@ pub(super) async fn evaluate_dropped_owner_work(
     .bind(project)
     .fetch_all(&mut *conn)
     .await?;
-    let mut terminal_task_ids: BTreeSet<String> = BTreeSet::new();
-    let mut task_rows: Vec<&SqliteRow> = Vec::with_capacity(all_task_rows.len());
-    for row in &all_task_rows {
-        let state: String = row.get("state");
-        if is_terminal_task_state(&state) {
-            terminal_task_ids.insert(row.get::<String, _>("id").trim().to_ascii_uppercase());
-        } else {
-            task_rows.push(row);
-        }
-    }
+    let (terminal_task_ids, worker_terminal_tasks, task_rows) = partition_task_rows(&all_task_rows);
     let open_task_ids: BTreeSet<String> = task_rows
         .iter()
         .map(|row| row.get::<String, _>("id").trim().to_ascii_uppercase())
@@ -390,6 +381,7 @@ pub(super) async fn evaluate_dropped_owner_work(
         linked_task_ids: &linked_task_ids,
         open_task_ids: &open_task_ids,
         terminal_task_ids: &terminal_task_ids,
+        worker_terminal_tasks: &worker_terminal_tasks,
         open_oq_refs: &open_oq_refs,
         open_oq_task_ids: &open_oq_task_ids,
         open_oq_texts: &open_oq_texts,
@@ -494,11 +486,15 @@ impl PlaybookRun {
             || self.pr_number.is_some() && self.pr_number == other.pr_number
     }
 
-    fn matches_task(&self, task_id: &str, open_prs: &[u64], who: &str) -> bool {
+    fn matches_task(&self, task_id: &str, open_prs: &[u64], who: &str, title: &str) -> bool {
         (!self.task_id.is_empty() && self.task_id.eq_ignore_ascii_case(task_id))
             || self.pr_number.is_some_and(|n| open_prs.contains(&n))
-            || (is_worker_label(&self.worker)
-                && identifier_tokens(who).any(|tok| tok.eq_ignore_ascii_case(&self.worker)))
+            || primary_worker_code(&self.worker).is_some_and(|code| {
+                worker_code_tokens(who)
+                    .into_iter()
+                    .chain(worker_code_tokens(title))
+                    .any(|tok| tok == code)
+            })
     }
 
     fn is_fresh_active(&self, now_secs: i64) -> bool {
@@ -507,19 +503,65 @@ impl PlaybookRun {
     }
 }
 
-/// Worker labels such as `WTRLANG1`, `WREQ1`, `WMF6`, `WARCH1c` (letters plus at least one digit).
+/// Worker labels such as `WTRLANG1`, `WREQ1`, `WMF6`, `WARCH1c` (letters plus digit, not `W<digits>`).
 fn is_worker_label(raw: &str) -> bool {
     raw.len() >= 3
+        && raw.as_bytes()[0].is_ascii_alphabetic()
         && raw
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
         && raw.bytes().any(|b| b.is_ascii_digit())
-        && raw.bytes().any(|b| b.is_ascii_alphabetic())
+        && !is_valid_work_id(raw)
 }
 
-fn identifier_tokens(text: &str) -> impl Iterator<Item = &str> {
-    text.split(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_' && c != '.')
-        .filter(|tok| !tok.is_empty())
+fn primary_worker_code(worker: &str) -> Option<String> {
+    worker
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_')
+        .find(|tok| is_worker_label(tok))
+        .map(str::to_ascii_uppercase)
+}
+
+fn worker_code_tokens(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for raw in text.split(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_') {
+        if is_worker_label(raw) {
+            out.push(raw.to_ascii_uppercase());
+        }
+        if raw.contains(['-', '_']) {
+            for part in raw.split(['-', '_']) {
+                if is_worker_label(part) {
+                    out.push(part.to_ascii_uppercase());
+                }
+            }
+        }
+    }
+    out
+}
+
+fn partition_task_rows(
+    all_rows: &[SqliteRow],
+) -> (BTreeSet<String>, BTreeMap<String, String>, Vec<&SqliteRow>) {
+    let mut terminal_ids = BTreeSet::new();
+    let mut worker_terminal = BTreeMap::new();
+    let mut open_rows = Vec::with_capacity(all_rows.len());
+    for row in all_rows {
+        let state: String = row.get("state");
+        if is_terminal_task_state(&state) {
+            let id = row.get::<String, _>("id").trim().to_ascii_uppercase();
+            let who: String = row.get("who");
+            let title: String = row.get("title");
+            for tok in worker_code_tokens(&who)
+                .into_iter()
+                .chain(worker_code_tokens(&title))
+            {
+                worker_terminal.entry(tok).or_insert_with(|| id.clone());
+            }
+            terminal_ids.insert(id);
+        } else {
+            open_rows.push(row);
+        }
+    }
+    (terminal_ids, worker_terminal, open_rows)
 }
 
 async fn load_recent_playbook_runs(
@@ -568,6 +610,7 @@ struct WatchContext<'a> {
     linked_task_ids: &'a BTreeSet<String>,
     open_task_ids: &'a BTreeSet<String>,
     terminal_task_ids: &'a BTreeSet<String>,
+    worker_terminal_tasks: &'a BTreeMap<String, String>,
     open_oq_refs: &'a BTreeSet<String>,
     open_oq_task_ids: &'a BTreeSet<String>,
     open_oq_texts: &'a [String],
@@ -657,7 +700,7 @@ fn build_watch_input(row: &SqliteRow, ctx: &WatchContext<'_>) -> Option<WatchCan
         .get(&task_id)
         .map_or((None, ""), |(ts, txt)| (*ts, txt.as_str()));
 
-    let (live_run_secs, failed_latest) = playbook_signals(ctx, &self_id, open_prs, &who);
+    let (live_run_secs, failed_latest) = playbook_signals(ctx, &self_id, open_prs, &who, &title);
 
     let touched_secs = parse_iso_utc_millis(touched.trim()).map(|ms| ms / 1_000);
     let push_secs = ctx.evidence.latest_push_by_task.get(&task_id).copied();
@@ -673,25 +716,6 @@ fn build_watch_input(row: &SqliteRow, ctx: &WatchContext<'_>) -> Option<WatchCan
         return None;
     }
 
-    let is_fresh_activity = last_activity_secs
-        .is_some_and(|ts| ctx.now_secs.saturating_sub(ts) < DROPPED_OWNER_WORK_STALE_SECS);
-    let worker = if live_run_secs.is_some()
-        || ctx.external_started_tasks.contains(&task_id)
-        || (is_fresh_activity && has_external_sandbox_worker(&who))
-    {
-        WorkerPresence::Live
-    } else {
-        match_live_worker(&who, open_prs, ctx.live_labels, ctx.live_id_prefixes)
-    };
-    let wait_target = evaluate_wait_target_status(
-        &state,
-        &waits,
-        ctx.open_task_ids,
-        &ctx.evidence.open_pr_numbers,
-        &ctx.evidence.open_pr_branches,
-        last_activity_secs,
-        ctx.now_secs,
-    );
     let owner_question = match_open_owner_question(
         &task_id,
         &waits,
@@ -701,8 +725,31 @@ fn build_watch_input(row: &SqliteRow, ctx: &WatchContext<'_>) -> Option<WatchCan
         ctx.open_oq_task_ids,
         ctx.open_oq_texts,
     );
-
     let force_flag = is_waiting_owner && failed_latest.is_some();
+    // A task explicitly parked on an open owner question is waiting on the owner, not dropped work
+    // (unless it was parked in waiting-owner right after a failed playbook).
+    if owner_question == OwnerQuestionPresence::Open && !force_flag {
+        return None;
+    }
+
+    let worker = resolve_worker_presence(
+        ctx,
+        &task_id,
+        &who,
+        open_prs,
+        live_run_secs,
+        last_activity_secs,
+    );
+    let wait_target = evaluate_wait_target_status(
+        &state,
+        &waits,
+        ctx.open_task_ids,
+        &ctx.evidence.open_pr_numbers,
+        &ctx.evidence.open_pr_branches,
+        last_activity_secs,
+        ctx.now_secs,
+    );
+
     let reason_prefix = reason_prefix(
         &state_lower,
         failed_latest,
@@ -726,6 +773,26 @@ fn build_watch_input(row: &SqliteRow, ctx: &WatchContext<'_>) -> Option<WatchCan
         reason_prefix,
         force_flag,
     })
+}
+
+fn resolve_worker_presence(
+    ctx: &WatchContext<'_>,
+    task_id: &str,
+    who: &str,
+    open_prs: &[u64],
+    live_run_secs: Option<i64>,
+    last_activity_secs: Option<i64>,
+) -> WorkerPresence {
+    let is_fresh_activity = last_activity_secs
+        .is_some_and(|ts| ctx.now_secs.saturating_sub(ts) < DROPPED_OWNER_WORK_STALE_SECS);
+    if live_run_secs.is_some()
+        || ctx.external_started_tasks.contains(task_id)
+        || (is_fresh_activity && has_external_sandbox_worker(who))
+    {
+        WorkerPresence::Live
+    } else {
+        match_live_worker(who, open_prs, ctx.live_labels, ctx.live_id_prefixes)
+    }
 }
 
 /// Whether `waits` or the latest note names a still-open blocker, or parks the task on staging.
@@ -752,20 +819,24 @@ fn playbook_signals<'a>(
     self_id: &str,
     open_prs: &[u64],
     who: &str,
+    title: &str,
 ) -> (Option<i64>, Option<&'a PlaybookRun>) {
     let playbooks: &'a [PlaybookRun] = ctx.playbooks;
     let matched = || {
         playbooks
             .iter()
-            .filter(move |run| run.matches_task(self_id, open_prs, who))
+            .filter(move |run| run.matches_task(self_id, open_prs, who, title))
     };
     let live_run_secs = matched()
         .filter(|run| run.is_fresh_active(ctx.now_secs))
         .map(|run| run.updated_at)
         .max();
-    let failed_latest = matched()
-        .max_by_key(|run| run.updated_at)
-        .filter(|run| run.status == PlaybookStatus::Failed);
+    let failed_latest = matched().max_by_key(|run| run.updated_at).filter(|run| {
+        run.status == PlaybookStatus::Failed
+            && !run
+                .pr_number
+                .is_some_and(|n| ctx.is_closed_ref(&WaitRef::Pr(n)))
+    });
     (live_run_secs, failed_latest)
 }
 
@@ -839,6 +910,7 @@ fn sharpen_owner_findings(findings: &mut Vec<CoordinatorFinding>, candidates: &[
 /// Open task fields needed to attribute a failed playbook run to its task.
 struct TaskBrief<'a> {
     id: String,
+    title: String,
     who: String,
     open_prs: &'a [u64],
 }
@@ -852,9 +924,68 @@ impl<'a> TaskBrief<'a> {
             .map_or(&[][..], Vec::as_slice);
         Self {
             id: id.trim().to_ascii_uppercase(),
+            title: row.get("title"),
             who: row.get("who"),
             open_prs,
         }
+    }
+}
+
+struct ResolvedRunTargets<'a> {
+    open_task: Option<&'a TaskBrief<'a>>,
+    task_id: String,
+    pr_number: Option<u64>,
+}
+
+fn resolve_failed_run_targets<'a>(
+    run: &PlaybookRun,
+    tasks: &'a [TaskBrief<'a>],
+    ctx: &WatchContext<'_>,
+) -> ResolvedRunTargets<'a> {
+    let open_task = tasks
+        .iter()
+        .find(|t| run.matches_task(&t.id, t.open_prs, &t.who, &t.title));
+    let worker_code = primary_worker_code(&run.worker);
+
+    let mut pr_number = run.pr_number;
+    if pr_number.is_none()
+        && let Some(code) = worker_code.as_deref()
+    {
+        pr_number = ctx
+            .evidence
+            .worker_open_prs
+            .get(code)
+            .and_then(|nums| nums.first().copied())
+            .or_else(|| {
+                ctx.evidence
+                    .worker_closed_prs
+                    .get(code)
+                    .and_then(|nums| nums.first().copied())
+            });
+    }
+
+    let mut task_id = run.task_id.clone();
+    if task_id.is_empty()
+        && let Some(pr) = pr_number
+        && let Some(mapped) = ctx.evidence.pr_task_by_number.get(&pr)
+    {
+        task_id.clone_from(mapped);
+    }
+    if task_id.is_empty()
+        && let Some(t) = open_task
+    {
+        task_id.clone_from(&t.id);
+    }
+    if task_id.is_empty()
+        && let Some(code) = worker_code.as_deref()
+        && let Some(mapped) = ctx.worker_terminal_tasks.get(code)
+    {
+        task_id.clone_from(mapped);
+    }
+    ResolvedRunTargets {
+        open_task,
+        task_id,
+        pr_number,
     }
 }
 
@@ -877,11 +1008,10 @@ fn check_failed_playbooks(
         if superseded {
             continue;
         }
-        let task = tasks
-            .iter()
-            .find(|t| run.matches_task(&t.id, t.open_prs, &t.who));
-        let task_closed = !run.task_id.is_empty() && ctx.terminal_task_ids.contains(&run.task_id);
-        let pr_closed = run
+        let resolved = resolve_failed_run_targets(run, tasks, ctx);
+        let task_closed =
+            !resolved.task_id.is_empty() && ctx.terminal_task_ids.contains(&resolved.task_id);
+        let pr_closed = resolved
             .pr_number
             .is_some_and(|n| ctx.is_closed_ref(&WaitRef::Pr(n)));
         if task_closed || pr_closed {
@@ -890,23 +1020,25 @@ fn check_failed_playbooks(
         let worker_live = (!run.worker.is_empty()
             && (ctx.live_labels.contains(&run.worker)
                 || ctx.live_id_prefixes.contains(&run.worker)))
-            || run.pr_number.is_some_and(|n| {
+            || resolved.pr_number.is_some_and(|n| {
                 match_live_worker("", &[n], ctx.live_labels, ctx.live_id_prefixes)
                     == WorkerPresence::Live
             })
-            || task.is_some_and(|t| {
+            || resolved.open_task.is_some_and(|t| {
                 match_live_worker(&t.who, t.open_prs, ctx.live_labels, ctx.live_id_prefixes)
                     == WorkerPresence::Live
             });
         if worker_live {
             continue;
         }
-        let task_label = if run.task_id.is_empty() {
-            task.map_or_else(|| "no linked task".to_owned(), |t| t.id.clone())
+        let task_label = if resolved.task_id.is_empty() {
+            "no linked task".to_owned()
         } else {
-            run.task_id.clone()
+            resolved.task_id
         };
-        let pr_label = run.pr_number.map_or_else(String::new, |n| format!(" #{n}"));
+        let pr_label = resolved
+            .pr_number
+            .map_or_else(String::new, |n| format!(" #{n}"));
         let class = if run.failure_class.is_empty() {
             "unknown"
         } else {
@@ -1130,6 +1262,9 @@ struct TaskEvidence {
     open_pr_numbers: BTreeSet<u64>,
     closed_pr_numbers: BTreeSet<u64>,
     open_pr_branches: Vec<String>,
+    pr_task_by_number: BTreeMap<u64, String>,
+    worker_open_prs: BTreeMap<String, Vec<u64>>,
+    worker_closed_prs: BTreeMap<String, Vec<u64>>,
 }
 
 async fn load_task_evidence(
@@ -1155,26 +1290,46 @@ async fn load_task_evidence(
     }
 
     let pr_rows = sqlx::query(
-        "SELECT n, task, state, pushed, branch
+        "SELECT n, task, title, state, pushed, branch, live
          FROM tracker_prs
-         WHERE project = ?",
+         WHERE project = ?
+         ORDER BY n DESC",
     )
     .bind(project)
     .fetch_all(&mut *conn)
     .await?;
+    Ok(index_pr_rows(latest_note_by_task, pr_rows))
+}
+
+fn index_pr_rows(
+    latest_note_by_task: BTreeMap<String, (Option<i64>, String)>,
+    pr_rows: Vec<SqliteRow>,
+) -> TaskEvidence {
     let mut open_prs_by_task: BTreeMap<String, Vec<u64>> = BTreeMap::new();
     let mut latest_push_by_task: BTreeMap<String, i64> = BTreeMap::new();
     let mut open_pr_numbers: BTreeSet<u64> = BTreeSet::new();
     let mut closed_pr_numbers: BTreeSet<u64> = BTreeSet::new();
     let mut open_pr_branches: Vec<String> = Vec::new();
+    let mut pr_task_by_number: BTreeMap<u64, String> = BTreeMap::new();
+    let mut worker_open_prs: BTreeMap<String, Vec<u64>> = BTreeMap::new();
+    let mut worker_closed_prs: BTreeMap<String, Vec<u64>> = BTreeMap::new();
     for row in pr_rows {
         let task_id: String = row.get("task");
         let pr_n: i64 = row.get("n");
+        let title: String = row.get("title");
         let state: String = row.get("state");
         let pushed: String = row.get("pushed");
         let branch: String = row.get("branch");
-        if state.eq_ignore_ascii_case("open") {
-            if let Ok(num) = u64::try_from(pr_n) {
+        let live: String = row.get("live");
+        let is_open = state.eq_ignore_ascii_case("open") && live.trim().is_empty();
+        if let Ok(num) = u64::try_from(pr_n)
+            && num > 0
+        {
+            let task_upper = task_id.trim().to_ascii_uppercase();
+            if !task_upper.is_empty() {
+                pr_task_by_number.entry(num).or_insert(task_upper);
+            }
+            if is_open {
                 open_pr_numbers.insert(num);
                 if !task_id.is_empty() {
                     open_prs_by_task
@@ -1182,13 +1337,29 @@ async fn load_task_evidence(
                         .or_default()
                         .push(num);
                 }
+            } else {
+                closed_pr_numbers.insert(num);
             }
+            let target_map = if is_open {
+                &mut worker_open_prs
+            } else {
+                &mut worker_closed_prs
+            };
+            for tok in worker_code_tokens(&branch)
+                .into_iter()
+                .chain(worker_code_tokens(&title))
+            {
+                let entry = target_map.entry(tok).or_default();
+                if !entry.contains(&num) {
+                    entry.push(num);
+                }
+            }
+        }
+        if is_open {
             let trimmed_branch = branch.trim();
             if !trimmed_branch.is_empty() {
                 open_pr_branches.push(trimmed_branch.to_ascii_lowercase());
             }
-        } else if let Ok(num) = u64::try_from(pr_n) {
-            closed_pr_numbers.insert(num);
         }
         if !task_id.is_empty()
             && let Some(ms) = parse_iso_utc_millis(pushed.trim())
@@ -1201,14 +1372,17 @@ async fn load_task_evidence(
         }
     }
 
-    Ok(TaskEvidence {
+    TaskEvidence {
         latest_note_by_task,
         open_prs_by_task,
         latest_push_by_task,
         open_pr_numbers,
         closed_pr_numbers,
         open_pr_branches,
-    })
+        pr_task_by_number,
+        worker_open_prs,
+        worker_closed_prs,
+    }
 }
 
 /// Append one task note in `tracker_task_notes` natively.

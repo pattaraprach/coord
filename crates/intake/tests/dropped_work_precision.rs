@@ -610,3 +610,154 @@ async fn work_blocked_on_open_targets_is_quiet_but_resolved_blockers_still_fire(
         "{found_ids:?}"
     );
 }
+
+#[tokio::test]
+async fn failed_playbook_matching_shipped_worker_task_or_pr_is_suppressed() {
+    let dir = tempdir().expect("tempdir");
+    let db_path = dir.path().join("coord.sqlite");
+    let db = db_path.to_str().expect("db path");
+    let monitor = dir.path().join("monitor.json");
+    sync_board(
+        db,
+        &json!([
+            task(
+                "W1501",
+                "Translate languages",
+                "live",
+                "WTRLANG1 backend",
+                "",
+                FRESH
+            ),
+            task("W1610", "Open failure", "building", "WOPEN1", "", FRESH),
+        ]),
+        &json!([
+            {
+                "n": 3025,
+                "task": "W1501",
+                "title": "Translate languages",
+                "branch": "feat/wtrlang1-i18n",
+                "state": "merged",
+                "live": "0.26.4"
+            },
+            {
+                "n": 3024,
+                "task": "",
+                "title": "WCARD1 card polish",
+                "branch": "feat/cards",
+                "state": "merged",
+                "live": "0.26.3"
+            },
+            {
+                "n": 3060,
+                "task": "W1610",
+                "title": "Open failure PR",
+                "branch": "feat/wopen1-fix",
+                "state": "open"
+            }
+        ]),
+    )
+    .await;
+    insert_runs(
+        db,
+        &[
+            (
+                "run_trlang1",
+                "WTRLANG1",
+                "",
+                None,
+                "failed",
+                "ci",
+                "ci",
+                600,
+            ),
+            (
+                "run_card1",
+                "WCARD1",
+                "",
+                None,
+                "failed",
+                "enqueue",
+                "infra",
+                600,
+            ),
+            ("run_open1", "WOPEN1", "", None, "failed", "ci", "test", 600),
+        ],
+    )
+    .await;
+    write_monitor(&monitor, &[]);
+
+    let found = findings(db, &monitor).await;
+    let found_ids = ids(&found);
+    assert!(
+        !found_ids.iter().any(|id| id.contains("run_trlang1")),
+        "shipped WTRLANG1 must be suppressed: {found_ids:?}"
+    );
+    assert!(
+        !found_ids.iter().any(|id| id.contains("run_card1")),
+        "shipped WCARD1 must be suppressed: {found_ids:?}"
+    );
+    let open_reason = reason(&found, "playbook-failed/run_open1/ci");
+    assert!(open_reason.contains("W1610"), "{open_reason}");
+    assert!(open_reason.contains("#3060"), "{open_reason}");
+}
+
+#[tokio::test]
+async fn task_with_open_owner_question_later_is_suppressed_from_dropped_owner_work() {
+    let dir = tempdir().expect("tempdir");
+    let db_path = dir.path().join("coord.sqlite");
+    let db = db_path.to_str().expect("db path");
+    let monitor = dir.path().join("monitor.json");
+    sync_board(
+        db,
+        &json!([
+            task(
+                "W112",
+                "Rotate keys later",
+                "waiting-owner",
+                "main",
+                "",
+                TWO_DAYS_AGO
+            ),
+            task(
+                "W113",
+                "Closed question control",
+                "waiting-owner",
+                "main",
+                "",
+                TWO_DAYS_AGO
+            ),
+        ]),
+        &json!([]),
+    )
+    .await;
+    import_owner_work(db, &["W112", "W113"], &json!([]), &json!([])).await;
+
+    let mut conn = sqlx::SqliteConnection::connect(&format!("sqlite://{db}"))
+        .await
+        .expect("connect sqlite");
+    sqlx::query(
+        "INSERT INTO owner_questions \
+         (ref, task_id, prs, title, status, kind, created_at, updated_at) \
+         VALUES ('T1217M.15', 'W112', '', 'Park W112 for later?', 'open', 'later', ?, ?), \
+                ('T1217M.16', 'W113', '', 'Already closed?', 'closed', 'later', ?, ?)",
+    )
+    .bind(NOW - 3_600)
+    .bind(NOW - 3_600)
+    .bind(NOW - 3_600)
+    .bind(NOW - 3_600)
+    .execute(&mut conn)
+    .await
+    .expect("insert owner_questions");
+    write_monitor(&monitor, &[]);
+
+    let found = findings(db, &monitor).await;
+    let found_ids = ids(&found);
+    assert!(
+        !found_ids.contains(&"dropped-owner-work/W112"),
+        "task parked on open oq item must not fire: {found_ids:?}"
+    );
+    assert!(
+        found_ids.contains(&"dropped-owner-work/W113"),
+        "closed oq item must not suppress dropped-owner-work: {found_ids:?}"
+    );
+}
