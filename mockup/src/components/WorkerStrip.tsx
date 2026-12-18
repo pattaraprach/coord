@@ -95,8 +95,11 @@ export function WorkerStrip({ data, now }: { data: Snapshot; now: number }) {
         <ul className="divide-y">
           {[...running, ...other, ...idle].map((worker) => (
             <li key={worker.host + worker.id} className="flex min-w-0 items-center gap-3 py-2.5">
-              {worker.status === "running" && <WorkerIcon state="running" label={worker.phase} />}
-              {worker.status === "idle" && <WorkerIcon state="held" label="Idle" />}
+              {worker.status === "running" ? (
+                <WorkerIcon state="running" label={worker.phase} />
+              ) : (
+                <WorkerIcon state="held" label={worker.phase} />
+              )}
               <span className="min-w-0 flex-1 space-y-0.5">
                 <span className="block text-sm font-medium leading-snug [overflow-wrap:anywhere]">
                   {worker.headline}

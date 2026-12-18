@@ -66,6 +66,7 @@ struct AppState {
     train: TrainReader,
     artifacts: ArtifactStore,
     question_events: QuestionEventBus,
+    live_presence: Option<Arc<coord_intake::LivePresenceStore>>,
 }
 
 /// The built owner UI, held as shared bytes with a content hash so reloads revalidate
@@ -115,6 +116,7 @@ struct BoardCache {
 
 struct CachedBoard {
     generation: u64,
+    presence_version: Option<u64>,
     inputs: Vec<FileStamp>,
     built: Instant,
     body: Bytes,
@@ -208,13 +210,14 @@ pub(crate) async fn serve_with_listener<F>(
 where
     F: Future<Output = ()> + Send + 'static,
 {
-    serve_with_listener_and_bus(listener, config, QuestionEventBus::new(), shutdown).await
+    serve_with_listener_and_bus(listener, config, QuestionEventBus::new(), None, shutdown).await
 }
 
 pub(crate) async fn serve_with_listener_and_bus<F>(
     listener: TcpListener,
     config: ServeConfig,
     question_events: QuestionEventBus,
+    live_presence: Option<Arc<coord_intake::LivePresenceStore>>,
     shutdown: F,
 ) -> io::Result<ExitCode>
 where
@@ -259,6 +262,7 @@ where
         train: TrainReader::from_env(),
         artifacts,
         question_events,
+        live_presence,
     });
     axum::serve(
         listener,
@@ -592,6 +596,15 @@ fn board_shell(state: &AppState, request_headers: &HeaderMap) -> Response {
 /// `GET /api/board`: serve the cached snapshot when still valid, otherwise rebuild it.
 async fn board_snapshot(state: &AppState) -> Response {
     let mut slot = state.board_cache.slot.lock().await;
+    let now_secs = now_unix_secs();
+    let (presence_version, presence_snapshot) = match state.live_presence.as_deref() {
+        Some(store) => {
+            let _ = store.expire_stale(now_secs);
+            let (ver, snap) = store.snapshot_with_version(now_secs);
+            (Some(ver), Some(snap))
+        }
+        None => (None, None),
+    };
     let generation = state.board_cache.generation.load(Ordering::Acquire);
     let inputs = stamp_files(&view::board_input_paths(
         &state.db_path,
@@ -599,6 +612,7 @@ async fn board_snapshot(state: &AppState) -> Response {
     ));
     if let Some(cached) = slot.as_ref().filter(|cached| {
         cached.generation == generation
+            && cached.presence_version == presence_version
             && cached.inputs == inputs
             && cached.built.elapsed() < BOARD_CACHE_TTL
     }) {
@@ -610,14 +624,21 @@ async fn board_snapshot(state: &AppState) -> Response {
         return reply_to_http(&board_reply);
     }
     let base: Value = serde_json::from_str(board_reply.json()).unwrap_or_else(|_| json!({}));
-    let enriched =
-        view::enrich_board(&state.db_path, state.monitor_json_path.as_deref(), base).await;
+    let enriched = view::enrich_board_with_presence(
+        &state.db_path,
+        state.monitor_json_path.as_deref(),
+        base,
+        presence_snapshot.as_ref(),
+        now_secs,
+    )
+    .await;
     let Ok(body) = serde_json::to_vec(&enriched).map(Bytes::from) else {
         *slot = None;
         return json_response(StatusCode::INTERNAL_SERVER_ERROR, json!({}));
     };
     *slot = Some(CachedBoard {
         generation,
+        presence_version,
         inputs,
         built: Instant::now(),
         body: body.clone(),
@@ -1405,6 +1426,7 @@ mod tests {
             train: TrainReader::from_env(),
             artifacts: ArtifactStore::from_env(),
             question_events: QuestionEventBus::new(),
+            live_presence: None,
         };
 
         let make_req = |host: &str, ts_users: &[&str]| {

@@ -745,16 +745,30 @@ pub async fn watch<Sink>(config: WatchConfig, on_cycle: Sink) -> Reply
 where
     Sink: FnMut(&Value),
 {
+    watch_with_presence(config, None, on_cycle).await
+}
+
+/// Run the production native Rust monitor sharing a caller-owned [`LivePresenceStore`], so
+/// `coord run` feeds the exact same live Paseo WebSocket presence to both `staff-status.json`
+/// and the Owner Board HTTP server (`/api/board`).
+pub async fn watch_with_presence<Sink>(
+    config: WatchConfig,
+    shared_presence: Option<Arc<LivePresenceStore>>,
+    on_cycle: Sink,
+) -> Reply
+where
+    Sink: FnMut(&Value),
+{
     let client = GhCliClient;
     let snapshot_path = config
         .staff_snapshot_path
         .as_deref()
         .map(str::trim)
         .filter(|p| !p.is_empty());
-    let live_presence = match (config.mode, snapshot_path) {
-        (WatchMode::Continuous { .. }, Some(_)) if config.paseo_port > 0 => {
-            Some(Arc::new(LivePresenceStore::new()))
-        }
+    let continuous = matches!(config.mode, WatchMode::Continuous { .. });
+    let live_presence = match (continuous, shared_presence, snapshot_path) {
+        (true, Some(store), _) if config.paseo_port > 0 => Some(store),
+        (true, None, Some(_)) if config.paseo_port > 0 => Some(Arc::new(LivePresenceStore::new())),
         _ => None,
     };
     let loop_fut = run_watch_loop_inner(
@@ -765,28 +779,42 @@ where
         tokio::time::sleep,
         on_cycle,
     );
-    let result = match (config.mode, snapshot_path) {
-        (WatchMode::Continuous { .. }, Some(path)) => {
+    let result = match (continuous, snapshot_path, live_presence.as_ref()) {
+        (true, Some(path), Some(store)) => {
             let refresh_fut = run_staff_snapshot_refresh_loop(
                 &config.db_path,
                 path,
                 Duration::from_secs(STAFF_SNAPSHOT_REFRESH_SECS),
                 Duration::from_secs(STAFF_LIVE_PRESENCE_DEBOUNCE_SECS),
-                live_presence.as_ref().map(Arc::clone),
+                Some(Arc::clone(store)),
                 crate::unix_seconds,
             );
-            if let Some(store) = live_presence.as_ref().map(Arc::clone) {
-                let subscriber_fut = run_live_presence_subscriber(config.paseo_port, store);
-                tokio::select! {
-                    res = loop_fut => res,
-                    () = refresh_fut => unreachable!("staff snapshot refresh loop never terminates on its own"),
-                    () = subscriber_fut => unreachable!("live presence subscriber never terminates on its own"),
-                }
-            } else {
-                tokio::select! {
-                    res = loop_fut => res,
-                    () = refresh_fut => unreachable!("staff snapshot refresh loop never terminates on its own"),
-                }
+            let subscriber_fut = run_live_presence_subscriber(config.paseo_port, Arc::clone(store));
+            tokio::select! {
+                res = loop_fut => res,
+                () = refresh_fut => unreachable!("staff snapshot refresh loop never terminates on its own"),
+                () = subscriber_fut => unreachable!("live presence subscriber never terminates on its own"),
+            }
+        }
+        (true, Some(path), None) => {
+            let refresh_fut = run_staff_snapshot_refresh_loop(
+                &config.db_path,
+                path,
+                Duration::from_secs(STAFF_SNAPSHOT_REFRESH_SECS),
+                Duration::from_secs(STAFF_LIVE_PRESENCE_DEBOUNCE_SECS),
+                None,
+                crate::unix_seconds,
+            );
+            tokio::select! {
+                res = loop_fut => res,
+                () = refresh_fut => unreachable!("staff snapshot refresh loop never terminates on its own"),
+            }
+        }
+        (true, None, Some(store)) => {
+            let subscriber_fut = run_live_presence_subscriber(config.paseo_port, Arc::clone(store));
+            tokio::select! {
+                res = loop_fut => res,
+                () = subscriber_fut => unreachable!("live presence subscriber never terminates on its own"),
             }
         }
         _ => loop_fut.await,

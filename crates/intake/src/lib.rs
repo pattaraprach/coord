@@ -16,6 +16,7 @@ mod execution;
 pub use execution::ledger_bus;
 pub use execution::mockup_sync;
 pub use execution::oq_rich;
+pub use execution::worker_roster;
 pub use execution::{
     AnswerDeliveryConfig, AnswerMessage, AnswerTransport, DEFAULT_ANSWER_RETRY_COOLDOWN_SECS,
     OWNER_API_NOTICE_TOKEN, PaseoAnswerTransport, deliver_pending_answers,
@@ -33,7 +34,8 @@ pub use execution::{
     publish_staff_snapshot, publish_summary, record_answer_notice, record_missed_slot, rotation,
     run_watch_cycle_with_client, run_watch_loop_with_client, save_briefing_snapshot,
     search_briefings, set_summary_read, staff_copy_list, staff_copy_set, staff_status,
-    sync_github_workboard_with_client, upsert_release_history_batch, watch, work_cli,
+    staff_status_with_presence, sync_github_workboard_with_client, upsert_release_history_batch,
+    watch, watch_with_presence, work_cli,
 };
 mod fault;
 mod messaging;

@@ -11,6 +11,7 @@ use std::ffi::OsString;
 use std::io::{self, IsTerminal as _, Write};
 use std::path::Path;
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use clap::{Arg, ArgAction, ArgGroup, ArgMatches, Command as ClapCommand, value_parser};
 
@@ -809,21 +810,31 @@ async fn run_unified_with_watch(
     watch_config: coord_intake::WatchConfig,
 ) -> io::Result<ExitCode> {
     let question_events = owner::sse::QuestionEventBus::new();
+    let live_presence = Arc::new(coord_intake::LivePresenceStore::new());
     let server_bus = question_events.clone();
+    let server_presence = Arc::clone(&live_presence);
     let watch_bus = question_events.clone();
+    let watch_presence = Arc::clone(&live_presence);
     let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
     let mut server_task = tokio::spawn(async move {
-        http_server::serve_with_listener_and_bus(listener, serve_config, server_bus, async move {
-            let _ = shutdown_rx.await;
-        })
+        http_server::serve_with_listener_and_bus(
+            listener,
+            serve_config,
+            server_bus,
+            Some(server_presence),
+            async move {
+                let _ = shutdown_rx.await;
+            },
+        )
         .await
     });
 
     let stop = {
-        let watch_fut = coord_intake::watch(watch_config, move |cycle| {
-            let _ = writeln!(io::stdout().lock(), "{cycle}");
-            watch_bus.notify_refresh();
-        });
+        let watch_fut =
+            coord_intake::watch_with_presence(watch_config, Some(watch_presence), move |cycle| {
+                let _ = writeln!(io::stdout().lock(), "{cycle}");
+                watch_bus.notify_refresh();
+            });
         tokio::pin!(watch_fut);
         tokio::select! {
             () = http_server::shutdown_signal() => UnifiedStop::Signal,

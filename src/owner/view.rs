@@ -8,8 +8,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
+use coord_intake::{
+    LivePresenceSnapshot,
+    worker_roster::{self, ResolvedWorker, ResolvedWorkerRoster, WORKER_FRESH_SECS},
+};
 use serde_json::{Map, Value, json};
 
 const HOUR_MS: i64 = 3_600_000;
@@ -17,7 +20,6 @@ const DAY_MS: i64 = 24 * HOUR_MS;
 const BANGKOK_OFFSET_MS: i64 = 7 * HOUR_MS;
 const BRIEFING_HOURS: [i64; 3] = [6, 12, 21];
 const RECENT_BRIEFINGS_LIMIT: usize = 8;
-const WORKER_FRESH_SECS: i64 = 120;
 const MONITOR_STALE_SECS: i64 = 180;
 const CI_STALE_SECS: i64 = 180;
 const CI_HISTORY_WINDOW_SECS: i64 = 35 * 60;
@@ -64,13 +66,16 @@ struct LoadedBriefing {
     freshness_error: Option<String>,
 }
 
-/// Enrich a raw `coord_intake::board` payload into the `Snapshot` shape expected by `board.html`.
-pub(crate) async fn enrich_board(
+/// Enrich a raw `coord_intake::board` payload into the `Snapshot` shape expected by `board.html`,
+/// overlaying the live Paseo WebSocket presence snapshot via the canonical [`worker_roster`] resolver.
+pub(crate) async fn enrich_board_with_presence(
     db_path: &str,
     monitor_json_path: Option<&str>,
     base_board: Value,
+    presence: Option<&LivePresenceSnapshot>,
+    now_secs: i64,
 ) -> Value {
-    enrich_board_at(db_path, monitor_json_path, base_board, now_unix_secs()).await
+    enrich_board_at(db_path, monitor_json_path, base_board, presence, now_secs).await
 }
 
 /// Every file `enrich_board` reads besides environment variables, so a cache keyed on their
@@ -85,6 +90,7 @@ pub(crate) fn board_input_paths(db_path: &str, monitor_json_path: Option<&str>) 
             .into_iter()
             .map(PathBuf::from),
     );
+    paths.extend(worker_roster::roster_auxiliary_paths());
     if let Some(file) = read_env("COORD_COORDINATOR_FILE") {
         paths.push(PathBuf::from(file));
     }
@@ -95,14 +101,33 @@ async fn enrich_board_at(
     db_path: &str,
     monitor_json_path: Option<&str>,
     mut base_board: Value,
+    presence: Option<&LivePresenceSnapshot>,
     now_secs: i64,
 ) -> Value {
-    let briefing = load_briefing(db_path, now_secs).await;
+    let project = resolve_project();
+    let (briefing, roster_res) = tokio::join!(
+        load_briefing(db_path, now_secs),
+        worker_roster::resolve_live_worker_roster(
+            db_path,
+            monitor_json_path,
+            Some(&project),
+            now_secs,
+            presence,
+        ),
+    );
+    let roster = roster_res.unwrap_or_default();
     let monitor_state = load_monitor_state(db_path, monitor_json_path);
     let configured = configured_coordinator_source(read_env);
     let monitor = build_monitor(&base_board, &monitor_state, configured.as_deref(), now_secs);
     let relay_ids = classify_automated_relays(&base_board);
-    let operations = build_operations(&base_board, &monitor_state, &briefing, &relay_ids, now_secs);
+    let operations = build_operations(
+        &base_board,
+        &monitor_state,
+        &roster,
+        &briefing,
+        &relay_ids,
+        now_secs,
+    );
 
     if let Some(obj) = base_board.as_object_mut() {
         obj.insert("operations".to_owned(), operations);
@@ -716,11 +741,12 @@ fn monitor_candidate_paths(db_path: &str, explicit_path: Option<&str>) -> Vec<St
 fn build_operations(
     base_board: &Value,
     monitor: &MonitorState,
+    roster: &ResolvedWorkerRoster,
     briefing: &LoadedBriefing,
     relay_ids: &[i64],
     now_secs: i64,
 ) -> Value {
-    let workers = extract_workers(monitor, now_secs);
+    let workers = extract_workers(monitor, roster, now_secs);
     let alerts = collect_alerts(monitor, briefing, now_secs);
     let handoff = match monitor {
         MonitorState::Loaded(doc) => doc
@@ -749,7 +775,11 @@ fn build_operations(
     Value::Object(ops)
 }
 
-fn extract_workers(monitor: &MonitorState, now_secs: i64) -> Vec<Value> {
+fn extract_workers(
+    monitor: &MonitorState,
+    roster: &ResolvedWorkerRoster,
+    now_secs: i64,
+) -> Vec<Value> {
     let MonitorState::Loaded(doc) = monitor else {
         return Vec::new();
     };
@@ -760,6 +790,13 @@ fn extract_workers(monitor: &MonitorState, now_secs: i64) -> Vec<Value> {
     else {
         return Vec::new();
     };
+    let mut by_host: BTreeMap<&str, Vec<&ResolvedWorker>> = BTreeMap::new();
+    for worker in &roster.workers {
+        by_host
+            .entry(worker.host.as_str())
+            .or_default()
+            .push(worker);
+    }
     rows.iter()
         .filter_map(|row| {
             let host = row.get("host").and_then(Value::as_str)?;
@@ -767,17 +804,51 @@ fn extract_workers(monitor: &MonitorState, now_secs: i64) -> Vec<Value> {
             let is_fresh = at.is_some_and(|ts| {
                 now_secs >= ts && now_secs.saturating_sub(ts) < WORKER_FRESH_SECS
             });
-            if is_fresh {
-                Some(row.clone())
-            } else {
-                Some(json!({
+            if !is_fresh {
+                return Some(json!({
                     "host": host,
                     "status": "stale",
                     "at": at.map_or(Value::Null, |ts| json!(ts))
-                }))
+                }));
             }
+            let is_ok_with_agents = row
+                .get("status")
+                .and_then(Value::as_str)
+                .is_some_and(|s| s.eq_ignore_ascii_case("ok"))
+                && row.get("agents").is_some();
+            if !is_ok_with_agents {
+                return Some(row.clone());
+            }
+            let mut enriched = row.clone();
+            let resolved_agents: Vec<Value> = by_host
+                .get(host)
+                .map(|list| {
+                    list.iter()
+                        .map(|worker| serialize_resolved_worker(worker))
+                        .collect()
+                })
+                .unwrap_or_default();
+            if let Some(obj) = enriched.as_object_mut() {
+                obj.insert("agents".to_owned(), Value::Array(resolved_agents));
+            }
+            Some(enriched)
         })
         .collect()
+}
+
+fn serialize_resolved_worker(worker: &ResolvedWorker) -> Value {
+    json!({
+        "id": worker.agent_id,
+        "label": worker.label,
+        "status": worker.status,
+        "provider": worker.provider,
+        "activity": worker.owner_title,
+        "detail": worker.owner_detail,
+        "taskId": worker.task_id,
+        "prNumber": worker.pr_number,
+        "livePhase": worker.live_phase_str(),
+        "liveAction": worker.live_action
+    })
 }
 
 fn collect_alerts(monitor: &MonitorState, briefing: &LoadedBriefing, now_secs: i64) -> Vec<Value> {
@@ -1176,14 +1247,6 @@ fn is_hex_sha(raw: &str) -> bool {
     (7..=64).contains(&raw.len()) && raw.as_bytes().iter().all(u8::is_ascii_hexdigit)
 }
 
-fn now_unix_secs() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .ok()
-        .and_then(|d| i64::try_from(d.as_secs()).ok())
-        .unwrap_or(0)
-}
-
 fn unix_millis(now_secs: i64) -> i64 {
     now_secs.saturating_mul(1_000).max(1)
 }
@@ -1251,7 +1314,7 @@ mod tests {
         .unwrap();
 
         let state = load_monitor_state(db_path.to_str().unwrap(), None);
-        let workers = extract_workers(&state, now);
+        let workers = extract_workers(&state, &ResolvedWorkerRoster::default(), now);
         assert_eq!(workers.len(), 2);
         assert_eq!(workers[0]["host"], "pat-dev-ts");
         assert_eq!(workers[0]["status"], "ok");
@@ -1571,14 +1634,14 @@ mod tests {
         let now = 1_797_480_000_i64;
 
         let _ = coord_intake::tick(db, now).await;
-        let empty = enrich_board_at(db, None, json!({}), now).await;
+        let empty = enrich_board_at(db, None, json!({}), None, now).await;
         assert_eq!(empty["briefing"]["production"], Value::Null);
 
         let project = resolve_project();
         coord_intake::sync_github_workboard_with_client(db, &project, 50, now, &HotfixOnProduction)
             .await
             .unwrap();
-        let board = enrich_board_at(db, None, json!({}), now).await;
+        let board = enrich_board_at(db, None, json!({}), None, now).await;
         assert_eq!(
             board["briefing"]["production"],
             json!({
@@ -1588,5 +1651,92 @@ mod tests {
                 "message": "Release 0.26.2: hotfix"
             })
         );
+    }
+
+    #[tokio::test]
+    async fn owner_board_workers_consume_canonical_roster_and_live_presence() {
+        let dir = tempdir().unwrap();
+        let db_path = dir.path().join("coord.sqlite");
+        let db = db_path.to_str().unwrap();
+        let now = 1_797_580_000_i64;
+        let project = resolve_project();
+
+        let sync = coord_intake::administer(
+            db,
+            &json!({
+                "kind": "sync_workboard",
+                "project": project,
+                "attempt_at": (now - 5) * 1_000,
+                "completed_at": now * 1_000,
+                "tasks": [
+                    {
+                        "id": "W1452",
+                        "title": "Combines-with links on product detail",
+                        "who": "WPRO1",
+                        "next": "Run checks on #3041",
+                        "state": "building",
+                        "touched": "2026-12-18T10:00:00Z"
+                    }
+                ],
+                "prs": [
+                    {
+                        "n": 3041,
+                        "task": "W1452",
+                        "title": "Combines-with links on product detail",
+                        "state": "open",
+                        "head_sha": "30d1f45a11111111111111111111111111111111"
+                    }
+                ]
+            })
+            .to_string(),
+        )
+        .await;
+        assert!(sync.succeeded(), "{}", sync.json());
+
+        let agent_id = "3cc29087-aaaa-4444-bbbb-000000000004";
+        fs::write(
+            format!("{db}.monitor.json"),
+            json!({
+                "at": now - 10,
+                "observers": {
+                    "workers": [{
+                        "host": "pat-dev2-ts",
+                        "at": now - 10,
+                        "status": "ok",
+                        "agents": [
+                            { "id": agent_id, "label": "WPRO1", "status": "idle", "provider": "claude" }
+                        ]
+                    }]
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let store = coord_intake::LivePresenceStore::new();
+        assert!(store.apply_session_frame(
+            "srv_pat_dev2",
+            "agent_stream",
+            &json!({
+                "agentId": agent_id,
+                "event": {
+                    "type": "timeline",
+                    "item": { "type": "tool_call", "name": "run_command", "status": "running" }
+                }
+            }),
+            now - 1
+        ));
+        let snap = store.snapshot_at(now);
+
+        let board = enrich_board_with_presence(db, None, json!({}), Some(&snap), now).await;
+        let agent = &board["operations"]["workers"][0]["agents"][0];
+        assert_eq!(agent["id"], agent_id);
+        assert_eq!(agent["status"], "running");
+        assert_eq!(agent["activity"], "Combines-with links on product detail");
+        assert_eq!(agent["detail"], "#3041 · Run checks on #3041");
+        assert_eq!(agent["taskId"], "W1452");
+        assert_eq!(agent["prNumber"], 3041);
+        assert_eq!(agent["livePhase"], "testing");
+        assert_eq!(agent["liveAction"], "Running checks");
     }
 }

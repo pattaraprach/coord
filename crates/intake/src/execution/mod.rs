@@ -38,6 +38,7 @@ pub mod mockup_sync;
 mod monitor_loop;
 pub use monitor_loop::{
     WatchConfig, WatchMode, run_watch_cycle_with_client, run_watch_loop_with_client, watch,
+    watch_with_presence,
 };
 pub mod oq_rich;
 mod owner_summary;
@@ -57,11 +58,13 @@ mod resume;
 mod staff_status_store;
 pub use staff_status_store::{
     publish_staff_snapshot, staff_copy_list, staff_copy_set, staff_status,
+    staff_status_with_presence,
 };
 mod tracker;
 mod tracker_cli;
 pub use tracker_cli::{followup_cli, oq_cli, work_cli};
 mod workboard_sync;
+pub mod worker_roster;
 mod workflow_cli;
 mod workflow_store;
 pub(crate) use tracker::check_count;

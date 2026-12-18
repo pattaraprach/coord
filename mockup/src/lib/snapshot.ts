@@ -69,7 +69,18 @@ export type Snapshot = {
         floorGiB?: number;
         permits: number | null;
       };
-      agents?: { id: string; label: string | null; status: string; provider: string; activity?: string | null }[];
+      agents?: {
+        id: string;
+        label: string | null;
+        status: string;
+        provider: string;
+        activity?: string | null;
+        detail?: string | null;
+        taskId?: string | null;
+        prNumber?: number | null;
+        livePhase?: string | null;
+        liveAction?: string | null;
+      }[];
     }[];
     handoff?: { state: string; heartbeat?: {state: string; next?: string} };
     continuity?: {

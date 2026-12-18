@@ -20,6 +20,11 @@ export type RosterAgent = {
   provider: string;
   host: string;
   activity?: string | null;
+  detail?: string | null;
+  taskId?: string | null;
+  prNumber?: number | null;
+  livePhase?: string | null;
+  liveAction?: string | null;
 };
 
 export type PhaseBadgeVariant = "success-light" | "info-light" | "secondary" | "warning-light";
@@ -33,8 +38,6 @@ export type WorkerSummary = RosterAgent & {
   task?: Task;
 };
 
-const CLOSED_STATES = new Set(["merged", "done", "live", "dropped", "parked"]);
-const ACTIVE_WORK_STATES = new Set(["building", "review", "verifying", "testing"]);
 const GENERIC_LABELS = new Set([
   "RSH",
   "MAIN",
@@ -51,23 +54,6 @@ const GENERIC_LABELS = new Set([
   "ERP",
 ]);
 
-function taskRank(task: Task): number {
-  if (!CLOSED_STATES.has(task.state)) {
-    if (ACTIVE_WORK_STATES.has(task.state)) return 0;
-    return 1;
-  }
-  return 2;
-}
-
-function compareTasks(a: Task, b: Task): number {
-  const rankDiff = taskRank(a) - taskRank(b);
-  if (rankDiff !== 0) return rankDiff;
-  const openDiff =
-    Number(b.prs.some((pr) => pr.rawState === "open")) - Number(a.prs.some((pr) => pr.rawState === "open"));
-  if (openDiff !== 0) return openDiff;
-  return (Date.parse(b.touched) || 0) - (Date.parse(a.touched) || 0);
-}
-
 export function cleanTaskTitle(raw: string): string {
   let text = raw.trim();
   if (!text) return "";
@@ -81,78 +67,38 @@ export function cleanTaskTitle(raw: string): string {
   return text ? text[0].toUpperCase() + text.slice(1) : raw.trim();
 }
 
-function isSpecificCode(token: string): boolean {
-  const upper = token.toUpperCase();
-  if (GENERIC_LABELS.has(upper)) return false;
-  return /^W[A-Z0-9_-]{1,15}$/.test(upper) || /^[A-Z]{2,6}-\d+$/.test(upper);
-}
-
-export function buildTaskLookup(tasks: Task[]) {
-  const sorted = [...tasks].sort(compareTasks);
-  const byAgentId = new Map<string, Task>();
-  const byLabel = new Map<string, Task>();
-
-  const setIfBetter = (map: Map<string, Task>, key: string, task: Task, allowClosed: boolean) => {
-    if (!key) return;
-    if (!allowClosed && CLOSED_STATES.has(task.state)) return;
-    const existing = map.get(key);
-    if (!existing || compareTasks(task, existing) < 0) {
-      map.set(key, task);
-    }
-  };
-
-  for (const task of sorted) {
-    const isClosed = CLOSED_STATES.has(task.state);
-
-    if (task.agent?.id) {
-      setIfBetter(byAgentId, task.agent.id.slice(0, 8).toLowerCase(), task, true);
-    }
-    if (task.agent?.label) {
-      const upper = task.agent.label.toUpperCase();
-      if (!GENERIC_LABELS.has(upper)) {
-        setIfBetter(byLabel, upper, task, false);
-      }
-    }
-
-    const whoTokens = task.who?.match(/[A-Za-z0-9_-]+/g) ?? [];
-    for (const token of whoTokens) {
-      if (/^[a-f0-9]{8,32}$|^[a-f0-9]{8}-/i.test(token)) {
-        setIfBetter(byAgentId, token.slice(0, 8).toLowerCase(), task, !isClosed);
-      }
-      const upper = token.toUpperCase();
-      if (!GENERIC_LABELS.has(upper) && /^[A-Z][A-Z0-9_-]{1,31}$/.test(upper)) {
-        setIfBetter(byLabel, upper, task, false);
-      }
-    }
-
-    const idUpper = task.id.trim().toUpperCase();
-    if (idUpper && !GENERIC_LABELS.has(idUpper)) {
-      setIfBetter(byLabel, idUpper, task, false);
-    }
-
-    for (const pr of task.prs) {
-      if (isClosed && pr.rawState !== "open") continue;
-      for (const source of [pr.branch, pr.title]) {
-        if (!source) continue;
-        const matches = source.match(/[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*/g) ?? [];
-        for (const token of matches) {
-          if (isSpecificCode(token)) {
-            setIfBetter(byLabel, token.toUpperCase(), task, false);
-          }
-        }
-      }
-    }
+function livePhaseVariant(livePhase: string | null | undefined, status: string): PhaseBadgeVariant {
+  switch (livePhase?.trim().toLowerCase()) {
+    case "writing":
+    case "thinking":
+      return "success-light";
+    case "testing":
+    case "inspecting":
+    case "completed":
+      return "info-light";
+    case "waiting":
+      return "warning-light";
+    default:
+      return status === "running" ? "success-light" : "secondary";
   }
-
-  return { byAgentId, byLabel };
 }
 
 function classifyPhase(
   agent: RosterAgent,
   task?: Task,
 ): { phase: string; phaseVariant: PhaseBadgeVariant } {
+  const liveAction = agent.liveAction?.trim();
+  if (liveAction) {
+    return {
+      phase: liveAction,
+      phaseVariant: livePhaseVariant(agent.livePhase, agent.status),
+    };
+  }
   if (agent.status === "idle") {
     return { phase: "Idle", phaseVariant: "secondary" };
+  }
+  if (agent.status === "completed") {
+    return { phase: "Completed", phaseVariant: "info-light" };
   }
   if (agent.status !== "running") {
     const text = agent.status.replaceAll("_", " ");
@@ -198,22 +144,21 @@ function classifyPhase(
 }
 
 export function describeWorkers(agents: RosterAgent[], tasks: Task[]): WorkerSummary[] {
-  const { byAgentId, byLabel } = buildTaskLookup(tasks);
+  const tasksById = new Map<string, Task>();
+  for (const task of tasks) {
+    const id = task.id.trim().toUpperCase();
+    if (id) tasksById.set(id, task);
+  }
 
   return agents.map((agent) => {
-    const idPrefix = agent.id.slice(0, 8).toLowerCase();
+    const taskIdKey = agent.taskId?.trim().toUpperCase() ?? "";
+    const task = taskIdKey ? tasksById.get(taskIdKey) : undefined;
     const labelUpper = agent.label?.trim().toUpperCase() ?? "";
-    const directMatch = byAgentId.get(idPrefix);
-    const labelMatch = labelUpper ? byLabel.get(labelUpper) : undefined;
-    const rawMatch = directMatch ?? labelMatch;
-    const task =
-      rawMatch && CLOSED_STATES.has(rawMatch.state) && agent.status !== "running" ? undefined : rawMatch;
 
-    const openPr = task?.prs.find((pr) => pr.rawState === "open") ?? task?.prs[0];
-    const activity = agent.activity?.trim();
-    const rawTaskTitle = task?.display?.title || task?.title || openPr?.title || "";
-    const cleanedTask = rawTaskTitle ? cleanTaskTitle(rawTaskTitle) : "";
-    const cleanedActivity = activity ? cleanTaskTitle(activity) : "";
+    const serverActivity = agent.activity?.trim() ?? "";
+    const cleanedActivity = serverActivity ? cleanTaskTitle(serverActivity) : "";
+    const fallbackTaskTitle = task?.display?.title || task?.title || "";
+    const cleanedTask = fallbackTaskTitle ? cleanTaskTitle(fallbackTaskTitle) : "";
 
     const fallbackHeadline =
       agent.status === "running"
@@ -222,22 +167,17 @@ export function describeWorkers(agents: RosterAgent[], tasks: Task[]): WorkerSum
           ? "Idle session"
           : "Session to check";
 
-    const headline = cleanedTask || cleanedActivity || fallbackHeadline;
+    const headline = cleanedActivity || cleanedTask || fallbackHeadline;
     const { phase, phaseVariant } = classifyPhase(agent, task);
 
-    const detailParts: string[] = [];
-    if (openPr) detailParts.push(`#${openPr.n}`);
-    if (task?.next?.trim() && cleanTaskTitle(task.next) !== headline) {
-      detailParts.push(task.next.trim());
-    } else if (cleanedActivity && cleanedTask && cleanedActivity !== cleanedTask) {
-      detailParts.push(cleanedActivity);
-    }
+    const serverDetail = agent.detail?.trim() ?? "";
+    const detail = serverDetail || (agent.prNumber ? `#${agent.prNumber}` : "");
 
     return {
       ...agent,
       code: !labelUpper || GENERIC_LABELS.has(labelUpper) ? agent.id.slice(0, 6) + " · " + agent.host : agent.label?.trim() ?? "",
       headline,
-      detail: detailParts.join(" · "),
+      detail,
       phase,
       phaseVariant,
       task,
