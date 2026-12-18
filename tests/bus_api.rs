@@ -188,6 +188,12 @@ async fn ledger_and_verdict_routes() {
     assert_eq!(refused.0, 400);
     assert_eq!(refused.1["error"], "invalid_input");
     assert_eq!(get(port, "/api/bus/review-verdict?pr=x").await.0, 400);
+    assert_eq!(
+        get(port, "/api/bus/review-verdict?pr=3024&head_sha=")
+            .await
+            .0,
+        400
+    );
     assert_eq!(get(port, "/api/bus/ledger?unknown=1").await.0, 400);
 }
 
@@ -292,8 +298,27 @@ async fn train_and_hold_routes() {
         .0,
         400
     );
-
+    assert_eq!(
+        post(
+            port,
+            "/api/bus/train/state",
+            json!({"pr": 9999, "state": "merged"})
+        )
+        .await
+        .0,
+        404
+    );
     assert_eq!(post(port, "/api/bus/train/drop", pr.clone()).await.0, 200);
+    assert_eq!(
+        post(
+            port,
+            "/api/bus/train/state",
+            json!({"pr": 3030, "state": "running"})
+        )
+        .await
+        .0,
+        409
+    );
     assert_eq!(post(port, "/api/bus/train/drop", pr).await.0, 404);
 }
 

@@ -312,8 +312,9 @@ async fn review_verdict_follows_the_newest_matching_verdict() {
     }
     let latest = ok(&ledger_bus::review_verdict(db, 3024, None).await);
     assert_eq!(latest["verdict"], "CHANGES");
+    // P0-1: newer CHANGES at another SHA still blocks even when querying an older approved SHA.
     let at_old = ok(&ledger_bus::review_verdict(db, 3024, Some(old)).await);
-    assert_eq!(at_old["verdict"], "APPROVE");
+    assert_eq!(at_old["verdict"], "CHANGES");
     assert_eq!(at_old["latest"]["decision"], "CHANGES");
 
     ok(&ledger_bus::ledger_add(
@@ -327,6 +328,11 @@ async fn review_verdict_follows_the_newest_matching_verdict() {
         "newer verdict supersedes CHANGES"
     );
     assert_eq!(at_head["entry"]["sha"], "aaaaaaaab");
+    let at_old_after = ok(&ledger_bus::review_verdict(db, 3024, Some(old)).await);
+    assert_eq!(
+        at_old_after["verdict"], "NONE",
+        "newest APPROVE at head does not match older SHA"
+    );
 
     let other = ok(&ledger_bus::review_verdict(db, 3024, Some("ffffffff")).await);
     assert_eq!(other["verdict"], "NONE");
@@ -652,7 +658,8 @@ async fn review_verdict_matches_review_verdict_py_formats() {
     assert_eq!(superseded["sha"], "394ad4c4");
     assert_eq!(superseded["from_agent"], "R3024b");
 
-    // 3. Multi-PR semicolon-separated short "#<pr> A <sha>" format.
+    // 3. Multi-PR semicolon-separated short "#<pr> A <sha>" format:
+    // leading #3001 matches PR 3001, and rejects PR 3002 before splitting on ';' (review_verdict.py parity).
     ok(&ledger_bus::ledger_add(
         db,
         &add(
@@ -667,8 +674,7 @@ async fn review_verdict_matches_review_verdict_py_formats() {
     assert_eq!(p1["verdict"], "APPROVE");
     assert_eq!(p1["sha"], "abc12345");
     let p2 = ok(&ledger_bus::review_verdict(db, 3002, Some("def678901111")).await);
-    assert_eq!(p2["verdict"], "APPROVE");
-    assert_eq!(p2["sha"], "def67890");
+    assert_eq!(p2["verdict"], "NONE");
     let p3 = ok(&ledger_bus::review_verdict(db, 3003, None).await);
     assert_eq!(p3["verdict"], "NONE");
 
@@ -905,17 +911,321 @@ async fn train_state_transitions_and_hold_guards_work() {
         "failed PR leaves active train listing"
     );
 
+    let requeued = ok(&ledger_bus::train_set_state(db, 3100, "go", Some("main"), None, 106).await);
+    assert_eq!(requeued["state"], "queued");
     let merged =
         ok(
-            &ledger_bus::train_set_state(db, 3100, "merged", Some("runner"), Some("done"), 106)
+            &ledger_bus::train_set_state(db, 3100, "merged", Some("runner"), Some("done"), 107)
                 .await,
         );
     assert_eq!(merged["state"], "merged");
     assert!(
-        !ledger_bus::train_set_state(db, 3100, "bogus", None, None, 107)
+        !ledger_bus::train_set_state(db, 3100, "bogus", None, None, 108)
             .await
             .succeeded()
     );
+}
+
+#[tokio::test]
+async fn p0_1_verdict_is_fail_closed_on_newest_row() {
+    let dir = tempdir().unwrap();
+    let db = dir.path().join("coord.sqlite");
+    let db = db.to_str().unwrap();
+    let head = "abcdef0123456789abcdef0123456789abcdef01";
+
+    // (a) APPROVE <head> followed by CHANGES with no SHA -> CHANGES.
+    ok(&ledger_bus::ledger_add(
+        db,
+        &add("R3024", "main", "VERDICT", "APPROVE #3024 abcdef01: ok"),
+    )
+    .await);
+    ok(&ledger_bus::ledger_add(
+        db,
+        &add("R3024", "main", "VERDICT", "CHANGES #3024: tests fail"),
+    )
+    .await);
+    let a = ok(&ledger_bus::review_verdict(db, 3024, Some(head)).await);
+    assert_eq!(a["verdict"], "CHANGES");
+    assert!(a["sha"].is_null());
+
+    // (b) APPROVE <head> followed by CHANGES <other_sha> -> CHANGES.
+    ok(&ledger_bus::ledger_add(
+        db,
+        &add("R3025", "main", "VERDICT", "APPROVE #3025 abcdef01: ok"),
+    )
+    .await);
+    ok(&ledger_bus::ledger_add(
+        db,
+        &add(
+            "R3025",
+            "main",
+            "VERDICT",
+            "CHANGES #3025 99998888: regress",
+        ),
+    )
+    .await);
+    let b = ok(&ledger_bus::review_verdict(db, 3025, Some(head)).await);
+    assert_eq!(b["verdict"], "CHANGES");
+    assert_eq!(b["sha"], "99998888");
+
+    // (c) CHANGES <old> followed by APPROVE <head> -> APPROVE.
+    ok(&ledger_bus::ledger_add(
+        db,
+        &add("R3026", "main", "VERDICT", "CHANGES #3026 11112222: fix"),
+    )
+    .await);
+    ok(&ledger_bus::ledger_add(
+        db,
+        &add("R3026", "main", "VERDICT", "APPROVE #3026 abcdef01: fixed"),
+    )
+    .await);
+    let c = ok(&ledger_bus::review_verdict(db, 3026, Some(head)).await);
+    assert_eq!(c["verdict"], "APPROVE");
+    assert_eq!(c["sha"], "abcdef01");
+}
+
+#[tokio::test]
+async fn p0_3_leading_verdict_and_review_prefix_stripped() {
+    let dir = tempdir().unwrap();
+    let db = dir.path().join("coord.sqlite");
+    let db = db.to_str().unwrap();
+
+    ok(&ledger_bus::ledger_add(
+        db,
+        &add("R3024", "main", "VERDICT", "APPROVE #3024 abc12345: ok"),
+    )
+    .await);
+    ok(&ledger_bus::ledger_add(
+        db,
+        &add(
+            "W9",
+            "main",
+            "VERDICT",
+            "VERDICT CHANGES #3024 at abc12345: found bug",
+        ),
+    )
+    .await);
+    let v = ok(&ledger_bus::review_verdict(db, 3024, Some("abc12345")).await);
+    assert_eq!(v["verdict"], "CHANGES");
+    assert_eq!(v["from_agent"], "W9");
+    assert_eq!(v["sha"], "abc12345");
+}
+
+#[tokio::test]
+async fn p0_4_locked_export_imports_concurrent_appends_and_advances_cursor() {
+    let dir = tempdir().unwrap();
+    let db = dir.path().join("coord.sqlite");
+    let db_str = db.to_str().unwrap();
+    let lock = dir.path().join("coord.lock");
+    let tsv = dir.path().join("waiting.tsv");
+    let tsv_str = tsv.to_str().unwrap();
+
+    ok(&ledger_bus::ledger_add(db_str, &add("W1", "main", "ACK", "from bus")).await);
+    ok(&ledger_bus::export_waiting_tsv_atomic(db_str, tsv_str, None, Some(&lock)).await);
+
+    // Simulate a legacy worker appending directly to waiting.tsv between watch cycles.
+    let worker_line = "2026-12-17T04:00:00Z\tW99->main\tDONE\tappended outside sqlite\t-\n";
+    let mut f = OpenOptions::new().append(true).open(&tsv).unwrap();
+    f.write_all(worker_line.as_bytes()).unwrap();
+    drop(f);
+
+    // Locked export must import the appended line BEFORE reading SQLite and renaming.
+    let exported =
+        ok(&ledger_bus::export_waiting_tsv_atomic(db_str, tsv_str, None, Some(&lock)).await);
+    assert_eq!(exported["rows"], 2);
+    let body = fs::read_to_string(&tsv).unwrap();
+    assert!(
+        body.contains("appended outside sqlite"),
+        "worker line must survive locked export"
+    );
+    let rows = tail(db_str, LedgerTailQuery::default()).await;
+    assert_eq!(rows.len(), 2);
+
+    // Next incremental watch cycle must see the exported file as unchanged (no 28k rescan).
+    let next =
+        ok(&ledger_bus::import_waiting_tsv_incremental(db_str, tsv_str, "waiting.tsv").await);
+    assert_eq!(next["mode"], "unchanged");
+    assert_eq!(next["skipped_unchanged"], true);
+    assert_eq!(next["inserted"], 0);
+}
+
+#[tokio::test]
+async fn p1_1_incremental_import_waits_for_newline_on_partial_trailing_line() {
+    let dir = tempdir().unwrap();
+    let db = dir.path().join("coord.sqlite");
+    let db_str = db.to_str().unwrap();
+    let tsv = dir.path().join("waiting.tsv");
+    let tsv_str = tsv.to_str().unwrap();
+
+    let complete = "2026-12-17T03:28:00Z\tW1->main\tACK\tcomplete\t-\n";
+    let partial = "2026-12-17T03:30:00Z\tR3001->main\tVERDICT\t#3001 APPR";
+    fs::write(&tsv, format!("{complete}{partial}")).unwrap();
+
+    let first =
+        ok(&ledger_bus::import_waiting_tsv_incremental(db_str, tsv_str, "waiting.tsv").await);
+    assert_eq!(first["inserted"], 1);
+    assert_eq!(first["lines"], 1);
+    assert_eq!(
+        ok(&ledger_bus::review_verdict(db_str, 3001, None).await)["verdict"],
+        "NONE",
+        "partial trailing line without newline must not be parsed"
+    );
+
+    // Writer completes the trailing line with newline.
+    let mut f = OpenOptions::new().append(true).open(&tsv).unwrap();
+    f.write_all(b"OVE abc12345: clean\t-\n").unwrap();
+    drop(f);
+
+    let second =
+        ok(&ledger_bus::import_waiting_tsv_incremental(db_str, tsv_str, "waiting.tsv").await);
+    assert_eq!(second["mode"], "incremental");
+    assert_eq!(second["inserted"], 1);
+    let v = ok(&ledger_bus::review_verdict(db_str, 3001, Some("abc12345")).await);
+    assert_eq!(v["verdict"], "APPROVE");
+    assert_eq!(v["sha"], "abc12345");
+}
+
+#[tokio::test]
+async fn p1_2_empty_head_sha_is_rejected() {
+    let dir = tempdir().unwrap();
+    let db = dir.path().join("coord.sqlite");
+    let db_str = db.to_str().unwrap();
+    ok(&ledger_bus::ledger_add(
+        db_str,
+        &add("R3024", "main", "VERDICT", "APPROVE #3024 abc12345: ok"),
+    )
+    .await);
+
+    for empty in ["", "   ", "\t"] {
+        let reply = ledger_bus::review_verdict(db_str, 3024, Some(empty)).await;
+        assert!(!reply.succeeded(), "empty head_sha {empty:?} must fail");
+        assert_eq!(parse(&reply)["error"], "invalid_input");
+    }
+}
+
+#[tokio::test]
+async fn p1_3_locked_export_times_out_when_lock_is_held() {
+    let dir = tempdir().unwrap();
+    let db = dir.path().join("coord.sqlite");
+    let db_str = db.to_str().unwrap();
+    let lock = dir.path().join("coord.lock");
+    let out = dir.path().join("waiting.tsv");
+
+    ok(&ledger_bus::ledger_add(db_str, &add("W1", "main", "ACK", "ok")).await);
+    let holder = File::options()
+        .create(true)
+        .append(true)
+        .open(&lock)
+        .unwrap();
+    holder.lock().unwrap();
+
+    let reply = ledger_bus::export_waiting_tsv_atomic_with_timeout(
+        db_str,
+        out.to_str().unwrap(),
+        None,
+        Some(&lock),
+        Duration::from_millis(120),
+    )
+    .await;
+    drop(holder);
+    assert!(!reply.succeeded(), "export must fail when lock times out");
+    assert_eq!(parse(&reply)["error"], "io_error");
+    assert!(
+        parse(&reply)["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("timed out")
+    );
+}
+
+#[tokio::test]
+async fn p1_5_train_state_transitions_enforce_terminal_rules() {
+    let dir = tempdir().unwrap();
+    let db = dir.path().join("coord.sqlite");
+    let db_str = db.to_str().unwrap();
+
+    // Terminal state on unknown PR returns 404 not_found and inserts nothing.
+    for terminal in ["merged", "dropped", "failed"] {
+        let reply = ledger_bus::train_set_state(db_str, 4001, terminal, None, None, 100).await;
+        assert!(!reply.succeeded());
+        assert_eq!(parse(&reply)["error"], "not_found");
+    }
+
+    // Waiting PR keeps its position when promoted via train_enqueue.
+    ok(&ledger_bus::train_set_state(db_str, 4001, "waiting", Some("main"), None, 101).await);
+    ok(&ledger_bus::train_enqueue(
+        db_str,
+        &TrainInput {
+            pr: 4002,
+            ..TrainInput::default()
+        },
+    )
+    .await);
+    let promoted = ok(&ledger_bus::train_enqueue(
+        db_str,
+        &TrainInput {
+            pr: 4001,
+            ..TrainInput::default()
+        },
+    )
+    .await);
+    assert_eq!(promoted["position"], 1);
+    assert_eq!(promoted["state"], "queued");
+
+    // From terminal state (merged), only queued is allowed; running/waiting/failed are rejected.
+    ok(&ledger_bus::train_set_state(db_str, 4001, "merged", None, None, 102).await);
+    for forbidden in ["running", "waiting", "failed", "dropped"] {
+        let bad = ledger_bus::train_set_state(db_str, 4001, forbidden, None, None, 103).await;
+        assert!(!bad.succeeded(), "merged -> {forbidden} must fail");
+        assert_eq!(parse(&bad)["error"], "conflict");
+    }
+    let requeued = ok(&ledger_bus::train_set_state(db_str, 4001, "queued", None, None, 104).await);
+    assert_eq!(
+        requeued["position"], 3,
+        "re-queued PR moves to end of queue"
+    );
+}
+
+#[tokio::test]
+async fn p2_1_incremental_import_detects_in_place_overwrite_via_tail_fingerprint() {
+    let dir = tempdir().unwrap();
+    let db = dir.path().join("coord.sqlite");
+    let db_str = db.to_str().unwrap();
+    let tsv = dir.path().join("waiting.tsv");
+    let tsv_str = tsv.to_str().unwrap();
+
+    fs::write(
+        &tsv,
+        "2026-12-17T03:28:00Z\tW1->main\tACK\told one\t-\n\
+         2026-12-17T03:29:00Z\tW2->main\tACK\told two\t-\n",
+    )
+    .unwrap();
+    let first =
+        ok(&ledger_bus::import_waiting_tsv_incremental(db_str, tsv_str, "waiting.tsv").await);
+    assert_eq!(first["inserted"], 2);
+
+    // Truncate and overwrite the SAME inode in-place with longer completely different content.
+    let mut f = OpenOptions::new()
+        .write(true)
+        .truncate(true)
+        .open(&tsv)
+        .unwrap();
+    f.write_all(
+        b"2026-12-17T03:30:00Z\tW3->main\tACK\tnew one\t-\n\
+          2026-12-17T03:31:00Z\tW4->main\tACK\tnew two\t-\n\
+          2026-12-17T03:32:00Z\tW5->main\tACK\tnew three\t-\n",
+    )
+    .unwrap();
+    drop(f);
+
+    let after =
+        ok(&ledger_bus::import_waiting_tsv_incremental(db_str, tsv_str, "waiting.tsv").await);
+    assert_eq!(
+        after["mode"], "full",
+        "tail-bytes mismatch must force a full rescan even when inode is unchanged and len grew"
+    );
+    assert_eq!(after["inserted"], 3);
+    assert_eq!(tail(db_str, LedgerTailQuery::default()).await.len(), 5);
 }
 
 struct EmptyGh;

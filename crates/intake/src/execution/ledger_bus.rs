@@ -8,13 +8,13 @@
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
-use std::fs::{self, File};
-use std::io::{self, BufRead as _, BufReader, Seek as _, SeekFrom, Write as _};
+use std::fs::{self, File, TryLockError};
+use std::io::{self, BufRead as _, BufReader, Read as _, Seek as _, SeekFrom, Write as _};
 #[cfg(unix)]
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 use coord_domain::{LedgerRow, StackPriority, parse_waiting_tsv};
 use serde::Deserialize;
@@ -32,6 +32,9 @@ const BUS_SCHEMA_VERSION: i64 = 18;
 const DEFAULT_TAIL: i64 = 50;
 const MAX_TAIL: i64 = 1_000;
 const IMPORT_BATCH_SIZE: usize = 1_000;
+const TAIL_FINGERPRINT_BYTES: usize = 512;
+const DEFAULT_LOCK_TIMEOUT_SECS: u64 = 120;
+const LOCK_POLL_INTERVAL: Duration = Duration::from_millis(50);
 const MAX_AGENT_CHARS: usize = 64;
 const MAX_STATUS_CHARS: usize = 32;
 const MAX_TEXT_BYTES: usize = 16 * 1024;
@@ -49,6 +52,7 @@ struct FileCursor {
     db_ino: u64,
     modified: Option<SystemTime>,
     byte_offset: u64,
+    tail_hash: [u8; 32],
     seen: HashMap<[u8; 32], i64>,
 }
 
@@ -391,18 +395,21 @@ pub async fn ledger_tail(path: &str, query: &LedgerTailQuery) -> Reply {
 /// `APPROVE`, `CHANGES`, or `NONE`.
 ///
 /// Matches `review_verdict.py` semantics: accepts `VERDICT` from any sender and `REVIEW` from
-/// `R<digit>*` senders, matches by `R<pr>[a-z0-9]*` sender or leading `#<pr>` / multi-PR
-/// `;`-separated segment, parses `APPROVE`/`CHANGES`/`#<pr> A`, and extracts 8–40 char hex SHAs.
-/// With `head_sha`, only verdicts matching that commit prefix decide `verdict`; `latest` still
-/// reports the newest verdict for any commit.
+/// `R<digit>*` senders, strips leading `VERDICT `/`REVIEW `, rejects bodies explicitly naming a
+/// different leading `#<other_pr>` before splitting on `;`, parses `APPROVE`/`CHANGES`/`#<pr> A`,
+/// and extracts 8–40 char hex SHAs. Decides fail-closed from the newest matching verdict only:
+/// a newer `CHANGES` (any or missing SHA) always returns `CHANGES`; `APPROVE` is returned only
+/// when the newest verdict is `APPROVE` and matches `head_sha` (when provided).
 pub async fn review_verdict(path: &str, pr: i64, head_sha: Option<&str>) -> Reply {
     async {
         let pr = positive_pr(pr)?;
         let head = head_sha
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(|s| {
-                let lower = s.to_ascii_lowercase();
+            .map(|raw| {
+                let trimmed = raw.trim();
+                if trimmed.is_empty() {
+                    return Err(AppError::Invalid("head_sha must not be empty".into()));
+                }
+                let lower = trimmed.to_ascii_lowercase();
                 if (7..=40).contains(&lower.len()) && lower.bytes().all(is_lower_hex) {
                     Ok(lower)
                 } else {
@@ -450,9 +457,16 @@ pub async fn import_waiting_tsv_with_source(path: &str, tsv_path: &str, source: 
     async {
         let source_label = normalize_import_source(source);
         let tsv_buf = PathBuf::from(tsv_path);
-        let scan = tokio::task::spawn_blocking(move || read_tsv_slice(&tsv_buf, 0, HashMap::new()))
-            .await
-            .map_err(io::Error::other)??;
+        let scan = tokio::task::spawn_blocking(move || {
+            read_tsv_slice(
+                &tsv_buf,
+                0,
+                HashMap::new(),
+                TrailingLinePolicy::AllowEofLine,
+            )
+        })
+        .await
+        .map_err(io::Error::other)??;
         let seed_mode = if scan.has_pr_owner {
             OwnerSeedMode::Seed
         } else {
@@ -477,109 +491,95 @@ pub async fn import_waiting_tsv_with_source(path: &str, tsv_path: &str, source: 
     .into()
 }
 
-/// Incrementally import `tsv_path` into `db_path`, tracking `(dev, ino, byte_offset)` in process.
+/// Incrementally import `tsv_path` into `db_path`, tracking `(dev, ino, byte_offset, tail_hash)`
+/// in process.
 ///
-/// On the first call (or whenever the file is replaced/truncated, e.g. after `git rebase`), runs a
+/// On the first call (or whenever the file is replaced, truncated, or rewritten in place), runs a
 /// full streaming idempotent import and records the file cursor. On later calls, unchanged files
 /// return immediately without touching `SQLite`, and appended files seek directly to the recorded
-/// byte offset and import only the newly appended lines.
+/// byte offset after verifying the preceding 512-byte SHA-256 fingerprint. Incomplete trailing
+/// lines lacking a terminating `\n` are never parsed; the cursor stops before them.
 ///
 /// # Panics
 ///
 /// Panics if the in-process import cursor mutex is poisoned.
 pub async fn import_waiting_tsv_incremental(db_path: &str, tsv_path: &str, source: &str) -> Reply {
-    async {
-        let source_label = normalize_import_source(source);
-        let db_buf = PathBuf::from(db_path);
-        let tsv_buf = PathBuf::from(tsv_path);
-        let plan = tokio::task::spawn_blocking(move || prepare_incremental_scan(&db_buf, &tsv_buf))
-            .await
-            .map_err(io::Error::other)??;
-        match plan {
-            IncrementalPlan::Unchanged { offset } => CommandReply::ok(&json!({
-                "path": tsv_path,
-                "source": source_label,
-                "mode": "unchanged",
-                "skipped_unchanged": true,
-                "lines": 0,
-                "parsed": 0,
-                "skipped": 0,
-                "inserted": 0,
-                "duplicates": 0,
-                "owners_seeded": 0,
-                "offset": offset,
-            })),
-            IncrementalPlan::Import(plan) => {
-                let IncrementalImport {
-                    key,
-                    mode,
-                    scan,
-                    mut next_cursor,
-                } = *plan;
-                let parsed = scan.entries.len();
-                let (inserted, owners_seeded) = if scan.entries.is_empty() {
-                    (0, 0)
-                } else {
-                    let seed_mode = if scan.has_pr_owner {
-                        OwnerSeedMode::Seed
-                    } else {
-                        OwnerSeedMode::Skip
-                    };
-                    let mut conn = begin_write(db_path).await?;
-                    let result =
-                        import_entries(&mut conn, &scan.entries, &source_label, seed_mode).await;
-                    finish(&mut conn, result).await?
-                };
-                // Refresh db inode after open_writer may have created the DB on first run.
-                #[cfg(unix)]
-                if let Ok(db_meta) = fs::metadata(db_path) {
-                    next_cursor.db_dev = db_meta.dev();
-                    next_cursor.db_ino = db_meta.ino();
-                }
-                let offset = next_cursor.byte_offset;
-                IMPORT_CURSORS
-                    .lock()
-                    .expect("import cursor mutex poisoned")
-                    .insert(key, next_cursor);
-                CommandReply::ok(&json!({
-                    "path": tsv_path,
-                    "source": source_label,
-                    "mode": mode,
-                    "skipped_unchanged": false,
-                    "lines": scan.lines,
-                    "parsed": parsed,
-                    "skipped": scan.lines.saturating_sub(parsed),
-                    "inserted": inserted,
-                    "duplicates": u64::try_from(parsed).unwrap_or(u64::MAX).saturating_sub(inserted),
-                    "owners_seeded": owners_seeded,
-                    "offset": offset,
-                }))
-            }
-        }
-    }
-    .await
-    .into()
+    import_waiting_tsv_incremental_inner(db_path, tsv_path, source)
+        .await
+        .and_then(|v| CommandReply::ok(&v))
+        .into()
 }
 
 /// Write the ledger as `waiting.tsv` (the newest `limit` rows, or all) through a sibling
 /// temporary file and one `rename`, so readers see the old file or the new one, never a partial one.
 ///
-/// When `lock_path` is provided, acquires an exclusive OS advisory lock (`File::lock()`, compatible
-/// with `fcntl.flock(LOCK_EX)`) on `lock_path` before writing and renaming.
-/// Refuses to write when the ledger is empty, so a missed import cannot wipe the legacy file.
+/// When `lock_path` is provided, acquires a bounded exclusive OS advisory lock (`COORD_LOCK_TIMEOUT`,
+/// default 120s) on `lock_path` FIRST, imports any newly appended rows from `out_path` into
+/// `SQLite` while holding the lock so nothing is lost, writes and atomically renames the export,
+/// and advances the in-process incremental cursor to the exported file before releasing the lock.
+/// Refuses to write when the ledger is empty or uninitialised.
+///
+/// # Panics
+///
+/// Panics if the in-process import cursor mutex is poisoned.
 pub async fn export_waiting_tsv_atomic(
     path: &str,
     out_path: &str,
     limit: Option<i64>,
     lock_path: Option<&Path>,
 ) -> Reply {
+    export_waiting_tsv_atomic_with_timeout(
+        path,
+        out_path,
+        limit,
+        lock_path,
+        lock_timeout_from_env(),
+    )
+    .await
+}
+
+/// [`export_waiting_tsv_atomic`] with an explicit lock acquisition timeout.
+///
+/// # Panics
+///
+/// Panics if the in-process import cursor mutex is poisoned.
+pub async fn export_waiting_tsv_atomic_with_timeout(
+    path: &str,
+    out_path: &str,
+    limit: Option<i64>,
+    lock_path: Option<&Path>,
+    lock_timeout: Duration,
+) -> Reply {
     async {
         if limit.is_some_and(|n| n < 1) {
             return Err(AppError::Invalid("limit must be positive".into()));
         }
+        let lock_guard = match lock_path {
+            Some(lp) => {
+                let lp_buf = lp.to_path_buf();
+                let guard = tokio::task::spawn_blocking(move || {
+                    acquire_file_lock(&lp_buf, lock_timeout)
+                })
+                .await
+                .map_err(io::Error::other)??;
+                Some(guard)
+            }
+            None => None,
+        };
+
         let Some(mut conn) = open_read(path).await? else {
+            drop(lock_guard);
             return Err(AppError::NotFound("the ledger bus is not initialised".into()));
         };
+        drop(conn);
+
+        if lock_guard.is_some() && Path::new(out_path).is_file() {
+            let _ = import_waiting_tsv_incremental_inner(path, out_path, "waiting.tsv").await?;
+        }
+
+        conn = open_read(path)
+            .await?
+            .ok_or_else(|| AppError::NotFound("the ledger bus is not initialised".into()))?;
         let rows = sqlx::query(
             "SELECT ts, route, status, text, extra FROM \
              (SELECT id, ts, route, status, text, extra FROM ledger_entries ORDER BY id DESC LIMIT ?) \
@@ -590,31 +590,30 @@ pub async fn export_waiting_tsv_atomic(
         .await?;
         drop(conn);
         if rows.is_empty() {
+            drop(lock_guard);
             return Err(AppError::Conflict(
                 "the ledger is empty; import waiting.tsv before exporting".into(),
             ));
         }
-        let mut body = String::new();
-        for row in &rows {
-            let extra: String = row.get("extra");
-            let line = [
-                row.get::<String, _>("ts"),
-                row.get::<String, _>("route"),
-                row.get::<String, _>("status"),
-                row.get::<String, _>("text"),
-                if extra.is_empty() { "-".to_owned() } else { extra },
-            ]
-            .join("\t");
-            body.push_str(&line);
-            body.push('\n');
-        }
-        let out = PathBuf::from(out_path);
-        let lock = lock_path.map(Path::to_path_buf);
-        tokio::task::spawn_blocking(move || {
-            replace_file_locked(&out, body.as_bytes(), lock.as_deref())
-        })
+
+        let (body, seen) = format_waiting_tsv_export(&rows);
+        let db_buf = PathBuf::from(path);
+        let out_buf = PathBuf::from(out_path);
+        let written_cursor = tokio::task::spawn_blocking(
+            move || -> io::Result<((PathBuf, PathBuf), FileCursor)> {
+                replace_file(&out_buf, body.as_bytes())?;
+                build_cursor_for_written_file(&db_buf, &out_buf, body.as_bytes(), seen)
+            },
+        )
         .await
         .map_err(io::Error::other)??;
+
+        let (key, cursor) = written_cursor;
+        IMPORT_CURSORS
+            .lock()
+            .expect("import cursor mutex poisoned")
+            .insert(key, cursor);
+        drop(lock_guard);
         CommandReply::ok(&json!({"path": out_path, "rows": rows.len()}))
     }
     .await
@@ -657,8 +656,9 @@ pub async fn export_pr_owners_tsv_atomic(
         }
         let out = PathBuf::from(out_path);
         let lock = lock_path.map(Path::to_path_buf);
+        let timeout = lock_timeout_from_env();
         tokio::task::spawn_blocking(move || {
-            replace_file_locked(&out, body.as_bytes(), lock.as_deref())
+            replace_file_locked(&out, body.as_bytes(), lock.as_deref(), timeout)
         })
         .await
         .map_err(io::Error::other)??;
@@ -915,12 +915,18 @@ pub async fn train_list(path: &str) -> Reply {
 }
 
 /// Read active merge-train rows and owner holds with optional `tracker_prs.head_sha` enrichment
-/// for the owner `/api/train` projection.
+/// for the owner `/api/train` projection, plus `has_any_rows` indicating whether `train_queue` or
+/// `owner_holds` has ever been populated (including terminal `merged`/`dropped`/`failed` rows).
 pub async fn train_bus_snapshot(path: &str) -> Reply {
     async {
         let Some(mut conn) = open_read(path).await? else {
-            return CommandReply::ok(&json!({"queue": [], "holds": []}));
+            return CommandReply::ok(&json!({"has_any_rows": false, "queue": [], "holds": []}));
         };
+        let has_any_rows: i64 = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM train_queue) OR EXISTS(SELECT 1 FROM owner_holds)",
+        )
+        .fetch_one(&mut conn)
+        .await?;
         let queue_rows = sqlx::query(
             "SELECT t.pr, t.position, t.state, t.note, h.reason AS hold_reason, \
                     COALESCE((SELECT p.head_sha FROM tracker_prs AS p \
@@ -968,7 +974,11 @@ pub async fn train_bus_snapshot(path: &str) -> Reply {
                 })
             })
             .collect();
-        CommandReply::ok(&json!({"queue": queue, "holds": holds}))
+        CommandReply::ok(&json!({
+            "has_any_rows": has_any_rows != 0,
+            "queue": queue,
+            "holds": holds,
+        }))
     }
     .await
     .into()
@@ -1247,12 +1257,19 @@ enum OwnerSeedMode {
     Seed,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TrailingLinePolicy {
+    RequireNewline,
+    AllowEofLine,
+}
+
 #[derive(Debug)]
 struct TsvScan {
     lines: usize,
     entries: Vec<Value>,
     has_pr_owner: bool,
     end_offset: u64,
+    tail_hash: [u8; 32],
     seen: HashMap<[u8; 32], i64>,
 }
 
@@ -1266,6 +1283,147 @@ struct IncrementalImport {
 enum IncrementalPlan {
     Unchanged { offset: u64 },
     Import(Box<IncrementalImport>),
+}
+
+async fn import_waiting_tsv_incremental_inner(
+    db_path: &str,
+    tsv_path: &str,
+    source: &str,
+) -> Result<Value, AppError> {
+    let source_label = normalize_import_source(source);
+    let db_buf = PathBuf::from(db_path);
+    let tsv_buf = PathBuf::from(tsv_path);
+    let plan = tokio::task::spawn_blocking(move || prepare_incremental_scan(&db_buf, &tsv_buf))
+        .await
+        .map_err(io::Error::other)??;
+    match plan {
+        IncrementalPlan::Unchanged { offset } => Ok(json!({
+            "path": tsv_path,
+            "source": source_label,
+            "mode": "unchanged",
+            "skipped_unchanged": true,
+            "lines": 0,
+            "parsed": 0,
+            "skipped": 0,
+            "inserted": 0,
+            "duplicates": 0,
+            "owners_seeded": 0,
+            "offset": offset,
+        })),
+        IncrementalPlan::Import(plan) => {
+            let IncrementalImport {
+                key,
+                mode,
+                scan,
+                mut next_cursor,
+            } = *plan;
+            let parsed = scan.entries.len();
+            let (inserted, owners_seeded) = if scan.entries.is_empty() {
+                (0, 0)
+            } else {
+                let seed_mode = if scan.has_pr_owner {
+                    OwnerSeedMode::Seed
+                } else {
+                    OwnerSeedMode::Skip
+                };
+                let mut conn = begin_write(db_path).await?;
+                let result =
+                    import_entries(&mut conn, &scan.entries, &source_label, seed_mode).await;
+                finish(&mut conn, result).await?
+            };
+            #[cfg(unix)]
+            if let Ok(db_meta) = fs::metadata(db_path) {
+                next_cursor.db_dev = db_meta.dev();
+                next_cursor.db_ino = db_meta.ino();
+            }
+            let offset = next_cursor.byte_offset;
+            IMPORT_CURSORS
+                .lock()
+                .expect("import cursor mutex poisoned")
+                .insert(key, next_cursor);
+            Ok(json!({
+                "path": tsv_path,
+                "source": source_label,
+                "mode": mode,
+                "skipped_unchanged": false,
+                "lines": scan.lines,
+                "parsed": parsed,
+                "skipped": scan.lines.saturating_sub(parsed),
+                "inserted": inserted,
+                "duplicates": u64::try_from(parsed).unwrap_or(u64::MAX).saturating_sub(inserted),
+                "owners_seeded": owners_seeded,
+                "offset": offset,
+            }))
+        }
+    }
+}
+
+fn format_waiting_tsv_export(rows: &[SqliteRow]) -> (String, HashMap<[u8; 32], i64>) {
+    let mut body = String::new();
+    let mut seen: HashMap<[u8; 32], i64> = HashMap::new();
+    for row in rows {
+        let ts: String = row.get("ts");
+        let route: String = row.get("route");
+        let status: String = row.get("status");
+        let text: String = row.get("text");
+        let extra: String = row.get("extra");
+        let entry_line = format!("{ts}\t{route}\t{status}\t{text}\t{extra}");
+        let key: [u8; 32] = Sha256::digest(entry_line.as_bytes()).into();
+        *seen.entry(key).or_insert(0) += 1;
+        let tsv_extra = if extra.is_empty() { "-" } else { &extra };
+        let _ = writeln!(body, "{ts}\t{route}\t{status}\t{text}\t{tsv_extra}");
+    }
+    (body, seen)
+}
+
+fn build_cursor_for_written_file(
+    db_path: &Path,
+    out_path: &Path,
+    body: &[u8],
+    seen: HashMap<[u8; 32], i64>,
+) -> io::Result<((PathBuf, PathBuf), FileCursor)> {
+    let meta = fs::metadata(out_path)?;
+    let key = (canonical_or_owned(db_path), canonical_or_owned(out_path));
+    #[cfg(unix)]
+    let (dev, ino) = (meta.dev(), meta.ino());
+    #[cfg(unix)]
+    let (db_dev, db_ino) = fs::metadata(db_path).map_or((0, 0), |m| (m.dev(), m.ino()));
+    let cursor = FileCursor {
+        #[cfg(unix)]
+        dev,
+        #[cfg(unix)]
+        ino,
+        #[cfg(unix)]
+        db_dev,
+        #[cfg(unix)]
+        db_ino,
+        modified: meta.modified().ok(),
+        byte_offset: u64::try_from(body.len()).unwrap_or(meta.len()),
+        tail_hash: fingerprint_slice(body),
+        seen,
+    };
+    Ok((key, cursor))
+}
+
+fn fingerprint_slice(bytes: &[u8]) -> [u8; 32] {
+    let start = bytes.len().saturating_sub(TAIL_FINGERPRINT_BYTES);
+    Sha256::digest(&bytes[start..]).into()
+}
+
+fn fingerprint_tail(file: &mut File, end_offset: u64) -> io::Result<[u8; 32]> {
+    let window = u64::try_from(TAIL_FINGERPRINT_BYTES).unwrap_or(512);
+    let start = end_offset.saturating_sub(window);
+    let len = usize::try_from(end_offset - start).unwrap_or(TAIL_FINGERPRINT_BYTES);
+    file.seek(SeekFrom::Start(start))?;
+    let mut buf = vec![0_u8; len];
+    file.read_exact(&mut buf)?;
+    Ok(Sha256::digest(&buf).into())
+}
+
+fn cursor_tail_matches(tsv_path: &Path, cursor: &FileCursor) -> io::Result<bool> {
+    let mut file = File::open(tsv_path)?;
+    let actual = fingerprint_tail(&mut file, cursor.byte_offset)?;
+    Ok(actual == cursor.tail_hash)
 }
 
 fn normalize_import_source(source: &str) -> String {
@@ -1320,8 +1478,14 @@ fn prepare_incremental_scan(db_path: &Path, tsv_path: &Path) -> io::Result<Incre
         }
     });
 
+    let tail_ok = prior.as_ref().is_some_and(|cursor| {
+        same_identity
+            && file_len >= cursor.byte_offset
+            && cursor_tail_matches(tsv_path, cursor).unwrap_or(false)
+    });
+
     if let Some(cursor) = prior.as_ref()
-        && same_identity
+        && tail_ok
         && file_len == cursor.byte_offset
         && modified == cursor.modified
     {
@@ -1331,7 +1495,7 @@ fn prepare_incremental_scan(db_path: &Path, tsv_path: &Path) -> io::Result<Incre
     }
 
     let (mode, start_offset, prior_seen) = if let Some(cursor) = prior
-        && same_identity
+        && tail_ok
         && file_len > cursor.byte_offset
     {
         ("incremental", cursor.byte_offset, cursor.seen)
@@ -1339,7 +1503,12 @@ fn prepare_incremental_scan(db_path: &Path, tsv_path: &Path) -> io::Result<Incre
         ("full", 0, HashMap::new())
     };
 
-    let mut scan = read_tsv_slice(tsv_path, start_offset, prior_seen)?;
+    let mut scan = read_tsv_slice(
+        tsv_path,
+        start_offset,
+        prior_seen,
+        TrailingLinePolicy::RequireNewline,
+    )?;
     let next_cursor = FileCursor {
         #[cfg(unix)]
         dev,
@@ -1351,6 +1520,7 @@ fn prepare_incremental_scan(db_path: &Path, tsv_path: &Path) -> io::Result<Incre
         db_ino,
         modified,
         byte_offset: scan.end_offset,
+        tail_hash: scan.tail_hash,
         seen: std::mem::take(&mut scan.seen),
     };
     Ok(IncrementalPlan::Import(Box::new(IncrementalImport {
@@ -1365,6 +1535,7 @@ fn read_tsv_slice(
     tsv_path: &Path,
     start_offset: u64,
     mut seen: HashMap<[u8; 32], i64>,
+    policy: TrailingLinePolicy,
 ) -> io::Result<TsvScan> {
     let mut file = File::open(tsv_path)?;
     if start_offset > 0 {
@@ -1384,18 +1555,22 @@ fn read_tsv_slice(
             break;
         }
         let has_newline = line_buf.ends_with('\n');
-        let trimmed = line_buf.trim();
+        if !has_newline && matches!(policy, TrailingLinePolicy::RequireNewline) {
+            // Incomplete trailing line without '\n': stop before it so the cursor stays at `pos`
+            // and the next cycle reads the completed line once flushed.
+            break;
+        }
         let bytes_u64 = u64::try_from(bytes_read).unwrap_or(u64::MAX);
-        if trimmed.is_empty() {
-            pos = pos.saturating_add(bytes_u64);
+        pos = pos.saturating_add(bytes_u64);
+        if line_buf.trim().is_empty() {
             continue;
         }
+        lines = lines.saturating_add(1);
         let parsed = parse_waiting_tsv(&line_buf)
             .into_iter()
             .next()
             .and_then(|row| Entry::from_legacy(&row));
         if let Some(entry) = parsed {
-            lines = lines.saturating_add(1);
             if entry.status == "PR-OWNER" {
                 has_pr_owner = true;
             }
@@ -1405,23 +1580,17 @@ fn read_tsv_slice(
             value["hash"] = json!(entry.dedup_hash(*occurrence));
             *occurrence += 1;
             entries.push(value);
-            pos = pos.saturating_add(bytes_u64);
-        } else if has_newline {
-            lines = lines.saturating_add(1);
-            pos = pos.saturating_add(bytes_u64);
-        } else {
-            // Incomplete trailing line without a newline: leave cursor before it so a later
-            // cycle picks up the completed row once the writer finishes flushing.
-            lines = lines.saturating_add(1);
-            break;
         }
     }
 
+    let mut file = reader.into_inner();
+    let tail_hash = fingerprint_tail(&mut file, pos)?;
     Ok(TsvScan {
         lines,
         entries,
         has_pr_owner,
         end_offset: pos,
+        tail_hash,
         seen,
     })
 }
@@ -1488,6 +1657,10 @@ fn normalize_train_state(raw: &str) -> Result<&'static str, AppError> {
     }
 }
 
+fn is_terminal_train_state(state: &str) -> bool {
+    matches!(state, "merged" | "dropped" | "failed")
+}
+
 async fn set_train_state_tx(
     conn: &mut SqliteConnection,
     pr: i64,
@@ -1516,15 +1689,21 @@ async fn set_train_state_tx(
     let by_text = note_of(by);
     let prev_state = current.as_ref().map(|row| row.get::<String, _>("state"));
 
-    if target == "dropped" && prev_state.is_none() {
-        return Err(AppError::NotFound(format!("PR #{pr} is not in the train")));
+    match prev_state.as_deref() {
+        None if is_terminal_train_state(target) => {
+            return Err(AppError::NotFound(format!("PR #{pr} is not in the train")));
+        }
+        Some(prev) if is_terminal_train_state(prev) && target != "queued" => {
+            return Err(AppError::Conflict(format!(
+                "cannot transition PR #{pr} from terminal state '{prev}' to '{target}'; re-enqueue to queued first"
+            )));
+        }
+        _ => {}
     }
 
     let keep_position = current.as_ref().and_then(|row| {
         let st = row.get::<String, _>("state");
-        let active_prev = matches!(st.as_str(), "queued" | "waiting" | "running");
-        let terminal_target = matches!(target, "merged" | "failed" | "dropped");
-        (active_prev || terminal_target).then(|| row.get::<i64, _>("position"))
+        (!is_terminal_train_state(&st)).then(|| row.get::<i64, _>("position"))
     });
 
     let position = match keep_position {
@@ -1594,26 +1773,33 @@ async fn enqueue(
         .bind(pr)
         .fetch_optional(&mut *conn)
         .await?;
-    if let Some(row) = current
-        && matches!(row.get::<String, _>("state").as_str(), "queued" | "running")
-    {
-        return Ok(json!({
-            "pr": pr,
-            "position": row.get::<i64, _>("position"),
-            "state": row.get::<String, _>("state"),
-            "enqueued": false,
-        }));
+    if let Some(row) = current.as_ref() {
+        let state = row.get::<String, _>("state");
+        if matches!(state.as_str(), "queued" | "running") {
+            return Ok(json!({
+                "pr": pr,
+                "position": row.get::<i64, _>("position"),
+                "state": state,
+                "enqueued": false,
+            }));
+        }
     }
-    let position: i64 =
-        sqlx::query_scalar("SELECT COALESCE(MAX(position), 0) + 1 FROM train_queue")
-            .fetch_one(&mut *conn)
-            .await?;
+    let position: i64 = match current.as_ref() {
+        Some(row) if row.get::<String, _>("state") == "waiting" => row.get::<i64, _>("position"),
+        _ => {
+            sqlx::query_scalar("SELECT COALESCE(MAX(position), 0) + 1 FROM train_queue")
+                .fetch_one(&mut *conn)
+                .await?
+        }
+    };
     sqlx::query(
         "INSERT INTO train_queue (pr, position, state, added_by, added_at, updated_at, note) \
          VALUES (?, ?, 'queued', ?, ?, ?, ?) \
          ON CONFLICT(pr) DO UPDATE SET position = excluded.position, state = 'queued', \
-           added_by = excluded.added_by, added_at = excluded.added_at, \
-           updated_at = excluded.updated_at, note = excluded.note",
+           added_by = CASE WHEN excluded.added_by != '' THEN excluded.added_by ELSE train_queue.added_by END, \
+           added_at = CASE WHEN train_queue.state = 'waiting' THEN train_queue.added_at ELSE excluded.added_at END, \
+           updated_at = excluded.updated_at, \
+           note = CASE WHEN excluded.note != '' THEN excluded.note ELSE train_queue.note END",
     )
     .bind(pr)
     .bind(position)
@@ -1647,11 +1833,16 @@ fn decide_verdict(pr: i64, head: Option<&str>, rows: &[SqliteRow]) -> Value {
             }))
         })
         .collect();
-    let matched = verdicts.iter().find(|v| match head {
-        None => true,
-        Some(head) => v["sha"]
-            .as_str()
-            .is_some_and(|sha| head.starts_with(sha) || sha.starts_with(head)),
+    let newest = verdicts.first();
+    let matched = newest.filter(|v| match v["decision"].as_str() {
+        Some("CHANGES") => true,
+        Some("APPROVE") => match head {
+            None => true,
+            Some(head) => v["sha"]
+                .as_str()
+                .is_some_and(|sha| head.starts_with(sha) || sha.starts_with(head)),
+        },
+        _ => false,
     });
     json!({
         "pr": pr,
@@ -1662,8 +1853,24 @@ fn decide_verdict(pr: i64, head: Option<&str>, rows: &[SqliteRow]) -> Value {
         "ts": matched.and_then(|v| v["ts"].as_str()),
         "text": matched.and_then(|v| v["text"].as_str()),
         "entry": matched,
-        "latest": verdicts.first(),
+        "latest": newest,
     })
+}
+
+/// Strip a leading `VERDICT ` or `REVIEW ` prefix (with 1+ whitespace) matching `review_verdict.py`.
+fn strip_leading_verdict_prefix(raw: &str) -> &str {
+    let s = raw.trim_start();
+    for prefix in ["VERDICT", "REVIEW"] {
+        if let Some(after) = s.strip_prefix(prefix)
+            && after
+                .as_bytes()
+                .first()
+                .is_some_and(u8::is_ascii_whitespace)
+        {
+            return after.trim_start();
+        }
+    }
+    s
 }
 
 /// Parse one ledger row for `pr` using the exact rules of `review_verdict.py`.
@@ -1705,25 +1912,26 @@ fn sender_matches_pr(sender: &str, pr: i64) -> bool {
 
 /// Select the verdict header (or multi-PR `;`-separated segment) for `pr`, or `None` when the
 /// row does not target `pr`.
+///
+/// Mirrors live `review_verdict.py`: strips leading `VERDICT `/`REVIEW ` first, rejects any body
+/// whose leading `#<other_pr>` names a different PR before splitting on `;`, then splits on `;`
+/// when the row passes that gate.
 fn select_verdict_segment<'a>(pr: i64, sender: &str, text: &'a str) -> Option<&'a str> {
-    let body = text.trim();
+    let body = strip_leading_verdict_prefix(text.trim());
+    let lead_pr = leading_pr(body);
+    if lead_pr.is_some_and(|other| other != pr) {
+        return None;
+    }
+    if lead_pr != Some(pr) && !sender_matches_pr(sender, pr) {
+        return None;
+    }
     let head = body.split_once(": ").map_or(body, |(h, _)| h);
     if head.contains(';')
         && let Some(part) = head.split(';').find(|seg| mentions_pr(seg, pr))
     {
         return Some(part.trim());
     }
-    if body.contains(';')
-        && let Some(part) = body.split(';').find(|seg| leading_pr(seg) == Some(pr))
-    {
-        let trimmed = part.trim();
-        return Some(trimmed.split_once(": ").map_or(trimmed, |(h, _)| h));
-    }
-    match leading_pr(head) {
-        Some(found) if found == pr => Some(head),
-        None if sender_matches_pr(sender, pr) => Some(head),
-        Some(_) | None => None,
-    }
+    Some(head)
 }
 
 /// Match a leading `(?:(?:APPROVE|CHANGES)\s+)?#<pr>\b` at the start of `raw`.
@@ -2038,18 +2246,58 @@ fn is_lower_hex(b: u8) -> bool {
     b.is_ascii_digit() || (b'a'..=b'f').contains(&b)
 }
 
-/// Replace `out` with `body` atomically, holding an exclusive advisory `flock` on `lock_path`
-/// when supplied.
-fn replace_file_locked(out: &Path, body: &[u8], lock_path: Option<&Path>) -> io::Result<()> {
-    let _lock_guard = match lock_path {
-        Some(lp) => {
-            if let Some(parent) = lp.parent().filter(|p| !p.as_os_str().is_empty()) {
-                fs::create_dir_all(parent)?;
+fn lock_timeout_from_env() -> Duration {
+    std::env::var("COORD_LOCK_TIMEOUT")
+        .ok()
+        .and_then(|raw| raw.trim().parse::<f64>().ok())
+        .filter(|secs| secs.is_finite() && (0.001..=86_400.0).contains(secs))
+        .map_or(
+            Duration::from_secs(DEFAULT_LOCK_TIMEOUT_SECS),
+            Duration::from_secs_f64,
+        )
+}
+
+/// Acquire an exclusive OS advisory lock on `lock_path` by polling `File::try_lock()` until
+/// `timeout` expires.
+fn acquire_file_lock(lock_path: &Path, timeout: Duration) -> io::Result<File> {
+    if let Some(parent) = lock_path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        fs::create_dir_all(parent)?;
+    }
+    let file = File::options().create(true).append(true).open(lock_path)?;
+    let deadline = Instant::now() + timeout;
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(TryLockError::WouldBlock) => {
+                let now = Instant::now();
+                if now >= deadline {
+                    return Err(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        format!(
+                            "timed out after {}ms waiting for lock {}",
+                            timeout.as_millis(),
+                            lock_path.display()
+                        ),
+                    ));
+                }
+                let remaining = deadline.saturating_duration_since(now);
+                std::thread::sleep(LOCK_POLL_INTERVAL.min(remaining));
             }
-            let file = File::options().create(true).append(true).open(lp)?;
-            file.lock()?;
-            Some(file)
+            Err(TryLockError::Error(err)) => return Err(err),
         }
+    }
+}
+
+/// Replace `out` with `body` atomically, holding a bounded exclusive advisory `flock` on
+/// `lock_path` when supplied.
+fn replace_file_locked(
+    out: &Path,
+    body: &[u8],
+    lock_path: Option<&Path>,
+    timeout: Duration,
+) -> io::Result<()> {
+    let _lock_guard = match lock_path {
+        Some(lp) => Some(acquire_file_lock(lp, timeout)?),
         None => None,
     };
     replace_file(out, body)
@@ -2135,7 +2383,28 @@ mod tests {
                 "VERDICT",
                 "#3001 A abc12345; #3002 A def67890: both clean"
             ),
-            Some(("APPROVE", Some("def67890".into())))
+            None,
+            "leading #3001 rejects PR 3002 before splitting on ';', matching review_verdict.py"
+        );
+        assert_eq!(
+            parse_verdict_row(
+                3024,
+                "W9",
+                "VERDICT",
+                "VERDICT CHANGES #3024 at abc12345: broken"
+            ),
+            Some(("CHANGES", Some("abc12345".into()))),
+            "strips leading VERDICT prefix before matching #<pr>"
+        );
+        assert_eq!(
+            parse_verdict_row(
+                3024,
+                "R3024",
+                "VERDICT",
+                "REVIEW APPROVE #3024 @394ad4c4: clean"
+            ),
+            Some(("APPROVE", Some("394ad4c4".into()))),
+            "strips leading REVIEW prefix before matching #<pr>"
         );
         assert_eq!(
             parse_verdict_row(
