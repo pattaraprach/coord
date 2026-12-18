@@ -7,6 +7,8 @@ use std::fmt::Write as _;
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::net::TcpStream;
 use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use axum::Router;
@@ -802,4 +804,132 @@ async fn bus_artifact_upload_matches_artifact_store_file_id_and_feeds_oq_add() {
     assert_eq!(compare["type"], "ScreenshotCompare", "{oq_doc}");
     assert_eq!(compare["before"]["fileId"], uploaded_today_id);
     assert_eq!(compare["after"]["fileId"], uploaded_new_id);
+}
+
+#[tokio::test]
+async fn bus_artifact_upload_invokes_artifact_invalidator_only_on_success() {
+    let dir = tempdir().expect("temp dir");
+    let reports = dir.path().join("reports");
+    std::fs::create_dir_all(&reports).expect("mkdir");
+    let db = dir
+        .path()
+        .join("coord.sqlite")
+        .to_str()
+        .expect("db")
+        .to_owned();
+
+    let artifact_hits = Arc::new(AtomicUsize::new(0));
+    let state = bus_api::BusState::new(db, vec![TOKEN.into()], vec![OWNER.into()])
+        .with_reports_dir(reports)
+        .with_artifact_invalidator({
+            let hits = Arc::clone(&artifact_hits);
+            move || {
+                hits.fetch_add(1, Ordering::AcqRel);
+            }
+        });
+    let port = serve(bus_api::bus_router(state)).await;
+
+    assert_eq!(
+        post(
+            port,
+            "/api/bus/artifacts",
+            json!({ "slug": "../bad", "filename": "a.png", "content_base64": TINY_PNG_B64 })
+        )
+        .await
+        .0,
+        400
+    );
+    assert_eq!(artifact_hits.load(Ordering::Acquire), 0);
+
+    assert_eq!(
+        post(
+            port,
+            "/api/bus/artifacts",
+            json!({ "slug": "w1582-hook", "filename": "a.png", "content_base64": TINY_PNG_B64 })
+        )
+        .await
+        .0,
+        200
+    );
+    assert_eq!(artifact_hits.load(Ordering::Acquire), 1);
+}
+
+#[tokio::test]
+async fn bus_train_and_hold_mutations_invoke_train_invalidator_only_on_success() {
+    let dir = tempdir().expect("temp dir");
+    let db = dir
+        .path()
+        .join("coord.sqlite")
+        .to_str()
+        .expect("db")
+        .to_owned();
+
+    let train_hits = Arc::new(AtomicUsize::new(0));
+    let state = bus_api::BusState::new(db, vec![TOKEN.into()], vec![OWNER.into()])
+        .with_train_invalidator({
+            let hits = Arc::clone(&train_hits);
+            move || {
+                hits.fetch_add(1, Ordering::AcqRel);
+            }
+        });
+    let port = serve(bus_api::bus_router(state)).await;
+
+    assert_eq!(get(port, "/api/bus/train").await.0, 200);
+    assert_eq!(get(port, "/api/bus/holds").await.0, 200);
+    assert_eq!(
+        post(port, "/api/bus/holds", json!({ "pr": 3040 })).await.0,
+        403
+    );
+    assert_eq!(train_hits.load(Ordering::Acquire), 0);
+
+    let owner = Some(OWNER);
+    assert_eq!(
+        call(
+            port,
+            "POST",
+            "/api/bus/holds",
+            owner,
+            Some(json!({ "pr": 3040, "reason": "check" }))
+        )
+        .await
+        .0,
+        200
+    );
+    assert_eq!(train_hits.load(Ordering::Acquire), 1);
+
+    assert_eq!(
+        call(port, "DELETE", "/api/bus/holds/3040", owner, None)
+            .await
+            .0,
+        200
+    );
+    assert_eq!(train_hits.load(Ordering::Acquire), 2);
+
+    assert_eq!(
+        post(port, "/api/bus/train/enqueue", json!({ "pr": 3040 }))
+            .await
+            .0,
+        200
+    );
+    assert_eq!(train_hits.load(Ordering::Acquire), 3);
+
+    assert_eq!(
+        post(
+            port,
+            "/api/bus/train/state",
+            json!({ "pr": 3040, "state": "running", "by": "runner" })
+        )
+        .await
+        .0,
+        200
+    );
+    assert_eq!(train_hits.load(Ordering::Acquire), 4);
+
+    assert_eq!(
+        post(port, "/api/bus/train/drop", json!({ "pr": 3040 }))
+            .await
+            .0,
+        200
+    );
+    assert_eq!(train_hits.load(Ordering::Acquire), 5);
 }
