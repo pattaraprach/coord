@@ -232,7 +232,7 @@ mod tests {
         let res = resolve_sessions(&cfg);
         assert!(res.missing);
         assert!(res.coordinator.is_none());
-        assert!(res.targets.is_empty());
+        assert_eq!(res.targets.len(), 0);
 
         let bad_path = dir.path().join("bad");
         fs::write(&bad_path, "not-a-uuid").unwrap();

@@ -1047,6 +1047,6 @@ mod tests {
             pr_numbers_in("Hotfix (#3001, #3002) and #3001 again"),
             vec![3001, 3002]
         );
-        assert!(pr_numbers_in("Release 0.26.4 a#12 #12b # #0").is_empty());
+        assert_eq!(pr_numbers_in("Release 0.26.4 a#12 #12b # #0").len(), 0);
     }
 }

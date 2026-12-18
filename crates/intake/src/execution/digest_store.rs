@@ -1826,22 +1826,22 @@ pub(crate) mod delivery {
         }
 
         impl DigestTransport for FakeTransport {
-            async fn send(
+            fn send(
                 &self,
                 target: &PaseoSessionTarget,
                 text: &str,
                 message_id: &str,
-            ) -> Result<(), String> {
+            ) -> impl Future<Output = Result<(), String>> {
                 self.sent.lock().expect("lock").push((
                     target.source.clone(),
                     text.to_owned(),
                     message_id.to_owned(),
                 ));
-                if self.fail {
+                std::future::ready(if self.fail {
                     Err("connection refused".to_owned())
                 } else {
                     Ok(())
-                }
+                })
             }
         }
 

@@ -754,6 +754,10 @@ impl Monitor {
     }
 }
 
+#[expect(
+    clippy::unused_async_trait_impl,
+    reason = "rmcp generates an async list_tools handler with synchronous tool enumeration"
+)]
 #[tool_handler(router=self.tools)]
 impl ServerHandler for Monitor {}
 

@@ -167,7 +167,7 @@ async fn backup_database_refuses_overwrite_missing_source_and_cleans_staging_on_
     .await;
     assert!(!corrupt_reply.succeeded(), "{}", corrupt_reply.json());
     assert!(!corrupt_dest.exists());
-    assert!(list_dir_names(&corrupt_out_dir).is_empty());
+    assert_eq!(list_dir_names(&corrupt_out_dir).len(), 0);
 
     // Refuses empty paths.
     assert!(

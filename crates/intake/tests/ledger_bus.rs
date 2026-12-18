@@ -491,7 +491,7 @@ async fn tail_filters_and_pages_forward() {
         },
     )
     .await;
-    assert!(none.is_empty());
+    assert_eq!(none.len(), 0);
     assert!(
         !ledger_bus::ledger_tail(
             db,
@@ -589,7 +589,7 @@ async fn reads_before_any_write_are_empty() {
     let dir = tempdir().unwrap();
     let db = dir.path().join("missing.sqlite");
     let db = db.to_str().unwrap();
-    assert!(tail(db, LedgerTailQuery::default()).await.is_empty());
+    assert_eq!(tail(db, LedgerTailQuery::default()).await.len(), 0);
     assert_eq!(
         ok(&ledger_bus::train_list(db).await)["queue"],
         Value::Array(vec![])

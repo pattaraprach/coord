@@ -853,7 +853,7 @@ mod tests {
                 since_secs: stopped_at
             }
         );
-        assert!(result.admissible_hosts.is_empty());
+        assert_eq!(result.admissible_hosts.len(), 0);
         assert_eq!(result.checks.len(), 1);
         assert_eq!(result.checks[0].id, "monitor/stopped");
         assert!(
@@ -1072,7 +1072,7 @@ mod tests {
             unified.hosts.get("pat-dev2").expect("pat-dev2").blockers,
             vec!["worker cap".to_owned(), "heavy slots busy".to_owned()]
         );
-        assert!(check_host_overcap(&observers).is_empty());
+        assert_eq!(check_host_overcap(&observers).len(), 0);
     }
 
     #[test]
@@ -1104,7 +1104,7 @@ mod tests {
         }];
 
         let unified = evaluate_unified_admission(&ci, &observers, now);
-        assert!(unified.admissible_aliases.is_empty());
+        assert_eq!(unified.admissible_aliases.len(), 0);
         let blockers = &unified.hosts.get("pat-dev3").expect("pat-dev3").blockers;
         assert!(blockers.contains(&"worker cap".to_owned()));
         assert!(blockers.contains(&"heavy slots busy".to_owned()));

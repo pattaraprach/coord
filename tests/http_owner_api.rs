@@ -1076,7 +1076,7 @@ fn board_page_is_compressed_and_revalidated_by_etag() {
         &format!("GET / HTTP/1.1\r\n{host}If-None-Match: {etag}\r\n\r\n"),
     );
     assert_eq!(status, 304, "{not_modified_head}");
-    assert!(not_modified.is_empty());
+    assert_eq!(not_modified.len(), 0);
 }
 
 #[test]

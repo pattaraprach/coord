@@ -811,6 +811,6 @@ mod tests {
         assert_eq!(fresh[0]["results"][0]["reference"], "W1526 #3010");
 
         let stale = read_fresh_legacy_briefing_items(db_str, observed + 300_000).await;
-        assert!(stale.is_empty());
+        assert_eq!(stale.len(), 0);
     }
 }
