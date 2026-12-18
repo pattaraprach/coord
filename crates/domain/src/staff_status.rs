@@ -747,6 +747,7 @@ fn select_balanced_items(merged: Vec<RankedItem>) -> Vec<StaffItem> {
         .min(total_active);
     let live_budget = MAX_STAFF_ITEMS
         .saturating_sub(active_budget)
+        .min(MAX_LIVE_STAFF_ITEMS)
         .min(live.len());
 
     let mut kept_active = Vec::with_capacity(active_budget);
@@ -1334,8 +1335,10 @@ fn classify_stage(input: &RawStaffTaskInput, now_secs: i64) -> Option<StaffStage
                 Some(StaffStage::AlmostReady)
             } else if input.pr_presence == PrPresence::Open || is_checking_step(&step) {
                 Some(StaffStage::Checking)
-            } else {
+            } else if input.worker_assignment == WorkerAssignment::Assigned {
                 Some(StaffStage::Working)
+            } else {
+                Some(StaffStage::Received)
             }
         }
         "waiting" => {
@@ -2637,12 +2640,12 @@ mod tests {
         ));
 
         let snapshot = build_staff_status(&inputs, &[], NOW);
-        assert_eq!(snapshot.items.len(), MAX_STAFF_ITEMS);
-        assert_eq!(snapshot.summary.all, MAX_STAFF_ITEMS);
+        assert_eq!(snapshot.items.len(), 2 + MAX_LIVE_STAFF_ITEMS);
+        assert_eq!(snapshot.summary.all, 2 + MAX_LIVE_STAFF_ITEMS);
         assert_eq!(snapshot.summary.almost_ready, 1);
         assert_eq!(snapshot.summary.working, 1);
-        assert_eq!(snapshot.summary.live_recently, MAX_STAFF_ITEMS - 2);
-        assert_eq!(snapshot.summary.ready, MAX_STAFF_ITEMS - 2);
+        assert_eq!(snapshot.summary.live_recently, MAX_LIVE_STAFF_ITEMS);
+        assert_eq!(snapshot.summary.ready, MAX_LIVE_STAFF_ITEMS);
         assert_eq!(
             snapshot.items[0].title,
             "Airport rep missing from transfer menu"
@@ -2650,6 +2653,41 @@ mod tests {
         assert_eq!(
             snapshot.items[1].title,
             "Transfer report shows wrong vehicle count"
+        );
+    }
+
+    #[test]
+    fn waiting_owner_without_pr_or_live_worker_stays_in_received() {
+        let mut unassigned = sample_input(
+            "Pinned locations at the top of every location list",
+            "waiting-owner",
+        );
+        unassigned.worker_assignment = WorkerAssignment::Unassigned;
+
+        let mut active = sample_input(
+            "Active hotel check-out repricing awaiting owner check",
+            "waiting-owner",
+        );
+        active.worker_assignment = WorkerAssignment::Assigned;
+
+        let snapshot = build_staff_status(&[unassigned, active], &[], NOW);
+        assert_eq!(snapshot.summary.received, 1);
+        assert_eq!(snapshot.summary.working, 1);
+        assert_eq!(
+            snapshot
+                .items
+                .iter()
+                .find(|item| item.title.contains("Pinned locations"))
+                .map(|item| item.stage_key),
+            Some("received")
+        );
+        assert_eq!(
+            snapshot
+                .items
+                .iter()
+                .find(|item| item.title.contains("check-out repricing"))
+                .map(|item| item.stage_key),
+            Some("working")
         );
     }
 
