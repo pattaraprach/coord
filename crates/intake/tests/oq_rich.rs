@@ -536,7 +536,7 @@ async fn oq_explicit_mockup_updates_degrades_on_missing_and_rejects_traversal() 
         expected_new_id
     );
 
-    // Missing mockup folder degrades gracefully without failing `oq add`.
+    // Missing mockup folder in body prose degrades gracefully without failing `oq add` or `oq update`.
     let missing = oq_cli_rich_with_mockups(
         db,
         &args(&[
@@ -553,14 +553,164 @@ async fn oq_explicit_mockup_updates_degrades_on_missing_and_rejects_traversal() 
     assert!(missing.succeeded(), "{}", missing.json());
     assert!(parse(&missing).get("explainer").is_none());
 
+    let missing_update = oq_cli_rich_with_mockups(
+        db,
+        &args(&[
+            "update",
+            "T1582.4",
+            "--body",
+            "Still looking at /home/pat/mockups/also-missing/",
+        ]),
+        205,
+        &cfg,
+    )
+    .await;
+    assert!(missing_update.succeeded(), "{}", missing_update.json());
+    assert!(parse(&missing_update).get("explainer").is_none());
+
     // Path-traversal --mockup is rejected cleanly.
     let bad = oq_cli_rich_with_mockups(
         db,
         &args(&["add", "T1582.5", "Traversal?", "--mockup", "../etc"]),
-        205,
+        206,
         &cfg,
     )
     .await;
     assert!(!bad.succeeded(), "traversal --mockup must fail");
     assert!(bad.json().contains("invalid --mockup"), "{}", bad.json());
+}
+
+#[tokio::test]
+async fn oq_explicit_mockup_fails_without_reports_root_and_does_not_write() {
+    let dir = tempdir().unwrap();
+    let db = dir.path().join("coord.sqlite");
+    let db = db.to_str().unwrap();
+    let cfg_no_root = MockupSyncConfig {
+        hosts: Vec::new(),
+        remote_dir: DEFAULT_REMOTE_DIR.to_owned(),
+        reports_root: None,
+    };
+
+    let base = oq_cli_rich_with_mockups(
+        db,
+        &args(&["add", "T1582.BASE", "Original title?"]),
+        300,
+        &cfg_no_root,
+    )
+    .await;
+    assert!(base.succeeded(), "{}", base.json());
+
+    for argv in [
+        &[
+            "add",
+            "T1582.10",
+            "Should fail?",
+            "--mockup",
+            "field-messages",
+        ][..],
+        &[
+            "update",
+            "T1582.BASE",
+            "--title",
+            "Should not commit",
+            "--mockup",
+            "field-messages",
+        ][..],
+    ] {
+        let reply = oq_cli_rich_with_mockups(db, &args(argv), 301, &cfg_no_root).await;
+        assert!(
+            !reply.succeeded(),
+            "{argv:?} must fail without reports_root"
+        );
+        let msg = parse(&reply)["message"].as_str().unwrap().to_owned();
+        assert!(
+            msg.contains("COORD_REPORTS")
+                && msg.contains("$HOME/coord/reports")
+                && msg.contains("--mockup field-messages"),
+            "{argv:?} -> {msg}"
+        );
+    }
+
+    let items = open_items(db, 302).await;
+    assert_eq!(items.len(), 1, "rejected add must not be stored: {items:?}");
+    assert_eq!(items[0]["ref"], "T1582.BASE");
+    assert_eq!(items[0]["title"], "Original title?");
+    assert_eq!(items[0]["updated_at"], 300);
+}
+
+#[tokio::test]
+async fn oq_explicit_mockup_fails_when_slug_resolves_zero_images() {
+    let dir = tempdir().unwrap();
+    let db = dir.path().join("coord.sqlite");
+    let db = db.to_str().unwrap();
+    let (reports, cfg_with_root) = seed_field_messages_mockups(dir.path());
+    let expected_mockups_dir = format!("{}/", reports.join("mockups").display());
+
+    let base = oq_cli_rich_with_mockups(
+        db,
+        &args(&["add", "T1582.BASE", "Original title?"]),
+        300,
+        &cfg_with_root,
+    )
+    .await;
+    assert!(base.succeeded(), "{}", base.json());
+
+    for argv in [
+        &[
+            "add",
+            "T1582.11",
+            "Missing slug?",
+            "--mockup",
+            "does-not-exist",
+        ][..],
+        &[
+            "update",
+            "T1582.BASE",
+            "--title",
+            "Should not commit either",
+            "--mockup",
+            "does-not-exist",
+        ][..],
+    ] {
+        let reply = oq_cli_rich_with_mockups(db, &args(argv), 303, &cfg_with_root).await;
+        assert!(
+            !reply.succeeded(),
+            "{argv:?} must fail when 0 images resolve"
+        );
+        let msg = parse(&reply)["message"].as_str().unwrap().to_owned();
+        assert!(
+            msg.contains("--mockup does-not-exist")
+                && msg.contains("resolved 0 images/artifacts under")
+                && msg.contains(&expected_mockups_dir),
+            "{argv:?} -> {msg}"
+        );
+    }
+
+    let items = open_items(db, 305).await;
+    assert_eq!(items.len(), 1, "rejected add must not be stored: {items:?}");
+    assert_eq!(items[0]["ref"], "T1582.BASE");
+    assert_eq!(items[0]["title"], "Original title?");
+    assert_eq!(items[0]["updated_at"], 300);
+
+    // Explicit `--mockup` succeeds on `oq add` when images are present.
+    let add_ok = oq_cli_rich_with_mockups(
+        db,
+        &args(&[
+            "add",
+            "T1582.12",
+            "With mockup?",
+            "--mockup",
+            "field-messages",
+        ]),
+        306,
+        &cfg_with_root,
+    )
+    .await;
+    assert!(add_ok.succeeded(), "{}", add_ok.json());
+    assert!(
+        !parse(&add_ok)["explainer"]["blocks"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
 }

@@ -76,13 +76,15 @@ pub struct MockupSyncConfig {
     pub hosts: Vec<String>,
     /// Sanitized remote worker mockup directory (defaults to `/home/pat/mockups`).
     pub remote_dir: String,
-    /// Local reports root directory (`COORD_REPORTS`), matching `ArtifactStore`.
+    /// Local reports root directory (`COORD_REPORTS`, `COORD_REPORTS_DIR`, or `$HOME/coord/reports`),
+    /// matching `ArtifactStore`.
     pub reports_root: Option<PathBuf>,
 }
 
 impl MockupSyncConfig {
     /// Load configuration from `COORD_MOCKUP_SYNC_HOSTS`, `COORD_MOCKUP_REMOTE_DIR`,
-    /// and `COORD_REPORTS` (falling back to `COORD_REPORTS_DIR`).
+    /// and `COORD_REPORTS` (falling back to `COORD_REPORTS_DIR`, then `$HOME/coord/reports`
+    /// when present).
     pub fn from_env() -> Self {
         Self::from_lookup(|key| std::env::var(key).ok())
     }
@@ -117,21 +119,34 @@ impl MockupSyncConfig {
     }
 }
 
-/// Read the local reports root directory from `COORD_REPORTS` (matching `ArtifactStore`).
+/// Read the local reports root directory from `COORD_REPORTS` (falling back to
+/// `COORD_REPORTS_DIR`, then `$HOME/coord/reports` when that directory exists).
 pub fn reports_root_from_env() -> Option<PathBuf> {
     reports_root_from_lookup(&|key| std::env::var(key).ok())
+}
+
+fn non_empty_lookup<F>(lookup: &F, key: &str) -> Option<String>
+where
+    F: Fn(&str) -> Option<String>,
+{
+    lookup(key)
+        .map(|raw| raw.trim().to_owned())
+        .filter(|raw| !raw.is_empty())
 }
 
 fn reports_root_from_lookup<F>(lookup: &F) -> Option<PathBuf>
 where
     F: Fn(&str) -> Option<String>,
 {
-    lookup(REPORTS_DIR_ENV)
-        .or_else(|| lookup(REPORTS_DIR_FALLBACK_ENV))
-        .map(|raw| raw.trim().to_owned())
-        .filter(|raw| !raw.is_empty())
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
+    if let Some(explicit) = non_empty_lookup(lookup, REPORTS_DIR_ENV)
+        .or_else(|| non_empty_lookup(lookup, REPORTS_DIR_FALLBACK_ENV))
+    {
+        let path = PathBuf::from(explicit);
+        return path.is_absolute().then_some(path);
+    }
+    let home = non_empty_lookup(lookup, "HOME")?;
+    let candidate = PathBuf::from(home).join("coord").join("reports");
+    (candidate.is_absolute() && candidate.is_dir()).then_some(candidate)
 }
 
 /// Outcome of syncing one remote worker host's mockup directory.
@@ -1734,5 +1749,67 @@ mod tests {
             populated.reports_root,
             Some(PathBuf::from("/var/lib/coord/reports"))
         );
+    }
+
+    #[test]
+    fn reports_root_falls_back_to_existing_home_coord_reports() {
+        let dir = tempdir().unwrap();
+        let home_str = dir.path().to_str().unwrap().to_owned();
+        let home_reports = dir.path().join("coord/reports");
+
+        // When <HOME>/coord/reports does not exist, reports_root stays None.
+        let missing = MockupSyncConfig::from_lookup(|k| match k {
+            "HOME" => Some(home_str.clone()),
+            _ => None,
+        });
+        assert!(
+            missing.reports_root.is_none(),
+            "missing <HOME>/coord/reports must not be selected"
+        );
+
+        // Create <HOME>/coord/reports: unset or empty COORD_REPORTS / COORD_REPORTS_DIR falls back to it.
+        fs::create_dir_all(&home_reports).unwrap();
+        let fallback_unset = MockupSyncConfig::from_lookup(|k| match k {
+            "HOME" => Some(home_str.clone()),
+            _ => None,
+        });
+        assert_eq!(fallback_unset.reports_root, Some(home_reports.clone()));
+
+        let fallback_empty = MockupSyncConfig::from_lookup(|k| match k {
+            REPORTS_DIR_ENV | REPORTS_DIR_FALLBACK_ENV => Some("   ".to_owned()),
+            "HOME" => Some(home_str.clone()),
+            _ => None,
+        });
+        assert_eq!(fallback_empty.reports_root, Some(home_reports));
+
+        // Explicit COORD_REPORTS wins over existing <HOME>/coord/reports.
+        let explicit = MockupSyncConfig::from_lookup(|k| match k {
+            REPORTS_DIR_ENV => Some("/var/lib/coord/reports".to_owned()),
+            "HOME" => Some(home_str.clone()),
+            _ => None,
+        });
+        assert_eq!(
+            explicit.reports_root,
+            Some(PathBuf::from("/var/lib/coord/reports"))
+        );
+
+        // Explicit COORD_REPORTS_DIR wins when COORD_REPORTS is empty.
+        let explicit_fallback_env = MockupSyncConfig::from_lookup(|k| match k {
+            REPORTS_DIR_ENV => Some(String::new()),
+            REPORTS_DIR_FALLBACK_ENV => Some("/srv/coord/reports".to_owned()),
+            "HOME" => Some(home_str.clone()),
+            _ => None,
+        });
+        assert_eq!(
+            explicit_fallback_env.reports_root,
+            Some(PathBuf::from("/srv/coord/reports"))
+        );
+
+        // Relative HOME is rejected even if a relative coord/reports existed.
+        let relative_home = MockupSyncConfig::from_lookup(|k| match k {
+            "HOME" => Some("relative/home".to_owned()),
+            _ => None,
+        });
+        assert!(relative_home.reports_root.is_none());
     }
 }

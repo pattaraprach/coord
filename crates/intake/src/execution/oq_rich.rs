@@ -335,19 +335,22 @@ async fn add(
         updated_at: now_secs,
     };
     question.apply(fields);
-    let mockup_ref = explicit_mockup.or_else(|| {
+    let blocks = if let Some(explicit) = explicit_mockup {
+        resolve_explicit_mockup_blocks(&explicit, mockup_config).await?
+    } else if let Some(reference) =
         mockup_sync::detect_mockup_reference_in_body(&question.body, &mockup_config.remote_dir)
-    });
-    if let Some(reference) = mockup_ref {
-        let blocks = mockup_sync::resolve_and_build_mockup_blocks(mockup_config, &reference).await;
-        if let Some(merged) = mockup_sync::build_explainer_with_mockups(
-            &question.explainer_json,
-            &question.title,
-            &question.body,
-            &blocks,
-        ) {
-            question.explainer_json = merged;
-        }
+    {
+        mockup_sync::resolve_and_build_mockup_blocks(mockup_config, &reference).await
+    } else {
+        Vec::new()
+    };
+    if let Some(merged) = mockup_sync::build_explainer_with_mockups(
+        &question.explainer_json,
+        &question.title,
+        &question.body,
+        &blocks,
+    ) {
+        question.explainer_json = merged;
     }
     question.validate()?;
     let mut conn = db::open_writer(db_path).await?;
@@ -376,7 +379,7 @@ async fn update(
     let item_ref = item_ref.trim();
     let mockup_blocks =
         resolve_update_mockup_blocks(db_path, item_ref, &fields, explicit_mockup, mockup_config)
-            .await;
+            .await?;
     let mut conn = db::open_writer(db_path).await?;
     db::begin_immediate(&mut conn).await?;
     let res =
@@ -384,34 +387,70 @@ async fn update(
     finish(&mut conn, res).await
 }
 
+struct ExplicitMockup {
+    spec: String,
+    reference: mockup_sync::MockupReference,
+}
+
 fn validate_explicit_mockup(
     raw: Option<String>,
     mockup_config: &MockupSyncConfig,
-) -> Result<Option<mockup_sync::MockupReference>, AppError> {
+) -> Result<Option<ExplicitMockup>, AppError> {
     let Some(spec) = raw else {
         return Ok(None);
     };
-    mockup_sync::parse_mockup_spec(&spec, &mockup_config.remote_dir)
-        .map(Some)
-        .ok_or_else(|| AppError::Invalid(format!("invalid --mockup reference: {spec}")))
+    let trimmed = spec.trim();
+    let reference = mockup_sync::parse_mockup_spec(trimmed, &mockup_config.remote_dir)
+        .ok_or_else(|| AppError::Invalid(format!("invalid --mockup reference: {spec}")))?;
+    Ok(Some(ExplicitMockup {
+        spec: trimmed.to_owned(),
+        reference,
+    }))
+}
+
+async fn resolve_explicit_mockup_blocks(
+    explicit: &ExplicitMockup,
+    mockup_config: &MockupSyncConfig,
+) -> Result<Vec<Value>, AppError> {
+    let blocks =
+        mockup_sync::resolve_and_build_mockup_blocks(mockup_config, &explicit.reference).await;
+    if blocks.is_empty() {
+        return Err(empty_explicit_mockup_error(&explicit.spec, mockup_config));
+    }
+    Ok(blocks)
+}
+
+fn empty_explicit_mockup_error(spec: &str, mockup_config: &MockupSyncConfig) -> AppError {
+    match mockup_config.reports_root.as_deref() {
+        None => AppError::Invalid(format!(
+            "--mockup {spec} could not locate synced mockups: COORD_REPORTS is unset and $HOME/coord/reports was not found"
+        )),
+        Some(reports_root) => {
+            let mockups_dir = reports_root.join("mockups");
+            AppError::Invalid(format!(
+                "--mockup {spec} resolved 0 images/artifacts under {}/ (check slug name or run mockup sync/upload)",
+                mockups_dir.display()
+            ))
+        }
+    }
 }
 
 async fn resolve_update_mockup_blocks(
     db_path: &str,
     item_ref: &str,
     fields: &Fields,
-    explicit_mockup: Option<mockup_sync::MockupReference>,
+    explicit_mockup: Option<ExplicitMockup>,
     mockup_config: &MockupSyncConfig,
-) -> Vec<Value> {
-    let wants_auto = explicit_mockup.is_some()
-        || (!matches!(fields.explainer, ExplainerPatch::Clear)
-            && (fields.body.is_some() || matches!(fields.explainer, ExplainerPatch::Set(_))));
-    if !wants_auto {
-        return Vec::new();
+) -> Result<Vec<Value>, AppError> {
+    if let Some(explicit) = explicit_mockup {
+        return resolve_explicit_mockup_blocks(&explicit, mockup_config).await;
     }
-    let reference = if let Some(explicit) = explicit_mockup {
-        Some(explicit)
-    } else if let Some(body) = fields.body.as_deref() {
+    let wants_auto = !matches!(fields.explainer, ExplainerPatch::Clear)
+        && (fields.body.is_some() || matches!(fields.explainer, ExplainerPatch::Set(_)));
+    if !wants_auto {
+        return Ok(Vec::new());
+    }
+    let reference = if let Some(body) = fields.body.as_deref() {
         mockup_sync::detect_mockup_reference_in_body(body, &mockup_config.remote_dir)
     } else if std::path::Path::new(db_path).exists()
         && let Ok(mut conn) = db::open_reader(db_path).await
@@ -421,10 +460,10 @@ async fn resolve_update_mockup_blocks(
     } else {
         None
     };
-    match reference {
+    Ok(match reference {
         Some(found) => mockup_sync::resolve_and_build_mockup_blocks(mockup_config, &found).await,
         None => Vec::new(),
-    }
+    })
 }
 
 async fn set_status(

@@ -1258,14 +1258,48 @@ mod tests {
         .await
         .unwrap_err();
         assert!(wrong_subcmd.contains("add and update"), "{wrong_subcmd}");
+    }
 
-        let ok_mockup = write(
+    #[tokio::test]
+    async fn coordinator_oq_write_validates_and_forwards_mockup() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("coord.sqlite");
+        let m = coordinator(db.to_str().unwrap());
+
+        write(
             &m,
             "oq",
-            json!({ "args": ["update", "T1218M.7"], "mockup": "field-messages" }),
+            json!({ "args": ["add", "T1218M.7", "Cut 0.26.4 or hotfix #3025?"] }),
         )
-        .await;
-        assert!(ok_mockup.is_ok(), "{ok_mockup:?}");
+        .await
+        .unwrap();
+
+        // Explicit `mockup` forwards `--mockup` to `oq update` and fails loudly when 0 images
+        // resolve without mutating the stored question.
+        let unresolved_mockup = write(
+            &m,
+            "oq",
+            json!({
+                "args": ["update", "T1218M.7", "--title", "Should not commit"],
+                "mockup": "uploads/nonexistent-mcp-mockup"
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            unresolved_mockup.contains("--mockup uploads/nonexistent-mcp-mockup"),
+            "{unresolved_mockup}"
+        );
+        assert!(
+            unresolved_mockup.contains("COORD_REPORTS is unset")
+                || unresolved_mockup.contains("resolved 0 images/artifacts"),
+            "{unresolved_mockup}"
+        );
+        let after_failed_mockup = read(&m, "oq", json!({ "args": ["ls"] })).await.unwrap();
+        assert_eq!(
+            after_failed_mockup["items"][0]["title"],
+            "Cut 0.26.4 or hotfix #3025?"
+        );
 
         let empty_mockup = write(
             &m,
