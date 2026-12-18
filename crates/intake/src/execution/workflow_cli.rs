@@ -179,7 +179,7 @@ const REMOTE_PASEO_SEND_CMD: &str = concat!(
     "with tempfile.NamedTemporaryFile(\"w\",encoding=\"utf-8\") as f:\n",
     " f.write(d[\"message\"])\n",
     " f.flush()\n",
-    " rc=subprocess.run([\"paseo\",\"send\",d[\"id\"],\"--prompt-file\",f.name],env=env).returncode\n",
+    " rc=subprocess.run([\"paseo\",\"send\",\"--behavior\",\"queue\",d[\"id\"],\"--prompt-file\",f.name],env=env).returncode\n",
     "sys.exit(rc)",
     "'"
 );
@@ -1348,10 +1348,13 @@ mod tests {
         );
         let captured: Value =
             serde_json::from_str(&fs::read_to_string(&capture_file).unwrap()).unwrap();
+        assert_eq!(captured["argv"].as_array().unwrap().len(), 6);
         assert_eq!(captured["argv"][0], "send");
-        assert_eq!(captured["argv"][1], target.id);
-        assert_eq!(captured["argv"][2], "--prompt-file");
-        let temp_prompt_path = captured["argv"][3].as_str().unwrap();
+        assert_eq!(captured["argv"][1], "--behavior");
+        assert_eq!(captured["argv"][2], "queue");
+        assert_eq!(captured["argv"][3], target.id);
+        assert_eq!(captured["argv"][4], "--prompt-file");
+        let temp_prompt_path = captured["argv"][5].as_str().unwrap();
         assert!(!std::path::Path::new(temp_prompt_path).exists());
         assert_eq!(captured["prompt"], hostile);
         assert_eq!(

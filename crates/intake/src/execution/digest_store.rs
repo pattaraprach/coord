@@ -1377,8 +1377,8 @@ pub(crate) mod delivery {
         db,
         error::AppError,
         paseo::{
-            PaseoClient, PaseoSessionTarget, PaseoSessionsConfig, SendAgentMessageParams,
-            resolve_sessions,
+            ActiveTurnBehavior, PaseoClient, PaseoSessionTarget, PaseoSessionsConfig,
+            SendAgentMessageParams, resolve_sessions,
         },
     };
 
@@ -1499,6 +1499,21 @@ pub(crate) mod delivery {
         port: u16,
     }
 
+    fn build_digest_message_params(
+        target: &PaseoSessionTarget,
+        text: &str,
+        message_id: &str,
+    ) -> SendAgentMessageParams {
+        SendAgentMessageParams {
+            agent_id: target.agent.clone(),
+            text: text.to_owned(),
+            source_agent_id: None,
+            source_agent_server_id: None,
+            message_id: Some(message_id.to_owned()),
+            active_turn_behavior: Some(ActiveTurnBehavior::Queue),
+        }
+    }
+
     impl DigestTransport for PaseoDigestTransport {
         async fn send(
             &self,
@@ -1509,14 +1524,7 @@ pub(crate) mod delivery {
             let mut client = PaseoClient::connect_port(self.port)
                 .await
                 .map_err(|err| err.to_string())?;
-            let params = SendAgentMessageParams {
-                agent_id: target.agent.clone(),
-                text: text.to_owned(),
-                source_agent_id: None,
-                source_agent_server_id: None,
-                message_id: Some(message_id.to_owned()),
-                active_turn_behavior: None,
-            };
+            let params = build_digest_message_params(target, text, message_id);
             let result = if client.server_id() == target.server {
                 client.send_agent_message(&params).await.map(|_| ())
             } else {
@@ -2120,6 +2128,22 @@ pub(crate) mod delivery {
             assert!(text.contains("more)"));
             assert!(!text.contains("line\n"));
             assert!(text.ends_with(&format!("coord-feedback seen {}", "a".repeat(64))));
+        }
+
+        #[test]
+        fn digest_message_params_queue_active_turns() {
+            let target = PaseoSessionTarget::new("srv_alpha", AGENT).expect("valid target");
+            let params = build_digest_message_params(
+                &target,
+                "[coord-checks] 1 open check",
+                "coord-checks-abc",
+            );
+            assert_eq!(params.agent_id, AGENT);
+            assert_eq!(params.text, "[coord-checks] 1 open check");
+            assert_eq!(params.source_agent_id, None);
+            assert_eq!(params.source_agent_server_id, None);
+            assert_eq!(params.message_id.as_deref(), Some("coord-checks-abc"));
+            assert_eq!(params.active_turn_behavior, Some(ActiveTurnBehavior::Queue));
         }
     }
 }

@@ -13,6 +13,7 @@ use sha2::{Digest, Sha256};
 use crate::{
     Reply, db,
     error::{AppError, CommandReply},
+    paseo::{ActiveTurnBehavior, PaseoClient, SendAgentMessageParams},
 };
 
 use super::SqliteConnection;
@@ -875,21 +876,23 @@ impl PaseoAnswerTransport {
     }
 }
 
+fn build_answer_message_params(message: AnswerMessage<'_>) -> SendAgentMessageParams {
+    SendAgentMessageParams {
+        agent_id: message.agent_id.to_owned(),
+        text: message.text.to_owned(),
+        source_agent_id: None,
+        source_agent_server_id: None,
+        message_id: Some(message.message_id.to_owned()),
+        active_turn_behavior: Some(ActiveTurnBehavior::Queue),
+    }
+}
+
 impl AnswerTransport for PaseoAnswerTransport {
     async fn send(&self, message: AnswerMessage<'_>) -> Result<(), String> {
-        use crate::paseo::{ActiveTurnBehavior, PaseoClient, SendAgentMessageParams};
-
         let mut client = PaseoClient::connect_port(self.port)
             .await
             .map_err(|err| err.to_string())?;
-        let params = SendAgentMessageParams {
-            agent_id: message.agent_id.to_owned(),
-            text: message.text.to_owned(),
-            source_agent_id: None,
-            source_agent_server_id: None,
-            message_id: Some(message.message_id.to_owned()),
-            active_turn_behavior: Some(ActiveTurnBehavior::Steer),
-        };
+        let params = build_answer_message_params(message);
         let remote = message
             .server
             .filter(|server| *server != client.server_id());
@@ -1378,4 +1381,26 @@ fn build_answer_notice(batch: &str, items: &[&DeliveryItemRow]) -> String {
     out.push('\n');
     out.push_str(&footer);
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn answer_message_params_queue_active_turns() {
+        let message = AnswerMessage {
+            agent_id: "11111111-1111-4111-8111-111111111111",
+            server: Some("srv_alpha"),
+            text: "[owner-answers batch=abc12345] 1 owner decision(s).",
+            message_id: "coord-answers-abc12345",
+        };
+        let params = build_answer_message_params(message);
+        assert_eq!(params.agent_id, message.agent_id);
+        assert_eq!(params.text, message.text);
+        assert_eq!(params.source_agent_id, None);
+        assert_eq!(params.source_agent_server_id, None);
+        assert_eq!(params.message_id.as_deref(), Some(message.message_id));
+        assert_eq!(params.active_turn_behavior, Some(ActiveTurnBehavior::Queue));
+    }
 }
