@@ -941,3 +941,187 @@ async fn oq_update_checks_merged_state_for_long_body_explainer_rule() {
         oq_cli_rich_with_mockups(db, &args(&["update", "UPD.2", "--kind", "q"]), 508, &cfg).await;
     assert!(!promote_rejected.succeeded(), "{}", promote_rejected.json());
 }
+
+struct EnvVarGuard {
+    key: &'static str,
+    prior: Option<String>,
+}
+
+impl EnvVarGuard {
+    fn set(key: &'static str, val: &str) -> Self {
+        let prior = std::env::var(key).ok();
+        // SAFETY: integration tests run with `--test-threads=1` and serialized via ENV_LOCK.
+        unsafe { std::env::set_var(key, val) };
+        Self { key, prior }
+    }
+}
+
+impl Drop for EnvVarGuard {
+    fn drop(&mut self) {
+        if let Some(ref prev) = self.prior {
+            // SAFETY: restoring previous value while test holds ENV_LOCK.
+            unsafe { std::env::set_var(self.key, prev) };
+        } else {
+            // SAFETY: removing test-only override while test holds ENV_LOCK.
+            unsafe { std::env::remove_var(self.key) };
+        }
+    }
+}
+
+static ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+#[tokio::test]
+async fn oq_add_accepts_codeowners_owned_paths_and_rejects_unowned_paths() {
+    let _lock = ENV_LOCK.lock().await;
+    let dir = tempdir().unwrap();
+    let db = dir.path().join("coord.sqlite");
+    let db = db.to_str().unwrap();
+
+    let codeowners_path = dir.path().join("CODEOWNERS");
+    std::fs::write(
+        &codeowners_path,
+        "/scripts/guards/ @pat\n/tests/architecture/ @pat\n/**/tsconfig*.json @pat\n",
+    )
+    .unwrap();
+    let _env = EnvVarGuard::set("COORD_CODEOWNERS", codeowners_path.to_str().unwrap());
+
+    let added = oq_cli_rich(
+        db,
+        &args(&[
+            "add",
+            "T1218M.19",
+            "Approve CODEOWNERS guard update for PR #3090?",
+            "--task",
+            "W1590",
+            "--prs",
+            "#3090",
+            "--owned-path",
+            "scripts/guards/run-ci.ts",
+            "--owned-path",
+            "tests/architecture/ui-look-overrides.test.ts",
+            "--owned-path",
+            "packages/web/tsconfig.app.json",
+            "--choice",
+            "approve:Approve PR #3090",
+            "--choice",
+            "changes:Request changes",
+            "--rec",
+            "approve",
+            "--why",
+            "Guard check passed CI and matches policy.",
+        ]),
+        600,
+    )
+    .await;
+    assert!(added.succeeded(), "{}", added.json());
+    let stored = parse(&added);
+    assert_eq!(stored["ref"], "T1218M.19");
+    assert_eq!(stored["task_id"], "W1590");
+    assert_eq!(stored["prs"], "#3090");
+
+    let items = open_items(db, 601).await;
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["ref"], "T1218M.19");
+
+    // Unowned application path is rejected cleanly without writing a second row.
+    let rejected = oq_cli_rich(
+        db,
+        &args(&[
+            "add",
+            "T1218M.99",
+            "Approve app page change?",
+            "--prs",
+            "3091",
+            "--owned-path",
+            "app/admin/bookings/page.tsx",
+        ]),
+        602,
+    )
+    .await;
+    assert!(!rejected.succeeded(), "{}", rejected.json());
+    assert!(
+        rejected.json().contains("app/admin/bookings/page.tsx"),
+        "{}",
+        rejected.json()
+    );
+    assert_eq!(open_items(db, 603).await.len(), 1);
+}
+
+#[tokio::test]
+async fn oq_show_reads_full_question_and_fails_cleanly_on_unknown_or_missing_db() {
+    let dir = tempdir().unwrap();
+    let db = dir.path().join("coord.sqlite");
+    let db_str = db.to_str().unwrap();
+
+    // Read-only `oq show` must not create a missing database.
+    let missing_db = oq_cli_rich(db_str, &args(&["show", "T1218M.20"]), 700).await;
+    assert!(!missing_db.succeeded(), "{}", missing_db.json());
+    assert!(
+        !db.exists(),
+        "read-only `oq show` must not create a missing database"
+    );
+
+    let explainer = minimal_explainer_json();
+    let added = oq_cli_rich(
+        db_str,
+        &args(&[
+            "add",
+            "T1218M.20",
+            "Approve guard baseline update?",
+            "--task",
+            "W1591",
+            "--prs",
+            "#3092",
+            "--body",
+            "Updates guard baseline and adds test coverage.",
+            "--choice",
+            "approve:Approve",
+            "--choice",
+            "hold:Hold",
+            "--rec",
+            "approve",
+            "--why",
+            "Green on CI.",
+            "--explainer-json",
+            &explainer,
+        ]),
+        701,
+    )
+    .await;
+    assert!(added.succeeded(), "{}", added.json());
+
+    let shown = oq_cli_rich(db_str, &args(&["show", "T1218M.20"]), 702).await;
+    assert!(shown.succeeded(), "{}", shown.json());
+    let doc = parse(&shown);
+    assert_eq!(doc["ref"], "T1218M.20");
+    assert_eq!(doc["task_id"], "W1591");
+    assert_eq!(doc["prs"], "#3092");
+    assert_eq!(doc["status"], "open");
+    assert_eq!(
+        doc["body"],
+        "Updates guard baseline and adds test coverage."
+    );
+    assert_eq!(doc["rec"], "approve");
+    assert_eq!(doc["why"], "Green on CI.");
+    assert_eq!(doc["choices"].as_array().unwrap().len(), 2);
+    assert_eq!(doc["explainer"]["schema"], "coord.question_explainer.v1");
+
+    // Unknown ref fails cleanly with `unknown oq ref: ...`.
+    let unknown = oq_cli_rich(db_str, &args(&["show", "T1218M.404"]), 703).await;
+    assert!(!unknown.succeeded(), "{}", unknown.json());
+    assert_eq!(
+        parse(&unknown)["message"],
+        "unknown oq ref: T1218M.404",
+        "{}",
+        unknown.json()
+    );
+
+    // Missing REF argument returns usage error.
+    let no_arg = oq_cli_rich(db_str, &args(&["show"]), 704).await;
+    assert!(!no_arg.succeeded(), "{}", no_arg.json());
+    assert!(
+        no_arg.json().contains("Use oq show REF"),
+        "{}",
+        no_arg.json()
+    );
+}

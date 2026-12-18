@@ -120,39 +120,205 @@ pub struct OwnerWorkWatchInput {
     pub queued_launch_at_secs: Option<i64>,
 }
 
-/// Protected repository prefixes and exact files that legitimately require a GitHub owner approval gate.
+/// Protected repository prefixes that legitimately require a GitHub owner approval gate
+/// when no `.github/CODEOWNERS` checkout is available on disk.
 ///
-/// Includes both auth/permissions paths and protected CI/workflow rules (fixing the `#3004` owner-page refusal).
-pub const CODE_OWNED_APPROVAL_PREFIXES: [&str; 5] = [
+/// Includes auth/permissions paths, CI/workflow rules, and RSH guard/architecture/tooling gates.
+pub const CODE_OWNED_APPROVAL_PREFIXES: [&str; 15] = [
     "src/lib/auth/",
     "scripts/auth/",
     "tests/auth/",
     ".github/workflows/",
     "scripts/ci/",
+    "scripts/guards/",
+    "tests/architecture/",
+    "tests/scripts/guards/",
+    "tests/guardrails/",
+    "tests/helpers/",
+    "scripts/compiler-safety/",
+    "tools/scope-detection/",
+    ".github/",
+    "backend/analyzers/",
+    "backend/tools/",
 ];
 
-/// Exact repository files that legitimately require a GitHub owner approval gate.
-pub const CODE_OWNED_APPROVAL_FILES: [&str; 4] = [
+/// Exact repository files that legitimately require a GitHub owner approval gate
+/// when no `.github/CODEOWNERS` checkout is available on disk.
+pub const CODE_OWNED_APPROVAL_FILES: [&str; 7] = [
     "docs/architecture/permission-matrix.md",
     ".github/CODEOWNERS",
     "backend/Directory.Build.props",
     "backend/Directory.Build.targets",
+    "package.json",
+    "bun.lock",
+    "eslint-suppressions.json",
 ];
+
+/// One parsed rule from a GitHub `.github/CODEOWNERS` file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CodeownersRule {
+    /// Path pattern with any leading `/` stripped.
+    pub pattern: String,
+    /// Whether the rule lists at least one owner handle or email token (containing `@`).
+    pub has_owners: bool,
+}
+
+/// Strip surrounding whitespace and any leading `./` or `/` prefixes from a repository path or pattern.
+fn clean_repo_path(raw: &str) -> &str {
+    let mut s = raw.trim();
+    loop {
+        if let Some(rest) = s.strip_prefix("./") {
+            s = rest;
+        } else if let Some(rest) = s.strip_prefix('/') {
+            s = rest;
+        } else {
+            break;
+        }
+    }
+    s
+}
+
+/// Parse a GitHub `.github/CODEOWNERS` file into ordered rules.
+///
+/// Skips blank lines and `#` comment lines, parses the first whitespace-delimited token as the
+/// pattern (stripping any leading `/`), and records whether any remaining non-comment token
+/// designates an owner (contains `@`).
+pub fn parse_codeowners(content: &str) -> Vec<CodeownersRule> {
+    let mut rules = Vec::new();
+    for raw_line in content.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let mut tokens = line.split_whitespace();
+        let Some(raw_pattern) = tokens.next() else {
+            continue;
+        };
+        let pattern = clean_repo_path(raw_pattern);
+        if pattern.is_empty() {
+            continue;
+        }
+        let has_owners = tokens
+            .take_while(|tok| !tok.starts_with('#'))
+            .any(|tok| tok.contains('@'));
+        rules.push(CodeownersRule {
+            pattern: pattern.to_owned(),
+            has_owners,
+        });
+    }
+    rules
+}
+
+/// Return whether a repository `path` matches a GitHub CODEOWNERS `pattern`.
+///
+/// Handles leading `/` (anchored at repo root), trailing `/` (directory prefix), `/**/`
+/// zero-or-more intermediate directory wildcards, single-segment `*` wildcards (matching any
+/// characters except `/`), and exact file matches.
+pub fn matches_codeowners_pattern(pattern: &str, path: &str) -> bool {
+    let trimmed_pattern = pattern.trim();
+    let anchored = trimmed_pattern.starts_with('/') || trimmed_pattern.starts_with("./");
+    let clean_pattern = clean_repo_path(trimmed_pattern);
+    let clean_path = clean_repo_path(path);
+    if clean_pattern.is_empty() || clean_path.is_empty() {
+        return false;
+    }
+    let is_dir = clean_pattern.ends_with('/');
+    let body = clean_pattern.trim_end_matches('/');
+    if body.is_empty() {
+        return false;
+    }
+    let has_internal_slash = body.contains('/');
+    let mut rule_segments: Vec<&str> = Vec::new();
+    if !anchored && !has_internal_slash && body != "**" {
+        rule_segments.push("**");
+    }
+    rule_segments.extend(body.split('/').filter(|seg| !seg.is_empty()));
+    if is_dir {
+        // Directory patterns match any file strictly beneath the directory.
+        rule_segments.push("*");
+        rule_segments.push("**");
+    }
+    let target_segments: Vec<&str> = clean_path
+        .split('/')
+        .filter(|seg| !seg.is_empty())
+        .collect();
+    if target_segments.is_empty() {
+        return false;
+    }
+    match_segments(&rule_segments, &target_segments)
+}
+
+fn match_segments(pattern: &[&str], path: &[&str]) -> bool {
+    let (mut rule_idx, mut target_idx) = (0_usize, 0_usize);
+    let mut glob_rule_idx: Option<usize> = None;
+    let mut glob_target_idx = 0_usize;
+    while target_idx < path.len() {
+        if rule_idx < pattern.len() && pattern[rule_idx] == "**" {
+            glob_rule_idx = Some(rule_idx);
+            glob_target_idx = target_idx;
+            rule_idx += 1;
+        } else if rule_idx < pattern.len()
+            && match_wildcard_segment(pattern[rule_idx], path[target_idx])
+        {
+            rule_idx += 1;
+            target_idx += 1;
+        } else if let Some(saved_rule_idx) = glob_rule_idx {
+            glob_target_idx += 1;
+            target_idx = glob_target_idx;
+            rule_idx = saved_rule_idx + 1;
+        } else {
+            return false;
+        }
+    }
+    while rule_idx < pattern.len() && pattern[rule_idx] == "**" {
+        rule_idx += 1;
+    }
+    rule_idx == pattern.len()
+}
+
+fn match_wildcard_segment(pattern: &str, segment: &str) -> bool {
+    let rule_bytes = pattern.as_bytes();
+    let text_bytes = segment.as_bytes();
+    let (mut rule_idx, mut text_idx) = (0_usize, 0_usize);
+    let mut star_rule_idx: Option<usize> = None;
+    let mut star_text_idx = 0_usize;
+    while text_idx < text_bytes.len() {
+        if rule_idx < rule_bytes.len() && rule_bytes[rule_idx] == b'*' {
+            star_rule_idx = Some(rule_idx);
+            star_text_idx = text_idx;
+            rule_idx += 1;
+        } else if rule_idx < rule_bytes.len() && rule_bytes[rule_idx] == text_bytes[text_idx] {
+            rule_idx += 1;
+            text_idx += 1;
+        } else if let Some(saved_rule_idx) = star_rule_idx {
+            star_text_idx += 1;
+            text_idx = star_text_idx;
+            rule_idx = saved_rule_idx + 1;
+        } else {
+            return false;
+        }
+    }
+    while rule_idx < rule_bytes.len() && rule_bytes[rule_idx] == b'*' {
+        rule_idx += 1;
+    }
+    rule_idx == rule_bytes.len()
+}
 
 /// Return whether a changed repository path is a legitimate GitHub code-owner approval gate
 /// allowed on the owner question page (auth, permissions, CODEOWNERS, or protected CI/workflow rules).
 pub fn is_allowed_owner_approval_path(path: &str) -> bool {
-    let clean = path.trim().trim_start_matches("./");
+    let clean = clean_repo_path(path);
     CODE_OWNED_APPROVAL_FILES.contains(&clean)
         || CODE_OWNED_APPROVAL_PREFIXES
             .iter()
             .any(|prefix| clean.starts_with(prefix))
 }
 
-/// Validate a PR approval ask against the PR's changed code-owned paths.
+/// Validate a PR approval ask against the PR's changed code-owned paths using the built-in
+/// fallback allowlist.
 ///
 /// Returns `Ok(())` when every listed code-owned path belongs to an allowed owner-approval gate
-/// (auth/permissions OR protected CI/workflow rules such as `.github/workflows/backend-ci.yml`).
+/// (auth/permissions, CODEOWNERS, guard/architecture tooling, or protected CI/workflow rules).
 ///
 /// # Errors
 /// Returns an error naming any disallowed paths when a PR approval ask names paths outside
@@ -171,6 +337,44 @@ pub fn validate_owner_approval_paths(
     } else {
         Err(format!(
             "PR #{pr_number} approval ask changes files outside allowed owner-approval gates (auth, permissions, CODEOWNERS, or CI workflows): {}",
+            disallowed.join(", ")
+        ))
+    }
+}
+
+/// Validate a PR approval ask against `.github/CODEOWNERS` content when available, falling back
+/// to [`validate_owner_approval_paths`] when `codeowners_content` is `None`.
+///
+/// When `codeowners_content` is `Some`, a path is allowed if it matches any parsed rule in
+/// `.github/CODEOWNERS` (owned rules as well as explicitly listed baseline rules).
+///
+/// # Errors
+/// Returns an error naming any disallowed paths when a PR approval ask names paths outside
+/// `.github/CODEOWNERS` (or outside the built-in fallback allowlist when `codeowners_content` is
+/// `None`).
+pub fn validate_owner_approval_paths_with_codeowners(
+    pr_number: u64,
+    code_owned_paths: &[String],
+    codeowners_content: Option<&str>,
+) -> Result<(), String> {
+    let Some(content) = codeowners_content else {
+        return validate_owner_approval_paths(pr_number, code_owned_paths);
+    };
+    let rules = parse_codeowners(content);
+    let disallowed: Vec<&str> = code_owned_paths
+        .iter()
+        .map(String::as_str)
+        .filter(|path| {
+            !rules
+                .iter()
+                .any(|rule| matches_codeowners_pattern(&rule.pattern, path))
+        })
+        .collect();
+    if disallowed.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "PR #{pr_number} approval ask changes files outside .github/CODEOWNERS approval gates: {}",
             disallowed.join(", ")
         ))
     }
@@ -754,6 +958,207 @@ mod tests {
         let err = validate_owner_approval_paths(3010, &["src/features/bookings/foo.ts".to_owned()])
             .expect_err("non-protected file should be refused");
         assert!(err.contains("src/features/bookings/foo.ts"));
+
+        // Fallback allowlist also recognizes core RSH guard/architecture/CI/tooling gates.
+        assert!(
+            validate_owner_approval_paths(
+                3020,
+                &[
+                    "scripts/guards/run-ci.ts".to_owned(),
+                    "tests/architecture/ui-look-overrides.test.ts".to_owned(),
+                    "tests/scripts/guards/form-field-messages.test.ts".to_owned(),
+                    "tests/guardrails/no-raw-sql.test.ts".to_owned(),
+                    "tests/helpers/db.ts".to_owned(),
+                    "scripts/compiler-safety/check.ts".to_owned(),
+                    "tools/scope-detection/index.ts".to_owned(),
+                    ".github/pull_request_template.md".to_owned(),
+                    "backend/analyzers/Rsh.Erp.SemanticAnalyzers/Foo.cs".to_owned(),
+                    "backend/tools/lint.sh".to_owned(),
+                    "package.json".to_owned(),
+                    "bun.lock".to_owned(),
+                    "eslint-suppressions.json".to_owned(),
+                ]
+            )
+            .is_ok()
+        );
+        for unowned in [
+            "app/admin/bookings/page.tsx",
+            "backend/src/Modules/Bookings/Booking.cs",
+            "README.md",
+        ] {
+            let err = validate_owner_approval_paths(3021, &[unowned.to_owned()])
+                .expect_err("non-owned path must be rejected in fallback mode");
+            assert!(err.contains(unowned), "missing {unowned} in {err}");
+        }
+    }
+
+    #[test]
+    fn parses_codeowners_rules_and_matches_patterns() {
+        let content = "\
+# Guard & CI gates
+/scripts/guards/ @pat # inline comment
+/scripts/guards/min-text-size-baseline.tsv
+/tests/scripts/guards/ @org/reviewers
+/tests/architecture/ owner@example.com
+/backend/**/Directory.* @pat
+/backend/analyzers/ @pat
+/package.json @pat
+/**/tsconfig*.json @pat
+/**/bunfig*.toml @pat
+*.props @pat
+.env* @pat
+";
+        let rules = parse_codeowners(content);
+        assert_eq!(rules.len(), 11);
+        assert_eq!(
+            rules[0],
+            CodeownersRule {
+                pattern: "scripts/guards/".to_owned(),
+                has_owners: true,
+            }
+        );
+        assert_eq!(
+            rules[1],
+            CodeownersRule {
+                pattern: "scripts/guards/min-text-size-baseline.tsv".to_owned(),
+                has_owners: false,
+            }
+        );
+        assert_eq!(
+            rules[7],
+            CodeownersRule {
+                pattern: "**/tsconfig*.json".to_owned(),
+                has_owners: true,
+            }
+        );
+
+        // Leading `/` anchors single-segment patterns to repo root; unanchored matches anywhere.
+        assert!(matches_codeowners_pattern("/package.json", "package.json"));
+        assert!(!matches_codeowners_pattern(
+            "/package.json",
+            "web/package.json"
+        ));
+        assert!(matches_codeowners_pattern(
+            "*.props",
+            "Directory.Build.props"
+        ));
+        assert!(matches_codeowners_pattern(
+            "*.props",
+            "backend/src/Foo/Directory.Build.props"
+        ));
+        assert!(matches_codeowners_pattern(".env*", ".env.local"));
+        assert!(matches_codeowners_pattern(".env*", "apps/web/.env.prod"));
+        assert!(matches_codeowners_pattern(
+            "/**/bunfig*.toml",
+            "bunfig.toml"
+        ));
+        assert!(matches_codeowners_pattern(
+            "/**/bunfig*.toml",
+            "a/b/bunfig.ci.toml"
+        ));
+        assert!(matches_codeowners_pattern("guards/", "guards/run-ci.ts"));
+        assert!(matches_codeowners_pattern(
+            "guards/",
+            "scripts/guards/run-ci.ts"
+        ));
+        assert!(!matches_codeowners_pattern(
+            "/guards/",
+            "scripts/guards/run-ci.ts"
+        ));
+        assert!(!matches_codeowners_pattern(
+            "scripts/guards/",
+            "scripts/guards-extra/run-ci.ts"
+        ));
+        assert!(matches_codeowners_pattern(
+            "scripts/guards/*",
+            "scripts/guards/run-ci.ts"
+        ));
+        assert!(!matches_codeowners_pattern(
+            "scripts/guards/*",
+            "scripts/guards/sub/run-ci.ts"
+        ));
+        assert!(matches_codeowners_pattern(
+            "backend/**/Directory.*",
+            "backend/Directory.Build.props"
+        ));
+    }
+
+    #[test]
+    fn validates_owner_approval_paths_against_rsh_erp_codeowners() {
+        let codeowners = "\
+# RSH ERP CODEOWNERS gates
+/scripts/guards/ @pat
+/scripts/guards/min-text-size-baseline.tsv
+/tests/scripts/guards/ @pat
+/tests/architecture/ @pat
+/backend/**/Directory.* @pat
+/backend/analyzers/ @pat
+/package.json @pat
+/**/tsconfig*.json @pat
+/**/bunfig*.toml @pat
+";
+        let allowed = [
+            "scripts/guards/sql-default-ceilings.ts",
+            "scripts/guards/run-ci.ts",
+            "scripts/guards/min-text-size-baseline.tsv",
+            "tests/scripts/guards/form-field-messages.test.ts",
+            "tests/architecture/ui-look-overrides.test.ts",
+            "backend/tests/Directory.Build.targets",
+            "backend/src/Foo/Directory.Build.props",
+            "backend/analyzers/Rsh.Erp.SemanticAnalyzers/Foo.cs",
+            "package.json",
+            "foo/bar/tsconfig.app.json",
+        ];
+        let allowed_vec: Vec<String> = allowed.iter().map(|p| (*p).to_owned()).collect();
+        assert!(
+            validate_owner_approval_paths_with_codeowners(3100, &allowed_vec, Some(codeowners))
+                .is_ok(),
+            "all legitimate RSH CODEOWNERS paths must pass"
+        );
+
+        // Explicitly listed unowned baseline file is allowed even without a parent dir rule.
+        let baseline_only = "/scripts/guards/min-text-size-baseline.tsv\n";
+        assert!(
+            validate_owner_approval_paths_with_codeowners(
+                3101,
+                &["scripts/guards/min-text-size-baseline.tsv".to_owned()],
+                Some(baseline_only),
+            )
+            .is_ok()
+        );
+
+        // Unowned app/domain files are still rejected.
+        for rejected in [
+            "app/admin/bookings/page.tsx",
+            "backend/src/Modules/Bookings/Booking.cs",
+            "README.md",
+        ] {
+            let err = validate_owner_approval_paths_with_codeowners(
+                3102,
+                &[rejected.to_owned()],
+                Some(codeowners),
+            )
+            .expect_err("unowned path must be rejected");
+            assert!(err.contains(rejected), "missing {rejected} in {err}");
+        }
+
+        // `None` falls back to built-in allowlist.
+        assert!(
+            validate_owner_approval_paths_with_codeowners(
+                3103,
+                &["scripts/guards/run-ci.ts".to_owned()],
+                None,
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_owner_approval_paths_with_codeowners(
+                3104,
+                &["app/admin/bookings/page.tsx".to_owned()],
+                None,
+            )
+            .is_err()
+        );
     }
 
     fn waiting_input(

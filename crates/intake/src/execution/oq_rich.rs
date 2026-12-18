@@ -5,8 +5,9 @@
 //! `oq update REF` so the coordinator can prepare choices on a question that is already open.
 
 use std::io::Read as _;
+use std::path::{Path, PathBuf};
 
-use coord_domain::validate_owner_approval_paths;
+use coord_domain::validate_owner_approval_paths_with_codeowners;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sqlx::{Row, SqliteConnection};
@@ -29,6 +30,8 @@ const MAX_KEY_CHARS: usize = 32;
 const EXPLAINER_SCHEMA: &str = "coord.question_explainer.v1";
 /// Maximum raw UTF-8 byte size for a structured explainer payload (24 KiB).
 const MAX_EXPLAINER_BYTES: usize = 24_576;
+/// Maximum raw UTF-8 byte size read when discovering `.github/CODEOWNERS` (256 KiB).
+const MAX_CODEOWNERS_BYTES: usize = 262_144;
 /// Minimum `PRAGMA user_version` that includes `owner_questions.explainer_json`.
 const MIN_EXPLAINER_SCHEMA_VERSION: i64 = 22;
 /// Maximum number of top-level blocks in a structured explainer.
@@ -63,7 +66,7 @@ const UPDATE_USAGE: &str = "oq update REF [--title T] [--task W####] [--prs N,..
      [--rec KEY --why TEXT] [--explainer-json JSON|@path] [--clear-explainer] \
      [--mockup SLUG|HOST:PATH] [--owned-path PATH...]";
 
-/// Run `oq add | update | answer | close | ls` against `coord.sqlite`, storing and returning
+/// Run `oq add | update | show | answer | close | ls` against `coord.sqlite`, storing and returning
 /// `body`, `kind`, `choices`, `rec` and `why` with every question.
 pub async fn oq_cli_rich(db_path: &str, args: &[String], now_secs: i64) -> Reply {
     let mockup_config = MockupSyncConfig::from_env();
@@ -88,13 +91,14 @@ async fn run(
 ) -> Result<CommandReply, AppError> {
     let Some(cmd) = args.first().map(String::as_str) else {
         return CommandReply::ok(&json!({
-            "commands": [ADD_USAGE, UPDATE_USAGE, "oq answer REF", "oq close REF", "oq ls [--all]"]
+            "commands": [ADD_USAGE, UPDATE_USAGE, "oq show REF", "oq answer REF", "oq close REF", "oq ls [--all]"]
         }));
     };
     let rest = &args[1..];
     match cmd {
         "add" => add(db_path, rest, now_secs, mockup_config).await,
         "update" => update(db_path, rest, now_secs, mockup_config).await,
+        "show" => show(db_path, rest).await,
         "answer" => set_status(db_path, rest, "answered", now_secs).await,
         "close" => set_status(db_path, rest, "closed", now_secs).await,
         "ls" => {
@@ -476,6 +480,21 @@ async fn resolve_update_mockup_blocks(
     })
 }
 
+async fn show(db_path: &str, rest: &[String]) -> Result<CommandReply, AppError> {
+    let [item_ref] = rest else {
+        return Err(AppError::Invalid("Use oq show REF".into()));
+    };
+    let item_ref = item_ref.trim();
+    if item_ref.is_empty() {
+        return Err(AppError::Invalid("Use oq show REF".into()));
+    }
+    let mut conn = db::open_reader(db_path).await?;
+    let Some(question) = read_question_readonly(&mut conn, item_ref).await? else {
+        return Err(AppError::Invalid(format!("unknown oq ref: {item_ref}")));
+    };
+    CommandReply::ok(&question.to_json())
+}
+
 async fn set_status(
     db_path: &str,
     rest: &[String],
@@ -519,7 +538,47 @@ fn check_owned_paths(fields: &Fields) -> Result<(), AppError> {
         .split([',', ' ', '#'])
         .find_map(|tok| tok.trim().parse::<u64>().ok())
         .unwrap_or(0);
-    validate_owner_approval_paths(first_pr, &fields.owned_paths).map_err(AppError::Invalid)
+    let codeowners = discover_codeowners();
+    validate_owner_approval_paths_with_codeowners(
+        first_pr,
+        &fields.owned_paths,
+        codeowners.as_deref(),
+    )
+    .map_err(AppError::Invalid)
+}
+
+fn discover_codeowners() -> Option<String> {
+    let mut candidates: Vec<PathBuf> = Vec::with_capacity(3);
+    if let Some(env_path) = std::env::var_os("COORD_CODEOWNERS")
+        && !env_path.is_empty()
+    {
+        candidates.push(PathBuf::from(env_path));
+    }
+    candidates.push(PathBuf::from(".github/CODEOWNERS"));
+    if let Some(home) = std::env::var_os("HOME")
+        && !home.is_empty()
+    {
+        candidates.push(PathBuf::from(home).join("src/rsh-erp/.github/CODEOWNERS"));
+    }
+    candidates
+        .iter()
+        .find_map(|path| read_bounded_utf8(path, MAX_CODEOWNERS_BYTES))
+}
+
+fn read_bounded_utf8(path: &Path, max_bytes: usize) -> Option<String> {
+    let file = std::fs::File::open(path).ok()?;
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
+    let limit = u64::try_from(max_bytes)
+        .unwrap_or(u64::MAX)
+        .saturating_add(1);
+    let mut buf = Vec::new();
+    file.take(limit).read_to_end(&mut buf).ok()?;
+    if buf.len() > max_bytes {
+        return None;
+    }
+    String::from_utf8(buf).ok()
 }
 
 fn parse_fields(options: &[String], cmd: &str) -> Result<Fields, AppError> {
@@ -1106,6 +1165,26 @@ async fn read_question(
     .bind(item_ref)
     .fetch_optional(conn)
     .await?;
+    row.as_ref().map(question_from_row).transpose()
+}
+
+async fn read_question_readonly(
+    conn: &mut SqliteConnection,
+    item_ref: &str,
+) -> Result<Option<Question>, AppError> {
+    let has_explainer = db::version(conn).await? >= MIN_EXPLAINER_SCHEMA_VERSION;
+    let query = if has_explainer {
+        sqlx::query(
+            "SELECT ref, task_id, prs, title, status, body, kind, choices_json, rec, why, \
+             explainer_json, created_at, updated_at FROM owner_questions WHERE ref = ?",
+        )
+    } else {
+        sqlx::query(
+            "SELECT ref, task_id, prs, title, status, body, kind, choices_json, rec, why, \
+             '' AS explainer_json, created_at, updated_at FROM owner_questions WHERE ref = ?",
+        )
+    };
+    let row = query.bind(item_ref).fetch_optional(conn).await?;
     row.as_ref().map(question_from_row).transpose()
 }
 
