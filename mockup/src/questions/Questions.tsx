@@ -20,7 +20,8 @@ import { Input } from "@/components/ui/input";
 import { time } from "@/components/Briefing";
 import "./questions.css";
 import { isManualChoice, MANUAL_CHOICE_KEY, type Question, useDesk, options } from "./state";
-import { Visual } from "./Visual";
+import { ExplainerSurface, Visual, hasAttachedExplainer } from "./Visual";
+import { parseExplainer } from "./explainer";
 import { DecisionBrief, decisionFiles } from "./DecisionBrief";
 import { Timeline } from "./Timeline";
 import { actionable, rowId, triage, type Decision, type Tab } from "./triage";
@@ -61,6 +62,17 @@ function Decide({ q }: { q: Question }) {
   const next = questions.find((x) => actionable(x) && !queue.includes(x) && !get(x).saved && x.ref !== q.ref);
   const files = decisionFiles(q, catalog?.items);
   const choices = options(q);
+  const explainerParsed = useMemo(
+    () =>
+      hasAttachedExplainer(q.explainer)
+        ? parseExplainer(
+            q.explainer,
+            choices.map(([k]) => k),
+          )
+        : null,
+    [q.explainer, choices],
+  );
+  const explainerValid = explainerParsed?.ok === true;
   const reporting = !!q.external?.report && d.key === q.external.report;
   const needsNote = q.kind === "look" && d.key === "change";
   const showNote = note || needsNote || reporting || isManual || !!d.note;
@@ -82,7 +94,24 @@ function Decide({ q }: { q: Question }) {
             </Button>
           ))}
       </div>
-      <DecisionBrief q={q} files={files} token={token} />
+      <DecisionBrief
+        q={q}
+        files={files}
+        token={token}
+        explainerValid={explainerValid}
+        explainerSlot={
+          explainerParsed ? (
+            <ExplainerSurface
+              question={q}
+              selectedKey={d.key}
+              onSelectChoice={(key) => edit(q, { key, saved: false })}
+              catalog={catalog}
+              token={token}
+              parsed={explainerParsed}
+            />
+          ) : null
+        }
+      />
       {!valid(q) ? (
         <p role="alert">The question or recipient changed. Check the held draft above.</p>
       ) : (
@@ -170,7 +199,7 @@ function Decide({ q }: { q: Question }) {
               {q.why || "The coordinator supplied no reason. Check before choosing."}
             </p>
           )}
-          {q.kind === "q" && !q.external && !q.comparison && choices.length > 1 && (
+          {q.kind === "q" && !q.external && !q.comparison && !explainerValid && choices.length > 1 && (
             <p className="text-xs text-muted-foreground">
               The asker did not include trade-offs for these options.
             </p>

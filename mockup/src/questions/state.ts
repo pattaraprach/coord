@@ -19,6 +19,7 @@ export type Question = {
   prs?: string;
   images: { id: string | null; caption: string; remote?: boolean }[];
   comparison?: { cards: Card[]; source: "Asker" };
+  explainer?: unknown;
 };
 export type Tracked = {
   batch: string;
@@ -50,7 +51,7 @@ export type Draft = {
   saved: boolean;
   target: string;
 };
-type Catalog = { items: Item[]; references: Record<string, string[]> };
+export type Catalog = { items: Item[]; references: Record<string, string[]> };
 export const MANUAL_CHOICE_KEY = "manual";
 export const isManualChoice = (key: string) => key === MANUAL_CHOICE_KEY || key === "custom";
 export const options = (q: Question): [string, string][] =>
