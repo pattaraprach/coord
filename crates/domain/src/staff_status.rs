@@ -139,6 +139,8 @@ pub struct RawStaffTaskInput {
 /// Raw live worker facts joined in memory before staff-safe badge projection.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RawStaffWorkerInput {
+    /// Opaque Staff-specific digest of the session, absent for legacy observations.
+    pub roster_key: Option<u64>,
     /// Observed worker status (`"running"`, `"initializing"`, `"idle"`, `"waiting"`, etc.).
     pub state: String,
     /// Optional raw or cached task title associated with this worker.
@@ -323,11 +325,14 @@ pub struct StaffItem {
 /// One sanitized live team activity badge shown on the staff status page.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct StaffWorkerBadge {
+    /// Stable public key for matching a worker across snapshots, never a private session ID.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
     /// Friendly role (`"fixer"`, `"builder"`, or `"checker"`).
     pub role: &'static str,
     /// Ultra-short sanitized plain-English topic with zero hostnames, UUIDs, or worker codes.
     pub activity: String,
-    /// Friendly state (`"working"` or `"idle"`).
+    /// Friendly state (`"working"`, `"idle"`, `"blocked"` or `"completed"`).
     pub state: &'static str,
 }
 
@@ -887,6 +892,7 @@ enum WorkerActivitySource {
 }
 
 struct ProjectedWorker {
+    roster_key: Option<u64>,
     role: &'static str,
     activity: String,
     state: &'static str,
@@ -901,8 +907,8 @@ fn project_workers(inputs: &[RawStaffWorkerInput]) -> (Vec<StaffWorkerBadge>, us
         .count();
 
     projected.sort_by(|left, right| {
-        worker_source_rank(left.source)
-            .cmp(&worker_source_rank(right.source))
+        (left.state != "working", worker_source_rank(left.source))
+            .cmp(&(right.state != "working", worker_source_rank(right.source)))
             .then_with(|| worker_role_rank(left.role).cmp(&worker_role_rank(right.role)))
             .then_with(|| left.activity.cmp(&right.activity))
     });
@@ -920,37 +926,37 @@ fn collect_worker_badges(projected: Vec<ProjectedWorker>) -> Vec<StaffWorkerBadg
         if badges.len() >= MAX_STAFF_WORKERS {
             break;
         }
-        match worker.source {
-            WorkerActivitySource::Named => {
-                badges.push(StaffWorkerBadge {
-                    role: worker.role,
-                    activity: worker.activity,
-                    state: worker.state,
-                });
-            }
+        let activity = match worker.source {
+            WorkerActivitySource::Named => worker.activity,
             WorkerActivitySource::Idle => {
-                if idle_emitted >= MAX_IDLE_STAFF_WORKERS {
-                    continue;
+                if worker.roster_key.is_none() {
+                    if idle_emitted >= MAX_IDLE_STAFF_WORKERS {
+                        continue;
+                    }
+                    idle_emitted += 1;
                 }
-                idle_emitted += 1;
-                badges.push(StaffWorkerBadge {
-                    role: worker.role,
-                    activity: worker.activity,
-                    state: worker.state,
-                });
+                worker.activity
+            }
+            WorkerActivitySource::Generic if worker.state == "blocked" => {
+                "Waiting for help".to_owned()
+            }
+            WorkerActivitySource::Generic if worker.state == "completed" => {
+                "Work complete".to_owned()
             }
             WorkerActivitySource::Generic => {
-                let Some(message) = next_distinct_generic_activity(worker.role, &mut seen_generic)
-                else {
-                    continue;
-                };
-                badges.push(StaffWorkerBadge {
-                    role: worker.role,
-                    activity: message.to_owned(),
-                    state: worker.state,
-                });
+                match next_distinct_generic_activity(worker.role, &mut seen_generic) {
+                    Some(message) => message.to_owned(),
+                    None if worker.roster_key.is_some() => "Working on an update".to_owned(),
+                    None => continue,
+                }
             }
-        }
+        };
+        badges.push(StaffWorkerBadge {
+            key: worker.roster_key.map(|key| format!("{key:016x}")),
+            role: worker.role,
+            activity,
+            state: worker.state,
+        });
     }
     badges
 }
@@ -960,6 +966,8 @@ fn project_worker(input: &RawStaffWorkerInput) -> Option<ProjectedWorker> {
     let state = match raw_state.as_str() {
         "running" | "initializing" | "working" | "active" => "working",
         "idle" | "waiting" => "idle",
+        "blocked" | "waiting-owner" | "error" | "failed" => "blocked",
+        "completed" | "done" => "completed",
         _ => return None,
     };
     let stage_hint = input.task_stage_hint.trim().to_ascii_lowercase();
@@ -987,6 +995,7 @@ fn project_worker(input: &RawStaffWorkerInput) -> Option<ProjectedWorker> {
 
     if state == "idle" {
         return Some(ProjectedWorker {
+            roster_key: input.roster_key,
             role,
             activity: "Ready for next task".to_owned(),
             state,
@@ -999,12 +1008,14 @@ fn project_worker(input: &RawStaffWorkerInput) -> Option<ProjectedWorker> {
 
     match named {
         Some(activity) => Some(ProjectedWorker {
+            roster_key: input.roster_key,
             role,
             activity,
             state,
             source: WorkerActivitySource::Named,
         }),
         None => Some(ProjectedWorker {
+            roster_key: input.roster_key,
             role,
             activity: String::new(),
             state,
@@ -2827,6 +2838,7 @@ mod tests {
     fn projects_sanitized_workers_with_zero_codes_hosts_or_uuids() {
         let raw_workers = [
             RawStaffWorkerInput {
+                roster_key: None,
                 state: "running".to_owned(),
                 task_title: Some(
                     "Bug: W1526 Package transfers vehicle picker on pat-dev2-ts".to_owned(),
@@ -2836,6 +2848,7 @@ mod tests {
                 task_stage_hint: "building".to_owned(),
             },
             RawStaffWorkerInput {
+                roster_key: None,
                 state: "initializing".to_owned(),
                 task_title: Some("Optimize EF Core SQL query budget for RSH".to_owned()),
                 fallback_title: None,
@@ -2843,6 +2856,7 @@ mod tests {
                 task_stage_hint: "review".to_owned(),
             },
             RawStaffWorkerInput {
+                roster_key: None,
                 state: "idle".to_owned(),
                 task_title: Some(
                     "WDBL1 pat-dev3-ts 8a2931f9-0000-0000-0000-000000000000".to_owned(),
@@ -2852,6 +2866,7 @@ mod tests {
                 task_stage_hint: String::new(),
             },
             RawStaffWorkerInput {
+                roster_key: None,
                 state: "closed".to_owned(),
                 task_title: Some("Closed worker".to_owned()),
                 fallback_title: None,
@@ -3115,6 +3130,7 @@ mod tests {
     fn publishes_twenty_named_assignments_and_counts_every_active_worker() {
         let workers: Vec<_> = (1..=21)
             .map(|day| RawStaffWorkerInput {
+                roster_key: None,
                 state: "working".to_owned(),
                 task_title: Some(format!("Update pickup times for tour day {day}")),
                 fallback_title: None,
@@ -3132,6 +3148,7 @@ mod tests {
     fn deduplicates_and_cycles_generic_guild_worker_badges_without_ellipsis() {
         let generic_only: Vec<RawStaffWorkerInput> = (0..5)
             .map(|_| RawStaffWorkerInput {
+                roster_key: None,
                 state: "running".to_owned(),
                 task_title: None,
                 fallback_title: None,
@@ -3158,6 +3175,7 @@ mod tests {
 
         let mixed = [
             RawStaffWorkerInput {
+                roster_key: None,
                 state: "running".to_owned(),
                 task_title: Some(
                     "Main fix: Save refreshes the booking workspace after a colleague's change (W1513)"
@@ -3168,6 +3186,7 @@ mod tests {
                 task_stage_hint: "building".to_owned(),
             },
             RawStaffWorkerInput {
+                roster_key: None,
                 state: "running".to_owned(),
                 task_title: None,
                 fallback_title: None,
@@ -3175,6 +3194,7 @@ mod tests {
                 task_stage_hint: String::new(),
             },
             RawStaffWorkerInput {
+                roster_key: None,
                 state: "running".to_owned(),
                 task_title: None,
                 fallback_title: None,
@@ -3519,6 +3539,7 @@ mod tests {
 
         for (task_title, fallback_title, stage_hint, expected_role, expected_activity) in cases {
             let input = RawStaffWorkerInput {
+                roster_key: None,
                 state: "running".to_owned(),
                 task_title: Some(task_title.to_owned()),
                 fallback_title: fallback_title.map(str::to_owned),

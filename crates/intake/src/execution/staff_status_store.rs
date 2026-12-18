@@ -178,6 +178,7 @@ struct PlaybookLookup {
 }
 
 struct ObservedAgent {
+    roster_key: Option<u64>,
     id_prefix: Option<String>,
     /// Trimmed label with its case kept: `R3028` and `VPP6` mark checkers, `W…` implementers.
     label: Option<String>,
@@ -1083,6 +1084,19 @@ async fn load_fresh_live_agents(db_path: &str, now_secs: i64) -> Vec<ObservedAge
         }
         collect_agents_from_doc(&doc, &mut dedup);
     }
+    let mut prefixes = BTreeMap::<String, usize>::new();
+    for prefix in dedup.values().filter_map(|agent| agent.id_prefix.as_ref()) {
+        *prefixes.entry(prefix.clone()).or_default() += 1;
+    }
+    for agent in dedup.values_mut() {
+        if agent
+            .id_prefix
+            .as_ref()
+            .is_some_and(|prefix| prefixes[prefix] > 1)
+        {
+            agent.id_prefix = None;
+        }
+    }
     dedup.into_values().collect()
 }
 
@@ -1118,12 +1132,14 @@ fn collect_agents_from_doc(doc: &Value, dedup: &mut BTreeMap<String, ObservedAge
             if status.is_empty() || status.eq_ignore_ascii_case("closed") {
                 continue;
             }
-            let id_prefix = agent
+            let session = agent
                 .get("id")
                 .and_then(Value::as_str)
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
-                .map(|s| s.chars().take(8).collect::<String>().to_ascii_lowercase());
+                .map(str::to_ascii_lowercase);
+            let id_prefix = session.as_ref().map(|id| id.chars().take(8).collect());
+            let roster_key = session.as_deref().and_then(staff_roster_key);
             let raw_label = agent
                 .get("label")
                 .and_then(Value::as_str)
@@ -1131,10 +1147,11 @@ fn collect_agents_from_doc(doc: &Value, dedup: &mut BTreeMap<String, ObservedAge
                 .filter(|s| !s.is_empty());
             let label_key = raw_label.map(str::to_ascii_lowercase);
             let label_tokens = raw_label.map_or_else(Vec::new, extract_worker_tokens);
-            let Some(dedup_key) = id_prefix.clone().or_else(|| label_key.clone()) else {
+            let Some(dedup_key) = session.or_else(|| label_key.clone()) else {
                 continue;
             };
             let candidate = ObservedAgent {
+                roster_key,
                 id_prefix,
                 label: raw_label.map(str::to_owned),
                 label_key,
@@ -1149,6 +1166,18 @@ fn collect_agents_from_doc(doc: &Value, dedup: &mut BTreeMap<String, ObservedAge
             }
         }
     }
+}
+
+fn staff_roster_key(session: &str) -> Option<u64> {
+    let id = uuid::Uuid::parse_str(session).ok()?;
+    if id.is_nil() {
+        return None;
+    }
+    let digest = Sha256::new()
+        .chain_update(b"coord/staff/roster/v1\0")
+        .chain_update(id.as_bytes())
+        .finalize();
+    digest.first_chunk().copied().map(u64::from_be_bytes)
 }
 
 fn is_working_agent_status(status: &str) -> bool {
@@ -1319,6 +1348,15 @@ fn join_workers(
         {
             topic = claim_next_playbook_task(&index, &mut used_playbook_workers);
         }
+        let state = match (&topic, agent.status.as_str()) {
+            (Some(WorkerTopic::Task { task, .. }), "idle" | "waiting") => match task.state.as_str()
+            {
+                "waiting-owner" | "blocked" => "blocked",
+                "live" | "done" | "completed" => "completed",
+                _ => &agent.status,
+            },
+            _ => &agent.status,
+        };
         let (task_title, fallback_title, task_stage_hint, task_bug_hint) = match topic {
             Some(WorkerTopic::Task {
                 task,
@@ -1376,7 +1414,8 @@ fn join_workers(
         };
 
         worker_inputs.push(RawStaffWorkerInput {
-            state: agent.status.clone(),
+            roster_key: agent.roster_key,
+            state: state.to_owned(),
             task_title,
             fallback_title,
             task_bug_hint,
@@ -1875,11 +1914,54 @@ mod tests {
 
     fn sample_agent(id_prefix: &str, label: &str, status: &str) -> ObservedAgent {
         ObservedAgent {
+            roster_key: None,
             id_prefix: (!id_prefix.is_empty()).then(|| id_prefix.to_ascii_lowercase()),
             label: (!label.is_empty()).then(|| label.to_owned()),
             label_key: (!label.is_empty()).then(|| label.to_ascii_lowercase()),
             label_tokens: extract_worker_tokens(label),
             status: status.to_owned(),
+        }
+    }
+
+    #[tokio::test]
+    async fn ambiguous_monitor_prefix_cannot_assign_a_task_to_both_sessions() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("example.sqlite");
+        let db = db.to_str().unwrap();
+        let now = 1_797_494_400;
+        let doc = json!({"at":now, "observers":{"workers":[{"agents":[
+            {"id":"72b1a6d9-70d0-4460-a361-ef6bd98337fe","status":"running"},
+            {"id":"72b1a6d9-dc00-4c5d-a264-e503ff146afe","status":"running"}
+        ]}]}});
+        fs::write(format!("{db}.monitor.json"), doc.to_string()).unwrap();
+        let agents = load_fresh_live_agents(db, now).await;
+        let workers = join_live(&live_fleet(), &agents);
+        assert_eq!(workers.len(), 2);
+        assert!(workers.iter().all(|worker| worker.task_title.is_none()));
+    }
+
+    #[test]
+    fn worker_state_requires_an_explicit_signal_and_running_takes_priority() {
+        let mut fleet = live_fleet();
+        let mut worker = sample_agent("72b1a6d9", "R3026p0", "idle");
+        for (status, task_state, expected) in [
+            ("idle", "review", "idle"),
+            ("idle", "merged", "idle"),
+            ("waiting", "waiting-owner", "blocked"),
+            ("idle", "live", "completed"),
+            ("running", "live", "working"),
+            ("initializing", "waiting-owner", "working"),
+            ("blocked", "building", "blocked"),
+            ("completed", "review", "completed"),
+        ] {
+            fleet.tasks[0].state = task_state.to_owned();
+            worker.status = status.to_owned();
+            let input = join_live(&fleet, std::slice::from_ref(&worker));
+            let badge = badge_for(&input[0]);
+            assert_eq!(badge.state, expected, "{status} with {task_state}");
+            if expected != "idle" {
+                assert!(badge.activity.contains("flight"), "{}", badge.activity);
+            }
         }
     }
 
