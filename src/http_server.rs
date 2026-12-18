@@ -11,11 +11,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 use axum::body::Bytes;
-use axum::extract::{DefaultBodyLimit, FromRequest, Path as RoutePath, Request, State};
+use axum::extract::{DefaultBodyLimit, FromRequest, Path as RoutePath, Query, Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
@@ -26,6 +26,7 @@ use tower_http::compression::predicate::{NotForContentType, Predicate as _, Size
 use crate::owner::artifacts::{ARTIFACT_CSP, ArtifactStore};
 use crate::owner::questions;
 use crate::owner::sse::QuestionEventBus;
+use crate::owner::summaries;
 use crate::owner::train::TrainReader;
 use crate::owner::view;
 
@@ -287,6 +288,10 @@ fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/train", get(handle_train))
         .route("/api/files", get(handle_files_list))
         .route("/api/files/{id}", get(handle_file_read))
+        .route("/api/briefings", get(handle_briefings_day))
+        .route("/api/briefings/calendar", get(handle_briefings_calendar))
+        .route("/api/briefings/search", get(handle_briefings_search))
+        .route("/api/briefings/read", post(handle_briefings_read))
         .route("/api/{*endpoint}", get(handle_get).post(handle_post))
         .fallback(|| std::future::ready(json_response(StatusCode::NOT_FOUND, json!({}))))
         .method_not_allowed_fallback(|| {
@@ -645,6 +650,38 @@ async fn handle_questions_post(
 
 async fn handle_train(State(state): State<Arc<AppState>>) -> Response {
     json_response(StatusCode::OK, state.train.read().await)
+}
+
+async fn handle_briefings_day(
+    State(state): State<Arc<AppState>>,
+    Query(query): Query<summaries::DayQuery>,
+) -> Response {
+    summaries::handle_day(&state.db_path, query, now_unix_secs()).await
+}
+
+async fn handle_briefings_calendar(
+    State(state): State<Arc<AppState>>,
+    Query(query): Query<summaries::CalendarQuery>,
+) -> Response {
+    summaries::handle_calendar(&state.db_path, query, now_unix_secs()).await
+}
+
+async fn handle_briefings_search(
+    State(state): State<Arc<AppState>>,
+    Query(query): Query<summaries::SearchQuery>,
+) -> Response {
+    summaries::handle_search(&state.db_path, query).await
+}
+
+async fn handle_briefings_read(
+    State(state): State<Arc<AppState>>,
+    JsonBody(data): JsonBody,
+) -> Response {
+    let res = summaries::handle_mark_read(&state.db_path, &data, now_unix_secs()).await;
+    if res.status().is_success() {
+        state.board_cache.invalidate();
+    }
+    res
 }
 
 async fn handle_files_list(State(state): State<Arc<AppState>>) -> Response {

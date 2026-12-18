@@ -1173,3 +1173,161 @@ fn board_snapshot_is_compressed_and_fresh_while_sse_streams_plain() {
     assert_eq!(status, 200);
     assert!(read_sse_until(&mut sse, "data: 1").contains("event: refresh"));
 }
+
+fn seed_briefings_via_cli(dir: &Path, db: &Path) {
+    let edition_file = dir.join("edition.json");
+    fs::write(
+        &edition_file,
+        json!({
+            "project": "rsh-erp",
+            "date": "2026-04-17",
+            "slot": "06:00",
+            "headline": {
+                "takeaway": "0.26.3 shipped cleanly; Supplier CSV (#3015) queued for 0.26.4.",
+                "kpis": {
+                    "live_prod": { "value": "0.26.3", "note": "healthy" },
+                    "merged_since_last": { "value": "+1", "note": "queued" }
+                }
+            },
+            "moved": {
+                "shipped_to_prod": [{ "version": "0.26.3", "commit": "8e4c2a1", "prs": [3004] }],
+                "merged_ready": [{ "pr": 3015, "task_id": "RSH-424", "title": "Supplier CSV export" }]
+            }
+        })
+        .to_string(),
+    )
+    .expect("write edition json");
+
+    let file_str = edition_file.to_str().expect("file");
+    let pub_json = run_cli_args(db, &["briefing", "publish", "--file", file_str]);
+    assert_eq!(
+        pub_json["edition_id"], "2026-04-17-0600",
+        "publish morning briefing: {pub_json}"
+    );
+
+    let pub_midday = run_cli_args(
+        db,
+        &["briefing", "publish", "--slot", "12:00", "--file", file_str],
+    );
+    assert_eq!(
+        pub_midday["edition_id"], "2026-04-17-1200",
+        "publish midday briefing with --slot override: {pub_midday}"
+    );
+
+    let miss_json = run_cli_args(
+        db,
+        &[
+            "briefing",
+            "miss",
+            "--date",
+            "2026-04-14",
+            "--slot",
+            "06:00",
+            "--reason",
+            "Host reboot overlapped 06:00 slot.",
+        ],
+    );
+    assert_eq!(
+        miss_json["status"], "missed",
+        "record missed briefing slot: {miss_json}"
+    );
+
+    let list_json = run_cli_args(db, &["briefing", "list", "--date", "2026-04-17"]);
+    assert_eq!(
+        list_json["editions"].as_array().expect("editions").len(),
+        2,
+        "list published editions for day: {list_json}"
+    );
+}
+
+#[test]
+fn briefings_endpoints_require_owner_auth() {
+    let dir = tempdir().expect("tempdir");
+    let (port, _key, _guard) = spawn_server(
+        dir.path(),
+        &SpawnOptions {
+            envs: &[],
+            unset_envs: &["COORD_REPO", "COORD_TRACKER_REPO"],
+            board_html: None,
+        },
+    );
+
+    for path in [
+        "/api/briefings",
+        "/api/briefings/calendar?month=2026-04",
+        "/api/briefings/search?q=0.26",
+    ] {
+        let req = format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
+        let (status, _, _) = raw_http(port, &req);
+        assert_eq!(status, 401, "expected 401 on {path}");
+    }
+    let unauth_post = format!(
+        "POST /api/briefings/read HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: http://127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{{}}"
+    );
+    let (status, _, _) = raw_http(port, &unauth_post);
+    assert_eq!(status, 401);
+}
+
+#[test]
+fn briefings_cli_and_authenticated_http_endpoints_work_end_to_end() {
+    let dir = tempdir().expect("tempdir");
+    let db = dir.path().join("coord.sqlite");
+    let (port, key, _guard) = spawn_server(
+        dir.path(),
+        &SpawnOptions {
+            envs: &[],
+            unset_envs: &["COORD_REPO", "COORD_TRACKER_REPO"],
+            board_html: None,
+        },
+    );
+    seed_briefings_via_cli(dir.path(), &db);
+
+    let (status, day) = get_json(port, "/api/briefings?date=2026-04-17", &key);
+    assert_eq!(status, 200);
+    assert_eq!(day["schema_version"], "coord.owner_summary.v1");
+    assert_eq!(day["date"], "2026-04-17");
+    assert_eq!(day["prev_date"], "2026-04-14");
+    assert_eq!(day["slots"]["06:00"]["status"], "published");
+    assert_eq!(day["slots"]["06:00"]["read"], false);
+    assert_eq!(day["slots"]["12:00"]["status"], "published");
+    assert_eq!(day["editions"].as_array().expect("editions").len(), 2);
+
+    let (status, cal) = get_json(port, "/api/briefings/calendar?month=2026-04", &key);
+    assert_eq!(status, 200);
+    assert_eq!(cal["days"]["2026-04-14"]["06:00"]["status"], "missed");
+    assert_eq!(cal["days"]["2026-04-17"]["06:00"]["shipped"], true);
+
+    let (status, search) = get_json(port, "/api/briefings/search?q=3015&limit=5", &key);
+    assert_eq!(status, 200);
+    assert_eq!(search["total"], 2);
+    assert_eq!(search["matches"][0]["edition_id"], "2026-04-17-1200");
+    assert_eq!(search["matches"][1]["edition_id"], "2026-04-17-0600");
+
+    let (status, read_res) = post_json(
+        port,
+        "/api/briefings/read",
+        &key,
+        &json!({ "edition_id": "2026-04-17-0600", "read": true }),
+    );
+    assert_eq!(status, 200);
+    assert_eq!(read_res["read"], true);
+    let (_, day_after) = get_json(port, "/api/briefings?date=2026-04-17", &key);
+    assert_eq!(day_after["slots"]["06:00"]["read"], true);
+    assert_eq!(day_after["editions"][0]["read"], true);
+
+    let (status, not_found) = post_json(
+        port,
+        "/api/briefings/read",
+        &key,
+        &json!({ "edition_id": "2099-01-01-0600", "read": true }),
+    );
+    assert_eq!(status, 404);
+    assert_eq!(not_found["error"], "not_found");
+
+    let (status, _) = get_json(port, "/api/briefings?date=not-a-date", &key);
+    assert_eq!(status, 400);
+    let (status, _) = get_json(port, "/api/briefings/calendar?month=2026-13", &key);
+    assert_eq!(status, 400);
+    let (status, _) = get_json(port, "/api/briefings/search?limit=abc", &key);
+    assert_eq!(status, 400);
+}

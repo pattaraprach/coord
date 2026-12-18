@@ -45,6 +45,7 @@ const OWNERS: &[(&str, &str)] = &[
     ("playbook_runs", "execution"),
     ("launch_retry_specs", "execution"),
     ("staff_copy", "execution"),
+    ("owner_summaries", "execution"),
     ("ledger_entries", "execution"),
     ("pr_owners", "execution"),
     ("train_queue", "execution"),
@@ -140,51 +141,42 @@ fn permitted_execution(file: &str, table: &str, stmt: &Statement) -> bool {
             file == "execution/digest_store.rs"
         }
         Statement::Insert(_) | Statement::Update(_) | Statement::Delete(_)
-            if matches!(
-                table,
-                "answer_batches"
-                    | "answer_items"
-                    | "answer_events"
-                    | "answer_review_outcomes"
-                    | "answer_source_decisions"
-                    | "answer_source_reopened"
-                    | "answer_notices"
-            ) =>
+            if permitted_execution_crud(file, table) =>
         {
-            file == "execution/answer_store.rs"
-        }
-        Statement::Insert(_) | Statement::Update(_) | Statement::Delete(_)
-            if matches!(
-                table,
-                "owner_work_links" | "owner_questions" | "pending_launches" | "tracker_task_notes"
-            ) =>
-        {
-            file == "execution/owner_work_store.rs"
-                || (table == "owner_questions" && file == "execution/oq_rich.rs")
-        }
-        Statement::Insert(_) | Statement::Update(_) | Statement::Delete(_)
-            if matches!(
-                table,
-                "stack_slots" | "playbook_runs" | "launch_retry_specs"
-            ) =>
-        {
-            file == "execution/workflow_store.rs"
-        }
-        Statement::Insert(_) | Statement::Update(_) | Statement::Delete(_)
-            if matches!(
-                table,
-                "ledger_entries" | "pr_owners" | "train_queue" | "owner_holds"
-            ) =>
-        {
-            file == "execution/ledger_bus.rs"
-        }
-        Statement::Insert(_) | Statement::Update(_) | Statement::Delete(_)
-            if table == "staff_copy" =>
-        {
-            file == "execution/staff_status_store.rs"
+            true
         }
         Statement::Insert(_) => file == "execution/handoffs.rs",
         Statement::Update(_) => table == "coordinator_terms" && file == "execution/handoffs.rs",
+        _ => false,
+    }
+}
+
+fn permitted_execution_crud(file: &str, table: &str) -> bool {
+    match table {
+        "answer_batches"
+        | "answer_items"
+        | "answer_events"
+        | "answer_review_outcomes"
+        | "answer_source_decisions"
+        | "answer_source_reopened"
+        | "answer_notices" => file == "execution/answer_store.rs",
+        "owner_work_links" | "pending_launches" | "tracker_task_notes" => {
+            file == "execution/owner_work_store.rs"
+        }
+        "owner_questions" => {
+            matches!(
+                file,
+                "execution/owner_work_store.rs" | "execution/oq_rich.rs"
+            )
+        }
+        "stack_slots" | "playbook_runs" | "launch_retry_specs" => {
+            file == "execution/workflow_store.rs"
+        }
+        "ledger_entries" | "pr_owners" | "train_queue" | "owner_holds" => {
+            file == "execution/ledger_bus.rs"
+        }
+        "staff_copy" => file == "execution/staff_status_store.rs",
+        "owner_summaries" => file == "execution/owner_summary.rs",
         _ => false,
     }
 }
@@ -402,6 +394,15 @@ fn reject_foreign_reads_and_alternate_writers() {
             "INSERT INTO staff_copy(project, task_id, source_hash, staff_title, staff_update, updated_at) VALUES('p', 'W1', '', 't', 'u', 1)",
         ),
         ("work/items.rs", "SELECT * FROM staff_copy"),
+        (
+            "execution/tracker.rs",
+            "INSERT INTO owner_summaries(edition_id, project, date, slot, body, published_at) VALUES('2026-04-17-0600', 'p', '2026-04-17', '06:00', '{}', 1)",
+        ),
+        (
+            "execution/digest_store.rs",
+            "UPDATE owner_summaries SET read_at=1 WHERE edition_id='2026-04-17-0600'",
+        ),
+        ("work/items.rs", "SELECT * FROM owner_summaries"),
     ] {
         assert!(
             check_sql(file, sql).unwrap_err().contains("no authority"),

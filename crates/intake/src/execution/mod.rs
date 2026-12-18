@@ -39,6 +39,11 @@ pub use monitor_loop::{
     WatchConfig, WatchMode, run_watch_cycle_with_client, run_watch_loop_with_client, watch,
 };
 pub mod oq_rich;
+mod owner_summary;
+pub use owner_summary::{
+    OWNER_SUMMARY_SCHEMA_VERSION, SummaryReadState, get_calendar_month, get_day_briefings,
+    publish_summary, record_missed_slot, search_briefings, set_summary_read,
+};
 mod owner_work_store;
 mod placement;
 pub use placement::placement;

@@ -133,6 +133,7 @@ fn arg_subcommands() -> Vec<ClapCommand> {
         backup_subcommand(),
         serve_staff_subcommand(),
         staff_copy_subcommand(),
+        briefing_subcommand(),
         ledger_subcommand(),
         pr_owner_subcommand(),
         train_subcommand(),
@@ -320,6 +321,40 @@ fn staff_copy_subcommand() -> ClapCommand {
                 ),
         )
         .subcommand(ClapCommand::new("list").about("List cached plain-English staff status copy"))
+}
+
+fn briefing_subcommand() -> ClapCommand {
+    ClapCommand::new("briefing")
+        .about("Publish, mark missed, or list scheduled owner summary briefings")
+        .subcommand_required(true)
+        .subcommand(
+            ClapCommand::new("publish")
+                .about("Publish one owner summary edition from --file or stdin JSON")
+                .arg(opt_str_flag("slot", "06:00|12:00|21:00"))
+                .arg(opt_str_flag("date", "YYYY-MM-DD"))
+                .arg(opt_str_flag("project", "PROJECT"))
+                .arg(flag_path("file")),
+        )
+        .subcommand(
+            ClapCommand::new("miss")
+                .about("Record a missed scheduled owner summary slot with a reason")
+                .arg(opt_str_flag("date", "YYYY-MM-DD").required(true))
+                .arg(opt_str_flag("slot", "06:00|12:00|21:00").required(true))
+                .arg(opt_str_flag("reason", "REASON").required(true))
+                .arg(opt_str_flag("project", "PROJECT")),
+        )
+        .subcommand(
+            ClapCommand::new("list")
+                .about("List owner summary editions for a day or recent archive")
+                .arg(opt_str_flag("date", "YYYY-MM-DD"))
+                .arg(
+                    Arg::new("limit")
+                        .long("limit")
+                        .value_name("N")
+                        .value_parser(value_parser!(usize)),
+                )
+                .arg(opt_str_flag("project", "PROJECT")),
+        )
 }
 
 fn ledger_subcommand() -> ClapCommand {
@@ -578,6 +613,7 @@ async fn dispatch_command(
         "oq" => coord_intake::oq_cli(path, &var_args(m), now()?).await,
         "followup" => coord_intake::followup_cli(path, &var_args(m), now()?).await,
         "staff-copy" => run_staff_copy(path, m).await?,
+        "briefing" => run_briefing(path, m).await?,
         "ledger" => run_ledger(path, m).await?,
         "pr-owner" => run_pr_owner(path, m).await?,
         "train" => run_train(path, m).await?,
@@ -1120,6 +1156,83 @@ async fn run_staff_copy(db_path: &str, m: &ArgMatches) -> io::Result<coord_intak
             "unknown staff-copy subcommand: {other}"
         ))),
     }
+}
+
+async fn run_briefing(db_path: &str, m: &ArgMatches) -> io::Result<coord_intake::Reply> {
+    let (sub_name, sub_m) = m
+        .subcommand()
+        .ok_or_else(|| io::Error::other("missing briefing subcommand"))?;
+    match sub_name {
+        "publish" => {
+            let raw = match sub_m.get_one::<String>("file") {
+                Some(file_path) => std::fs::read_to_string(file_path)?,
+                None => read_stdin()?,
+            };
+            let payload = apply_briefing_overrides(
+                raw,
+                sub_m.get_one::<String>("slot").map(String::as_str),
+                sub_m.get_one::<String>("date").map(String::as_str),
+                sub_m.get_one::<String>("project").map(String::as_str),
+            );
+            Ok(coord_intake::publish_summary(db_path, &payload, now()?).await)
+        }
+        "miss" => {
+            let date = req_str(sub_m, "date")?;
+            let slot = req_str(sub_m, "slot")?;
+            let reason = req_str(sub_m, "reason")?;
+            let project = sub_m.get_one::<String>("project").map(String::as_str);
+            Ok(
+                coord_intake::record_missed_slot(db_path, project, date, slot, reason, now()?)
+                    .await,
+            )
+        }
+        "list" => {
+            let project = sub_m.get_one::<String>("project").map(String::as_str);
+            if let Some(date) = sub_m.get_one::<String>("date").map(String::as_str) {
+                Ok(coord_intake::get_day_briefings(db_path, project, Some(date), now()?).await)
+            } else {
+                let limit = sub_m.get_one::<usize>("limit").copied();
+                Ok(coord_intake::search_briefings(db_path, project, "", limit).await)
+            }
+        }
+        other => Err(io::Error::other(format!(
+            "unknown briefing subcommand: {other}"
+        ))),
+    }
+}
+
+fn apply_briefing_overrides(
+    raw: String,
+    slot: Option<&str>,
+    date: Option<&str>,
+    project: Option<&str>,
+) -> String {
+    if slot.is_none() && date.is_none() && project.is_none() {
+        return raw;
+    }
+    let Ok(mut val) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return raw;
+    };
+    if let Some(obj) = val.as_object_mut() {
+        if let Some(s) = slot {
+            let changed = obj.get("slot").and_then(serde_json::Value::as_str) != Some(s);
+            obj.insert("slot".to_owned(), serde_json::json!(s));
+            if changed {
+                obj.remove("edition_id");
+            }
+        }
+        if let Some(d) = date {
+            let changed = obj.get("date").and_then(serde_json::Value::as_str) != Some(d);
+            obj.insert("date".to_owned(), serde_json::json!(d));
+            if changed {
+                obj.remove("edition_id");
+            }
+        }
+        if let Some(p) = project {
+            obj.insert("project".to_owned(), serde_json::json!(p));
+        }
+    }
+    val.to_string()
 }
 
 fn attach_export_reply(
@@ -1821,5 +1934,40 @@ mod tests {
         assert_eq!(format_bind_addr("localhost:8080", 7841), "localhost:8080");
         assert_eq!(format_bind_addr("localhost", 7841), "localhost:7841");
         assert_eq!(format_bind_addr("", 7841), "127.0.0.1:7841");
+    }
+
+    #[test]
+    fn briefing_subcommands_resolve_default_db_and_parse() {
+        let tails: &[&[&str]] = &[
+            &[
+                "briefing",
+                "publish",
+                "--slot",
+                "06:00",
+                "--date",
+                "2026-04-17",
+                "--file",
+                "e.json",
+            ],
+            &[
+                "briefing",
+                "miss",
+                "--date",
+                "2026-04-14",
+                "--slot",
+                "06:00",
+                "--reason",
+                "reboot",
+            ],
+            &["briefing", "list", "--date", "2026-04-17", "--limit", "10"],
+        ];
+        for tail in tails {
+            let mut omitted = vec!["coord"];
+            omitted.extend_from_slice(tail);
+            let resolved = with_default_db(os_args(&omitted), coord_db_env, |_| false).unwrap();
+            let parsed = build_cli().try_get_matches_from(resolved).unwrap();
+            assert_eq!(req_str(&parsed, "db").unwrap(), "/path/db");
+            assert_eq!(parsed.subcommand_name(), Some("briefing"));
+        }
     }
 }
