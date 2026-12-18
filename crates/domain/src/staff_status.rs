@@ -19,7 +19,7 @@ pub const LIVE_TODAY_WINDOW_SECS: i64 = 86_400;
 pub const MAX_STAFF_ITEMS: usize = 72;
 
 /// Maximum number of sanitized worker badges returned in one snapshot.
-pub const MAX_STAFF_WORKERS: usize = 16;
+pub const MAX_STAFF_WORKERS: usize = 20;
 
 const STAGE_FLOOR_ALMOST_READY: usize = 16;
 const STAGE_FLOOR_WORKING: usize = 16;
@@ -3109,6 +3109,23 @@ mod tests {
             !is_dangling_stop_word(last_word),
             "must not end on dangling stop word: {simplified}"
         );
+    }
+
+    #[test]
+    fn publishes_twenty_named_assignments_and_counts_every_active_worker() {
+        let workers: Vec<_> = (1..=21)
+            .map(|day| RawStaffWorkerInput {
+                state: "working".to_owned(),
+                task_title: Some(format!("Update pickup times for tour day {day}")),
+                fallback_title: None,
+                task_bug_hint: BugHint::Normal,
+                task_stage_hint: "building".to_owned(),
+            })
+            .collect();
+
+        let snapshot = build_staff_status(&[], &workers, NOW);
+        assert_eq!(snapshot.workers_active, 21);
+        assert_eq!(snapshot.workers.len(), 20);
     }
 
     #[test]

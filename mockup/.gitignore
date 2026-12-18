@@ -4,3 +4,4 @@ dist/
 .remember/
 *.tsbuildinfo
 dist-board/
+dist-world/

@@ -2428,6 +2428,8 @@
 {{SHARED:appearance.css}}
 {{SHARED:polish.css}}
 {{STAFF:crew.css}}
+{{STAFF:world.css}}
+{{STAFF:story.css}}
 </style>
 </head>
 <body>
@@ -2439,9 +2441,14 @@
     <div class="sky-bottom-mist"></div>
   </div>
 
+  <section id="staff-world" aria-label="Sky Guild World" hidden></section>
+  <dialog id="report-sheet" aria-label="Staff reports">
+    <button type="button" id="world-return" autofocus>Back to world <span aria-hidden="true">×</span></button>
+  </dialog>
   <div class="app-shell">
     <!-- Left Sidebar -->
     <aside class="sidebar" aria-label="Navigation">
+      <div class="story-portrait" data-bird="Courier" aria-hidden="true"></div>
       <div class="brand-crest">
         <img class="brand-crest-img" src="{{ASSET:guild-crest}}" alt="" aria-hidden="true">
 
@@ -2704,6 +2711,7 @@
 
   <!-- Report Details Modal (Read-Only) -->
   <div class="modal-backdrop" id="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="modal-title" aria-hidden="true">
+    <div class="story-portrait" id="report-portrait" aria-hidden="true"></div>
     <div class="modal-frame" id="modal-frame">
       <button type="button" class="guild-close" id="modal-close" aria-label="Close report details">×</button>
 
@@ -2760,20 +2768,35 @@
   </div>
 
   <dialog id="roster" aria-labelledby="roster-title">
-    <button class="guild-close" aria-label="Close workshop roster">×</button>
-    <h2 id="roster-title">Workshop Roster</h2>
-    <p id="roster-summary"></p>
-    <div id="roster-list"></div>
+    <div class="story-portrait" id="worker-portrait" aria-hidden="true"></div>
+    <div class="story-page">
+      <button class="guild-close" aria-label="Close workshop roster">×</button>
+      <div class="worker-speech" aria-live="polite">
+        <div class="speaker"><strong id="worker-name"></strong><span id="worker-status"></span></div>
+        <p id="worker-task"></p>
+      </div>
+      <h2 id="roster-title">Workshop Roster</h2>
+      <p id="roster-summary"></p>
+      <div id="roster-list" role="group" aria-labelledby="roster-title"></div>
+    </div>
   </dialog>
 
   <dialog id="themes" aria-labelledby="title">
-    <button class="close guild-close" aria-label="Close appearance">×</button>
-    <h2 id="title">Appearance</h2>
-    <p>Choose a theme for your report board.</p>
-    <div id="choices" role="group" aria-label="Themes"></div>
-    <p role="status"></p>
+    <div class="story-portrait" data-bird="Courier" aria-hidden="true"></div>
+    <div class="story-page">
+      <button class="close guild-close" aria-label="Close appearance">×</button>
+      <h2 id="title">Appearance</h2>
+      <p>Choose a theme for your report board.</p>
+      <div id="choices" role="group" aria-label="Themes"></div>
+      <label class="world-option">
+        <span><strong>3D World</strong><small>Open the full-screen Sky Guild workshop.</small></span>
+        <input id="world-switch" type="checkbox" role="switch" aria-label="3D World">
+      </label>
+      <p role="status"></p>
+    </div>
   </dialog>
 
+<script type="text/plain" id="world-bundle">{{STAFF:world-bundle}}</script>
 <script type="module">
 {{SHARED:appearance.js}}
 {{SHARED:stamps.js}}
@@ -3166,11 +3189,25 @@
 
   function parseWorkers(data) {
     if (!Array.isArray(data?.workers)) return [];
+    const previous = new Map(state.workers.map(worker => [worker.key, worker]));
+    const now = Date.now();
+    const counts = {};
     return data.workers.filter(w => w && roles.slice(1).includes(w.role)).map(w => ({
       role: w.role,
+      state: ["working","blocked","completed","idle"].includes(w.state) ? w.state : "idle",
       working: w.state === "working",
       activity: sanitizePlainText(w.activity || "") || (w.state === "working" ? "Working on an update" : "")
-    })).sort((a, b) => Number(b.working) - Number(a.working));
+    })).sort((a, b) => Number(b.working) - Number(a.working)).map(worker => {
+      const role = worker.role;
+      const number = counts[role] = (counts[role] || 0) + 1;
+      const name = role[0].toUpperCase() + role.slice(1) + (number > 1 ? " " + number : "");
+      const key = role + number;
+      const last = previous.get(key);
+      const idleSince = worker.state === "idle"
+        ? (last?.activity === worker.activity ? last.idleSince ?? now : now)
+        : null;
+      return {...worker, key, name, idleSince};
+    });
   }
 
   function computeStageCounts(items, summary) {
@@ -3299,6 +3336,12 @@
   }
 
   const QUIET_MS = 5 * 60 * 1000;
+  const WORKER_NAP_MS = 2 * 60 * 1000;
+  function workerMode(worker) {
+    if (worker.working) return "Working";
+    return worker.idleSince != null && Date.now() - worker.idleSince >= WORKER_NAP_MS
+      ? "Slacking" : "Idling";
+  }
   let coordinator, quietSince, quietTimer;
   const crew = new Map();
   const rosterCrew = new Map();
@@ -3308,20 +3351,24 @@
 
   function renderRoster() {
     const total = state.workers.length;
-    const active = state.workers.filter(worker => worker.working).length;
-    $("#roster-summary").textContent = total + (total === 1 ? " artisan · " : " artisans · ") + active + " working · " + (total - active) + " idle";
-    renderArtisans(rosterList, rosterCrew, state.workers);
+    const counts = ["working", "idle", "blocked", "completed"].flatMap(status => {
+      const n = state.workers.filter(worker => worker.state === status).length;
+      if (status === "working" && state.workersActive > n) return [n + " of " + state.workersActive + " working shown"];
+      return n || status === "working" || status === "idle" ? [n + " " + status] : [];
+    });
+    $("#roster-summary").textContent = total + (total === 1 ? " artisan · " : " artisans · ") + counts.join(" · ");
+    if (worldEnabled) renderCast();
+    else renderArtisans(rosterList, rosterCrew, state.workers);
   }
 
-  rosterButton.onclick = () => {
-    renderRoster();
-    roster.showModal();
-  };
+  {{STAFF:world.js}}
+  rosterButton.onclick = () => openWorkshop();
   $("#roster .guild-close").onclick = () => roster.close();
   roster.addEventListener("close", () => renderArtisans(rosterList, rosterCrew, []));
 
   function mountBird(canvas, role, initial) {
-    const bird = player(canvas,role,initial);
+    const offset = role === "coordinator" ? 0 : Math.random() * 1500;
+    const bird = player(canvas, role, initial, undefined, { offset });
     canvas.onkeydown = event => {
       if (event.key === "Enter" || event.key === " ") {
         event.preventDefault();
@@ -3335,14 +3382,22 @@
     if (!state.hasLoadedOnce) return;
     const active = state.workersActive ?? state.workers.filter(w => w.working).length;
     el.workshopActiveLabel.textContent = active ? active + (active === 1 ? " artisan active" : " artisans active") : "Workshop resting";
+    updateWorld();
     if (!coordinator) return;
     clearTimeout(quietTimer);
     quietSince = active ? null : quietSince ?? Date.now();
     const remaining = active ? 0 : QUIET_MS - (Date.now() - quietSince);
     coordinator.set(active ? "Working" : remaining > 0 ? "Idling" : "Slacking");
-    if (!active && remaining > 0) quietTimer = setTimeout(renderWorkshop, remaining);
     const workers = state.workers;
-    $("#roster-count").textContent = "All " + workers.length + " artisans";
+    let nextChange = remaining > 0 ? remaining : Infinity;
+    for (const worker of workers) {
+      if (worker.idleSince == null) continue;
+      const untilNap = worker.idleSince + WORKER_NAP_MS - Date.now();
+      if (untilNap > 0) nextChange = Math.min(nextChange, untilNap);
+    }
+    if (Number.isFinite(nextChange)) quietTimer = setTimeout(renderWorkshop, nextChange);
+    const truncated = active > workers.filter(worker => worker.working).length;
+    $("#roster-count").textContent = (truncated ? "" : "All ") + workers.length + " artisans";
     renderPreview();
     if (roster.open) {
       if (workers.length) renderRoster();
@@ -3353,7 +3408,7 @@
   let previewLimit = 3;
   function renderPreview() {
     rosterButton.hidden = state.workers.length <= previewLimit;
-    renderArtisans(el.workshopWorkers, crew, state.workers.slice(0, previewLimit));
+    renderArtisans(el.workshopWorkers, crew, worldEnabled ? [] : state.workers.slice(0, previewLimit));
   }
 
   // Reserve room for the heading and the roster button before fitting the chips.
@@ -3367,13 +3422,11 @@
   }).observe($("#workshop-strip"));
 
   function renderArtisans(container, entries, workers) {
-    const seen = new Set(), counts = {};
+    const seen = new Set();
     for (const worker of workers) {
-      const role = worker.role;
-      counts[role] = (counts[role] || 0) + 1;
-      const key = role + counts[role];
+      const {role,key,name} = worker;
       seen.add(key);
-      const mode = worker.working ? "Working" : "Idling";
+      const mode = workerMode(worker);
       if (!entries.has(key)) {
         const chip = add(container,"div","","worker-chip");
         const canvas = add(chip,"canvas");
@@ -3388,13 +3441,11 @@
       entry.chip.style.order = seen.size;
       entry.chip.classList.toggle("is-working", Boolean(worker.working));
       entry.bird.set(mode);
-      const suffix = counts[role] > 1 ? " " + counts[role] : "";
-      const name = role[0].toUpperCase() + role.slice(1) + suffix;
       entry.canvas.setAttribute("aria-label", name + " reaction");
-      const ready = !worker.working && (!worker.activity || /^ready for (the )?next task[.!]?$/i.test(worker.activity));
+      const ready = worker.state === "idle" && (!worker.activity || /^ready for (the )?next task[.!]?$/i.test(worker.activity));
       entry.activity.textContent = ready ? name : worker.activity;
       entry.activity.title = entry.activity.textContent;
-      entry.label.textContent = ready ? "Idle" : name + (worker.working ? " · Working" : " · Idle");
+      entry.label.textContent = ready ? "Idle" : name + " · " + worker.state[0].toUpperCase() + worker.state.slice(1);
     }
     for (const [key,entry] of entries) {
       if (!seen.has(key)) {
@@ -3591,6 +3642,8 @@
 
   function renderModalContent(item) {
     el.modalTitle.textContent = item.title;
+    $("#report-portrait").dataset.bird = item.stageKey === "checking" ? "Owl"
+      : item.stageKey === "working" ? (item.kind === "bug" ? "Eagle" : "Jay") : "Courier";
 
     // Kind pill + Received date + Area tag
     el.modalMetaRow.textContent = "";
@@ -3937,6 +3990,7 @@
 
   // Boot
   setupAppearance(THEME_STORAGE_KEY, applyTheme);
+  setupWorld();
   $("#themes .guild-close").onclick = () => $("#themes").close();
   spritesReady.then(() => {
     coordinator = mountBird($("#coordinator"),"coordinator","Idling");

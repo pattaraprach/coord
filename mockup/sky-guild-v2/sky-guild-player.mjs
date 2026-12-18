@@ -13,44 +13,38 @@ export function loadSprites(sources) {
 // Each entry gives the atlas cell, exposure in milliseconds and optional cue.
 const clips = {
   Working: [
-    [0, 410],
-    [1, 245],
-    [0, 270],
-    [1, 205],
-    [2, 280],
-    [3, 185, "impact"],
-    [1, 265],
-    [0, 180],
+    [0, 620],
+    [1, 490],
+    [2, 290],
+    [3, 370, "impact"],
+    [0, 450],
   ],
   Idling: [
-    [4, 1210],
-    [5, 115],
-    [4, 790],
-    [6, 640],
-    [4, 510],
-    [7, 760],
+    [4, 1680],
+    [5, 155],
+    [4, 1120],
+    [6, 940],
+    [4, 1230],
+    [7, 910],
   ],
   Slacking: [
-    [8, 480],
-    [9, 650],
-    [10, 870],
-    [11, 730],
-    [10, 780],
-    [9, 630],
+    [8, 930],
+    [9, 1160],
+    [10, 1760],
+    [11, 1830],
   ],
   Startled: [
-    [12, 185, "pop"],
-    [13, 240, "startle"],
+    [12, 290, "pop"],
+    [13, 350, "startle"],
     [14, Infinity],
   ],
   Proud: [
-    [2, 170],
-    [3, 145, "impact"],
-    [2, 130],
-    [3, 200, "impact"],
-    [15, 850, "flourish"],
+    [1, 310],
+    [2, 220],
+    [3, 350, "impact"],
+    [15, 1120, "flourish"],
   ],
-  Wave: [[15, 1020, "flourish"]],
+  Wave: [[15, 1220, "flourish"]],
 };
 const reactions = { Working: "Proud", Idling: "Wave", Slacking: "Startled" };
 const { PI, sin, cos, exp } = Math;
@@ -141,11 +135,12 @@ function particles(c, role, { cue, age, extra }) {
   c.restore();
 }
 
-export function player(canvas, role, initial, readout) {
+export function player(canvas, role, initial, readout, { trigger = canvas, paused = false, offset = 0 } = {}) {
+  const still = () => paused || motion.matches;
   const c = canvas.getContext("2d");
   let state = initial,
     phase = state,
-    index = 0,
+    index = initial === "Slacking" ? 2 : 0,
     elapsed = 0,
     visible = false,
     hover = false,
@@ -159,23 +154,33 @@ export function player(canvas, role, initial, readout) {
     clock = 0,
     shock = Infinity;
   const effects = [];
+  let previousFrame = clips[initial][index][0];
+  let blendMs = 0;
+  let blendAge = 0;
   const active = () => hover || focus || simulation > 0;
   function emit(cue, extra = false) {
-    if (motion.matches) return;
+    if (still()) return;
     if (cue === "impact") shock = 0;
     effects.push({ cue, extra, age: 0 });
   }
   function enter(next, i = 0) {
+    const [frame, duration, cue] = clips[next][i];
+    const current = clips[phase][index][0];
+    if (current !== frame) {
+      if (blendAge >= blendMs / 2) previousFrame = current;
+      blendAge = 0;
+      blendMs = Math.min(duration * 0.42, next === "Slacking" ? 205 : cue === "impact" ? 70 : 120);
+    }
     phase = next;
     index = i;
-    const cue = clips[phase][index][2];
     if (cue) emit(cue, phase === "Proud");
   }
   function reset(next) {
     elapsed = 0;
-    enter(next);
+    enter(next, next === "Slacking" && (phase === "Startled" || still()) ? 2 : 0);
   }
   function advance(dt) {
+    blendAge += dt;
     clock += dt;
     shock += dt;
     for (let i = effects.length - 1; i >= 0; i--) {
@@ -190,6 +195,7 @@ export function player(canvas, role, initial, readout) {
     while (elapsed >= clips[phase][index][1]) {
       elapsed -= clips[phase][index][1];
       if (index + 1 < clips[phase].length) enter(phase, index + 1);
+      else if (phase === "Slacking") enter(state, 2);
       else enter(state);
     }
   }
@@ -199,40 +205,58 @@ export function player(canvas, role, initial, readout) {
     const recoil = Number.isFinite(shock)
       ? sin(shock / 36) * exp(-shock / 160)
       : 0;
-    const sway = Number.isFinite(shock)
-      ? 0.36 * sin(shock / 82) * exp(-shock / 350)
-      : 0;
-    c.save();
-    c.translate(451, 0);
-    c.rotate(0.025 * sin(clock / 800) + sway);
-    glow(c, 0, 115, 67, "#ffdf77aa");
-    c.drawImage(images.lantern, -27, 0, 54, 144);
-    c.restore();
-    c.drawImage(images.plinth, 64, 356, 392, 231);
-    c.fillStyle = "#56301f40";
-    c.beginPath();
-    c.ellipse(273, 358, 132, 11, 0, 0, 2 * PI);
-    c.fill();
-    // Cell baseline is y=252. Draw the entire painting in a single pass.
-    const shake = role === "fixer" ? Math.round(6 * recoil) : 0;
-    c.drawImage(
-      images[role],
-      (frame % 4) * 256,
-      Math.floor(frame / 4) * 256,
-      256,
-      256,
-      84,
-      12 + shake,
-      352,
-      352,
+    const coordinator = role === "coordinator";
+    const size = coordinator ? 352 : 452;
+    const x = (520 - size) / 2;
+    const y = coordinator ? 12 : 21;
+    const shake = role === "fixer" ? 3 * recoil : 0;
+    const paint = cell => c.drawImage(
+      images[role], (cell % 4) * 256, Math.floor(cell / 4) * 256, 256, 256,
+      x, y + shake, size, size,
     );
-    for (const effect of effects) particles(c, role, effect);
+    c.save();
+    if (blendAge < blendMs && !still()) {
+      const t = blendAge / blendMs;
+      const mix = t * t * (3 - 2 * t);
+      // Add premultiplied colors on clear pixels so opaque feathers don't fade through to the paper.
+      c.globalAlpha = 1 - mix;
+      paint(previousFrame);
+      c.globalCompositeOperation = "lighter";
+      c.globalAlpha = mix;
+    }
+    paint(frame);
+    c.restore();
+
+    c.save();
+    c.globalCompositeOperation = "destination-over";
+    c.fillStyle = "#56301f36";
+    c.beginPath();
+    c.ellipse(260, y + size * 0.984, size * 0.37, 11, 0, 0, 2 * PI);
+    c.fill();
+    if (coordinator) {
+      const sway = Number.isFinite(shock) ? 0.22 * sin(shock / 82) * exp(-shock / 350) : 0;
+      c.drawImage(images.plinth, 64, 356, 392, 231);
+      c.translate(451, 0);
+      c.rotate(0.025 * sin(clock / 800) + sway);
+      c.drawImage(images.lantern, -27, 0, 54, 144);
+      glow(c, 0, 115, 67, "#ffdf77aa");
+    }
+    c.restore();
+
+    if (effects.length) {
+      c.save();
+      c.translate(x, y);
+      c.scale(size / 352, size / 352);
+      c.translate(-84, -12);
+      for (const effect of effects) particles(c, role, effect);
+      c.restore();
+    }
     if (canvas.dataset.frame !== String(frame)) canvas.dataset.frame = frame;
     if (canvas.dataset.phase !== phase) canvas.dataset.phase = phase;
     const label =
       phase +
       " · " +
-      (motion.matches ? "still" : fps + " fps") +
+      (still() ? "still" : fps + " fps") +
       " · f" +
       frame;
     if (readout && readout.textContent !== label) readout.textContent = label;
@@ -252,14 +276,15 @@ export function player(canvas, role, initial, readout) {
   }
   function sync() {
     cancelAnimationFrame(raf);
-    if (motion.matches) {
+    if (still()) {
       effects.length = 0;
       simulation = 0;
       shock = Infinity;
       clock = 0;
       reset(state);
+      blendAge = blendMs;
     }
-    if (visible && !document.hidden && !motion.matches) {
+    if (visible && !document.hidden && !still()) {
       last = sample = performance.now();
       frames = 0;
       raf = requestAnimationFrame(tick);
@@ -267,7 +292,7 @@ export function player(canvas, role, initial, readout) {
     draw();
   }
   function react() {
-    if (motion.matches) return;
+    if (still() || phase === reactions[state]) return;
     reset(reactions[state]);
     draw();
   }
@@ -277,36 +302,42 @@ export function player(canvas, role, initial, readout) {
       draw();
     }
   }
-  canvas.onpointerenter = (e) => {
+  const events = new AbortController();
+  const listen = (name, handler) => trigger.addEventListener(name, handler, { signal: events.signal });
+  listen("pointerenter", (e) => {
     if (e.pointerType !== "touch") {
       hover = true;
       react();
     }
-  };
-  canvas.onpointerleave = () => {
+  });
+  listen("pointerleave", () => {
     hover = false;
     release();
-  };
-  canvas.onfocus = () => {
-    if (canvas.matches(":focus-visible")) {
+  });
+  listen("focus", () => {
+    if (trigger.matches(":focus-visible")) {
       focus = true;
       react();
     }
-  };
-  canvas.onblur = () => {
+  });
+  listen("blur", () => {
     focus = false;
     release();
-  };
+  });
   function simulate() {
-    if (!motion.matches) {
+    if (!still()) {
       simulation = 1650;
       react();
     }
   }
-  canvas.onclick = () => {
+  listen("click", () => {
     if (!hover && !focus) simulate();
     else react();
-  };
+  });
+  if (offset && !still()) {
+    advance(offset);
+    blendAge = blendMs;
+  }
   const resize = new ResizeObserver(() => {
     const size = Math.round(canvas.clientWidth * devicePixelRatio);
     if (size > 0 && size !== canvas.width) {
@@ -327,6 +358,7 @@ export function player(canvas, role, initial, readout) {
   return {
     destroy() {
       cancelAnimationFrame(raf);
+      events.abort();
       resize.disconnect();
       observer.disconnect();
       motion.removeEventListener("change", sync);
