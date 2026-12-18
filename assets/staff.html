@@ -5805,24 +5805,30 @@ export function player(canvas, role, initial, readout, { trigger = canvas, pause
     return workers.sort((a, b) => Number(b.working) - Number(a.working));
   }
 
-  function computeStageCounts(items, summary) {
-    var counts = { all: items.length, received: 0, working: 0, checking: 0, almost_ready: 0, ready: 0 };
-    if (items.length > 0) {
-      for (var i = 0; i < items.length; i++) {
-        counts[items[i].stageKey] = (counts[items[i].stageKey] || 0) + 1;
-      }
-      return counts;
-    }
-    if (summary && typeof summary === "object") {
-      var rec = Number(summary.received || 0);
-      var wrk = Number(summary.working || 0);
-      var chk = Number(summary.checking || 0);
-      var almost = Number(summary.almost_ready || 0);
-      var rdy = Number(summary.ready !== undefined ? summary.ready : (summary.live_recently || summary.live || 0));
-      var total = typeof summary.all === "number" ? summary.all : (rec + wrk + chk + almost + rdy);
-      return { all: total, received: rec, working: wrk, checking: chk, almost_ready: almost, ready: rdy };
-    }
-    return counts;
+  function summaryCount(value) {
+    return (typeof value === "number" && Number.isFinite(value)) ? value : 0;
+  }
+
+  function readStageSummary(summary) {
+    var src = (summary && typeof summary === "object") ? summary : {};
+    var received = summaryCount(src.received);
+    var working = summaryCount(src.working);
+    var checking = summaryCount(src.checking);
+    var almostReady = summaryCount(src.almost_ready);
+    var ready = summaryCount(
+      src.ready !== undefined ? src.ready : (src.live_recently !== undefined ? src.live_recently : src.live)
+    );
+    var all = (typeof src.all === "number" && Number.isFinite(src.all))
+      ? src.all
+      : (received + working + checking + almostReady + ready);
+    return {
+      all: all,
+      received: received,
+      working: working,
+      checking: checking,
+      almost_ready: almostReady,
+      ready: ready
+    };
   }
 
   /* ==========================================================================
@@ -6489,7 +6495,7 @@ function setupWorld() {
 
   function renderAll() {
     renderNavView();
-    var counts = computeStageCounts(state.items, state.summary);
+    var counts = readStageSummary(state.summary);
     renderStatusBarCounts(counts);
     syncTypeFilterOptions();
     renderWorkshop();
