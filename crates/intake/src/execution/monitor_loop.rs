@@ -4,6 +4,7 @@ use std::io::Write as _;
 #[cfg(unix)]
 use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -15,7 +16,8 @@ use serde_json::{Value, json};
 use sqlx::{Connection as _, sqlite::SqliteConnectOptions};
 
 use crate::paseo::{
-    PaseoSessionsConfig, PaseoSyncConfig, SyncPagePayload, resolve_sessions, sync_paseo_session,
+    LivePresenceStore, PaseoSessionsConfig, PaseoSyncConfig, SyncPagePayload, resolve_sessions,
+    run_live_presence_subscriber, sync_paseo_session,
 };
 use crate::{Reply, db, error::AppError, error::CommandReply};
 
@@ -279,9 +281,20 @@ async fn publish_optional_staff_snapshot(
     db_path: &str,
     snapshot_path: Option<&str>,
     now_secs: i64,
+    live_presence: Option<&LivePresenceStore>,
 ) -> Option<Value> {
     let path = snapshot_path.map(str::trim).filter(|p| !p.is_empty())?;
-    let reply = super::staff_status_store::publish_staff_snapshot(db_path, path, now_secs).await;
+    let presence_snapshot = live_presence.map(|store| {
+        let _ = store.expire_stale(now_secs);
+        store.snapshot_at(now_secs)
+    });
+    let reply = super::staff_status_store::publish_staff_snapshot_with_presence(
+        db_path,
+        path,
+        now_secs,
+        presence_snapshot.as_ref(),
+    )
+    .await;
     Some(
         serde_json::from_str::<Value>(reply.json()).unwrap_or_else(|_| {
             json!({
@@ -304,7 +317,7 @@ pub async fn run_watch_cycle_with_client<C: GitHubClient>(
     now_secs: i64,
     client: &C,
 ) -> Result<Value, String> {
-    run_watch_cycle_inner(config, cycle_index, now_secs, client)
+    run_watch_cycle_inner(config, cycle_index, now_secs, client, None)
         .await
         .map_err(|err| err.message())
 }
@@ -314,6 +327,7 @@ async fn run_watch_cycle_inner<C: GitHubClient>(
     cycle_index: usize,
     now_secs: i64,
     client: &C,
+    live_presence: Option<&LivePresenceStore>,
 ) -> Result<Value, AppError> {
     let repo = config.validate()?;
     let started = Instant::now();
@@ -399,6 +413,7 @@ async fn run_watch_cycle_inner<C: GitHubClient>(
         &config.db_path,
         config.staff_snapshot_path.as_deref(),
         now_secs,
+        live_presence,
     )
     .await;
 
@@ -649,6 +664,7 @@ where
     run_watch_loop_inner(
         config,
         client,
+        None,
         || now_clock().map_err(AppError::Invalid),
         |duration| {
             sleeper(duration);
@@ -663,6 +679,7 @@ where
 async fn run_watch_loop_inner<C, Clock, Sleep, SleepFut, Sink>(
     config: &WatchConfig,
     client: &C,
+    live_presence: Option<&LivePresenceStore>,
     mut now_clock: Clock,
     mut sleeper: Sleep,
     mut on_cycle: Sink,
@@ -692,7 +709,8 @@ where
         let started = Instant::now();
         let now_secs = now_clock()?;
         completed = completed.saturating_add(1);
-        let report = run_watch_cycle_inner(config, completed, now_secs, client).await?;
+        let report =
+            run_watch_cycle_inner(config, completed, now_secs, client, live_presence).await?;
         on_cycle(&report);
         last_report = report;
 
@@ -719,35 +737,56 @@ where
 /// Lightweight SQLite-only staff snapshot refresh cadence during continuous `watch` / `run`.
 const STAFF_SNAPSHOT_REFRESH_SECS: u64 = 10;
 
+/// Minimum debounce window coalescing live Paseo presence bursts into at most one write per second.
+const STAFF_LIVE_PRESENCE_DEBOUNCE_SECS: u64 = 1;
+
 /// Run the production native Rust monitor (`coord <db> watch`), emitting each cycle JSON via `on_cycle`.
 pub async fn watch<Sink>(config: WatchConfig, on_cycle: Sink) -> Reply
 where
     Sink: FnMut(&Value),
 {
     let client = GhCliClient;
-    let loop_fut = run_watch_loop_inner(
-        &config,
-        &client,
-        crate::unix_seconds,
-        tokio::time::sleep,
-        on_cycle,
-    );
     let snapshot_path = config
         .staff_snapshot_path
         .as_deref()
         .map(str::trim)
         .filter(|p| !p.is_empty());
+    let live_presence = match (config.mode, snapshot_path) {
+        (WatchMode::Continuous { .. }, Some(_)) if config.paseo_port > 0 => {
+            Some(Arc::new(LivePresenceStore::new()))
+        }
+        _ => None,
+    };
+    let loop_fut = run_watch_loop_inner(
+        &config,
+        &client,
+        live_presence.as_deref(),
+        crate::unix_seconds,
+        tokio::time::sleep,
+        on_cycle,
+    );
     let result = match (config.mode, snapshot_path) {
         (WatchMode::Continuous { .. }, Some(path)) => {
             let refresh_fut = run_staff_snapshot_refresh_loop(
                 &config.db_path,
                 path,
                 Duration::from_secs(STAFF_SNAPSHOT_REFRESH_SECS),
+                Duration::from_secs(STAFF_LIVE_PRESENCE_DEBOUNCE_SECS),
+                live_presence.as_ref().map(Arc::clone),
                 crate::unix_seconds,
             );
-            tokio::select! {
-                res = loop_fut => res,
-                () = refresh_fut => unreachable!("staff snapshot refresh loop never terminates on its own"),
+            if let Some(store) = live_presence.as_ref().map(Arc::clone) {
+                let subscriber_fut = run_live_presence_subscriber(config.paseo_port, store);
+                tokio::select! {
+                    res = loop_fut => res,
+                    () = refresh_fut => unreachable!("staff snapshot refresh loop never terminates on its own"),
+                    () = subscriber_fut => unreachable!("live presence subscriber never terminates on its own"),
+                }
+            } else {
+                tokio::select! {
+                    res = loop_fut => res,
+                    () = refresh_fut => unreachable!("staff snapshot refresh loop never terminates on its own"),
+                }
             }
         }
         _ => loop_fut.await,
@@ -785,25 +824,31 @@ enum StaffRefreshOutcome {
     Failed,
 }
 
-/// Polls `SQLite` `PRAGMA data_version` and DB/WAL metadata to republish `staff-status.json`
-/// without waiting for a full network watch cycle.
+/// Polls `SQLite` `PRAGMA data_version`, DB/WAL metadata, and optional in-memory live Paseo
+/// presence to republish `staff-status.json` without waiting for a full network watch cycle.
 struct StaffSnapshotRefresher {
     db_path: String,
     snapshot_path: String,
     conn: Option<sqlx::SqliteConnection>,
     last_data_version: Option<i64>,
     last_file_stamp: Option<DbFileStamp>,
+    last_presence_version: Option<u64>,
 }
 
 impl StaffSnapshotRefresher {
-    fn new(db_path: &str, snapshot_path: &str) -> Self {
+    fn new(db_path: &str, snapshot_path: &str, initial_presence_version: Option<u64>) -> Self {
         Self {
             db_path: db_path.to_owned(),
             snapshot_path: snapshot_path.to_owned(),
             conn: None,
             last_data_version: None,
             last_file_stamp: None,
+            last_presence_version: initial_presence_version,
         }
+    }
+
+    fn presence_dirty(&self, store: &LivePresenceStore) -> bool {
+        self.last_presence_version != Some(store.version())
     }
 
     async fn read_data_version(&mut self) -> Option<i64> {
@@ -829,28 +874,43 @@ impl StaffSnapshotRefresher {
         Some(ver)
     }
 
-    async fn refresh_if_changed(&mut self, now_secs: i64) -> StaffRefreshOutcome {
+    async fn refresh_if_changed(
+        &mut self,
+        now_secs: i64,
+        presence: Option<&LivePresenceStore>,
+    ) -> StaffRefreshOutcome {
         let file_stamp = read_db_file_stamp(&self.db_path);
         if file_stamp.db.is_none() {
             self.conn = None;
             return StaffRefreshOutcome::Unchanged;
         }
+        let (presence_ver, presence_snapshot) = match presence {
+            Some(store) => {
+                let _ = store.expire_stale(now_secs);
+                let (ver, snap) = store.snapshot_with_version(now_secs);
+                (Some(ver), Some(snap))
+            }
+            None => (None, None),
+        };
         let data_version = self.read_data_version().await;
         let snapshot_missing = !Path::new(&self.snapshot_path).exists();
         let version_changed = data_version.is_some() && self.last_data_version != data_version;
         let file_changed = self.last_file_stamp != Some(file_stamp);
-        if !snapshot_missing && !version_changed && !file_changed {
+        let presence_changed = presence_ver.is_some() && self.last_presence_version != presence_ver;
+        if !snapshot_missing && !version_changed && !file_changed && !presence_changed {
             return StaffRefreshOutcome::Unchanged;
         }
-        let reply = super::staff_status_store::publish_staff_snapshot(
+        let reply = super::staff_status_store::publish_staff_snapshot_with_presence(
             &self.db_path,
             &self.snapshot_path,
             now_secs,
+            presence_snapshot.as_ref(),
         )
         .await;
         if reply.succeeded() {
             self.last_data_version = self.read_data_version().await.or(data_version);
             self.last_file_stamp = Some(read_db_file_stamp(&self.db_path));
+            self.last_presence_version = presence_ver;
             StaffRefreshOutcome::Published
         } else {
             StaffRefreshOutcome::Failed
@@ -858,21 +918,134 @@ impl StaffSnapshotRefresher {
     }
 }
 
+async fn wait_optional_deadline(deadline: Option<tokio::time::Instant>) {
+    match deadline {
+        Some(at) => tokio::time::sleep_until(at).await,
+        None => std::future::pending::<()>().await,
+    }
+}
+
+async fn wait_optional_notified(store: Option<&LivePresenceStore>) {
+    match store {
+        Some(presence) => presence.notified().await,
+        None => std::future::pending::<()>().await,
+    }
+}
+
+fn next_expiry_deadline(
+    store: Option<&LivePresenceStore>,
+    now_secs: i64,
+) -> Option<tokio::time::Instant> {
+    let expiry_at = store?.next_expiry_at()?;
+    let wait_secs = u64::try_from(expiry_at.saturating_sub(now_secs).max(0)).unwrap_or(0);
+    Some(tokio::time::Instant::now() + Duration::from_secs(wait_secs))
+}
+
 async fn run_staff_snapshot_refresh_loop<Clock>(
     db_path: &str,
     snapshot_path: &str,
     interval: Duration,
-    mut now_clock: Clock,
+    debounce: Duration,
+    presence: Option<Arc<LivePresenceStore>>,
+    now_clock: Clock,
 ) where
     Clock: FnMut() -> Result<i64, AppError>,
 {
-    let mut refresher = StaffSnapshotRefresher::new(db_path, snapshot_path);
+    run_staff_snapshot_refresh_loop_with_hook(
+        db_path,
+        snapshot_path,
+        interval,
+        debounce,
+        presence,
+        now_clock,
+        || {},
+    )
+    .await;
+}
+
+async fn run_staff_snapshot_refresh_loop_with_hook<Clock, Hook>(
+    db_path: &str,
+    snapshot_path: &str,
+    interval: Duration,
+    debounce: Duration,
+    presence: Option<Arc<LivePresenceStore>>,
+    mut now_clock: Clock,
+    mut on_published: Hook,
+) where
+    Clock: FnMut() -> Result<i64, AppError>,
+    Hook: FnMut(),
+{
+    let initial_presence_ver = presence.as_deref().map(LivePresenceStore::version);
+    let mut refresher = StaffSnapshotRefresher::new(db_path, snapshot_path, initial_presence_ver);
     let mut ticker = tokio::time::interval_at(tokio::time::Instant::now() + interval, interval);
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut debounce_deadline: Option<tokio::time::Instant> = None;
+    let mut last_publish_at: Option<tokio::time::Instant> = None;
+
     loop {
-        ticker.tick().await;
-        if let Ok(now_secs) = now_clock() {
-            let _ = refresher.refresh_if_changed(now_secs).await;
+        if debounce_deadline.is_none()
+            && presence
+                .as_deref()
+                .is_some_and(|store| refresher.presence_dirty(store))
+        {
+            let now = tokio::time::Instant::now();
+            debounce_deadline =
+                Some(last_publish_at.map_or(now + debounce, |t| (t + debounce).max(now)));
+        }
+
+        let expiry_deadline = if debounce_deadline.is_none() {
+            now_clock()
+                .ok()
+                .and_then(|secs| next_expiry_deadline(presence.as_deref(), secs))
+        } else {
+            None
+        };
+        let listen_store = if debounce_deadline.is_none() {
+            presence.as_deref()
+        } else {
+            None
+        };
+
+        tokio::select! {
+            _ = ticker.tick() => {
+                if let Ok(now_secs) = now_clock()
+                    && refresher.refresh_if_changed(now_secs, presence.as_deref()).await
+                        == StaffRefreshOutcome::Published
+                {
+                    on_published();
+                    last_publish_at = Some(tokio::time::Instant::now());
+                    debounce_deadline = None;
+                }
+            }
+            () = wait_optional_deadline(debounce_deadline) => {
+                debounce_deadline = None;
+                if let Ok(now_secs) = now_clock()
+                    && refresher.refresh_if_changed(now_secs, presence.as_deref()).await
+                        == StaffRefreshOutcome::Published
+                {
+                    on_published();
+                    last_publish_at = Some(tokio::time::Instant::now());
+                }
+            }
+            () = wait_optional_deadline(expiry_deadline) => {
+                if let (Some(store), Ok(now_secs)) = (presence.as_deref(), now_clock()) {
+                    let _ = store.expire_stale(now_secs);
+                    if refresher.presence_dirty(store) {
+                        let now = tokio::time::Instant::now();
+                        debounce_deadline = Some(last_publish_at.map_or(now, |t| (t + debounce).max(now)));
+                    }
+                }
+            }
+            () = wait_optional_notified(listen_store) => {
+                if let Some(store) = presence.as_deref() {
+                    if let Ok(now_secs) = now_clock() {
+                        let _ = store.expire_stale(now_secs);
+                    }
+                    if refresher.presence_dirty(store) {
+                        debounce_deadline = Some(tokio::time::Instant::now() + debounce);
+                    }
+                }
+            }
         }
     }
 }
@@ -1566,14 +1739,14 @@ mod tests {
         .await;
         assert!(sync.succeeded(), "{}", sync.json());
 
-        let mut refresher = StaffSnapshotRefresher::new(db_str, snapshot_str);
+        let mut refresher = StaffSnapshotRefresher::new(db_str, snapshot_str, None);
         assert_eq!(
-            refresher.refresh_if_changed(now).await,
+            refresher.refresh_if_changed(now, None).await,
             StaffRefreshOutcome::Published
         );
         assert!(snapshot_path.exists());
         assert_eq!(
-            refresher.refresh_if_changed(now + 1).await,
+            refresher.refresh_if_changed(now + 1, None).await,
             StaffRefreshOutcome::Unchanged
         );
 
@@ -1588,13 +1761,13 @@ mod tests {
         assert!(updated.succeeded(), "{}", updated.json());
 
         assert_eq!(
-            refresher.refresh_if_changed(now + 3).await,
+            refresher.refresh_if_changed(now + 3, None).await,
             StaffRefreshOutcome::Published
         );
         let raw = fs::read_to_string(&snapshot_path).expect("read snapshot");
         assert!(raw.contains("Cleaner booking emails"), "{raw}");
         assert_eq!(
-            refresher.refresh_if_changed(now + 4).await,
+            refresher.refresh_if_changed(now + 4, None).await,
             StaffRefreshOutcome::Unchanged
         );
     }
@@ -1633,6 +1806,8 @@ mod tests {
             db_str,
             snapshot_str,
             Duration::from_millis(25),
+            Duration::from_millis(25),
+            None,
             move || Ok(now + 10),
         );
         let driver = async {
@@ -1669,6 +1844,119 @@ mod tests {
             assert!(
                 saw_update,
                 "staff snapshot loop must pick up SQLite edits promptly"
+            );
+        };
+        tokio::select! {
+            () = driver => {}
+            () = refresh_fut => unreachable!("refresh loop never exits on its own"),
+        }
+    }
+
+    #[tokio::test]
+    async fn live_presence_debouncer_coalesces_bursts_and_skips_idle_writes() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db_path = dir.path().join("coord.sqlite");
+        let db_str = db_path.to_str().expect("db utf8");
+        let snapshot_path = dir.path().join("staff-status.json");
+        let snapshot_str = snapshot_path.to_str().expect("snapshot utf8");
+        let now = 1_797_500_000_i64;
+        let agent_id = "72b1a6d9-70d0-4460-a361-ef6bd98337fe";
+
+        let sync = crate::administer(
+            db_str,
+            &json!({
+                "kind": "sync_workboard",
+                "project": "royalsilkholidays/rsh-erp",
+                "attempt_at": now * 1_000,
+                "completed_at": now * 1_000,
+                "tasks": [{
+                    "id": "W1501",
+                    "title": "Booking email layout",
+                    "state": "building",
+                    "who": "72b1a6d9",
+                    "touched": "2026-12-17T08:00:00Z"
+                }],
+                "prs": []
+            })
+            .to_string(),
+        )
+        .await;
+        assert!(sync.succeeded(), "{}", sync.json());
+        fs::write(
+            format!("{db_str}.monitor.json"),
+            json!({
+                "at": now,
+                "observers": { "workers": [{ "agents": [{ "id": agent_id, "status": "running", "label": "WMAIL1" }] }] }
+            })
+            .to_string(),
+        )
+        .expect("write monitor.json");
+
+        let store = Arc::new(LivePresenceStore::new());
+        let writes = Arc::new(AtomicU64::new(0));
+        let writes_hook = Arc::clone(&writes);
+        let refresh_fut = run_staff_snapshot_refresh_loop_with_hook(
+            db_str,
+            snapshot_str,
+            Duration::from_secs(60),
+            Duration::from_millis(200),
+            Some(Arc::clone(&store)),
+            move || Ok(now + 1),
+            move || {
+                writes_hook.fetch_add(1, Ordering::SeqCst);
+            },
+        );
+
+        let driver = async {
+            // Idle period performs zero writes.
+            tokio::time::sleep(Duration::from_millis(120)).await;
+            assert_eq!(
+                writes.load(Ordering::SeqCst),
+                0,
+                "idle period must do 0 writes"
+            );
+
+            // Burst of 50 alternating tool events in ~50ms must coalesce into exactly 1 write.
+            for idx in 0..50_u32 {
+                let tool = if idx % 2 == 0 { "edit_file" } else { "Bash" };
+                let _ = store.apply_session_frame(
+                    "srv_local",
+                    "agent_stream",
+                    &json!({
+                        "agentId": agent_id,
+                        "event": {
+                            "type": "timeline",
+                            "item": { "type": "tool_call", "name": tool, "status": "running" }
+                        }
+                    }),
+                    now + 1,
+                );
+                if idx % 10 == 0 {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            }
+            // Wait past the 200ms debounce window.
+            tokio::time::sleep(Duration::from_millis(320)).await;
+            assert_eq!(
+                writes.load(Ordering::SeqCst),
+                1,
+                "50-event burst must coalesce into 1 atomic write"
+            );
+
+            let raw = fs::read_to_string(&snapshot_path).expect("read debounced snapshot");
+            let doc: Value = serde_json::from_str(&raw).expect("valid snapshot json");
+            assert_eq!(doc["workers"][0]["live_phase"], "testing");
+            assert_eq!(doc["workers"][0]["live_action"], "Running checks");
+            assert!(!raw.contains("edit_file"), "raw tool name leaked: {raw}");
+            assert!(!raw.contains("Bash"), "raw tool name leaked: {raw}");
+            assert!(!raw.contains(agent_id), "raw UUID leaked: {raw}");
+
+            // Further idle time performs zero additional writes.
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            assert_eq!(
+                writes.load(Ordering::SeqCst),
+                1,
+                "subsequent idle window must perform 0 writes"
             );
         };
         tokio::select! {

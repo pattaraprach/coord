@@ -1,6 +1,7 @@
 //! Native Paseo WebSocket client, timeline normalizer, epoch replay prover, and session sync.
 
 mod client;
+mod live_presence;
 mod page;
 mod protocol;
 mod replay;
@@ -12,6 +13,12 @@ use crate::error::AppError;
 use crate::{Reply, db, messaging};
 
 pub use client::{HANDSHAKE_TIMEOUT, PaseoClient, PaseoClientError, PaseoRoute, RPC_TIMEOUT};
+pub(crate) use live_presence::staff_roster_key;
+pub use live_presence::{
+    COMPLETED_HOLD_SECS, LiveAgentPresence, LivePresenceSnapshot, LivePresenceStore,
+    MAX_LIVE_PRESENCE_AGENTS, STALE_PRESENCE_SECS, classify_tool_phase,
+    run_live_presence_subscriber,
+};
 pub use page::{
     NormalizedMessage, PageNormalizeError, PriorCheckpoint, ReplayProof, SyncPagePayload,
     normalize_page,

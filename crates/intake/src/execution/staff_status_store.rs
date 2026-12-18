@@ -19,9 +19,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use coord_domain::{
-    BugHint, LiveStatus, PrChecksState, PrPresence, RawStaffTaskInput, RawStaffWorkerInput,
-    StaffStatusSnapshot, WorkerAssignment, build_staff_status, parse_touched_secs,
-    parse_waiting_tsv, sanitize_staff_cached_title, sanitize_staff_update,
+    BugHint, LiveStatus, LiveWorkerPhase, PrChecksState, PrPresence, RawStaffTaskInput,
+    RawStaffWorkerInput, StaffStatusSnapshot, WorkerAssignment, build_staff_status,
+    parse_touched_secs, parse_waiting_tsv, sanitize_staff_cached_title, sanitize_staff_update,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -31,6 +31,7 @@ use sqlx::SqliteConnection;
 use crate::{
     Reply, db,
     error::{AppError, CommandReply},
+    paseo::{LivePresenceSnapshot, staff_roster_key},
 };
 
 use super::legacy_import::DEFAULT_PROJECT;
@@ -178,6 +179,7 @@ struct PlaybookLookup {
 }
 
 struct ObservedAgent {
+    raw_id: Option<String>,
     roster_key: Option<u64>,
     id_prefix: Option<String>,
     /// Trimmed label with its case kept: `R3028` and `VPP6` mark checkers, `W…` implementers.
@@ -189,12 +191,24 @@ struct ObservedAgent {
 
 /// Read a sanitized, jargon-free staff status snapshot from `coord.sqlite` (read-only).
 pub async fn staff_status(db_path: &str, now_secs: i64) -> Reply {
-    load_staff_status(db_path, now_secs).await.into()
+    load_staff_status(db_path, now_secs, None).await.into()
 }
 
 /// Build a sanitized staff status snapshot and atomically write it with `0640` permissions.
 pub async fn publish_staff_snapshot(db_path: &str, snapshot_path: &str, now_secs: i64) -> Reply {
-    write_staff_snapshot(db_path, snapshot_path, now_secs)
+    write_staff_snapshot(db_path, snapshot_path, now_secs, None)
+        .await
+        .into()
+}
+
+/// Build a sanitized staff status snapshot with live Paseo presence overlay and atomically write it.
+pub(crate) async fn publish_staff_snapshot_with_presence(
+    db_path: &str,
+    snapshot_path: &str,
+    now_secs: i64,
+    presence: Option<&LivePresenceSnapshot>,
+) -> Reply {
+    write_staff_snapshot(db_path, snapshot_path, now_secs, presence)
         .await
         .into()
 }
@@ -217,20 +231,28 @@ pub async fn staff_copy_list(db_path: &str) -> Reply {
     list_staff_copy(db_path).await.into()
 }
 
-async fn load_staff_status(db_path: &str, now_secs: i64) -> Result<CommandReply, AppError> {
+async fn load_staff_status(
+    db_path: &str,
+    now_secs: i64,
+    presence: Option<&LivePresenceSnapshot>,
+) -> Result<CommandReply, AppError> {
     if now_secs < 0 {
         return Err(AppError::Invalid(
             "expected nonnegative Unix seconds".into(),
         ));
     }
     if !Path::new(db_path).try_exists()? {
-        return serialize_snapshot(&build_staff_status(&[], &[], now_secs));
+        let mut snapshot = build_staff_status(&[], &[], now_secs);
+        apply_snapshot_swallow_seq(&mut snapshot, presence);
+        return serialize_snapshot(&snapshot);
     }
 
     let mut conn = db::open_reader(db_path).await?;
     let version = db::version(&mut conn).await?;
     if version < MIN_TRACKER_SCHEMA_VERSION {
-        return serialize_snapshot(&build_staff_status(&[], &[], now_secs));
+        let mut snapshot = build_staff_status(&[], &[], now_secs);
+        apply_snapshot_swallow_seq(&mut snapshot, presence);
+        return serialize_snapshot(&snapshot);
     }
 
     let tasks = fetch_tasks(&mut conn).await?;
@@ -258,8 +280,9 @@ async fn load_staff_status(db_path: &str, now_secs: i64) -> Result<CommandReply,
     let owner_lookup = index_pr_owners(owner_claims);
     let waiting_lookup = load_waiting_tsv_lookup().await;
     let copy_map = index_staff_copy(copies);
-    let live_agents = load_fresh_live_agents(db_path, now_secs).await;
-    let (worker_inputs, live_assigned_tasks) = join_workers(
+    let mut live_agents = load_fresh_live_agents(db_path, now_secs).await;
+    let live_phases = overlay_live_presence(&mut live_agents, presence);
+    let (mut worker_inputs, live_assigned_tasks) = join_workers(
         &live_agents,
         &tasks,
         &pr_lookup,
@@ -268,6 +291,9 @@ async fn load_staff_status(db_path: &str, now_secs: i64) -> Result<CommandReply,
         &waiting_lookup,
         &copy_map,
     );
+    for (worker, phase) in worker_inputs.iter_mut().zip(live_phases) {
+        worker.live_phase = phase;
+    }
     let inputs = join_inputs(
         tasks,
         &pr_lookup.by_task,
@@ -275,20 +301,59 @@ async fn load_staff_status(db_path: &str, now_secs: i64) -> Result<CommandReply,
         &copy_map,
         &live_assigned_tasks,
     );
-    let snapshot = build_staff_status(&inputs, &worker_inputs, now_secs);
+    let mut snapshot = build_staff_status(&inputs, &worker_inputs, now_secs);
+    apply_snapshot_swallow_seq(&mut snapshot, presence);
     serialize_snapshot(&snapshot)
+}
+
+fn apply_snapshot_swallow_seq(
+    snapshot: &mut StaffStatusSnapshot,
+    presence: Option<&LivePresenceSnapshot>,
+) {
+    if let Some(seq) = presence.map(|snap| snap.swallow_seq).filter(|&n| n > 0) {
+        snapshot.swallow_seq = Some(seq);
+    }
+}
+
+fn overlay_live_presence(
+    agents: &mut [ObservedAgent],
+    presence: Option<&LivePresenceSnapshot>,
+) -> Vec<Option<LiveWorkerPhase>> {
+    agents
+        .iter_mut()
+        .map(|agent| {
+            let live = presence.and_then(|snap| {
+                snap.lookup(
+                    agent.raw_id.as_deref(),
+                    agent.roster_key,
+                    agent.id_prefix.as_deref(),
+                )
+            })?;
+            if let Some(phase) = live.live_phase {
+                if phase.is_working() {
+                    "running".clone_into(&mut agent.status);
+                } else {
+                    agent.status.clone_from(&live.status);
+                }
+                return Some(phase);
+            }
+            agent.status.clone_from(&live.status);
+            None
+        })
+        .collect()
 }
 
 async fn write_staff_snapshot(
     db_path: &str,
     snapshot_path: &str,
     now_secs: i64,
+    presence: Option<&LivePresenceSnapshot>,
 ) -> Result<CommandReply, AppError> {
     let clean_path = snapshot_path.trim();
     if clean_path.is_empty() {
         return Err(AppError::Invalid("snapshot_path must not be empty".into()));
     }
-    let reply = load_staff_status(db_path, now_secs).await?;
+    let reply = load_staff_status(db_path, now_secs, presence).await?;
     let bytes = reply.json.into_bytes();
     let byte_len = bytes.len();
     let target = PathBuf::from(clean_path);
@@ -1147,10 +1212,12 @@ fn collect_agents_from_doc(doc: &Value, dedup: &mut BTreeMap<String, ObservedAge
                 .filter(|s| !s.is_empty());
             let label_key = raw_label.map(str::to_ascii_lowercase);
             let label_tokens = raw_label.map_or_else(Vec::new, extract_worker_tokens);
+            let raw_id = session.clone();
             let Some(dedup_key) = session.or_else(|| label_key.clone()) else {
                 continue;
             };
             let candidate = ObservedAgent {
+                raw_id,
                 roster_key,
                 id_prefix,
                 label: raw_label.map(str::to_owned),
@@ -1166,18 +1233,6 @@ fn collect_agents_from_doc(doc: &Value, dedup: &mut BTreeMap<String, ObservedAge
             }
         }
     }
-}
-
-fn staff_roster_key(session: &str) -> Option<u64> {
-    let id = uuid::Uuid::parse_str(session).ok()?;
-    if id.is_nil() {
-        return None;
-    }
-    let digest = Sha256::new()
-        .chain_update(b"coord/staff/roster/v1\0")
-        .chain_update(id.as_bytes())
-        .finalize();
-    digest.first_chunk().copied().map(u64::from_be_bytes)
 }
 
 fn is_working_agent_status(status: &str) -> bool {
@@ -1420,6 +1475,7 @@ fn join_workers(
             fallback_title,
             task_bug_hint,
             task_stage_hint,
+            live_phase: None,
         });
     }
 
@@ -1914,6 +1970,7 @@ mod tests {
 
     fn sample_agent(id_prefix: &str, label: &str, status: &str) -> ObservedAgent {
         ObservedAgent {
+            raw_id: None,
             roster_key: None,
             id_prefix: (!id_prefix.is_empty()).then(|| id_prefix.to_ascii_lowercase()),
             label: (!label.is_empty()).then(|| label.to_owned()),
@@ -2570,5 +2627,89 @@ mod tests {
         );
         assert_eq!(snapshot.summary.received, 6);
         assert_eq!(snapshot.summary.working, 2);
+    }
+
+    #[tokio::test]
+    async fn live_presence_overlay_enriches_workers_sets_swallow_seq_and_leaks_zero_jargon() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("coord.sqlite");
+        let db_str = db.to_str().unwrap();
+        let now = 1_797_500_000_i64;
+        let agent_uuid = "72b1a6d9-70d0-4460-a361-ef6bd98337fe";
+
+        let sync = crate::administer(
+            db_str,
+            &json!({
+                "kind": "sync_workboard",
+                "project": "royalsilkholidays/rsh-erp",
+                "attempt_at": now * 1_000,
+                "completed_at": now * 1_000,
+                "tasks": [{"id": "W1501", "title": "Booking email layout", "state": "building", "who": "72b1a6d9 pat-dev2-ts", "touched": "2026-12-17T08:00:00Z"}],
+                "prs": []
+            })
+            .to_string(),
+        )
+        .await;
+        assert!(sync.succeeded(), "{}", sync.json());
+        let monitor = json!({
+            "at": now,
+            "observers": {"workers": [{"host": "pat-dev2-ts", "agents": [{"id": agent_uuid, "status": "idle", "label": "WMAIL1 pat-dev2-ts"}]}]}
+        });
+        fs::write(format!("{db_str}.monitor.json"), monitor.to_string()).unwrap();
+
+        let store = crate::paseo::LivePresenceStore::new();
+        assert!(store.apply_session_frame(
+            "srv_pat_dev2",
+            "agent_stream",
+            &json!({
+                "agentId": agent_uuid,
+                "event": {"type": "timeline", "item": {"type": "tool_call", "name": "multi_replace_file_content", "status": "running", "arguments": {"path": "/Volumes/secret/src/booking.rs"}}}
+            }),
+            now
+        ));
+
+        let writing_reply: Reply = load_staff_status(db_str, now, Some(&store.snapshot_at(now)))
+            .await
+            .into();
+        assert!(writing_reply.succeeded(), "{}", writing_reply.json());
+        let raw_writing = writing_reply.json();
+        let doc_writing: Value = serde_json::from_str(raw_writing).unwrap();
+        assert_eq!(doc_writing["workers_active"], 1);
+        assert_eq!(doc_writing["workers"][0]["state"], "working");
+        assert_eq!(doc_writing["workers"][0]["live_phase"], "writing");
+        assert_eq!(doc_writing["workers"][0]["live_action"], "Writing code");
+        assert!(doc_writing.get("swallow_seq").is_none());
+        for forbidden in [
+            "multi_replace_file_content",
+            "/Volumes/secret",
+            "booking.rs",
+            "pat-dev2",
+            "srv_pat_dev2",
+            "WMAIL1",
+            agent_uuid,
+        ] {
+            assert!(
+                !raw_writing.contains(forbidden),
+                "forbidden token {forbidden:?} leaked into staff status: {raw_writing}"
+            );
+        }
+
+        assert!(store.apply_session_frame(
+            "srv_pat_dev2",
+            "agent_stream",
+            &json!({ "agentId": agent_uuid, "event": { "type": "turn_completed" } }),
+            now + 5
+        ));
+        let done_reply: Reply =
+            load_staff_status(db_str, now + 6, Some(&store.snapshot_at(now + 6)))
+                .await
+                .into();
+        assert!(done_reply.succeeded(), "{}", done_reply.json());
+        let doc_done: Value = serde_json::from_str(done_reply.json()).unwrap();
+        assert_eq!(doc_done["workers_active"], 0);
+        assert_eq!(doc_done["workers"][0]["state"], "completed");
+        assert_eq!(doc_done["workers"][0]["live_phase"], "completed");
+        assert_eq!(doc_done["workers"][0]["live_action"], "Finished a step");
+        assert_eq!(doc_done["swallow_seq"], 1);
     }
 }

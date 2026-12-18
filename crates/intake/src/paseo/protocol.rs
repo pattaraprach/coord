@@ -458,3 +458,138 @@ pub struct SendAgentMessageResponse {
     #[serde(default)]
     pub error: Option<String>,
 }
+
+/// Pagination options for `fetch_agents_request`.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct FetchAgentsPage {
+    pub(crate) limit: u32,
+}
+
+/// Empty subscription marker object (`{}`) enabling live `agent_update` streaming.
+#[derive(Debug, Serialize)]
+pub(crate) struct FetchAgentsSubscribe {}
+
+/// Request payload for `fetch_agents_request` with live subscription enabled.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct FetchAgentsRequest {
+    #[serde(rename = "type")]
+    pub(crate) msg_type: &'static str,
+    pub(crate) request_id: String,
+    pub(crate) scope: &'static str,
+    pub(crate) page: FetchAgentsPage,
+    pub(crate) subscribe: FetchAgentsSubscribe,
+}
+
+/// Request payload for `agent.timeline.set_subscription.request`.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct TimelineSetSubscriptionRequest<'a> {
+    #[serde(rename = "type")]
+    pub(crate) msg_type: &'static str,
+    pub(crate) request_id: String,
+    pub(crate) agent_ids: &'a [String],
+}
+
+/// Minimal live agent metadata decoded from `fetch_agents_response` or `agent_update`.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct LiveAgentRecord {
+    #[serde(default)]
+    pub(crate) id: String,
+    #[serde(default)]
+    pub(crate) status: String,
+    #[serde(default)]
+    pub(crate) pending_permission_count: Option<u64>,
+    #[serde(default)]
+    pub(crate) pending_permissions: Vec<Value>,
+}
+
+impl LiveAgentRecord {
+    pub(crate) fn has_pending_permissions(&self) -> bool {
+        self.pending_permission_count.unwrap_or(0) > 0 || !self.pending_permissions.is_empty()
+    }
+}
+
+/// Single entry in `fetch_agents_response.entries`, supporting wrapped or flat agent shapes.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+pub(crate) enum FetchAgentsEntry {
+    Wrapped { agent: LiveAgentRecord },
+    Flat(LiveAgentRecord),
+}
+
+impl FetchAgentsEntry {
+    pub(crate) fn into_agent(self) -> LiveAgentRecord {
+        match self {
+            Self::Wrapped { agent } | Self::Flat(agent) => agent,
+        }
+    }
+}
+
+/// Payload decoded from `fetch_agents_response`.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct FetchAgentsResponsePayload {
+    #[serde(default)]
+    pub(crate) entries: Vec<FetchAgentsEntry>,
+    #[serde(default)]
+    pub(crate) agents: Vec<LiveAgentRecord>,
+}
+
+/// Payload decoded from live `agent_update` notifications.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct AgentUpdatePayload {
+    #[serde(default)]
+    pub(crate) kind: String,
+    #[serde(default)]
+    pub(crate) agent: Option<LiveAgentRecord>,
+    #[serde(default)]
+    pub(crate) agent_id: Option<String>,
+}
+
+/// Payload decoded from live `agent_status` notifications.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct AgentStatusPayload {
+    #[serde(default)]
+    pub(crate) agent_id: String,
+    #[serde(default)]
+    pub(crate) status: String,
+    #[serde(default)]
+    pub(crate) info: Option<Value>,
+}
+
+/// Timeline item inside a live `agent_stream` event (`event.type == "timeline"`).
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct StreamTimelineItem {
+    #[serde(rename = "type", default)]
+    pub(crate) item_type: String,
+    #[serde(default)]
+    pub(crate) name: Option<String>,
+    #[serde(default)]
+    pub(crate) status: Option<String>,
+}
+
+/// Event payload inside a live `agent_stream` notification.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct AgentStreamEvent {
+    #[serde(rename = "type", default)]
+    pub(crate) event_type: String,
+    #[serde(default)]
+    pub(crate) item: Option<StreamTimelineItem>,
+}
+
+/// Payload decoded from live `agent_stream` notifications.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct AgentStreamPayload {
+    #[serde(default)]
+    pub(crate) agent_id: String,
+    #[serde(default)]
+    pub(crate) event: AgentStreamEvent,
+}

@@ -39,14 +39,15 @@ mod fault;
 mod messaging;
 mod paseo;
 pub use paseo::{
-    ActiveTurnBehavior, AgentSnapshot, HANDSHAKE_TIMEOUT, HostDirectory, HostSelf, HostSummary,
-    MAX_REPLAY_PAGES, NormalizedMessage, PageNormalizeError, PaseoClient, PaseoClientError,
-    PaseoRoute, PaseoSessionTarget, PaseoSessionsConfig, PaseoSyncConfig, PriorCheckpoint,
-    RPC_TIMEOUT, RawTimelineEntry, RawTimelineItem, RawTimelinePage, ReadPageError, ReplayProof,
-    ResolvedSessions, SendAgentMessageParams, SendAgentMessageResponse, ServerInfo,
-    SessionConfigError, SyncPagePayload, TIMELINE_PAGE_LIMIT, TimelineCursor,
-    TimelineDiscontinuityFlags, TimelineReader, normalize_page, read_page, resolve_sessions,
-    sync_paseo_session,
+    ActiveTurnBehavior, AgentSnapshot, COMPLETED_HOLD_SECS, HANDSHAKE_TIMEOUT, HostDirectory,
+    HostSelf, HostSummary, LiveAgentPresence, LivePresenceSnapshot, LivePresenceStore,
+    MAX_LIVE_PRESENCE_AGENTS, MAX_REPLAY_PAGES, NormalizedMessage, PageNormalizeError, PaseoClient,
+    PaseoClientError, PaseoRoute, PaseoSessionTarget, PaseoSessionsConfig, PaseoSyncConfig,
+    PriorCheckpoint, RPC_TIMEOUT, RawTimelineEntry, RawTimelineItem, RawTimelinePage,
+    ReadPageError, ReplayProof, ResolvedSessions, STALE_PRESENCE_SECS, SendAgentMessageParams,
+    SendAgentMessageResponse, ServerInfo, SessionConfigError, SyncPagePayload, TIMELINE_PAGE_LIMIT,
+    TimelineCursor, TimelineDiscontinuityFlags, TimelineReader, classify_tool_phase,
+    normalize_page, read_page, resolve_sessions, run_live_presence_subscriber, sync_paseo_session,
 };
 mod project;
 mod requests;

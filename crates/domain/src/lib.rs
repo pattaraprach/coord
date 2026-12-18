@@ -88,7 +88,7 @@ pub use placement::{
     placement_checks,
 };
 pub use staff_status::{
-    AlmostReadyKind, BugHint, LIVE_TODAY_WINDOW_SECS, LiveStatus, MAX_STAFF_ITEMS,
+    AlmostReadyKind, BugHint, LIVE_TODAY_WINDOW_SECS, LiveStatus, LiveWorkerPhase, MAX_STAFF_ITEMS,
     MAX_STAFF_TITLE_CHARS, MAX_STAFF_UPDATE_CHARS, MAX_STAFF_WORKERS, PrChecksState, PrPresence,
     RECENT_LIVE_WINDOW_SECS, RawStaffTaskInput, RawStaffWorkerInput, StaffArea, StaffItem,
     StaffStage, StaffStatusSnapshot, StaffSummary, StaffTimeline, StaffWorkKind, StaffWorkerBadge,

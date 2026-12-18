@@ -136,6 +136,59 @@ pub struct RawStaffTaskInput {
     pub linked_pr_text: Vec<String>,
 }
 
+/// Allowlisted live activity phase observed from Paseo real-time events.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[non_exhaustive]
+pub enum LiveWorkerPhase {
+    /// Worker is editing or writing files.
+    Writing,
+    /// Worker is reading files, searching, or inspecting code.
+    Inspecting,
+    /// Worker is running shell commands, builds, or tests.
+    Testing,
+    /// Worker is actively thinking between tool calls.
+    Thinking,
+    /// Worker is paused waiting for approval or attention.
+    Waiting,
+    /// Worker recently finished a turn or step.
+    Completed,
+}
+
+impl LiveWorkerPhase {
+    /// Stable lowercase wire key emitted in `StaffWorkerBadge.live_phase`.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Writing => "writing",
+            Self::Inspecting => "inspecting",
+            Self::Testing => "testing",
+            Self::Thinking => "thinking",
+            Self::Waiting => "waiting",
+            Self::Completed => "completed",
+        }
+    }
+
+    /// Strictly allowlisted plain-English label emitted in `StaffWorkerBadge.live_action`.
+    pub const fn plain_english_action(self) -> &'static str {
+        match self {
+            Self::Writing => "Writing code",
+            Self::Inspecting => "Reading files",
+            Self::Testing => "Running checks",
+            Self::Thinking => "Thinking",
+            Self::Waiting => "Waiting for approval",
+            Self::Completed => "Finished a step",
+        }
+    }
+
+    /// True when this phase represents active in-progress work (`writing`, `inspecting`,
+    /// `testing`, or `thinking`).
+    pub const fn is_working(self) -> bool {
+        matches!(
+            self,
+            Self::Writing | Self::Inspecting | Self::Testing | Self::Thinking
+        )
+    }
+}
+
 /// Raw live worker facts joined in memory before staff-safe badge projection.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RawStaffWorkerInput {
@@ -152,6 +205,8 @@ pub struct RawStaffWorkerInput {
     pub task_bug_hint: BugHint,
     /// Stage or playbook step hint for the worker's task.
     pub task_stage_hint: String,
+    /// Optional live phase from Paseo real-time presence stream.
+    pub live_phase: Option<LiveWorkerPhase>,
 }
 
 /// Plain-English classification of staff-visible work.
@@ -334,6 +389,12 @@ pub struct StaffWorkerBadge {
     pub activity: String,
     /// Friendly state (`"working"`, `"idle"`, `"blocked"` or `"completed"`).
     pub state: &'static str,
+    /// Allowlisted live phase key when backed by real-time presence.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub live_phase: Option<&'static str>,
+    /// Allowlisted plain-English live action label derived strictly from [`LiveWorkerPhase`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub live_action: Option<&'static str>,
 }
 
 /// Aggregate counts displayed at the top of the staff status page.
@@ -368,6 +429,9 @@ pub struct StaffStatusSnapshot {
     pub workers: Vec<StaffWorkerBadge>,
     /// Prioritized, sanitized staff-facing items (at most [`MAX_STAFF_ITEMS`]).
     pub items: Vec<StaffItem>,
+    /// Monotonic completion celebration sequence incremented on live turn completions (omitted when 0).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub swallow_seq: Option<u64>,
 }
 
 /// Parse a stored tracker timestamp (RFC 3339 or Unix epoch digits) into Unix epoch seconds.
@@ -519,6 +583,7 @@ pub fn build_staff_status(
         workers_active,
         workers: projected_workers,
         items,
+        swallow_seq: None,
     }
 }
 
@@ -896,6 +961,7 @@ struct ProjectedWorker {
     role: &'static str,
     activity: String,
     state: &'static str,
+    live_phase: Option<LiveWorkerPhase>,
     source: WorkerActivitySource,
 }
 
@@ -956,6 +1022,8 @@ fn collect_worker_badges(projected: Vec<ProjectedWorker>) -> Vec<StaffWorkerBadg
             role: worker.role,
             activity,
             state: worker.state,
+            live_phase: worker.live_phase.map(LiveWorkerPhase::as_str),
+            live_action: worker.live_phase.map(LiveWorkerPhase::plain_english_action),
         });
     }
     badges
@@ -963,12 +1031,23 @@ fn collect_worker_badges(projected: Vec<ProjectedWorker>) -> Vec<StaffWorkerBadg
 
 fn project_worker(input: &RawStaffWorkerInput) -> Option<ProjectedWorker> {
     let raw_state = input.state.trim().to_ascii_lowercase();
-    let state = match raw_state.as_str() {
+    let base_state = match raw_state.as_str() {
         "running" | "initializing" | "working" | "active" => "working",
         "idle" | "waiting" => "idle",
         "blocked" | "waiting-owner" | "error" | "failed" => "blocked",
         "completed" | "done" => "completed",
         _ => return None,
+    };
+    let state = match input.live_phase {
+        Some(LiveWorkerPhase::Waiting) => "blocked",
+        Some(LiveWorkerPhase::Completed) => "completed",
+        Some(
+            LiveWorkerPhase::Writing
+            | LiveWorkerPhase::Inspecting
+            | LiveWorkerPhase::Testing
+            | LiveWorkerPhase::Thinking,
+        ) => "working",
+        None => base_state,
     };
     let stage_hint = input.task_stage_hint.trim().to_ascii_lowercase();
     let role = if matches!(
@@ -999,6 +1078,7 @@ fn project_worker(input: &RawStaffWorkerInput) -> Option<ProjectedWorker> {
             role,
             activity: "Ready for next task".to_owned(),
             state,
+            live_phase: None,
             source: WorkerActivitySource::Idle,
         });
     }
@@ -1012,6 +1092,7 @@ fn project_worker(input: &RawStaffWorkerInput) -> Option<ProjectedWorker> {
             role,
             activity,
             state,
+            live_phase: input.live_phase,
             source: WorkerActivitySource::Named,
         }),
         None => Some(ProjectedWorker {
@@ -1019,6 +1100,7 @@ fn project_worker(input: &RawStaffWorkerInput) -> Option<ProjectedWorker> {
             role,
             activity: String::new(),
             state,
+            live_phase: input.live_phase,
             source: WorkerActivitySource::Generic,
         }),
     }
@@ -2846,6 +2928,7 @@ mod tests {
                 fallback_title: None,
                 task_bug_hint: BugHint::Bug,
                 task_stage_hint: "building".to_owned(),
+                live_phase: None,
             },
             RawStaffWorkerInput {
                 roster_key: None,
@@ -2854,6 +2937,7 @@ mod tests {
                 fallback_title: None,
                 task_bug_hint: BugHint::Normal,
                 task_stage_hint: "review".to_owned(),
+                live_phase: None,
             },
             RawStaffWorkerInput {
                 roster_key: None,
@@ -2864,6 +2948,7 @@ mod tests {
                 fallback_title: None,
                 task_bug_hint: BugHint::Normal,
                 task_stage_hint: String::new(),
+                live_phase: None,
             },
             RawStaffWorkerInput {
                 roster_key: None,
@@ -2872,6 +2957,7 @@ mod tests {
                 fallback_title: None,
                 task_bug_hint: BugHint::Normal,
                 task_stage_hint: String::new(),
+                live_phase: None,
             },
         ];
 
@@ -3136,6 +3222,7 @@ mod tests {
                 fallback_title: None,
                 task_bug_hint: BugHint::Normal,
                 task_stage_hint: "building".to_owned(),
+                live_phase: None,
             })
             .collect();
 
@@ -3154,6 +3241,7 @@ mod tests {
                 fallback_title: None,
                 task_bug_hint: BugHint::Normal,
                 task_stage_hint: String::new(),
+                live_phase: None,
             })
             .collect();
         let snapshot_generic = build_staff_status(&[], &generic_only, NOW);
@@ -3184,6 +3272,7 @@ mod tests {
                 fallback_title: None,
                 task_bug_hint: BugHint::Bug,
                 task_stage_hint: "building".to_owned(),
+                live_phase: None,
             },
             RawStaffWorkerInput {
                 roster_key: None,
@@ -3192,6 +3281,7 @@ mod tests {
                 fallback_title: None,
                 task_bug_hint: BugHint::Normal,
                 task_stage_hint: String::new(),
+                live_phase: None,
             },
             RawStaffWorkerInput {
                 roster_key: None,
@@ -3200,6 +3290,7 @@ mod tests {
                 fallback_title: None,
                 task_bug_hint: BugHint::Normal,
                 task_stage_hint: String::new(),
+                live_phase: None,
             },
         ];
         let snapshot_mixed = build_staff_status(&[], &mixed, NOW);
@@ -3545,6 +3636,7 @@ mod tests {
                 fallback_title: fallback_title.map(str::to_owned),
                 task_bug_hint: BugHint::Normal,
                 task_stage_hint: stage_hint.to_owned(),
+                live_phase: None,
             };
             let snapshot = build_staff_status(&[], &[input], NOW);
             assert_eq!(snapshot.workers.len(), 1, "for {task_title}");
@@ -3926,5 +4018,82 @@ mod tests {
             classify_kind(BugHint::Normal, "Add quick filter for confirmed bookings"),
             StaffWorkKind::Improvement
         );
+    }
+
+    #[test]
+    fn live_phase_maps_state_and_allowlisted_actions_and_omits_when_absent() {
+        let cases = [
+            (
+                LiveWorkerPhase::Writing,
+                "working",
+                "writing",
+                "Writing code",
+            ),
+            (
+                LiveWorkerPhase::Inspecting,
+                "working",
+                "inspecting",
+                "Reading files",
+            ),
+            (
+                LiveWorkerPhase::Testing,
+                "working",
+                "testing",
+                "Running checks",
+            ),
+            (LiveWorkerPhase::Thinking, "working", "thinking", "Thinking"),
+            (
+                LiveWorkerPhase::Waiting,
+                "blocked",
+                "waiting",
+                "Waiting for approval",
+            ),
+            (
+                LiveWorkerPhase::Completed,
+                "completed",
+                "completed",
+                "Finished a step",
+            ),
+        ];
+
+        for (phase, want_state, want_phase, want_action) in cases {
+            let worker = RawStaffWorkerInput {
+                roster_key: Some(0x1234_5678_9abc_def0),
+                state: "idle".to_owned(),
+                task_title: Some("Booking pickup time updates".to_owned()),
+                fallback_title: None,
+                task_bug_hint: BugHint::Normal,
+                task_stage_hint: "building".to_owned(),
+                live_phase: Some(phase),
+            };
+            let snapshot = build_staff_status(&[], &[worker], NOW);
+            assert_eq!(snapshot.workers.len(), 1, "phase {phase:?}");
+            let badge = &snapshot.workers[0];
+            assert_eq!(badge.state, want_state, "phase {phase:?}");
+            assert_eq!(badge.live_phase, Some(want_phase), "phase {phase:?}");
+            assert_eq!(badge.live_action, Some(want_action), "phase {phase:?}");
+            let want_active = usize::from(phase.is_working());
+            assert_eq!(snapshot.workers_active, want_active, "phase {phase:?}");
+            assert!(!contains_forbidden_staff_jargon(want_action));
+        }
+
+        let plain_worker = RawStaffWorkerInput {
+            roster_key: Some(42),
+            state: "running".to_owned(),
+            task_title: Some("Booking pickup time updates".to_owned()),
+            fallback_title: None,
+            task_bug_hint: BugHint::Normal,
+            task_stage_hint: "building".to_owned(),
+            live_phase: None,
+        };
+        let mut snapshot = build_staff_status(&[], &[plain_worker], NOW);
+        let json_without = serde_json::to_string(&snapshot).expect("serialize snapshot");
+        assert!(!json_without.contains("live_phase"), "{json_without}");
+        assert!(!json_without.contains("live_action"), "{json_without}");
+        assert!(!json_without.contains("swallow_seq"), "{json_without}");
+
+        snapshot.swallow_seq = Some(7);
+        let json_with = serde_json::to_string(&snapshot).expect("serialize snapshot");
+        assert!(json_with.contains("\"swallow_seq\":7"), "{json_with}");
     }
 }
