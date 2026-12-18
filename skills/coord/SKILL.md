@@ -1,6 +1,6 @@
 ---
 name: coord
-description: Use Coord for coordinator startup, compaction recovery, handoff or refusal, pass receipts, worker pickup and proof, reports and monitor checks.
+description: Use Coord for coordinator startup, compaction recovery, handoff or refusal, owner questions and mockups, the work board, stack slots and launches, pass receipts, worker pickup and proof, reports and monitor checks.
 ---
 
 # Coord
@@ -22,11 +22,17 @@ On transfer or stand-down, read [what crosses the handoff](../../docs/handoff.md
 
 ### Owner decisions
 
-Lead with the decision. Put evidence below it. Keep holds explicit. For each `oq add` option supply `--choice KEY "what happens" --tradeoff KEY "benefit" "drawback"`. State who gains what and what they give up. For a recommendation add `--rec KEY --why "why this fits now"`. If facts are missing, check them before publishing. Never invent a trade-off to pass validation.
+Every owner question goes on the question page. A question asked only in chat is not an ask. Ask only product decisions (visible behaviour, placement, scope, code-owned approvals, releases); decide host, disk, slot and launch choices yourself and report the result.
 
-After publishing an owner ask in oq, run `question REF` once. Tell the owner it is in Coord only on `open`. For `batch`, recover with `show BATCH REF`. If missing or unavailable, check the original ask before retrying. Never poll or inspect SQLite.
+1. Check the facts first. Open every picture you attach and compare it with the owner's request.
+2. Publish with `coord oq add REF TITLE --task W#### --prs N,... --body TEXT`, one `--choice "key:Label|what happens, who gains, what they give up"` per option, and `--rec KEY --why "why this fits now"`. Lead the body with the decision; put evidence below it. Never invent a trade-off. (The legacy Mac `oq.py` writer takes `--choice KEY "what happens" --tradeoff KEY "benefit" "drawback"` instead; see [the writer install](../../docs/operations.md).)
+3. For a complex question add `--explainer-json @file` (schema `coord.question_explainer.v1`; blocks `SummaryCallout`, `MetricStrip`, `OptionMatrix` whose `choiceKeys` equal the choice keys, `RiskList`, `ScreenshotCompare`, `FileRef`).
+4. For mockups and screenshots add `--mockup SLUG` (or `HOST:PATH`). coord mirrors `/home/pat/mockups/<slug>` from every worker host and attaches `*-today`/`*-before` and `*-new`/`*-after` pairs as `ScreenshotCompare`. The Owner Board cannot open worker-host paths, so never name one as the place to look.
+5. Change a published ask with `oq update REF`; withdraw it with `oq close REF`. An answer given in chat: record it on the question at once.
 
-On a pushed owner decision, run the supplied `ack` once. Deduplicate by batch and ref. Apply only the selected scope. Verify GitHub approval on the current PR head. Use `progress BATCH REF "blocker or change"` for unfinished work and `proof BATCH REF "evidence"` for a result. Never reply to the sender.
+On a pushed answer batch, act on the choice, then run the supplied `ack BATCH all "what you did"` once. Deduplicate by batch and ref. Apply only the selected scope. Verify GitHub approval on the current PR head. Then write `progress BATCH REF "change or blocker"` at each milestone and `proof BATCH REF "evidence"` when the result is live, not merged. An answer without progress shows as "No progress" to the owner. Never reply to the sender. Never poll or inspect SQLite.
+
+For the board, slots, launches, briefings, the ledger and the merge train, read [the VPS command reference](vps.md).
 
 ### Coordinator pass
 
