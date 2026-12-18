@@ -14,6 +14,7 @@ mod error;
 mod evidence;
 mod execution;
 pub use execution::ledger_bus;
+pub use execution::mockup_sync;
 pub use execution::oq_rich;
 pub use execution::{
     AnswerDeliveryConfig, AnswerMessage, AnswerTransport, DEFAULT_ANSWER_RETRY_COOLDOWN_SECS,

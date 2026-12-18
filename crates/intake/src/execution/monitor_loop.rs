@@ -27,6 +27,7 @@ use super::{
     host_observer::{FleetObserverConfig, parse_observed_playbooks, run_observe_fleet},
     ledger_bus,
     legacy_import::{self, LegacySyncMode, LiveFleetAgents},
+    mockup_sync::{MockupSyncConfig, sync_all_configured_mockups},
     tracker, workflow_cli, workflow_store,
 };
 
@@ -401,6 +402,8 @@ async fn run_watch_cycle_inner<C: GitHubClient>(
     )
     .await;
 
+    let mockup_sync = sync_optional_mockups().await;
+
     let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     Ok(json!({
         "cycle": cycle_index,
@@ -419,8 +422,14 @@ async fn run_watch_cycle_inner<C: GitHubClient>(
         "digest": digest,
         "digest_delivery": digest_delivery,
         "answer_delivery": answer_delivery,
-        "staff_snapshot": staff_snapshot
+        "staff_snapshot": staff_snapshot,
+        "mockup_sync": mockup_sync
     }))
+}
+
+async fn sync_optional_mockups() -> Option<Value> {
+    let config = MockupSyncConfig::from_env();
+    sync_all_configured_mockups(&config).await
 }
 
 async fn deliver_watch_digest(config: &WatchConfig, now_secs: i64) -> Value {

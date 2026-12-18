@@ -16,6 +16,7 @@ use crate::{
     error::{AppError, CommandReply},
 };
 
+use super::mockup_sync::{self, MockupSyncConfig};
 use super::owner_work_store::{self, OqListFilter};
 
 /// The owner board renders a trade-off line in at most this many characters.
@@ -54,18 +55,35 @@ const EXPLAINER_BLOCK_TYPES: &[&str] = &[
 
 const ADD_USAGE: &str = "oq add REF TITLE [--task W####] [--prs N,...] [--body TEXT] [--kind q|later] \
      [--choice \"[key:]Label[|detail]\"]... [--choices-json JSON] [--rec KEY --why TEXT] \
-     [--explainer-json JSON|@path] [--owned-path PATH...]";
+     [--explainer-json JSON|@path] [--mockup SLUG|HOST:PATH] [--owned-path PATH...]";
 const UPDATE_USAGE: &str = "oq update REF [--title T] [--task W####] [--prs N,...] [--body TEXT] \
      [--kind q|later] [--choice \"[key:]Label[|detail]\"]... [--choices-json JSON] [--clear-choices] \
-     [--rec KEY --why TEXT] [--explainer-json JSON|@path] [--clear-explainer] [--owned-path PATH...]";
+     [--rec KEY --why TEXT] [--explainer-json JSON|@path] [--clear-explainer] \
+     [--mockup SLUG|HOST:PATH] [--owned-path PATH...]";
 
 /// Run `oq add | update | answer | close | ls` against `coord.sqlite`, storing and returning
 /// `body`, `kind`, `choices`, `rec` and `why` with every question.
 pub async fn oq_cli_rich(db_path: &str, args: &[String], now_secs: i64) -> Reply {
-    run(db_path, args, now_secs).await.into()
+    let mockup_config = MockupSyncConfig::from_env();
+    run(db_path, args, now_secs, &mockup_config).await.into()
 }
 
-async fn run(db_path: &str, args: &[String], now_secs: i64) -> Result<CommandReply, AppError> {
+/// Run `oq` with an explicit [`MockupSyncConfig`] instead of reading environment variables.
+pub async fn oq_cli_rich_with_mockups(
+    db_path: &str,
+    args: &[String],
+    now_secs: i64,
+    mockup_config: &MockupSyncConfig,
+) -> Reply {
+    run(db_path, args, now_secs, mockup_config).await.into()
+}
+
+async fn run(
+    db_path: &str,
+    args: &[String],
+    now_secs: i64,
+    mockup_config: &MockupSyncConfig,
+) -> Result<CommandReply, AppError> {
     let Some(cmd) = args.first().map(String::as_str) else {
         return CommandReply::ok(&json!({
             "commands": [ADD_USAGE, UPDATE_USAGE, "oq answer REF", "oq close REF", "oq ls [--all]"]
@@ -73,8 +91,8 @@ async fn run(db_path: &str, args: &[String], now_secs: i64) -> Result<CommandRep
     };
     let rest = &args[1..];
     match cmd {
-        "add" => add(db_path, rest, now_secs).await,
-        "update" => update(db_path, rest, now_secs).await,
+        "add" => add(db_path, rest, now_secs, mockup_config).await,
+        "update" => update(db_path, rest, now_secs, mockup_config).await,
         "answer" => set_status(db_path, rest, "answered", now_secs).await,
         "close" => set_status(db_path, rest, "closed", now_secs).await,
         "ls" => {
@@ -150,6 +168,7 @@ struct Fields {
     rec: Option<String>,
     why: Option<String>,
     explainer: ExplainerPatch,
+    mockup: Option<String>,
     owned_paths: Vec<String>,
 }
 
@@ -164,6 +183,7 @@ impl Fields {
             && self.rec.is_none()
             && self.why.is_none()
             && matches!(self.explainer, ExplainerPatch::Keep)
+            && self.mockup.is_none()
     }
 }
 
@@ -197,6 +217,7 @@ impl Question {
             rec,
             why,
             explainer,
+            mockup: _,
             owned_paths: _,
         } = fields;
         set_trimmed(&mut self.title, title);
@@ -286,12 +307,18 @@ fn set_trimmed(slot: &mut String, value: Option<String>) {
     }
 }
 
-async fn add(db_path: &str, rest: &[String], now_secs: i64) -> Result<CommandReply, AppError> {
+async fn add(
+    db_path: &str,
+    rest: &[String],
+    now_secs: i64,
+    mockup_config: &MockupSyncConfig,
+) -> Result<CommandReply, AppError> {
     let [item_ref, title, options @ ..] = rest else {
         return Err(AppError::Invalid(format!("Use {ADD_USAGE}")));
     };
-    let fields = parse_fields(options, "add")?;
+    let mut fields = parse_fields(options, "add")?;
     check_owned_paths(&fields)?;
+    let explicit_mockup = validate_explicit_mockup(fields.mockup.take(), mockup_config)?;
     let mut question = Question {
         item_ref: item_ref.trim().to_owned(),
         task_id: String::new(),
@@ -308,6 +335,20 @@ async fn add(db_path: &str, rest: &[String], now_secs: i64) -> Result<CommandRep
         updated_at: now_secs,
     };
     question.apply(fields);
+    let mockup_ref = explicit_mockup.or_else(|| {
+        mockup_sync::detect_mockup_reference_in_body(&question.body, &mockup_config.remote_dir)
+    });
+    if let Some(reference) = mockup_ref {
+        let blocks = mockup_sync::resolve_and_build_mockup_blocks(mockup_config, &reference).await;
+        if let Some(merged) = mockup_sync::build_explainer_with_mockups(
+            &question.explainer_json,
+            &question.title,
+            &question.body,
+            &blocks,
+        ) {
+            question.explainer_json = merged;
+        }
+    }
     question.validate()?;
     let mut conn = db::open_writer(db_path).await?;
     db::begin_immediate(&mut conn).await?;
@@ -315,21 +356,75 @@ async fn add(db_path: &str, rest: &[String], now_secs: i64) -> Result<CommandRep
     finish(&mut conn, res).await
 }
 
-async fn update(db_path: &str, rest: &[String], now_secs: i64) -> Result<CommandReply, AppError> {
+async fn update(
+    db_path: &str,
+    rest: &[String],
+    now_secs: i64,
+    mockup_config: &MockupSyncConfig,
+) -> Result<CommandReply, AppError> {
     let [item_ref, options @ ..] = rest else {
         return Err(AppError::Invalid(format!("Use {UPDATE_USAGE}")));
     };
-    let fields = parse_fields(options, "update")?;
+    let mut fields = parse_fields(options, "update")?;
     if fields.is_empty() {
         return Err(AppError::Invalid(format!(
             "oq update needs at least one change. Use {UPDATE_USAGE}"
         )));
     }
     check_owned_paths(&fields)?;
+    let explicit_mockup = validate_explicit_mockup(fields.mockup.take(), mockup_config)?;
+    let item_ref = item_ref.trim();
+    let mockup_blocks =
+        resolve_update_mockup_blocks(db_path, item_ref, &fields, explicit_mockup, mockup_config)
+            .await;
     let mut conn = db::open_writer(db_path).await?;
     db::begin_immediate(&mut conn).await?;
-    let res = update_owner_question_rich(&mut conn, item_ref.trim(), fields, now_secs).await;
+    let res =
+        update_owner_question_rich(&mut conn, item_ref, fields, &mockup_blocks, now_secs).await;
     finish(&mut conn, res).await
+}
+
+fn validate_explicit_mockup(
+    raw: Option<String>,
+    mockup_config: &MockupSyncConfig,
+) -> Result<Option<mockup_sync::MockupReference>, AppError> {
+    let Some(spec) = raw else {
+        return Ok(None);
+    };
+    mockup_sync::parse_mockup_spec(&spec, &mockup_config.remote_dir)
+        .map(Some)
+        .ok_or_else(|| AppError::Invalid(format!("invalid --mockup reference: {spec}")))
+}
+
+async fn resolve_update_mockup_blocks(
+    db_path: &str,
+    item_ref: &str,
+    fields: &Fields,
+    explicit_mockup: Option<mockup_sync::MockupReference>,
+    mockup_config: &MockupSyncConfig,
+) -> Vec<Value> {
+    let wants_auto = explicit_mockup.is_some()
+        || (!matches!(fields.explainer, ExplainerPatch::Clear)
+            && (fields.body.is_some() || matches!(fields.explainer, ExplainerPatch::Set(_))));
+    if !wants_auto {
+        return Vec::new();
+    }
+    let reference = if let Some(explicit) = explicit_mockup {
+        Some(explicit)
+    } else if let Some(body) = fields.body.as_deref() {
+        mockup_sync::detect_mockup_reference_in_body(body, &mockup_config.remote_dir)
+    } else if std::path::Path::new(db_path).exists()
+        && let Ok(mut conn) = db::open_reader(db_path).await
+        && let Ok(Some(existing)) = read_question(&mut conn, item_ref).await
+    {
+        mockup_sync::detect_mockup_reference_in_body(&existing.body, &mockup_config.remote_dir)
+    } else {
+        None
+    };
+    match reference {
+        Some(found) => mockup_sync::resolve_and_build_mockup_blocks(mockup_config, &found).await,
+        None => Vec::new(),
+    }
 }
 
 async fn set_status(
@@ -406,6 +501,7 @@ fn parse_fields(options: &[String], cmd: &str) -> Result<Fields, AppError> {
                 fields.explainer = ExplainerPatch::Set(raw);
             }
             "--clear-explainer" if cmd == "update" => fields.explainer = ExplainerPatch::Clear,
+            "--mockup" => fields.mockup = Some(take(options, &mut i, flag)?),
             other => {
                 return Err(AppError::Invalid(format!(
                     "unknown oq {cmd} option: {other}"
@@ -911,12 +1007,21 @@ async fn update_owner_question_rich(
     conn: &mut SqliteConnection,
     item_ref: &str,
     fields: Fields,
+    mockup_blocks: &[Value],
     now_secs: i64,
 ) -> Result<Value, AppError> {
     let Some(mut question) = read_question(conn, item_ref).await? else {
         return Err(AppError::NotFound(format!("oq item not found: {item_ref}")));
     };
     question.apply(fields);
+    if let Some(merged) = mockup_sync::build_explainer_with_mockups(
+        &question.explainer_json,
+        &question.title,
+        &question.body,
+        mockup_blocks,
+    ) {
+        question.explainer_json = merged;
+    }
     question.validate()?;
     // The owner board keys drafts on `v{updated_at}`, so every edit must change it.
     question.updated_at = now_secs.max(question.updated_at.saturating_add(1));

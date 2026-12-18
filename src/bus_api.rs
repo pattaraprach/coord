@@ -7,6 +7,7 @@
 //! checks of the owner middleware do not apply to it.
 
 use std::fmt;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -30,6 +31,8 @@ pub(crate) const BUS_TOKEN_ENV: &str = "COORD_BUS_TOKEN";
 /// Tokens shorter than this are ignored, so a weak token cannot open the bus.
 const MIN_TOKEN_CHARS: usize = 32;
 const MAX_BODY_BYTES: usize = 64 * 1024;
+/// Maximum HTTP request body for base64 artifact uploads (6 MiB covers 4 MiB decoded + envelope).
+const MAX_ARTIFACT_BODY_BYTES: usize = 6 * 1024 * 1024;
 
 /// Database path and accepted bearer tokens for the bus routes.
 #[derive(Clone)]
@@ -38,6 +41,7 @@ pub(crate) struct BusState(Arc<Inner>);
 struct Inner {
     db_path: String,
     tokens: Vec<String>,
+    reports_dir: Option<PathBuf>,
 }
 
 impl BusState {
@@ -48,7 +52,21 @@ impl BusState {
             .map(|t| t.trim().to_owned())
             .filter(|t| t.chars().count() >= MIN_TOKEN_CHARS)
             .collect();
-        Self(Arc::new(Inner { db_path, tokens }))
+        Self(Arc::new(Inner {
+            db_path,
+            tokens,
+            reports_dir: None,
+        }))
+    }
+
+    /// Pin an explicit reports root directory (used by isolated HTTP tests).
+    #[cfg(test)]
+    pub(crate) fn with_reports_dir(self, reports_dir: PathBuf) -> Self {
+        Self(Arc::new(Inner {
+            db_path: self.0.db_path.clone(),
+            tokens: self.0.tokens.clone(),
+            reports_dir: Some(reports_dir),
+        }))
     }
 
     /// Accept `COORD_BUS_TOKEN` and, when given, the owner key.
@@ -59,6 +77,13 @@ impl BusState {
 
     fn db(&self) -> &str {
         &self.0.db_path
+    }
+
+    fn reports_root(&self) -> Option<PathBuf> {
+        self.0
+            .reports_dir
+            .clone()
+            .or_else(coord_intake::mockup_sync::reports_root_from_env)
     }
 
     /// Compare against every token without stopping early, each comparison constant-time.
@@ -80,11 +105,11 @@ impl fmt::Debug for BusState {
     }
 }
 
-/// Routes for the ledger, PR owners, dev-stack slots, merge train and owner holds.
+/// Routes for the ledger, PR owners, dev-stack slots, merge train, owner holds, and artifact uploads.
 ///
 /// The router sets no fallback, so it can be merged into a router that has one.
 pub(crate) fn bus_router(state: BusState) -> Router {
-    Router::new()
+    let standard = Router::new()
         .route("/api/bus/ledger", get(tail).post(add))
         .route("/api/bus/review-verdict", get(verdict))
         .route("/api/bus/pr-owners", get(owners).post(set_owner))
@@ -98,7 +123,14 @@ pub(crate) fn bus_router(state: BusState) -> Router {
         .route("/api/bus/train/drop", post(drop_from_train))
         .route("/api/bus/holds", get(holds).post(set_hold))
         .route("/api/bus/holds/{pr}", delete(clear_hold))
-        .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
+        .layer(DefaultBodyLimit::max(MAX_BODY_BYTES));
+
+    let artifacts = Router::new()
+        .route("/api/bus/artifacts", post(upload_artifact))
+        .layer(DefaultBodyLimit::max(MAX_ARTIFACT_BODY_BYTES));
+
+    standard
+        .merge(artifacts)
         .route_layer(middleware::from_fn_with_state(state.clone(), require_token))
         .with_state(state)
 }
@@ -131,6 +163,14 @@ struct VerdictQuery {
 #[serde(deny_unknown_fields)]
 struct HostQuery {
     host: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ArtifactUploadInput {
+    slug: String,
+    filename: String,
+    content_base64: String,
 }
 
 type JsonBody<T> = Result<Json<T>, JsonRejection>;
@@ -263,6 +303,63 @@ async fn clear_hold(State(bus): State<BusState>, pr: PrPath) -> Response {
     }
 }
 
+async fn upload_artifact(
+    State(bus): State<BusState>,
+    body: JsonBody<ArtifactUploadInput>,
+) -> Response {
+    let input = match body {
+        Ok(Json(input)) => input,
+        Err(err) => {
+            let status = err.status();
+            if status == StatusCode::PAYLOAD_TOO_LARGE {
+                return refusal(status, "payload_too_large", &err.body_text());
+            }
+            return invalid(&err.body_text());
+        }
+    };
+    let Some(reports_root) = bus.reports_root() else {
+        return refusal(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "unavailable",
+            "COORD_REPORTS is not configured",
+        );
+    };
+    match tokio::task::spawn_blocking(move || {
+        coord_intake::mockup_sync::store_uploaded_artifact(
+            &reports_root,
+            &input.slug,
+            &input.filename,
+            &input.content_base64,
+        )
+    })
+    .await
+    {
+        Ok(Ok(stored)) => (
+            StatusCode::OK,
+            Json(json!({
+                "ok": true,
+                "path": stored.path,
+                "file_id": stored.file_id,
+                "bytes": stored.bytes
+            })),
+        )
+            .into_response(),
+        Ok(Err(coord_intake::mockup_sync::MockupUploadError::InvalidInput(message))) => {
+            invalid(&message)
+        }
+        Ok(Err(err)) => refusal(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "unavailable",
+            &err.to_string(),
+        ),
+        Err(_) => refusal(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal_error",
+            "artifact upload worker failed",
+        ),
+    }
+}
+
 /// Pass the engine's JSON through, mapping its error code to an HTTP status.
 fn respond(reply: &Reply) -> Response {
     let status = if reply.succeeded() {
@@ -291,4 +388,17 @@ fn invalid(message: &str) -> Response {
 
 fn refusal(status: StatusCode, code: &str, message: &str) -> Response {
     (status, Json(json!({"error": code, "message": message}))).into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bus_state_with_reports_dir_overrides_env() {
+        let dir = PathBuf::from("/tmp/coord-bus-reports-test");
+        let state = BusState::new("coord.sqlite".into(), vec!["a".repeat(32)])
+            .with_reports_dir(dir.clone());
+        assert_eq!(state.reports_root(), Some(dir));
+    }
 }
