@@ -1,11 +1,14 @@
-//! Cached merge-train reader for `GET /api/train`.
+//! Merge-train reader for `GET /api/train`.
 //!
-//! Reads `merge-train.txt`, `merge-held.txt`, and `migration-line.txt` either from a
-//! local directory (`COORD_TRAIN_DIR`) or over SSH (`COORD_TRAIN_HOST`), with a 60s
-//! in-memory TTL cache matching `adapters/merge-train.mjs`.
+//! Prefers `coord.sqlite` (`train_queue` and `owner_holds`) whenever either table has active
+//! rows. When both `SQLite` tables are empty, falls back to reading `merge-train.txt`,
+//! `merge-held.txt`, and `migration-line.txt` from a local directory (`COORD_TRAIN_DIR`) or over
+//! SSH (`COORD_TRAIN_HOST`), with a 60s in-memory TTL cache matching `adapters/merge-train.mjs`.
 
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::process::Stdio;
+use std::sync::RwLock;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
@@ -13,6 +16,18 @@ use serde_json::{Value, json};
 use tokio::io::AsyncReadExt as _;
 use tokio::process::Command;
 use tokio::sync::Mutex;
+
+static SERVER_DB_PATH: RwLock<Option<String>> = RwLock::new(None);
+
+/// Record the active HTTP server's `coord.sqlite` path so `TrainReader::from_env` reads live
+/// `train_queue` / `owner_holds` rows before falling back to legacy train files.
+pub(crate) fn register_db_path(db_path: &str) {
+    let trimmed = db_path.trim();
+    let value = (!trimmed.is_empty() && trimmed != "_").then(|| trimmed.to_owned());
+    if let Ok(mut slot) = SERVER_DB_PATH.write() {
+        *slot = value;
+    }
+}
 
 const CACHE_TTL: Duration = Duration::from_secs(60);
 const SSH_TIMEOUT: Duration = Duration::from_millis(6_500);
@@ -29,17 +44,20 @@ const REMOTE_COMMAND: &str = "set -e; cd \"$HOME/coord-run\"; \
 pub(crate) struct TrainConfig {
     pub(crate) host: Option<String>,
     pub(crate) dir: Option<String>,
+    pub(crate) db_path: Option<String>,
 }
 
 impl TrainConfig {
     pub(crate) fn from_env() -> Self {
+        let registered_db = SERVER_DB_PATH.read().ok().and_then(|slot| slot.clone());
         Self {
             host: non_empty_env("COORD_TRAIN_HOST"),
             dir: non_empty_env("COORD_TRAIN_DIR"),
+            db_path: registered_db.or_else(|| non_empty_env("COORD_DB")),
         }
     }
 
-    fn is_unconfigured(&self) -> bool {
+    fn is_file_unconfigured(&self) -> bool {
         self.host.is_none() && self.dir.is_none()
     }
 }
@@ -92,7 +110,12 @@ impl TrainReader {
     }
 
     pub(crate) async fn read(&self) -> Value {
-        if self.config.is_unconfigured() {
+        if let Some(db_path) = self.config.db_path.as_deref()
+            && let Some(snapshot) = read_sqlite_snapshot(db_path).await
+        {
+            return serde_json::to_value(snapshot).unwrap_or_else(|_| unavailable());
+        }
+        if self.config.is_file_unconfigured() {
             return Value::Null;
         }
         let mut guard = self.cache.lock().await;
@@ -111,6 +134,56 @@ impl TrainReader {
         });
         payload
     }
+}
+
+async fn read_sqlite_snapshot(db_path: &str) -> Option<TrainSnapshot> {
+    let reply = coord_intake::ledger_bus::train_bus_snapshot(db_path).await;
+    if !reply.succeeded() {
+        return None;
+    }
+    let parsed: Value = serde_json::from_str(reply.json()).ok()?;
+    let queue_rows = parsed["queue"].as_array()?;
+    let hold_rows = parsed["holds"].as_array()?;
+    if queue_rows.is_empty() && hold_rows.is_empty() {
+        return None;
+    }
+
+    let mut queue = Vec::new();
+    let mut held = Vec::new();
+    let mut held_prs = BTreeSet::new();
+
+    for row in queue_rows {
+        let Some(n) = row["pr"].as_u64() else {
+            continue;
+        };
+        let head_sha = row["head_sha"].as_str().unwrap_or_default().to_owned();
+        let state = row["state"].as_str().unwrap_or("queued");
+        let is_held = row["held"].as_bool().unwrap_or(false) || state == "waiting";
+        if is_held {
+            if held_prs.insert(n) {
+                held.push(QueueEntry { n, head: head_sha });
+            }
+        } else {
+            queue.push(QueueEntry { n, head: head_sha });
+        }
+    }
+
+    for row in hold_rows {
+        let Some(n) = row["pr"].as_u64() else {
+            continue;
+        };
+        if held_prs.insert(n) {
+            let head_sha = row["head_sha"].as_str().unwrap_or_default().to_owned();
+            held.push(QueueEntry { n, head: head_sha });
+        }
+    }
+
+    Some(TrainSnapshot {
+        at: now_unix_millis(),
+        queue,
+        held,
+        migrations: Vec::new(),
+    })
 }
 
 fn unavailable() -> Value {
@@ -311,6 +384,7 @@ mod tests {
             TrainConfig {
                 host: Some("-x".to_owned()),
                 dir: None,
+                db_path: None,
             },
             CACHE_TTL,
         );
@@ -321,6 +395,7 @@ mod tests {
             TrainConfig {
                 host: None,
                 dir: Some(dir.path().to_string_lossy().into_owned()),
+                db_path: None,
             },
             Duration::ZERO,
         );
@@ -364,6 +439,7 @@ mod tests {
             TrainConfig {
                 host: None,
                 dir: Some(dir.path().to_string_lossy().into_owned()),
+                db_path: None,
             },
             Duration::from_secs(60),
         );
@@ -373,5 +449,72 @@ mod tests {
         fs::write(dir.path().join("merge-train.txt"), "").expect("clear train");
         let second = cached.read().await;
         assert_eq!(second, first, "cached value should be reused within TTL");
+    }
+
+    #[tokio::test]
+    async fn train_reader_projects_sqlite_train_and_falls_back_when_empty() {
+        let dir = tempdir().expect("tempdir");
+        let db = dir.path().join("coord.sqlite");
+        let db_str = db.to_str().expect("utf8 db");
+        let train_dir = dir.path().join("train");
+        fs::create_dir_all(&train_dir).expect("mkdir");
+        let head = "c".repeat(40);
+        fs::write(train_dir.join("merge-train.txt"), format!("99:{head}\n")).expect("train");
+        fs::write(train_dir.join("merge-held.txt"), "").expect("held");
+        fs::write(train_dir.join("migration-line.txt"), "").expect("mig");
+
+        let reader = TrainReader::new(
+            TrainConfig {
+                host: None,
+                dir: Some(train_dir.to_string_lossy().into_owned()),
+                db_path: Some(db_str.to_owned()),
+            },
+            Duration::ZERO,
+        );
+
+        // Empty SQLite falls back to legacy files.
+        let fallback = reader.read().await;
+        assert_eq!(fallback["queue"], json!([{ "n": 99, "head": head }]));
+
+        // Populating train_queue + owner_holds switches immediately to SQLite projection.
+        let enq = coord_intake::ledger_bus::train_set_state(
+            db_str,
+            3001,
+            "queued",
+            Some("main"),
+            Some("ready"),
+            1_800_000_000,
+        )
+        .await;
+        assert!(enq.succeeded(), "{}", enq.json());
+        let wait = coord_intake::ledger_bus::train_set_state(
+            db_str,
+            3002,
+            "waiting",
+            Some("main"),
+            Some("dep"),
+            1_800_000_001,
+        )
+        .await;
+        assert!(wait.succeeded(), "{}", wait.json());
+        let hold = coord_intake::ledger_bus::owner_hold_set(
+            db_str,
+            &coord_intake::ledger_bus::OwnerHoldInput {
+                pr: 3003,
+                reason: Some("owner check".into()),
+                held_by: Some("owner".into()),
+            },
+        )
+        .await;
+        assert!(hold.succeeded(), "{}", hold.json());
+
+        let from_sqlite = reader.read().await;
+        assert!(from_sqlite["at"].as_u64().is_some_and(|at| at > 0));
+        assert_eq!(from_sqlite["queue"], json!([{ "n": 3001, "head": "" }]));
+        assert_eq!(
+            from_sqlite["held"],
+            json!([{ "n": 3002, "head": "" }, { "n": 3003, "head": "" }])
+        );
+        assert_eq!(from_sqlite["migrations"], json!([]));
     }
 }

@@ -8,6 +8,7 @@
 
 use std::fmt;
 use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::extract::rejection::{JsonRejection, PathRejection, QueryRejection};
 use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
@@ -19,6 +20,7 @@ use axum::{Json, Router};
 use coord_intake::Reply;
 use coord_intake::ledger_bus::{
     self, LedgerAddInput, LedgerTailQuery, OwnerHoldInput, PrOwnerInput, StackInput, TrainInput,
+    TrainStateInput,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -92,6 +94,7 @@ pub(crate) fn bus_router(state: BusState) -> Router {
         .route("/api/bus/stack/free", post(free))
         .route("/api/bus/train", get(train))
         .route("/api/bus/train/enqueue", post(enqueue))
+        .route("/api/bus/train/state", post(set_train_state))
         .route("/api/bus/train/drop", post(drop_from_train))
         .route("/api/bus/holds", get(holds).post(set_hold))
         .route("/api/bus/holds/{pr}", delete(clear_hold))
@@ -208,6 +211,31 @@ async fn enqueue(State(bus): State<BusState>, body: JsonBody<TrainInput>) -> Res
         Ok(Json(input)) => respond(&ledger_bus::train_enqueue(bus.db(), &input).await),
         Err(e) => invalid(&e.body_text()),
     }
+}
+
+async fn set_train_state(State(bus): State<BusState>, body: JsonBody<TrainStateInput>) -> Response {
+    match body {
+        Ok(Json(input)) => respond(
+            &ledger_bus::train_set_state(
+                bus.db(),
+                input.pr,
+                &input.state,
+                input.by.as_deref(),
+                input.note.as_deref(),
+                now_unix_secs(),
+            )
+            .await,
+        ),
+        Err(e) => invalid(&e.body_text()),
+    }
+}
+
+fn now_unix_secs() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|d| i64::try_from(d.as_secs()).ok())
+        .unwrap_or(0)
 }
 
 async fn drop_from_train(State(bus): State<BusState>, body: JsonBody<TrainInput>) -> Response {

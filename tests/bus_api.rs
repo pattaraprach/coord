@@ -231,8 +231,252 @@ async fn train_and_hold_routes() {
         200
     );
     assert_eq!(get(port, "/api/bus/train").await.1["queue"][0]["pr"], 3030);
+
+    // State transitions via POST /api/bus/train/state
+    let (st, body) = post(
+        port,
+        "/api/bus/train/state",
+        json!({"pr": 3030, "state": "waiting", "by": "main", "note": "hold off"}),
+    )
+    .await;
+    assert_eq!(st, 200, "{body}");
+    assert_eq!(body["state"], "waiting");
+
+    let (st_run, body_run) = post(
+        port,
+        "/api/bus/train/state",
+        json!({"pr": 3030, "state": "running", "by": "runner"}),
+    )
+    .await;
+    assert_eq!(st_run, 200, "{body_run}");
+    assert_eq!(body_run["state"], "running");
+
+    // Owner hold blocks queued/running via /api/bus/train/state.
+    assert_eq!(
+        post(
+            port,
+            "/api/bus/holds",
+            json!({"pr": 3031, "reason": "stop"})
+        )
+        .await
+        .0,
+        200
+    );
+    assert_eq!(
+        post(
+            port,
+            "/api/bus/train/state",
+            json!({"pr": 3031, "state": "running"})
+        )
+        .await
+        .0,
+        409
+    );
+    assert_eq!(
+        post(
+            port,
+            "/api/bus/train/state",
+            json!({"pr": 3031, "state": "waiting"})
+        )
+        .await
+        .0,
+        200
+    );
+    assert_eq!(
+        post(
+            port,
+            "/api/bus/train/state",
+            json!({"pr": 3031, "state": "invalid"})
+        )
+        .await
+        .0,
+        400
+    );
+
     assert_eq!(post(port, "/api/bus/train/drop", pr.clone()).await.0, 200);
     assert_eq!(post(port, "/api/bus/train/drop", pr).await.0, 404);
+}
+
+fn run_coord(db: &str, args: &[&str]) -> (bool, Value) {
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_coord"))
+        .arg(db)
+        .args(args)
+        .output()
+        .expect("spawn coord");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let parsed = serde_json::from_str(stdout.trim()).unwrap_or(Value::Null);
+    (out.status.success(), parsed)
+}
+
+#[test]
+fn cli_ledger_verbs_work_end_to_end() {
+    let dir = tempdir().expect("temp dir");
+    let db = dir.path().join("coord.sqlite");
+    let db_str = db.to_str().expect("db");
+    let lock = dir.path().join("coord.lock");
+    let lock_str = lock.to_str().expect("lock");
+    let waiting_out = dir.path().join("waiting.tsv");
+    let waiting_str = waiting_out.to_str().expect("waiting");
+
+    let (ok, appended) = run_coord(
+        db_str,
+        &[
+            "ledger",
+            "append",
+            "R3024->main",
+            "REVIEW",
+            "APPROVE #3024 @394ad4c4: cli test",
+            "--request-id",
+            "cli-req-1",
+            "--export",
+            waiting_str,
+            "--lock-file",
+            lock_str,
+        ],
+    );
+    assert!(ok, "{appended}");
+    assert_eq!(appended["inserted"], true);
+    assert_eq!(appended["export"]["rows"], 1);
+    assert!(waiting_out.exists());
+
+    let (ok, verdict) = run_coord(
+        db_str,
+        &[
+            "ledger",
+            "verdict",
+            "--pr",
+            "3024",
+            "--head-sha",
+            "394ad4c4",
+        ],
+    );
+    assert!(ok, "{verdict}");
+    assert_eq!(verdict["verdict"], "APPROVE");
+    assert_eq!(verdict["sha"], "394ad4c4");
+
+    let (ok, found) = run_coord(
+        db_str,
+        &[
+            "ledger",
+            "find",
+            "--pr",
+            "3024",
+            "--verdict",
+            "--head-sha",
+            "394ad4c4",
+        ],
+    );
+    assert!(ok, "{found}");
+    assert_eq!(found["verdict"], "APPROVE");
+
+    let (ok, tailed) = run_coord(db_str, &["ledger", "tail", "--limit", "5", "--pr", "3024"]);
+    assert!(ok, "{tailed}");
+    assert_eq!(tailed["entries"].as_array().expect("entries").len(), 1);
+
+    let (ok, imported) = run_coord(
+        db_str,
+        &["ledger", "import", waiting_str, "--source", "test-import"],
+    );
+    assert!(ok, "{imported}");
+    assert_eq!(imported["inserted"], 0);
+
+    let (ok, exported) = run_coord(
+        db_str,
+        &[
+            "ledger",
+            "export",
+            waiting_str,
+            "--limit",
+            "10",
+            "--lock-file",
+            lock_str,
+        ],
+    );
+    assert!(ok, "{exported}");
+    assert_eq!(exported["rows"], 1);
+}
+
+#[test]
+fn cli_pr_owner_and_train_verbs_work_end_to_end() {
+    let dir = tempdir().expect("temp dir");
+    let db = dir.path().join("coord.sqlite");
+    let db_str = db.to_str().expect("db");
+    let lock = dir.path().join("coord.lock");
+    let lock_str = lock.to_str().expect("lock");
+    let owners_out = dir.path().join("pr-owners.tsv");
+    let owners_str = owners_out.to_str().expect("owners");
+
+    let (ok, owner_set) = run_coord(
+        db_str,
+        &[
+            "pr-owner",
+            "set",
+            "3024",
+            "W3024",
+            "--host",
+            "pat-dev2",
+            "--session",
+            "sess-1",
+            "--note",
+            "working",
+            "--export",
+            owners_str,
+            "--lock-file",
+            lock_str,
+        ],
+    );
+    assert!(ok, "{owner_set}");
+    assert_eq!(owner_set["export"]["rows"], 1);
+
+    let (ok, owner_get) = run_coord(db_str, &["pr-owner", "get", "3024"]);
+    assert!(ok, "{owner_get}");
+    assert_eq!(owner_get["owner"], "W3024");
+
+    let (ok, owner_ls) = run_coord(db_str, &["pr-owner", "ls"]);
+    assert!(ok, "{owner_ls}");
+    assert_eq!(owner_ls["owners"].as_array().expect("owners").len(), 1);
+
+    let (ok, owner_export) = run_coord(
+        db_str,
+        &["pr-owner", "export", owners_str, "--lock-file", lock_str],
+    );
+    assert!(ok, "{owner_export}");
+    assert_eq!(owner_export["rows"], 1);
+
+    assert!(run_coord(db_str, &["train", "enqueue", "3024", "--by", "main"]).0);
+    assert_eq!(
+        run_coord(db_str, &["train", "wait", "3024"]).1["state"],
+        "waiting"
+    );
+    assert_eq!(
+        run_coord(db_str, &["train", "go", "3024"]).1["state"],
+        "queued"
+    );
+    assert_eq!(
+        run_coord(db_str, &["train", "running", "3024"]).1["state"],
+        "running"
+    );
+    assert_eq!(
+        run_coord(db_str, &["train", "ls"]).1["queue"][0]["state"],
+        "running"
+    );
+    assert_eq!(
+        run_coord(db_str, &["train", "failed", "3024"]).1["state"],
+        "failed"
+    );
+    assert_eq!(
+        run_coord(db_str, &["train", "go", "3024"]).1["state"],
+        "queued"
+    );
+    assert_eq!(
+        run_coord(db_str, &["train", "merged", "3024"]).1["state"],
+        "merged"
+    );
+    assert!(run_coord(db_str, &["train", "enqueue", "3025"]).0);
+    assert_eq!(
+        run_coord(db_str, &["train", "drop", "3025"]).1["state"],
+        "dropped"
+    );
 }
 
 #[tokio::test]

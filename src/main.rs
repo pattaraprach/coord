@@ -133,6 +133,9 @@ fn arg_subcommands() -> Vec<ClapCommand> {
         backup_subcommand(),
         serve_staff_subcommand(),
         staff_copy_subcommand(),
+        ledger_subcommand(),
+        pr_owner_subcommand(),
+        train_subcommand(),
         ClapCommand::new("feedback")
             .about("Run native coord-feedback operations")
             .arg(flag_path("monitor-json"))
@@ -319,6 +322,136 @@ fn staff_copy_subcommand() -> ClapCommand {
         .subcommand(ClapCommand::new("list").about("List cached plain-English staff status copy"))
 }
 
+fn ledger_subcommand() -> ClapCommand {
+    ClapCommand::new("ledger")
+        .about("Append, query, import, export, and check verdicts on the SQLite ledger bus")
+        .subcommand_required(true)
+        .subcommand(
+            ClapCommand::new("append")
+                .about("Append one row to the ledger (optionally exporting waiting.tsv atomically)")
+                .arg(Arg::new("route").value_name("FROM->TO").required(true))
+                .arg(Arg::new("status").value_name("STATUS").required(true))
+                .arg(Arg::new("text").value_name("TEXT").required(true))
+                .arg(opt_i64_flag("pr", "N"))
+                .arg(opt_str_flag("request-id", "ID"))
+                .arg(flag_path("export"))
+                .arg(flag_path("lock-file")),
+        )
+        .subcommand(
+            ClapCommand::new("tail")
+                .about("Read recent or paginated rows from the ledger")
+                .arg(opt_i64_flag("limit", "N"))
+                .arg(opt_i64_flag("since-id", "ID"))
+                .arg(opt_str_flag("from", "AGENT"))
+                .arg(opt_str_flag("to", "AGENT"))
+                .arg(opt_str_flag("status", "STATUS"))
+                .arg(opt_i64_flag("pr", "N"))
+                .arg(opt_str_flag("contains", "QUERY")),
+        )
+        .subcommand(
+            ClapCommand::new("verdict")
+                .about("Decide a PR review verdict with review_verdict.py parity")
+                .arg(opt_i64_flag("pr", "N").required(true))
+                .arg(opt_str_flag("head-sha", "SHA")),
+        )
+        .subcommand(
+            ClapCommand::new("find")
+                .about("Find a PR review verdict (alias for ledger verdict)")
+                .arg(opt_i64_flag("pr", "N").required(true))
+                .arg(
+                    Arg::new("verdict")
+                        .long("verdict")
+                        .action(ArgAction::SetTrue),
+                )
+                .arg(opt_str_flag("head-sha", "SHA")),
+        )
+        .subcommand(
+            ClapCommand::new("import")
+                .about("Idempotently import a waiting.tsv file into the SQLite ledger")
+                .arg(Arg::new("path").value_name("PATH").required(true))
+                .arg(opt_str_flag("source", "NAME")),
+        )
+        .subcommand(
+            ClapCommand::new("export")
+                .about("Atomically export the SQLite ledger to waiting.tsv")
+                .arg(Arg::new("path").value_name("PATH").required(true))
+                .arg(opt_i64_flag("limit", "N"))
+                .arg(flag_path("lock-file")),
+        )
+}
+
+fn pr_owner_subcommand() -> ClapCommand {
+    ClapCommand::new("pr-owner")
+        .about("Record, query, and export PR ownership in the SQLite ledger bus")
+        .subcommand_required(true)
+        .subcommand(
+            ClapCommand::new("set")
+                .about("Set the owner for a PR (optionally exporting pr-owners.tsv atomically)")
+                .arg(i64_arg("pr", "PR").required(true))
+                .arg(Arg::new("owner").value_name("OWNER").required(true))
+                .arg(opt_str_flag("host", "HOST"))
+                .arg(opt_str_flag("session", "SESSION"))
+                .arg(opt_str_flag("note", "NOTE"))
+                .arg(flag_path("export"))
+                .arg(flag_path("lock-file")),
+        )
+        .subcommand(
+            ClapCommand::new("get")
+                .about("Read the current recorded owner of a PR")
+                .arg(i64_arg("pr", "PR").required(true)),
+        )
+        .subcommand(ClapCommand::new("ls").about("List all recorded PR owners"))
+        .subcommand(
+            ClapCommand::new("export")
+                .about("Atomically export pr_owners to pr-owners.tsv")
+                .arg(Arg::new("path").value_name("PATH").required(true))
+                .arg(flag_path("lock-file")),
+        )
+}
+
+fn train_state_subcommand(name: &'static str, about: &'static str) -> ClapCommand {
+    ClapCommand::new(name)
+        .about(about)
+        .arg(i64_arg("pr", "PR").required(true))
+        .arg(opt_str_flag("by", "WHO"))
+        .arg(opt_str_flag("note", "NOTE"))
+}
+
+fn train_subcommand() -> ClapCommand {
+    ClapCommand::new("train")
+        .about("Manage the SQLite merge-train queue")
+        .subcommand_required(true)
+        .subcommand(train_state_subcommand(
+            "enqueue",
+            "Enqueue a PR onto the merge train",
+        ))
+        .subcommand(train_state_subcommand(
+            "wait",
+            "Park a PR in waiting state on the merge train",
+        ))
+        .subcommand(train_state_subcommand(
+            "go",
+            "Move a PR to queued state on the merge train",
+        ))
+        .subcommand(train_state_subcommand(
+            "running",
+            "Mark a PR as running on the merge train",
+        ))
+        .subcommand(train_state_subcommand(
+            "merged",
+            "Mark a PR as merged on the merge train",
+        ))
+        .subcommand(train_state_subcommand(
+            "failed",
+            "Mark a PR as failed on the merge train",
+        ))
+        .subcommand(train_state_subcommand(
+            "drop",
+            "Drop an active PR from the merge train",
+        ))
+        .subcommand(ClapCommand::new("ls").about("List active merge-train entries"))
+}
+
 fn check_rules_subcommand() -> ClapCommand {
     ClapCommand::new("check-rules")
         .about("Evaluate coordination rules against stdin JSON or a waiting ledger")
@@ -365,6 +498,18 @@ fn passthrough_arg() -> Arg {
 
 fn flag_path(name: &'static str) -> Arg {
     Arg::new(name).long(name).value_name("PATH")
+}
+
+fn opt_str_flag(name: &'static str, value_name: &'static str) -> Arg {
+    Arg::new(name).long(name).value_name(value_name)
+}
+
+fn opt_i64_flag(name: &'static str, value_name: &'static str) -> Arg {
+    Arg::new(name)
+        .long(name)
+        .value_name(value_name)
+        .value_parser(value_parser!(i64))
+        .allow_negative_numbers(true)
 }
 
 fn allow_host_arg() -> Arg {
@@ -433,6 +578,9 @@ async fn dispatch_command(
         "oq" => coord_intake::oq_cli(path, &var_args(m), now()?).await,
         "followup" => coord_intake::followup_cli(path, &var_args(m), now()?).await,
         "staff-copy" => run_staff_copy(path, m).await?,
+        "ledger" => run_ledger(path, m).await?,
+        "pr-owner" => run_pr_owner(path, m).await?,
+        "train" => run_train(path, m).await?,
         "backup" => coord_intake::backup_database(path, req_str(m, "dest")?).await,
         "launchd-plist" => coord_intake::launchd_plist(&read_stdin()?),
         "gh-sync" => coord_intake::gh_sync(path, req_str(m, "repo")?, now()?).await,
@@ -554,6 +702,7 @@ fn build_serve_config(db_path: &str, m: &ArgMatches) -> http_server::ServeConfig
 }
 
 async fn run_serve(db_path: &str, m: &ArgMatches) -> io::Result<ExitCode> {
+    owner::train::register_db_path(db_path);
     http_server::serve(build_serve_config(db_path, m)).await
 }
 
@@ -591,6 +740,7 @@ fn build_unified_watch_config(
 }
 
 async fn run_unified(db_path: &str, m: &ArgMatches) -> io::Result<ExitCode> {
+    owner::train::register_db_path(db_path);
     let serve_config = build_serve_config(db_path, m);
     if let Some(path) = serve_config.board_html_path.as_deref() {
         let _ = http_server::load_board_shell(path)?;
@@ -972,6 +1122,166 @@ async fn run_staff_copy(db_path: &str, m: &ArgMatches) -> io::Result<coord_intak
     }
 }
 
+fn attach_export_reply(
+    primary: coord_intake::Reply,
+    export_reply: coord_intake::Reply,
+) -> coord_intake::Reply {
+    if !export_reply.succeeded() {
+        return export_reply;
+    }
+    let Ok(mut combined) = serde_json::from_str::<serde_json::Value>(primary.json()) else {
+        return primary;
+    };
+    let Ok(export_json) = serde_json::from_str::<serde_json::Value>(export_reply.json()) else {
+        return primary;
+    };
+    combined["export"] = export_json;
+    coord_intake::Reply::from_preformatted_ok(combined.to_string())
+}
+
+async fn run_ledger(db_path: &str, m: &ArgMatches) -> io::Result<coord_intake::Reply> {
+    use coord_intake::ledger_bus::{self, LedgerAddInput, LedgerTailQuery};
+
+    let (sub_name, sub_m) = m
+        .subcommand()
+        .ok_or_else(|| io::Error::other("missing ledger subcommand"))?;
+    match sub_name {
+        "append" => {
+            let route = req_str(sub_m, "route")?;
+            let (from, to) = route.split_once("->").unwrap_or((route, ""));
+            let input = LedgerAddInput {
+                from: from.to_owned(),
+                to: to.to_owned(),
+                status: req_str(sub_m, "status")?.to_owned(),
+                text: req_str(sub_m, "text")?.to_owned(),
+                pr: sub_m.get_one::<i64>("pr").copied(),
+                request_id: sub_m.get_one::<String>("request-id").cloned(),
+                ..LedgerAddInput::default()
+            };
+            let reply = ledger_bus::ledger_add(db_path, &input).await;
+            if !reply.succeeded() {
+                return Ok(reply);
+            }
+            let Some(export_path) = sub_m.get_one::<String>("export") else {
+                return Ok(reply);
+            };
+            let lock = sub_m.get_one::<String>("lock-file").map(Path::new);
+            let export_reply =
+                ledger_bus::export_waiting_tsv_atomic(db_path, export_path, None, lock).await;
+            Ok(attach_export_reply(reply, export_reply))
+        }
+        "tail" => {
+            let query = LedgerTailQuery {
+                limit: sub_m.get_one::<i64>("limit").copied(),
+                since_id: sub_m.get_one::<i64>("since-id").copied(),
+                from: sub_m.get_one::<String>("from").cloned(),
+                to: sub_m.get_one::<String>("to").cloned(),
+                status: sub_m.get_one::<String>("status").cloned(),
+                pr: sub_m.get_one::<i64>("pr").copied(),
+                contains: sub_m.get_one::<String>("contains").cloned(),
+            };
+            Ok(ledger_bus::ledger_tail(db_path, &query).await)
+        }
+        "verdict" | "find" => {
+            let pr = req_i64(sub_m, "pr")?;
+            let head_sha = sub_m.get_one::<String>("head-sha").map(String::as_str);
+            Ok(ledger_bus::review_verdict(db_path, pr, head_sha).await)
+        }
+        "import" => {
+            let path = req_str(sub_m, "path")?;
+            let source = sub_m
+                .get_one::<String>("source")
+                .map_or("waiting.tsv", String::as_str);
+            Ok(ledger_bus::import_waiting_tsv_with_source(db_path, path, source).await)
+        }
+        "export" => {
+            let path = req_str(sub_m, "path")?;
+            let limit = sub_m.get_one::<i64>("limit").copied();
+            let lock = sub_m.get_one::<String>("lock-file").map(Path::new);
+            Ok(ledger_bus::export_waiting_tsv_atomic(db_path, path, limit, lock).await)
+        }
+        other => Err(io::Error::other(format!(
+            "unknown ledger subcommand: {other}"
+        ))),
+    }
+}
+
+async fn run_pr_owner(db_path: &str, m: &ArgMatches) -> io::Result<coord_intake::Reply> {
+    use coord_intake::ledger_bus::{self, PrOwnerInput};
+
+    let (sub_name, sub_m) = m
+        .subcommand()
+        .ok_or_else(|| io::Error::other("missing pr-owner subcommand"))?;
+    match sub_name {
+        "set" => {
+            let input = PrOwnerInput {
+                pr: req_i64(sub_m, "pr")?,
+                owner: req_str(sub_m, "owner")?.to_owned(),
+                host: sub_m.get_one::<String>("host").cloned(),
+                session_id: sub_m.get_one::<String>("session").cloned(),
+                note: sub_m.get_one::<String>("note").cloned(),
+            };
+            let reply = ledger_bus::pr_owner_set(db_path, &input).await;
+            if !reply.succeeded() {
+                return Ok(reply);
+            }
+            let Some(export_path) = sub_m.get_one::<String>("export") else {
+                return Ok(reply);
+            };
+            let lock = sub_m.get_one::<String>("lock-file").map(Path::new);
+            let export_reply =
+                ledger_bus::export_pr_owners_tsv_atomic(db_path, export_path, lock).await;
+            Ok(attach_export_reply(reply, export_reply))
+        }
+        "get" => Ok(ledger_bus::pr_owner_get(db_path, req_i64(sub_m, "pr")?).await),
+        "ls" => Ok(ledger_bus::pr_owner_list(db_path).await),
+        "export" => {
+            let path = req_str(sub_m, "path")?;
+            let lock = sub_m.get_one::<String>("lock-file").map(Path::new);
+            Ok(ledger_bus::export_pr_owners_tsv_atomic(db_path, path, lock).await)
+        }
+        other => Err(io::Error::other(format!(
+            "unknown pr-owner subcommand: {other}"
+        ))),
+    }
+}
+
+async fn run_train(db_path: &str, m: &ArgMatches) -> io::Result<coord_intake::Reply> {
+    use coord_intake::ledger_bus::{self, TrainInput};
+
+    let (sub_name, sub_m) = m
+        .subcommand()
+        .ok_or_else(|| io::Error::other("missing train subcommand"))?;
+    match sub_name {
+        "ls" => Ok(ledger_bus::train_list(db_path).await),
+        "enqueue" => {
+            let input = TrainInput {
+                pr: req_i64(sub_m, "pr")?,
+                by: sub_m.get_one::<String>("by").cloned(),
+                note: sub_m.get_one::<String>("note").cloned(),
+            };
+            Ok(ledger_bus::train_enqueue(db_path, &input).await)
+        }
+        "drop" => {
+            let input = TrainInput {
+                pr: req_i64(sub_m, "pr")?,
+                by: sub_m.get_one::<String>("by").cloned(),
+                note: sub_m.get_one::<String>("note").cloned(),
+            };
+            Ok(ledger_bus::train_drop(db_path, &input).await)
+        }
+        "wait" | "go" | "running" | "merged" | "failed" => {
+            let pr = req_i64(sub_m, "pr")?;
+            let by = sub_m.get_one::<String>("by").map(String::as_str);
+            let note = sub_m.get_one::<String>("note").map(String::as_str);
+            Ok(ledger_bus::train_set_state(db_path, pr, sub_name, by, note, now()?).await)
+        }
+        other => Err(io::Error::other(format!(
+            "unknown train subcommand: {other}"
+        ))),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::ffi::OsString;
@@ -993,6 +1303,78 @@ mod tests {
             &["oq", "ls", "--all"],
             &["followup", "link", "W1", "message/1", "summary"],
             &["staff-copy", "set", "W1", "--title", "T", "--update", "U"],
+            &[
+                "ledger",
+                "append",
+                "W3024->main",
+                "ACK",
+                "done",
+                "--pr",
+                "3024",
+            ],
+            &["ledger", "tail", "--limit", "20", "--to", "main"],
+            &[
+                "ledger",
+                "verdict",
+                "--pr",
+                "3024",
+                "--head-sha",
+                "abc12345",
+            ],
+            &[
+                "ledger",
+                "find",
+                "--pr",
+                "3024",
+                "--verdict",
+                "--head-sha",
+                "abc12345",
+            ],
+            &[
+                "ledger",
+                "import",
+                "/tmp/waiting.tsv",
+                "--source",
+                "waiting.tsv",
+            ],
+            &[
+                "ledger",
+                "export",
+                "/tmp/waiting.tsv",
+                "--limit",
+                "50",
+                "--lock-file",
+                "/tmp/coord.lock",
+            ],
+            &[
+                "pr-owner",
+                "set",
+                "3024",
+                "W3024",
+                "--host",
+                "pat-dev2",
+                "--session",
+                "s1",
+            ],
+            &["pr-owner", "get", "3024"],
+            &["pr-owner", "ls"],
+            &[
+                "pr-owner",
+                "export",
+                "/tmp/pr-owners.tsv",
+                "--lock-file",
+                "/tmp/coord.lock",
+            ],
+            &[
+                "train", "enqueue", "3024", "--by", "main", "--note", "ready",
+            ],
+            &["train", "wait", "3024"],
+            &["train", "go", "3024"],
+            &["train", "running", "3024"],
+            &["train", "merged", "3024"],
+            &["train", "failed", "3024"],
+            &["train", "drop", "3024"],
+            &["train", "ls"],
             &["gh-deployed", "org/repo", "abc1234"],
             &["feedback", "seen", "latest"],
             &["mcp", "--coordinator", "main"],
@@ -1089,6 +1471,9 @@ mod tests {
             "backup",
             "serve-staff",
             "staff-copy",
+            "ledger",
+            "pr-owner",
+            "train",
             "feedback",
             "dispatch",
             "admin",

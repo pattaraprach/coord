@@ -8,10 +8,13 @@ This fixes the race seen at 14:42:54Z: `rsh-pr` enqueue for #3024 reported "no r
 
 | Piece | File |
 |---|---|
-| Tables `ledger_entries`, `pr_owners`, `train_queue`, `owner_holds` (schema version 18) | `crates/intake/migrations/0018_ledger_bus.sql` |
-| Engine: add, tail, review verdict, `waiting.tsv` import and atomic export, PR owners, dev-stack take/free/list, train, owner holds | `crates/intake/src/execution/ledger_bus.rs`, exported as `coord_intake::ledger_bus` |
-| Bearer-token HTTP router for `/api/bus/*` | `src/bus_api.rs` (compiled and tested by `tests/bus_api.rs`; not yet served) |
-| Engine tests | `crates/intake/tests/ledger_bus.rs` |
+| Tables `ledger_entries`, `pr_owners`, `train_queue`, `owner_holds` (schema version 18 + 20) | `crates/intake/migrations/0018_ledger_bus.sql`, `crates/intake/migrations/0020_train_states.sql` |
+| Engine: add, tail, `review_verdict.py`-parity verdict, streaming/incremental `waiting.tsv` import, `coord.lock`-guarded atomic `waiting.tsv` & `pr-owners.tsv` export, PR owners, dev-stack take/free/list, train state transitions, owner holds | `crates/intake/src/execution/ledger_bus.rs`, exported as `coord_intake::ledger_bus` |
+| Watch-loop incremental `waiting.tsv` + sibling `accounting/waiting.tsv` import | `crates/intake/src/execution/monitor_loop.rs` |
+| Bearer-token HTTP router for `/api/bus/*` (including `/api/bus/train/state`) | `src/bus_api.rs` |
+| `/api/train` SQLite projection with legacy file fallback | `src/owner/train.rs` |
+| CLI verbs: `coord ledger`, `coord pr-owner`, `coord train` | `src/main.rs` |
+| Engine & CLI/HTTP tests | `crates/intake/tests/ledger_bus.rs`, `tests/bus_api.rs` |
 | Single-writer rules for the new tables | `crates/intake/tests/ownership.rs` |
 
 Dev-stack slots stay in the existing `stack_slots` table. The ledger writes them only through `workflow_store`, the table's single owner.
@@ -22,9 +25,34 @@ Dev-stack slots stay in the existing `stack_slots` table. The ledger writes them
 - **Retry-safe without merging messages.** A client that may retry sends a `request_id`. A repeat returns the stored row with `"inserted": false` and its projection is not applied again. Reusing a `request_id` for a different message gets `409`. Without a `request_id`, every call is a new row, even with the same wording, as the [recovery contract](architecture/current/recovery.md#capture-before-acknowledgement) requires.
 - **Idempotent import.** Each row's hash covers the exported columns plus the row's position among rows with identical content. Re-importing the same file, an export of the ledger, or a legacy file written alongside the bus adds only lines the ledger does not already hold. Two identical lines stay two rows.
 - **Stack takes respect capacity.** `STACK-TAKEN` asks for the slot. When the host is already full, the worker is queued instead of double-holding; the reply's `effect.stack[].granted` says which happened. `STACK-FREE` releases the slot and grants the next waiter, bug-first.
-- **Train enqueue respects holds.** `train_enqueue` refuses with `409 conflict` while the PR has an owner hold. A PR already queued or running keeps its place. A dropped PR rejoins at the end.
-- **Review verdicts.** Only rows whose status is exactly `VERDICT` count. The decision is the first `APPROVE` or `CHANGES` before `": "`; the SHA is the first 8–40 character lower-case hex word there. The newest matching row wins. With `head_sha`, only verdicts naming that commit count (either SHA may be a prefix of the other); `latest` still reports the newest verdict for any commit.
-- **Export never truncates.** The export writes a sibling temporary file, syncs it, renames it over the target and syncs the directory. It refuses to write while the ledger is empty or uninitialised, so a missed import cannot wipe the legacy file.
+- **Train state transitions & holds.** `train_set_state` supports `queued` (`enqueue`/`go`), `waiting` (`wait`), `running`, `merged`, `failed`, and `dropped` (`drop`). `queued` and `running` refuse with `409 conflict` while the PR has an owner hold; `waiting` is allowed while held. A PR already active keeps its place; a dropped or terminal PR rejoins at the end.
+- **Review verdicts (`review_verdict.py` parity).** Accepts `VERDICT` from any sender and `REVIEW` from `R<digit>*` senders. Matches a PR when sender matches `R<pr>[a-z0-9]*` or body starts with `(?:(?:APPROVE|CHANGES)\s+)?#<pr>\b` (skipping a different leading `#<other_pr>` unless a multi-PR `;`-separated segment mentions `#<pr>`). Parses `\b(APPROVE|CHANGES)\b` and short `#<pr> A` before `": "`, and extracts 8–40 char lower-case hex SHAs from `at <sha>`, `@<sha>`, `<APPROVE|CHANGES|#pr A> <sha>`, or `#<pr> <sha>`. Returns `verdict`, `sha`, `from_agent`, `ts`, `text`, `entry`, and `latest`. With `head_sha`, only verdicts matching that prefix decide `verdict`; `latest` still shows the newest verdict for any commit.
+- **Exclusive `coord.lock`-guarded atomic exports.** `export_waiting_tsv_atomic` and `export_pr_owners_tsv_atomic` accept an optional `lock_path` and acquire an exclusive OS advisory lock (`File::lock()`, compatible with Python `fcntl.flock(LOCK_EX)` used by `~/coord/bin/lock`) before writing a sibling temporary file, syncing it, renaming over the target, and syncing the directory. `waiting.tsv` export refuses to write while the ledger is empty or uninitialised.
+- **Fast incremental `waiting.tsv` import.** `import_waiting_tsv_incremental` tracks `(dev, ino, byte_offset)` in process. On first run or after a replace/rebase (inode change or shorter file), it streams line-by-line in 1,000-row batches; on unchanged watch cycles it returns `skipped_unchanged: true` in `< 0.1 ms`; on appends it seeks directly to `byte_offset` and imports only the newly appended lines. `monitor_loop.rs` runs this every cycle for `waiting.tsv` and sibling `accounting/waiting.tsv` (when present), reporting `"ledger_import"` in the cycle summary JSON.
+
+## CLI verbs
+
+Every command uses `COORD_DB` / `COORD_DATA_DIR` / `/var/lib/coord/coord.sqlite` automatically when `DB` is omitted:
+
+```sh
+# Ledger
+coord ledger append FROM->TO STATUS TEXT [--pr N] [--request-id ID] [--export PATH] [--lock-file LOCK]
+coord ledger tail [--limit N] [--since-id ID] [--from A] [--to A] [--status S] [--pr N] [--contains Q]
+coord ledger verdict --pr N [--head-sha SHA]
+coord ledger find --pr N [--verdict] [--head-sha SHA]
+coord ledger import PATH [--source NAME]
+coord ledger export PATH [--limit N] [--lock-file LOCK]
+
+# PR owners
+coord pr-owner set PR OWNER [--host H] [--session S] [--note N] [--export PATH] [--lock-file LOCK]
+coord pr-owner get PR
+coord pr-owner ls
+coord pr-owner export PATH [--lock-file LOCK]
+
+# Merge train
+coord train enqueue|wait|go|running|merged|failed|drop PR [--by WHO] [--note N]
+coord train ls
+```
 
 ## Wiring (after Wave 1 merges)
 
@@ -83,7 +111,7 @@ bus -X DELETE "$COORD_BUS_URL/api/bus/holds/3024"
 | `GET` / `POST /api/bus/pr-owners`, `DELETE /api/bus/pr-owners/{pr}` | `pr`, `owner`, optional `host`, `session_id`, `note` | `pr_owner_list` / `pr_owner_set` / `pr_owner_remove` |
 | `GET /api/bus/stack` | optional `host` | `stack_list` |
 | `POST /api/bus/stack/take`, `POST /api/bus/stack/free` | `host`, `worker`, optional `pr`, `priority`, `note` | `stack_take` / `stack_free` |
-| `GET /api/bus/train`, `POST /api/bus/train/enqueue`, `POST /api/bus/train/drop` | `pr`, optional `by`, `note` | `train_list` / `train_enqueue` / `train_drop` |
+| `GET /api/bus/train`, `POST /api/bus/train/enqueue`, `POST /api/bus/train/state`, `POST /api/bus/train/drop` | `pr`, `state` (for `/state`), optional `by`, `note` | `train_list` / `train_enqueue` / `train_set_state` / `train_drop` |
 | `GET` / `POST /api/bus/holds`, `DELETE /api/bus/holds/{pr}` | `pr`, optional `reason`, `held_by` | `owner_hold_list` / `owner_hold_set` / `owner_hold_clear` |
 
 Errors are JSON `{"error", "message"}`: `400` invalid input, `401` bad token, `404` not found, `409` conflict (owner hold, reused `request_id`), `500` storage error. `ledger_tail` without `since_id` returns the newest `limit` rows, oldest first. With `since_id` it pages forward; poll with the returned `next_since_id`.
@@ -92,26 +120,28 @@ Errors are JSON `{"error", "message"}`: `400` invalid input, `401` bad token, `4
 
 The order keeps every legacy reader working at each step. Each step can be rolled back on its own.
 
-1. **Deploy.** Merge, apply the wiring, deploy to the VPS and set `COORD_BUS_TOKEN`. Migration 0018 runs the first time a writer opens the database.
-2. **Expose import and export.** `import_waiting_tsv` and `export_waiting_tsv_atomic` read and write files on the server, so they are deliberately not HTTP routes. Add two CLI verbs that call them, either `coord-feedback ledger-import PATH` / `ledger-export PATH [LIMIT]` (an intake-only change in `crates/intake/src/execution/feedback.rs`) or a `coord <db> bus …` subcommand in `src/main.rs`. *Planned; not in this branch.*
-3. **Import history.** Pause `bin/sync` and the ledger writers, import `~/coord/waiting.tsv`, and check that `inserted + duplicates == parsed`. Re-running is safe. The import also seeds `pr_owners` from the newest `PR-OWNER` row per PR. Run `coord-feedback stack-seed ~/coord/waiting.tsv` once so `stack_slots` matches the history.
-4. **Move readers.** Point `review_verdict.py` at `GET /api/bus/review-verdict?pr=N&head_sha=SHA`, mapping `verdict` (`APPROVE`, `CHANGES`, `NONE`) to its current output. This step alone removes the 14:42:54Z failure, because the verdict no longer depends on a file `bin/sync` can rewrite.
-5. **Move writers.**
-   - `ledger.sh` → `POST /api/bus/ledger` with the same `from->to`, status and text.
-   - `pr-owner-relay.sh` → `POST /api/bus/pr-owners`, which also writes the `PR-OWNER` ledger row.
-   - `train-queue-write.sh` → `POST /api/bus/train/enqueue` and `/train/drop`.
+1. **Deploy.** Merge, deploy to the VPS, and set `COORD_BUS_TOKEN`. Migrations 0018 and 0020 run automatically the first time a writer opens the database.
+2. **Phase 2a — Initial import & continuous incremental sync.** Seed the SQLite ledger from the live TSV files while workers still write `waiting.tsv` via `bin/lock printf`:
+   ```sh
+   coord ledger import ~/coord/waiting.tsv --source waiting.tsv
+   coord ledger import ~/coord/accounting/waiting.tsv --source accounting/waiting.tsv
+   ```
+   Check that `inserted + duplicates == parsed`. Re-running is safe. Start `coord run` / `coord watch` with `--waiting-tsv ~/coord/waiting.tsv` (or `COORD_WAITING_TSV=~/coord/waiting.tsv`) so every 60s cycle incrementally imports newly appended rows from both `waiting.tsv` and sibling `accounting/waiting.tsv` in `< 5 ms`. Run `coord-feedback stack-seed ~/coord/waiting.tsv` once so `stack_slots` matches history.
+3. **Move readers.** Point `review_verdict.py` at `coord ledger verdict --pr N --head-sha SHA` or `GET /api/bus/review-verdict?pr=N&head_sha=SHA`, mapping `verdict` (`APPROVE`, `CHANGES`, `NONE`) to its current output. This removes the 14:42:54Z rebase race immediately.
+4. **Move writers (with `coord.lock`-guarded mirror export).**
+   - `ledger.sh` → `coord ledger append FROM->TO STATUS TEXT --export ~/coord/waiting.tsv --lock-file "$(git -C ~/coord rev-parse --git-common-dir)/coord.lock"` (or `POST /api/bus/ledger` from remote workers).
+   - `pr-owner-relay.sh` → `coord pr-owner set PR OWNER --host H --session S --note N --export ~/coord/pr-owners.tsv --lock-file "$(git -C ~/coord rev-parse --git-common-dir)/coord.lock"` (or `POST /api/bus/pr-owners`).
+   - `train-queue-write.sh` → `coord train enqueue|wait|go|running|merged|failed|drop PR` or `POST /api/bus/train/state`.
    - Owner holds (`merge-held.txt`) → `/api/bus/holds`.
    - Dev-stack `STACK-*` lines → `/api/bus/stack/take` and `/stack/free`, or keep posting them as ledger rows.
-6. **Regenerate the legacy file.** For readers still on files (`coord _ check-rules --waiting-tsv`, the monitor relay copy), export `waiting.tsv` after writes or every minute. Then take `waiting.tsv` out of `bin/sync`'s git tracking so nothing rebases it.
-7. **Move the train view.** `GET /api/train` (`src/owner/train.rs`) still reads `merge-train.txt` and `merge-held.txt`. Switch it to `train_list` once `train-queue-write.sh` writes the bus. *Planned.*
+5. **Phase 2c — Train view.** `GET /api/train` (`src/owner/train.rs`) automatically projects `train_queue` and `owner_holds` from `coord.sqlite` as soon as either table has active rows, and falls back to `merge-train.txt` / `merge-held.txt` / `migration-line.txt` when both SQLite tables are empty.
+6. **Retire git sync on `waiting.tsv`.** Once all writers use the SQLite bus + locked atomic export, remove `waiting.tsv` from `bin/sync`'s git tracking so nothing rebases it.
 
-**Rollback.** Point writers back at the file. The database keeps every row it received. Importing the file again later only adds the rows written during the rollback.
+**Rollback.** Point writers back at the file. The database keeps every row it received. Incremental watch-loop import (or `coord ledger import`) adds any rows written during the rollback without duplicating history.
 
 ## Known limits
 
-- A verdict row counts for one PR: the `pr` field, or the first `#N` in the text. A multi-PR line such as `APPROVE #3001 abc12345; APPROVE #3002 def67890` counts only for #3001. Post one row per PR.
-- The short `#N A` approval form and malformed status columns such as `VERDICT APPROVE` are not read as verdicts. `check-rules` already flags those lines.
+- Malformed status columns such as `VERDICT APPROVE` are not read as verdicts. `check-rules` already flags those lines.
 - Timestamps are stored to the second. Imported timestamps with fractions are truncated.
 - `pr_owner_set`, `stack_take` and `stack_free` take no `request_id`. A retried call adds a second row, but the projections are idempotent: the same owner, a slot already held, or a slot already free.
-- `PR-OWNER` names the sender as owner. To record a different owner, use `POST /api/bus/pr-owners`.
-- The train has no route yet for moving a PR to `running` or `merged`. Add one before the merge runner moves onto the bus.
+- `PR-OWNER` names the sender as owner. To record a different owner, use `coord pr-owner set` or `POST /api/bus/pr-owners`.

@@ -24,6 +24,7 @@ use super::{
     feedback::dropped_work_check,
     github_transport::{GhCliClient, GitHubClient, sync_github_workboard_inner},
     host_observer::{FleetObserverConfig, parse_observed_playbooks, run_observe_fleet},
+    ledger_bus,
     legacy_import::{self, LegacySyncMode, LiveFleetAgents},
     tracker, workflow_cli, workflow_store,
 };
@@ -370,13 +371,12 @@ async fn run_watch_cycle_inner<C: GitHubClient>(
     let dropped_work =
         evaluate_watch_dropped_work(&config.db_path, &repo, effective_monitor_path, now_secs).await;
 
-    let (ledger_checks, ledger_findings) = match config.waiting_tsv_path.as_deref() {
-        Some(path) => {
-            let (summary, findings) = evaluate_optional_ledger_checks(path, now_secs);
-            (Some(summary), findings)
-        }
-        None => (None, Vec::new()),
-    };
+    let (ledger_import, ledger_checks, ledger_findings) = evaluate_watch_ledger(
+        &config.db_path,
+        config.waiting_tsv_path.as_deref(),
+        now_secs,
+    )
+    .await;
 
     let digest = publish_watch_digest(
         &config.db_path,
@@ -419,6 +419,7 @@ async fn run_watch_cycle_inner<C: GitHubClient>(
         "ci_health": ci_health,
         "rust_fleet": rust_fleet,
         "dropped_work": dropped_work,
+        "ledger_import": ledger_import,
         "ledger_checks": ledger_checks,
         "digest": digest,
         "digest_delivery": digest_delivery,
@@ -734,6 +735,66 @@ fn evaluate_optional_ci_health(path: &str, now_secs: i64) -> Value {
             "error": format!("cannot read monitor snapshot: {err}")
         }),
     }
+}
+
+async fn evaluate_watch_ledger(
+    db_path: &str,
+    waiting_tsv_path: Option<&str>,
+    now_secs: i64,
+) -> (Option<Value>, Option<Value>, Vec<Value>) {
+    let ledger_import = import_optional_ledgers(db_path, waiting_tsv_path).await;
+    let (ledger_checks, ledger_findings) = match waiting_tsv_path {
+        Some(path) => {
+            let (summary, findings) = evaluate_optional_ledger_checks(path, now_secs);
+            (Some(summary), findings)
+        }
+        None => (None, Vec::new()),
+    };
+    (ledger_import, ledger_checks, ledger_findings)
+}
+
+async fn import_optional_ledgers(db_path: &str, waiting_tsv_path: Option<&str>) -> Option<Value> {
+    let primary_path = waiting_tsv_path.map(str::trim).filter(|p| !p.is_empty())?;
+    let primary_reply =
+        ledger_bus::import_waiting_tsv_incremental(db_path, primary_path, "waiting.tsv").await;
+    let primary_val = serde_json::from_str::<Value>(primary_reply.json())
+        .unwrap_or_else(|_| json!({ "error": "invalid ledger import response" }));
+    let mut total_inserted = primary_val["inserted"].as_u64().unwrap_or(0);
+    let mut all_unchanged =
+        primary_reply.succeeded() && primary_val["skipped_unchanged"].as_bool().unwrap_or(false);
+
+    let sibling = Path::new(primary_path)
+        .parent()
+        .map(|dir| dir.join("accounting").join("waiting.tsv"))
+        .filter(|p| p.is_file());
+    let accounting_val = if let Some(sibling_path) = sibling {
+        let sibling_str = sibling_path.to_string_lossy();
+        let reply = ledger_bus::import_waiting_tsv_incremental(
+            db_path,
+            &sibling_str,
+            "accounting/waiting.tsv",
+        )
+        .await;
+        let parsed = serde_json::from_str::<Value>(reply.json())
+            .unwrap_or_else(|_| json!({ "error": "invalid accounting ledger import response" }));
+        total_inserted = total_inserted.saturating_add(parsed["inserted"].as_u64().unwrap_or(0));
+        all_unchanged = all_unchanged
+            && reply.succeeded()
+            && parsed["skipped_unchanged"].as_bool().unwrap_or(false);
+        Some(parsed)
+    } else {
+        None
+    };
+
+    let mut summary = json!({
+        "waiting_tsv": primary_val,
+        "inserted": total_inserted,
+        "skipped_unchanged": all_unchanged,
+    });
+    if let Some(acct) = accounting_val {
+        summary["accounting"] = acct;
+    }
+    Some(summary)
 }
 
 fn evaluate_optional_ledger_checks(path: &str, now_secs: i64) -> (Value, Vec<Value>) {
