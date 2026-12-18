@@ -18,6 +18,8 @@ use crate::{
     error::{AppError, CommandReply},
 };
 
+use super::legacy_import::{self, MonitorSnapshotLoad};
+
 #[derive(Deserialize)]
 struct MonitorOrCiInput {
     #[serde(default)]
@@ -258,8 +260,62 @@ pub fn check_rules(input: &str, now_secs: i64) -> Reply {
     evaluate_rules(input, now_secs).into()
 }
 
+/// Load a monitor snapshot via [`legacy_import::load_monitor_snapshot`] and evaluate CI health.
+pub(super) fn load_monitor_and_ci_health(
+    db_path: Option<&str>,
+    monitor_json_path: Option<&str>,
+    now_secs: i64,
+) -> Result<(Value, Value), AppError> {
+    let doc = match legacy_import::load_monitor_snapshot(db_path, monitor_json_path) {
+        MonitorSnapshotLoad::Loaded(val) => val,
+        MonitorSnapshotLoad::Absent => {
+            return Err(AppError::Io(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "monitor snapshot not found",
+            )));
+        }
+        MonitorSnapshotLoad::Corrupt => {
+            return Err(AppError::Invalid(
+                "monitor snapshot is unreadable or corrupt JSON".into(),
+            ));
+        }
+    };
+    let health = ci_health_from_snapshot(&doc, now_secs)?;
+    Ok((doc, health))
+}
+
+/// Evaluate CI health directly from an already-loaded monitor JSON [`Value`].
+pub(super) fn ci_health_from_snapshot(doc: &Value, now_secs: i64) -> Result<Value, AppError> {
+    let parsed: MonitorOrCiInput = serde_json::from_value(doc.clone())?;
+    evaluate_ci_health_parsed(parsed, now_secs)
+}
+
+/// Evaluate active-scope ledger verdict and SLA checks directly over `SQLite` `LedgerRow`s.
+pub(super) fn evaluate_ledger_rows_checks(
+    ledger: &[coord_domain::LedgerRow],
+    now_secs: i64,
+) -> Result<Value, AppError> {
+    let (scope_label, scope, effective_since) =
+        resolve_ledger_scope(None, None, None, ledger, now_secs)?;
+    let mut findings = check_ledger_verdicts_scoped(ledger, &scope);
+    findings.extend(check_sla_stalls_scoped(ledger, &[], &[], now_secs, &scope));
+    let finding_json: Vec<Value> = findings.iter().map(finding_to_json).collect();
+    Ok(json!({
+        "scope": scope_label,
+        "since_secs": effective_since,
+        "parsed_ledger_rows": ledger.len(),
+        "count": finding_json.len(),
+        "findings": finding_json
+    }))
+}
+
 fn evaluate_ci_health(input: &str, now_secs: i64) -> Result<CommandReply, AppError> {
     let parsed: MonitorOrCiInput = serde_json::from_str(input)?;
+    let response = evaluate_ci_health_parsed(parsed, now_secs)?;
+    CommandReply::ok(&response)
+}
+
+fn evaluate_ci_health_parsed(parsed: MonitorOrCiInput, now_secs: i64) -> Result<Value, AppError> {
     let (monitor_at, raw_hosts, raw_history) = if let Some(ci) = parsed.ci {
         (ci.at, ci.hosts, ci.history)
     } else if let Some(hosts) = parsed.hosts {
@@ -358,7 +414,7 @@ fn evaluate_ci_health(input: &str, now_secs: i64) -> Result<CommandReply, AppErr
         response["unified_admissible"] = json!(admissible_aliases);
         response["unified_hosts"] = json!(unified_hosts);
     }
-    CommandReply::ok(&response)
+    Ok(response)
 }
 
 fn build_unified_admission(

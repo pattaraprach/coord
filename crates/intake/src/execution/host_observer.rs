@@ -69,7 +69,7 @@ if shutil.which("paseo"):
     except (ValueError,subprocess.SubprocessError,OSError): pass
 print(json.dumps([disk,permits]))' || echo unknown"#;
 
-const PLAYBOOK_PROBE: &str = r##"
+const PLAYBOOK_PROBE: &str = r#"
 python3 -c '
 from datetime import datetime
 import glob,json,os
@@ -99,18 +99,6 @@ def run_ts(d,steps,path):
     if cands: return max(cands)
     try: return int(os.path.getmtime(path))
     except OSError: return None
-owners={}
-op=os.path.expanduser("~/coord/pr-owners.tsv")
-if os.path.exists(op):
-    try:
-        with open(op) as f:
-            for ln in f:
-                cols=ln.rstrip("\r\n").split("\t")
-                if len(cols)>=2:
-                    pk=cols[0].strip().lstrip("#")
-                    if pk.isdigit():
-                        owners[pk]=(cols[1].strip(),cols[2].strip() if len(cols)>=3 else "")
-    except OSError: pass
 out=[]
 for p in sorted(glob.glob(root+"/*.json"))[-20:]:
     try:
@@ -160,20 +148,10 @@ for p in sorted(glob.glob(root+"/*.json"))[-20:]:
             if isinstance(g,dict): wq=str(g.get("prompt") or g.get("reason") or g.get("step") or "")[:160]
         worker=str(inp.get("worker") or "")
         task_id=str(inp.get("task_id") or inp.get("task") or "").strip()
-        pr_s=str(inp.get("pr") or "").strip().lstrip("#")
         ts=run_ts(d,steps,p)
-        if st=="failed" and pr_s in owners:
-            oid,desc=owners[pr_s]
-            if len(oid)>=6 and oid.upper() not in ("HOLD","PARK","LINE") and all(c.isalnum() or c in "-_" for c in oid):
-                first=(desc.split() or [""])[0]
-                worker=(first+" ("+oid+")") if first else oid
-                st="running"
-                cur="implement"
-                fail_cls=""
-                ts=None
         out.append({"run_id":d.get("id",""),"playbook":pb,"worker":worker,"task_id":task_id,"pr":str(inp.get("pr") or ""),"status":st,"step":cur,"sha":sha,"provider":prov,"model":mod,"wq":wq,"fail":fail_cls,"ev":p,"updated_at":ts})
     except Exception: pass
-print(json.dumps(out))' || echo '[]'"##;
+print(json.dumps(out))' || echo '[]'"#;
 
 /// Observed Paseo playbook run paired with its optional real source timestamp (Unix seconds).
 #[derive(Debug, Clone, PartialEq, Eq)]

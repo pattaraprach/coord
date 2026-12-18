@@ -4,7 +4,9 @@ use std::fs;
 
 use coord_domain::{FetchedClosedPr, FetchedOpenPr};
 use coord_intake::{
-    CommitInclusion, GitHubClient, WatchConfig, WatchMode, run_watch_cycle_with_client,
+    CommitInclusion, GitHubClient, WatchConfig, WatchMode,
+    ledger_bus::{self, PrOwnerInput},
+    run_watch_cycle_with_client,
 };
 use serde_json::{Value, json};
 use sqlx::Connection as _;
@@ -633,32 +635,6 @@ async fn stack_seed_avoids_predecessor_pr_and_dedups_multi_host_waiter_and_clear
     assert_eq!(either[0]["priority"], "normal");
 }
 
-struct EnvVarGuard {
-    key: &'static str,
-    prior: Option<String>,
-}
-
-impl EnvVarGuard {
-    fn set(key: &'static str, val: &str) -> Self {
-        let prior = std::env::var(key).ok();
-        // SAFETY: only this test in this binary sets COORD_PR_OWNERS_TSV, and Drop restores it.
-        unsafe { std::env::set_var(key, val) };
-        Self { key, prior }
-    }
-}
-
-impl Drop for EnvVarGuard {
-    fn drop(&mut self) {
-        if let Some(ref prev) = self.prior {
-            // SAFETY: restores COORD_PR_OWNERS_TSV to its previous value after the test ends.
-            unsafe { std::env::set_var(self.key, prev) };
-        } else {
-            // SAFETY: removes the test-only COORD_PR_OWNERS_TSV override after the test ends.
-            unsafe { std::env::remove_var(self.key) };
-        }
-    }
-}
-
 async fn insert_failed_playbook_run(db: &str, run_id: &str, pr_number: i64, now: i64) {
     let mut conn = sqlx::SqliteConnection::connect(&format!("sqlite://{db}"))
         .await
@@ -704,15 +680,30 @@ async fn failed_playbook_run_yields_to_live_pr_owner_in_playbooks_and_pass_brief
     insert_failed_playbook_run(db, "run_584e98", 2926, now - 120).await;
     insert_failed_playbook_run(db, "run_hold99", 2999, now - 120).await;
 
-    let owners_path = dir.path().join("pr-owners.tsv");
-    fs::write(
-        &owners_path,
-        "2926\tHOLD\told hold\t2026-12-17T06:50:00Z\n\
-         2926\t1fad9be7\tWMAIL3 implementer pat-dev: push 30d1f45a\t2026-12-17T07:00:24Z\n\
-         2999\tHOLD\towner hold\t2026-12-17T07:01:00Z\n",
+    let set_live = ledger_bus::pr_owner_set(
+        db,
+        &PrOwnerInput {
+            pr: 2926,
+            owner: "WMAIL3".to_owned(),
+            host: Some("pat-dev-ts".to_owned()),
+            session_id: Some("1fad9be7".to_owned()),
+            note: Some("WMAIL3 implementer pat-dev: push 30d1f45a".to_owned()),
+        },
     )
-    .unwrap();
-    let _guard = EnvVarGuard::set("COORD_PR_OWNERS_TSV", owners_path.to_str().unwrap());
+    .await;
+    assert!(set_live.succeeded(), "{}", set_live.json());
+    let set_hold = ledger_bus::pr_owner_set(
+        db,
+        &PrOwnerInput {
+            pr: 2999,
+            owner: "HOLD".to_owned(),
+            host: None,
+            session_id: None,
+            note: Some("owner hold".to_owned()),
+        },
+    )
+    .await;
+    assert!(set_hold.succeeded(), "{}", set_hold.json());
 
     let mon = dir.path().join("monitor.json");
     fs::write(

@@ -382,7 +382,8 @@ async fn run_watch_cycle_inner<C: GitHubClient>(
             .and(output_targets.primary.as_deref())
     });
 
-    let ci_health = effective_monitor_path.map(|path| evaluate_optional_ci_health(path, now_secs));
+    let ci_health = effective_monitor_path
+        .map(|path| evaluate_optional_ci_health(&config.db_path, path, now_secs));
 
     let dropped_work =
         evaluate_watch_dropped_work(&config.db_path, &repo, effective_monitor_path, now_secs).await;
@@ -1078,16 +1079,12 @@ async fn run_staff_snapshot_refresh_loop_with_hook<Clock, Hook>(
     }
 }
 
-fn evaluate_optional_ci_health(path: &str, now_secs: i64) -> Value {
-    match fs::read_to_string(path) {
-        Ok(raw) => {
-            let reply = checks_cli::ci_health(&raw, now_secs);
-            serde_json::from_str(reply.json())
-                .unwrap_or_else(|_| json!({"error": "invalid ci-health json"}))
-        }
+fn evaluate_optional_ci_health(db_path: &str, path: &str, now_secs: i64) -> Value {
+    match checks_cli::load_monitor_and_ci_health(Some(db_path), Some(path), now_secs) {
+        Ok((_, health)) => health,
         Err(err) => json!({
             "liveness": "stopped",
-            "error": format!("cannot read monitor snapshot: {err}")
+            "error": format!("cannot read monitor snapshot: {}", err.message())
         }),
     }
 }
@@ -1099,15 +1096,22 @@ async fn evaluate_watch_ledger(
     now_secs: i64,
 ) -> (Option<Value>, Option<Value>, Vec<Value>) {
     let ledger_import = import_optional_ledgers(db_path, waiting_tsv_path).await;
-    let (ledger_checks, ledger_findings) = match waiting_tsv_path {
-        Some(path) => {
-            let closed_prs = load_closed_pr_numbers(db_path, repo).await;
-            let (summary, findings) = evaluate_optional_ledger_checks(path, &closed_prs, now_secs);
-            (Some(summary), findings)
-        }
-        None => (None, Vec::new()),
+    let rows = load_sqlite_ledger_rows(db_path).await;
+    if rows.is_empty() && waiting_tsv_path.is_none() {
+        return (ledger_import, None, Vec::new());
+    }
+    let closed_prs = load_closed_pr_numbers(db_path, repo).await;
+    let (summary, findings) = evaluate_sqlite_ledger_checks(&rows, &closed_prs, now_secs);
+    (ledger_import, Some(summary), findings)
+}
+
+async fn load_sqlite_ledger_rows(db_path: &str) -> Vec<coord_domain::LedgerRow> {
+    let Ok(mut conn) = db::open_reader(db_path).await else {
+        return Vec::new();
     };
-    (ledger_import, ledger_checks, ledger_findings)
+    workflow_cli::load_ledger_rows_from_sqlite(&mut conn)
+        .await
+        .unwrap_or_default()
 }
 
 async fn load_closed_pr_numbers(db_path: &str, project: &str) -> BTreeSet<u64> {
@@ -1221,17 +1225,13 @@ fn extract_verdict_pr_number(finding: &Value) -> Option<u64> {
     rest[..digits_len].parse::<u64>().ok().filter(|&n| n > 0)
 }
 
-fn evaluate_optional_ledger_checks(
-    path: &str,
+fn evaluate_sqlite_ledger_checks(
+    rows: &[coord_domain::LedgerRow],
     closed_prs: &BTreeSet<u64>,
     now_secs: i64,
 ) -> (Value, Vec<Value>) {
-    match fs::read_to_string(path) {
-        Ok(raw) => {
-            let payload = json!({ "waiting_tsv": raw }).to_string();
-            let reply = checks_cli::check_rules(&payload, now_secs);
-            let parsed: Value = serde_json::from_str(reply.json())
-                .unwrap_or_else(|_| json!({"error": "invalid rules json"}));
+    match checks_cli::evaluate_ledger_rows_checks(rows, now_secs) {
+        Ok(parsed) => {
             let verdict_findings: Vec<Value> = parsed["findings"]
                 .as_array()
                 .map(|items| {
@@ -1254,7 +1254,7 @@ fn evaluate_optional_ledger_checks(
             (summary, verdict_findings)
         }
         Err(err) => (
-            json!({ "error": format!("cannot read ledger: {err}") }),
+            json!({ "error": format!("cannot evaluate ledger: {}", err.message()) }),
             Vec::new(),
         ),
     }
@@ -1324,8 +1324,8 @@ async fn publish_watch_digest_tx(
     db::begin_immediate(&mut conn).await?;
     let res = async {
         let mut runs = workflow_store::load_active_playbook_runs(&mut conn).await?;
-        let live = legacy_import::load_live_fleet_agents(monitor_json_path);
-        workflow_cli::apply_live_pr_owner_yield(&mut runs, &live);
+        let live = legacy_import::load_live_fleet_agents(Some(db_path), monitor_json_path);
+        workflow_cli::apply_live_pr_owner_yield(&mut conn, &mut runs, &live).await;
         let items = collect_digest_items(
             legacy_items,
             ci_health,

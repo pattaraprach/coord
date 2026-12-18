@@ -1,4 +1,4 @@
-import { freshWorker, hostName, latestWorkers } from "@/lib/worker-activity";
+import { describeWorkers, freshWorker, hostName, latestWorkers, type RosterAgent } from "@/lib/worker-activity";
 import { WorkerIcon } from "./WorkerIcon";
 import { DetailDialog } from "./DetailDialog";
 import { Check, ChevronsUpDown, Maximize2, Server } from "lucide-react";
@@ -47,6 +47,19 @@ export function ProjectSwitcher({ workspace, interactive }: { workspace: Workspa
 }
 
 type Roster = NonNullable<NonNullable<Snapshot["operations"]>["workers"]>[number];
+
+function summarizeRoster(rows: Roster[], now: number) {
+  const freshOk = rows.filter((row) => row.status === "ok" && row.agents && freshWorker(row.at, now));
+  const rawAgents: RosterAgent[] = freshOk.flatMap((row) =>
+    (row.agents ?? []).map((agent) => ({ ...agent, host: row.host })),
+  );
+  const described = describeWorkers(rawAgents, []);
+  const running = described.filter((agent) => agent.status === "running");
+  const idle = described.filter((agent) => agent.status === "idle");
+  const other = described.filter((agent) => agent.status !== "running" && agent.status !== "idle");
+  return { running, idle, other, visible: [...running, ...other] };
+}
+
 function WorkerList({ row, now }: { row: Roster; now: number }) {
   const fresh = freshWorker(row.at, now);
   const reading = fresh ? row.health : undefined;
@@ -65,16 +78,14 @@ function WorkerList({ row, now }: { row: Roster; now: number }) {
       </p>
     );
   }
-  const agents = row.agents ?? [];
-  const idle = agents.filter((a) => a.status === "idle").length;
-  const visible = agents.filter((a) => a.status !== "idle");
+  const { running, idle, other, visible } = summarizeRoster([row], now);
   return (
     <div className="w-full space-y-1.5 pt-1 text-xs">
       <p className="flex flex-wrap items-center gap-1 text-muted-foreground">
-        {idle > 0 && <span className="mr-1.5 shrink-0 overflow-hidden"><WorkerIcon state="held" label="Idle" compact /></span>}
+        {idle.length > 0 && <span className="mr-1.5 shrink-0 overflow-hidden"><WorkerIcon state="held" label="Idle" compact /></span>}
         {disk}
         {disk && " · "}
-        {agents.filter((a) => a.status === "running").length} running · {idle} idle
+        {running.length} running · {idle.length} idle{other.length > 0 && ` · ${other.length} to check`}
         {reading &&
           (reading.permits === null
             ? " · Permissions unknown"
@@ -84,12 +95,12 @@ function WorkerList({ row, now }: { row: Roster; now: number }) {
       </p>
       {visible.map((a) => (
         <div key={a.id} className="flex items-center gap-2">
-          {a.status === "running" ? <WorkerIcon state="running" compact /> : <span className="size-2 rounded-full bg-attention"/>}
-          <b>{a.label ?? a.id.slice(0, 8)}</b>
+          {a.status === "running" ? <WorkerIcon state="running" label={a.phase} compact /> : <span className="size-2 rounded-full bg-attention"/>}
+          <b>{a.code || a.label || a.id.slice(0, 8)}</b>
           <span className="text-muted-foreground">
             {a.label && a.id.slice(0, 8)} {a.provider}
           </span>
-          <span className="ml-auto">{a.status}</span>
+          <span className="ml-auto">{a.phase}</span>
         </div>
       ))}
     </div>
@@ -129,9 +140,10 @@ export function Fleet({
     };
   });
   const current = hosts.flatMap(h => h.row && !h.expired ? [h.row] : []);
-  const agents = current.flatMap(w => w.status === "ok" ? w.agents ?? [] : []);
-  const running = agents.filter(a => a.status === "running").length;
-  const idle = agents.filter(a => a.status === "idle").length;
+  const { running, idle, other } = summarizeRoster(current, now);
+  const runningCount = running.length;
+  const idleCount = idle.length;
+  const otherCount = other.length;
   const pressure = current.filter(w => w.health?.lowDisk).length;
   const permits = current.reduce((sum, w) => sum + (w.health?.permits ?? 0), 0);
   const unknown = current.some(w => w.status !== "no-cli" && (w.status !== "ok" || !w.agents));
@@ -153,7 +165,9 @@ export function Fleet({
               ? `${stale} stale · capacity unknown`
               : monitoring
                 ? workers.length
-                  ? `${running} running · ${idle} idle` + (unknown ? " · partial" : "")
+                  ? `${runningCount} running · ${idleCount} idle`
+                    + (otherCount > 0 ? ` · ${otherCount} to check` : "")
+                    + (unknown ? " · partial" : "")
                   : hosts.length + " reporting · monitoring only"
                 : `${reserved} of ${slots} reserved`}
           </span>

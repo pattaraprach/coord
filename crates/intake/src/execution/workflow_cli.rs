@@ -10,18 +10,19 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::Stdio,
     time::Duration,
 };
 
 use coord_domain::{
-    EnqueueDecision, EnqueueGateInput, GateCheck, LaunchQueueState, LedgerTriageClass,
+    EnqueueDecision, EnqueueGateInput, GateCheck, LaunchQueueState, LedgerRow, LedgerTriageClass,
     OwnerHoldState, PassBriefRow, PlaybookRunSnapshot, StackPriority, check_playbook_runs,
     classify_ledger_row, format_compact_pass_brief, last_main_pass_secs, parse_waiting_tsv,
     replay_stack_slots_from_ledger,
 };
 use serde_json::{Value, json};
+use sqlx::Row as _;
 use tokio::{io::AsyncWriteExt as _, process::Command};
 
 use crate::{
@@ -31,16 +32,19 @@ use crate::{
 
 use super::{
     checks_cli,
-    legacy_import::{self, DEFAULT_PROJECT, LiveFleetAgents},
+    legacy_import::{self, LiveFleetAgents, MonitorSnapshotLoad},
     owner_work_store,
     workflow_store::{self, LaunchRetrySpec},
 };
+
+const MIN_LEDGER_SCHEMA_VERSION: i64 = 18;
 
 /// Resolve worker `NAME` (label or 6+ char UUID prefix) from live `monitor.json` and send a Paseo message.
 ///
 /// Refuses to wake an `idle` worker when its host fails unified `admit` (worker cap, heavy slots,
 /// CPU busy, RAM < 14, swap >= 50%, or CI pressure) unless `--force` is passed.
 pub(super) async fn feedback_send(
+    db_path: &str,
     rest: &[String],
     monitor_json_path: Option<&str>,
     now_secs: i64,
@@ -63,10 +67,18 @@ pub(super) async fn feedback_send(
     if words.is_empty() {
         return Err(AppError::Invalid("Message text must not be empty".into()));
     }
-    let path = monitor_json_path
-        .ok_or_else(|| AppError::Invalid("monitor snapshot path required".into()))?;
-    let raw = fs::read_to_string(path)?;
-    let matches = resolve_worker_matches(&raw, name)?;
+    let doc = match legacy_import::load_monitor_snapshot(Some(db_path), monitor_json_path) {
+        MonitorSnapshotLoad::Loaded(val) => val,
+        MonitorSnapshotLoad::Absent => {
+            return Err(AppError::Invalid("monitor snapshot path required".into()));
+        }
+        MonitorSnapshotLoad::Corrupt => {
+            return Err(AppError::Invalid(
+                "monitor snapshot is unreadable or corrupt JSON".into(),
+            ));
+        }
+    };
+    let matches = resolve_worker_matches(&doc, name);
     if matches.is_empty() {
         return Err(AppError::NotFound(format!(
             "worker not found in monitor snapshot: {name}"
@@ -92,7 +104,7 @@ pub(super) async fn feedback_send(
     if !force
         && target.status != "running"
         && target.status != "initializing"
-        && let Some(blockers) = check_wake_blockers(&raw, &target.host, now_secs)
+        && let Some(blockers) = check_wake_blockers(&doc, &target.host, now_secs)
     {
         return CommandReply::rejected(&json!({
             "allowed": false,
@@ -125,9 +137,8 @@ pub(super) async fn feedback_send(
     send_via_ssh(target, &message).await
 }
 
-fn check_wake_blockers(raw_monitor: &str, ssh_host: &str, now_secs: i64) -> Option<Vec<String>> {
-    let reply = checks_cli::ci_health(raw_monitor, now_secs);
-    let Ok(health) = serde_json::from_str::<Value>(reply.json()) else {
+fn check_wake_blockers(doc: &Value, ssh_host: &str, now_secs: i64) -> Option<Vec<String>> {
+    let Ok(health) = checks_cli::ci_health_from_snapshot(doc, now_secs) else {
         return Some(vec!["capacity status unavailable".to_owned()]);
     };
     if health.get("liveness").and_then(Value::as_str) != Some("live") {
@@ -219,10 +230,6 @@ fn home_subpath(parts: &[&str]) -> String {
         path.push(part);
     }
     path.to_string_lossy().into_owned()
-}
-
-fn default_waiting_tsv_path() -> String {
-    non_empty_env("COORD_WAITING_TSV").unwrap_or_else(|| home_subpath(&["coord", "waiting.tsv"]))
 }
 
 fn resolve_placement_launcher() -> String {
@@ -428,8 +435,7 @@ struct ResolvedWorker {
     status: String,
 }
 
-fn resolve_worker_matches(raw_monitor: &str, query: &str) -> Result<Vec<ResolvedWorker>, AppError> {
-    let doc: Value = serde_json::from_str(raw_monitor)?;
+fn resolve_worker_matches(doc: &Value, query: &str) -> Vec<ResolvedWorker> {
     let wanted = query.trim();
     let wanted_lower = wanted.to_ascii_lowercase();
     let mut out = Vec::new();
@@ -438,7 +444,7 @@ fn resolve_worker_matches(raw_monitor: &str, query: &str) -> Result<Vec<Resolved
         .and_then(|o| o.get("workers"))
         .and_then(Value::as_array)
     else {
-        return Ok(out);
+        return out;
     };
     for host_row in workers {
         let host = host_row.get("host").and_then(Value::as_str).unwrap_or("");
@@ -465,7 +471,7 @@ fn resolve_worker_matches(raw_monitor: &str, query: &str) -> Result<Vec<Resolved
             }
         }
     }
-    Ok(out)
+    out
 }
 
 /// Request a dev-stack slot on `HOST` (`stack-want HOST WORKER [TASK_ID] [--bug]`).
@@ -514,18 +520,69 @@ pub(super) async fn feedback_stack_free(
     finish_tx(&mut conn, res).await
 }
 
+/// Load canonical ledger rows from `SQLite` `ledger_entries` ordered oldest first.
+pub(super) async fn load_ledger_rows_from_sqlite(
+    conn: &mut sqlx::SqliteConnection,
+) -> Result<Vec<LedgerRow>, AppError> {
+    if db::version(conn).await? < MIN_LEDGER_SCHEMA_VERSION {
+        return Ok(Vec::new());
+    }
+    let rows = sqlx::query(
+        "SELECT ts, ts_epoch, from_agent, to_agent, status, text, extra \
+         FROM ledger_entries \
+         ORDER BY ts_epoch ASC, id ASC",
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|row| {
+            let extra = row.get::<String, _>("extra");
+            let trimmed_extra = extra.trim();
+            let artifact =
+                (!trimmed_extra.is_empty() && trimmed_extra != "-").then(|| extra.clone());
+            let recipients = row
+                .get::<String, _>("to_agent")
+                .split(',')
+                .map(str::trim)
+                .filter(|part| !part.is_empty())
+                .map(str::to_owned)
+                .collect();
+            LedgerRow {
+                timestamp: row.get::<String, _>("ts"),
+                at_secs: row.get::<i64, _>("ts_epoch"),
+                sender: row.get::<String, _>("from_agent"),
+                recipients,
+                status: row.get::<String, _>("status"),
+                text: row.get::<String, _>("text"),
+                artifact,
+            }
+        })
+        .collect())
+}
+
+async fn load_ledger_rows_for_command(
+    db_path: &str,
+    explicit_file: Option<&str>,
+) -> Result<Vec<LedgerRow>, AppError> {
+    if let Some(path) = explicit_file.map(str::trim).filter(|s| !s.is_empty()) {
+        let raw = fs::read_to_string(path)?;
+        return Ok(parse_waiting_tsv(&raw));
+    }
+    if !Path::new(db_path).try_exists()? {
+        return Ok(Vec::new());
+    }
+    let mut conn = db::open_reader(db_path).await?;
+    load_ledger_rows_from_sqlite(&mut conn).await
+}
+
 /// Seed active `held`/`queued` dev-stack slots from `STACK-GRANT`/`STACK-TAKEN`/`STACK-FREE`/`STACK-WANTED` lines.
 pub(super) async fn feedback_stack_seed(
     db_path: &str,
     rest: &[String],
     now_secs: i64,
 ) -> Result<CommandReply, AppError> {
-    let path = rest
-        .first()
-        .cloned()
-        .unwrap_or_else(default_waiting_tsv_path);
-    let raw = fs::read_to_string(&path)?;
-    let rows = parse_waiting_tsv(&raw);
+    let rows = load_ledger_rows_for_command(db_path, rest.first().map(String::as_str)).await?;
     let entries = replay_stack_slots_from_ledger(&rows, now_secs);
     let mut conn = db::open_writer(db_path).await?;
     db::begin_immediate(&mut conn).await?;
@@ -765,8 +822,8 @@ pub(super) async fn feedback_playbooks(
 ) -> Result<CommandReply, AppError> {
     let mut conn = db::open_reader(db_path).await?;
     let mut runs = workflow_store::load_active_playbook_runs(&mut conn).await?;
-    let live = legacy_import::load_live_fleet_agents(monitor_json_path);
-    apply_live_pr_owner_yield(&mut runs, &live);
+    let live = legacy_import::load_live_fleet_agents(Some(db_path), monitor_json_path);
+    apply_live_pr_owner_yield(&mut conn, &mut runs, &live).await;
     let live_reviewer_prs: BTreeSet<u64> = live
         .labels
         .iter()
@@ -803,12 +860,17 @@ pub(super) async fn feedback_playbooks(
 }
 
 pub(super) fn extract_reviewer_pr_from_label(label: &str) -> Option<u64> {
-    let rest = label.strip_prefix('R')?;
+    let trimmed = label.trim();
+    let rest = trimmed
+        .strip_prefix('R')
+        .or_else(|| trimmed.strip_prefix('V'))
+        .or_else(|| trimmed.strip_prefix('r'))
+        .or_else(|| trimmed.strip_prefix('v'))?;
     let digits_len = rest.bytes().take_while(u8::is_ascii_digit).count();
     if digits_len == 0 {
         return None;
     }
-    rest[..digits_len].parse().ok()
+    rest[..digits_len].parse().ok().filter(|&n| n > 0)
 }
 
 struct PrOwnerEntry {
@@ -816,47 +878,159 @@ struct PrOwnerEntry {
     label: String,
 }
 
-fn pr_owners_tsv_path() -> String {
-    non_empty_env("COORD_PR_OWNERS_TSV")
-        .unwrap_or_else(|| home_subpath(&["coord", "pr-owners.tsv"]))
+fn is_hold_token(token: &str) -> bool {
+    token.eq_ignore_ascii_case("HOLD")
+        || token.eq_ignore_ascii_case("PARK")
+        || token.eq_ignore_ascii_case("LINE")
 }
 
-fn load_latest_pr_owners() -> BTreeMap<u64, PrOwnerEntry> {
-    let mut out = BTreeMap::new();
-    let Ok(raw) = fs::read_to_string(pr_owners_tsv_path()) else {
-        return out;
-    };
-    for line in raw.lines() {
-        let trimmed = line.trim_end_matches('\r');
-        if trimmed.trim().is_empty() || trimmed.trim_start().starts_with('#') {
+fn is_coordinator_actor(token: &str) -> bool {
+    matches!(
+        token.to_ascii_lowercase().as_str(),
+        "main" | "pp" | "coord" | "owner" | "monitor"
+    )
+}
+
+fn extract_agent_hex_in_note(note: &str) -> Option<String> {
+    let words: Vec<&str> = note.split_whitespace().collect();
+    for pair in words.windows(2) {
+        let kw = pair[0].trim_matches(|ch: char| !ch.is_ascii_alphanumeric());
+        if !(kw.eq_ignore_ascii_case("agent") || kw.eq_ignore_ascii_case("session")) {
             continue;
         }
-        let mut cols = trimmed.split('\t');
-        let Some(pr_raw) = cols.next() else {
+        let val = pair[1].trim_matches(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '-'));
+        if let Some(prefix) = val.get(..8)
+            && prefix.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            return Some(prefix.to_ascii_lowercase());
+        }
+    }
+    None
+}
+
+fn extract_label_from_note(note: &str) -> String {
+    let words: Vec<&str> = note.split_whitespace().collect();
+    for pair in words.windows(2) {
+        let kw = pair[0].trim_matches(|ch: char| !ch.is_ascii_alphanumeric());
+        if kw.eq_ignore_ascii_case("note") {
+            let val = pair[1].trim_matches(|ch: char| !ch.is_ascii_alphanumeric());
+            if !val.is_empty() && !is_hold_token(val) && !is_coordinator_actor(val) {
+                return val.to_owned();
+            }
+        }
+    }
+    for word in words {
+        let trimmed = word.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let clean = trimmed.trim_matches(|ch: char| !ch.is_ascii_alphanumeric());
+        if !clean.is_empty()
+            && !is_hold_token(clean)
+            && !is_coordinator_actor(clean)
+            && !clean.eq_ignore_ascii_case("agent")
+            && !clean.eq_ignore_ascii_case("session")
+            && !clean.eq_ignore_ascii_case("implementer")
+            && !clean.eq_ignore_ascii_case("reviewer")
+            && !clean.eq_ignore_ascii_case("verifier")
+        {
+            return clean.to_owned();
+        }
+    }
+    String::new()
+}
+
+fn parse_sqlite_pr_owner_row(owner: &str, session_id: &str, note: &str) -> PrOwnerEntry {
+    let owner = owner.trim();
+    let session_id = session_id.trim();
+    let note = note.trim();
+    if !session_id.is_empty() {
+        let label = if !owner.is_empty()
+            && !owner.eq_ignore_ascii_case(session_id)
+            && !is_coordinator_actor(owner)
+            && !is_hold_token(owner)
+        {
+            owner.to_owned()
+        } else {
+            extract_label_from_note(note)
+        };
+        return PrOwnerEntry {
+            owner_id: session_id.to_owned(),
+            label,
+        };
+    }
+    if is_hold_token(owner) {
+        return PrOwnerEntry {
+            owner_id: owner.to_owned(),
+            label: String::new(),
+        };
+    }
+    if let Some(hex) = extract_agent_hex_in_note(note) {
+        let label = if !owner.is_empty() && !is_coordinator_actor(owner) {
+            owner.to_owned()
+        } else {
+            extract_label_from_note(note)
+        };
+        return PrOwnerEntry {
+            owner_id: hex,
+            label,
+        };
+    }
+    PrOwnerEntry {
+        owner_id: owner.to_owned(),
+        label: extract_label_from_note(note),
+    }
+}
+
+async fn load_pr_owners_from_sqlite(
+    conn: &mut sqlx::SqliteConnection,
+) -> BTreeMap<u64, PrOwnerEntry> {
+    let mut out = BTreeMap::new();
+    if db::version(conn).await.unwrap_or(0) < MIN_LEDGER_SCHEMA_VERSION {
+        return out;
+    }
+    let Ok(rows) = sqlx::query("SELECT pr, owner, session_id, note FROM pr_owners ORDER BY pr ASC")
+        .fetch_all(&mut *conn)
+        .await
+    else {
+        return out;
+    };
+    for row in rows {
+        let Some(pr_num) = u64::try_from(row.get::<i64, _>("pr"))
+            .ok()
+            .filter(|&n| n > 0)
+        else {
             continue;
         };
-        let Ok(pr_num) = pr_raw.trim().trim_start_matches('#').parse::<u64>() else {
-            continue;
-        };
-        let owner_id = cols.next().map_or("", str::trim).to_owned();
-        let label = cols
-            .next()
-            .and_then(|desc| desc.split_whitespace().next())
-            .unwrap_or("")
-            .to_owned();
-        out.insert(pr_num, PrOwnerEntry { owner_id, label });
+        let owner = row.get::<String, _>("owner");
+        let session_id = row.get::<String, _>("session_id");
+        let note = row.get::<String, _>("note");
+        out.insert(
+            pr_num,
+            parse_sqlite_pr_owner_row(&owner, &session_id, &note),
+        );
     }
     out
 }
 
 fn is_active_pr_owner_id(owner_id: &str) -> bool {
-    owner_id.len() >= 6
-        && !owner_id.eq_ignore_ascii_case("HOLD")
-        && !owner_id.eq_ignore_ascii_case("PARK")
-        && !owner_id.eq_ignore_ascii_case("LINE")
+    !owner_id.is_empty()
+        && !is_hold_token(owner_id)
+        && !is_coordinator_actor(owner_id)
         && owner_id
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+fn short_owner_id(owner_id: &str) -> &str {
+    owner_id
+        .get(..8)
+        .filter(|prefix| {
+            owner_id.len() > 8
+                && prefix.bytes().all(|b| b.is_ascii_hexdigit())
+                && owner_id.as_bytes().get(8) == Some(&b'-')
+        })
+        .unwrap_or(owner_id)
 }
 
 fn is_pr_owner_live(entry: &PrOwnerEntry, live: &LiveFleetAgents) -> bool {
@@ -864,13 +1038,21 @@ fn is_pr_owner_live(entry: &PrOwnerEntry, live: &LiveFleetAgents) -> bool {
         return false;
     }
     let id_lower = entry.owner_id.to_ascii_lowercase();
-    let id_live = live.id_prefixes.iter().any(|pfx| {
-        let pfx_lower = pfx.to_ascii_lowercase();
-        pfx_lower == id_lower
-            || pfx_lower.starts_with(&id_lower)
-            || id_lower.starts_with(&pfx_lower)
-    });
+    let id_live = entry.owner_id.len() >= 6
+        && live.id_prefixes.iter().any(|pfx| {
+            let pfx_lower = pfx.to_ascii_lowercase();
+            pfx_lower == id_lower
+                || pfx_lower.starts_with(&id_lower)
+                || id_lower.starts_with(&pfx_lower)
+        });
     if id_live {
+        return true;
+    }
+    let owner_label_live = live
+        .labels
+        .iter()
+        .any(|label| label.eq_ignore_ascii_case(&entry.owner_id));
+    if owner_label_live {
         return true;
     }
     !entry.label.is_empty()
@@ -880,15 +1062,19 @@ fn is_pr_owner_live(entry: &PrOwnerEntry, live: &LiveFleetAgents) -> bool {
             .any(|label| label.eq_ignore_ascii_case(&entry.label))
 }
 
-/// Yield any `failed` playbook run whose PR has a live active owner in `pr-owners.tsv` + `monitor.json`.
-pub(super) fn apply_live_pr_owner_yield(runs: &mut [PlaybookRunSnapshot], live: &LiveFleetAgents) {
+/// Yield any `failed` playbook run whose PR has a live active owner in `SQLite` `pr_owners` + `monitor.json`.
+pub(super) async fn apply_live_pr_owner_yield(
+    conn: &mut sqlx::SqliteConnection,
+    runs: &mut [PlaybookRunSnapshot],
+    live: &LiveFleetAgents,
+) {
     if !runs
         .iter()
         .any(|run| run.status == "failed" && run.pr_number.is_some())
     {
         return;
     }
-    let owners = load_latest_pr_owners();
+    let owners = load_pr_owners_from_sqlite(conn).await;
     if owners.is_empty() {
         return;
     }
@@ -908,22 +1094,21 @@ pub(super) fn apply_live_pr_owner_yield(runs: &mut [PlaybookRunSnapshot], live: 
         "running".clone_into(&mut run.status);
         "implement".clone_into(&mut run.current_step);
         run.failure_class.clear();
-        run.worker = if entry.label.is_empty() {
-            entry.owner_id.clone()
+        let display_id = short_owner_id(&entry.owner_id);
+        run.worker = if entry.label.is_empty() || entry.label.eq_ignore_ascii_case(display_id) {
+            display_id.to_owned()
         } else {
-            format!("{} ({})", entry.label, entry.owner_id)
+            format!("{} ({display_id})", entry.label)
         };
     }
 }
 
 /// Classify active ledger lines since last `main PASS` into routine auto-ACK vs full-text decisions.
-pub(super) fn feedback_triage_ledger(rest: &[String]) -> Result<CommandReply, AppError> {
-    let path = rest
-        .first()
-        .cloned()
-        .unwrap_or_else(default_waiting_tsv_path);
-    let raw = fs::read_to_string(&path)?;
-    let rows = parse_waiting_tsv(&raw);
+pub(super) async fn feedback_triage_ledger(
+    db_path: &str,
+    rest: &[String],
+) -> Result<CommandReply, AppError> {
+    let rows = load_ledger_rows_for_command(db_path, rest.first().map(String::as_str)).await?;
     let cutoff = last_main_pass_secs(&rows).unwrap_or(0);
     let mut main_replied: BTreeMap<&str, i64> = BTreeMap::new();
     for r in &rows {
@@ -980,18 +1165,19 @@ pub(super) async fn feedback_pass_brief(
     monitor_json_path: Option<&str>,
     now_secs: i64,
 ) -> Result<CommandReply, AppError> {
-    let live = legacy_import::load_live_fleet_agents(monitor_json_path);
+    let live = legacy_import::load_live_fleet_agents(Some(db_path), monitor_json_path);
+    let project = legacy_import::resolve_project(None);
     let mut conn = db::open_reader(db_path).await?;
     let dw = owner_work_store::evaluate_dropped_owner_work(
         &mut conn,
-        DEFAULT_PROJECT,
+        &project,
         &live.labels,
         &live.id_prefixes,
         now_secs,
     )
     .await?;
     let mut runs = workflow_store::load_active_playbook_runs(&mut conn).await?;
-    apply_live_pr_owner_yield(&mut runs, &live);
+    apply_live_pr_owner_yield(&mut conn, &mut runs, &live).await;
     let raw_slots = workflow_store::list_stack_slots_for_host(&mut conn, None).await?;
 
     let mut rows = Vec::new();
@@ -1056,7 +1242,7 @@ pub(super) async fn feedback_pass_brief(
     }
 
     let (blocking_hosts, overcap_rows) =
-        extract_host_alerts(monitor_json_path, now_secs, dw.queued_launches);
+        extract_host_alerts(db_path, monitor_json_path, now_secs, dw.queued_launches);
     for row in overcap_rows {
         rows.insert(0, row);
     }
@@ -1071,18 +1257,14 @@ pub(super) async fn feedback_pass_brief(
 }
 
 fn extract_host_alerts(
+    db_path: &str,
     monitor_json_path: Option<&str>,
     now_secs: i64,
     queued_launches: usize,
 ) -> (Vec<String>, Vec<PassBriefRow>) {
-    let Some(path) = monitor_json_path else {
-        return (Vec::new(), Vec::new());
-    };
-    let Ok(raw) = fs::read_to_string(path) else {
-        return (Vec::new(), Vec::new());
-    };
-    let reply = checks_cli::ci_health(&raw, now_secs);
-    let Ok(health) = serde_json::from_str::<Value>(reply.json()) else {
+    let Ok((_, health)) =
+        checks_cli::load_monitor_and_ci_health(Some(db_path), monitor_json_path, now_secs)
+    else {
         return (Vec::new(), Vec::new());
     };
     let mut blocking = Vec::new();

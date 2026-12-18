@@ -37,8 +37,53 @@ pub const DEFAULT_PROJECT: &str = "royalsilkholidays/rsh-erp";
 /// `<db>.briefings.sqlite` sidecars, so stale legacy rows cannot overwrite current edits.
 pub const SQLITE_ONLY_ENV: &str = "COORD_SQLITE_ONLY";
 
-const SIBLING_MONITOR_MAX_AGE_SECS: u64 = 180;
+/// Explicit opt-in flag (`1`) required for live runtime paths to read legacy `~/.rsh-coord/*.db`
+/// or `<db>.briefings.sqlite` sidecar files.
+pub const LEGACY_IMPORT_ENV: &str = "COORD_LEGACY_IMPORT";
+
+/// Maximum age in seconds for a monitor scan or CI reading before it is considered stale.
+pub const MONITOR_STALE_SECS: i64 = coord_domain::STALE_CI_LIMIT_SECS;
+
+/// Maximum age in seconds for a host row inside `monitor.json` to count as fresh.
+pub const WORKER_FRESH_SECS: i64 = 240;
+
+/// Maximum age in seconds for a `monitor.json` document timestamp to count as fresh for worker roster resolution.
+pub const MONITOR_STALE_LIMIT_SECS: i64 = 300;
+
+const MILLIS_CUTOFF: i64 = 10_000_000_000;
 const LEGACY_BRIEFING_FRESH_WINDOW_MS: u64 = 300_000;
+const NATIVE_TABLES_SCHEMA_VERSION: i64 = 10;
+
+/// Resolve the active repository project slug (`owner/repo`).
+///
+/// Precedence: non-empty `explicit` -> `COORD_TRACKER_REPO` -> `COORD_REPO` -> [`DEFAULT_PROJECT`].
+#[must_use]
+pub fn resolve_project(explicit: Option<&str>) -> String {
+    if let Some(val) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
+        return val.to_owned();
+    }
+    for var in ["COORD_TRACKER_REPO", "COORD_REPO"] {
+        if let Ok(raw) = std::env::var(var) {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() {
+                return trimmed.to_owned();
+            }
+        }
+    }
+    DEFAULT_PROJECT.to_owned()
+}
+
+/// Result of loading a monitor JSON snapshot from the canonical candidate paths.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub enum MonitorSnapshotLoad {
+    /// No monitor snapshot candidate file exists on disk.
+    Absent,
+    /// A candidate file exists, but could not be read or parsed as a JSON object.
+    Corrupt,
+    /// A valid monitor JSON object was loaded from disk.
+    Loaded(Value),
+}
 
 /// Whether dropped-work evaluation refreshes legacy `~/.rsh-coord/*.db` snapshots first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,14 +111,51 @@ pub(super) fn sqlite_only() -> bool {
     std::env::var_os(SQLITE_ONLY_ENV).is_some_and(|value| value == "1")
 }
 
-/// Default legacy mode for `db_path`. Temporary databases and `COORD_SQLITE_ONLY=1`
-/// never read legacy files; any other database refreshes from them when present.
+/// Whether `COORD_LEGACY_IMPORT=1` explicitly opts this process into legacy imports.
+pub(super) fn legacy_import_opt_in() -> bool {
+    !sqlite_only() && std::env::var_os(LEGACY_IMPORT_ENV).is_some_and(|value| value == "1")
+}
+
+/// Default legacy mode for `db_path`.
+///
+/// Defaults to [`LegacySyncMode::CoordSqliteOnly`] so live runtime never resurrects stale
+/// `~/.rsh-coord/*.db` or sidecar `.answers.sqlite`/`.briefings.sqlite` files unless
+/// `COORD_LEGACY_IMPORT=1` is explicitly set (and `db_path` is not a temporary test database).
 pub(super) fn legacy_sync_mode_for_db(db_path: &str) -> LegacySyncMode {
-    if is_temp_db_path(db_path) {
+    if is_temp_db_path(db_path) || !legacy_import_opt_in() {
         LegacySyncMode::CoordSqliteOnly
     } else {
-        LegacySyncMode::RefreshIfPresent.enforced()
+        LegacySyncMode::RefreshIfPresent
     }
+}
+
+/// Whether a caller requesting `requested` should run legacy DB/sidecar imports into `db_path`.
+///
+/// Always `false` when `requested` or `COORD_SQLITE_ONLY=1` selects `CoordSqliteOnly`, always
+/// `true` when `COORD_LEGACY_IMPORT=1` is set with `RefreshIfPresent` (or in explicit temporary
+/// test DBs where callers opt into `RefreshIfPresent`), and `false` for non-temp live runtime
+/// databases that already have native `coord.sqlite` tables so stale sidecars cannot overwrite
+/// native state.
+pub(super) async fn should_import_legacy(db_path: &str, requested: LegacySyncMode) -> bool {
+    if requested.enforced() == LegacySyncMode::CoordSqliteOnly {
+        return false;
+    }
+    if legacy_import_opt_in() || is_temp_db_path(db_path) {
+        return true;
+    }
+    !has_native_coord_tables(db_path).await
+}
+
+async fn has_native_coord_tables(db_path: &str) -> bool {
+    if !Path::new(db_path).exists() {
+        return false;
+    }
+    let Ok(mut conn) = db::open_reader(db_path).await else {
+        return false;
+    };
+    db::version(&mut conn)
+        .await
+        .is_ok_and(|ver| ver >= NATIVE_TABLES_SCHEMA_VERSION)
 }
 
 /// Explicit paths for the three legacy `SQLite` databases being consolidated into `coord.sqlite`.
@@ -95,7 +177,7 @@ impl LegacyDbPaths {
         let home = std::env::var("HOME").ok()?;
         let base = PathBuf::from(home).join(".rsh-coord");
         Some(Self {
-            project: project.unwrap_or(DEFAULT_PROJECT).to_owned(),
+            project: resolve_project(project),
             work_db: base.join("work.db"),
             followup_db: base.join("followup.db"),
             owner_questions_db: base.join("owner-questions.db"),
@@ -219,34 +301,134 @@ pub(super) fn sibling_rust_monitor_path(monitor_json_path: &str) -> Option<Strin
         .map(|stem| format!("{stem}.rust-monitor.json"))
 }
 
-pub(super) fn load_live_fleet_agents(monitor_json_path: Option<&str>) -> LiveFleetAgents {
-    let Some(path) = monitor_json_path else {
-        return LiveFleetAgents::default();
-    };
-    let mut out = LiveFleetAgents::default();
-    let primary_doc = fs::read_to_string(path)
-        .ok()
-        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok());
-    let primary_at = primary_doc
-        .as_ref()
-        .and_then(|doc| doc.get("at").and_then(Value::as_i64));
-    if let Some(doc) = primary_doc.as_ref() {
-        merge_live_fleet_agents(&mut out, doc);
+/// Build the ordered monitor snapshot candidate paths for `db_path` and optional `explicit_path`.
+///
+/// Prefers `explicit_path`, then its sibling `.rust-monitor.json` (when ending in `.monitor.json`),
+/// then `<db_path>.rust-monitor.json`. When `explicit_path` is absent, checks `<db_path>.monitor.json`
+/// followed by `<db_path>.rust-monitor.json`.
+#[must_use]
+pub fn monitor_candidate_paths(db_path: Option<&str>, explicit_path: Option<&str>) -> Vec<String> {
+    let mut out = Vec::new();
+    let db_clean = db_path.map(str::trim).filter(|s| !s.is_empty());
+    let rust_fallback = db_clean.map(|db| format!("{db}.rust-monitor.json"));
+    if let Some(path) = explicit_path.map(str::trim).filter(|s| !s.is_empty()) {
+        out.push(path.to_owned());
+        if let Some(sibling) = sibling_rust_monitor_path(path)
+            && sibling != path
+        {
+            out.push(sibling);
+        }
+        if let Some(fallback) = rust_fallback
+            && !out.iter().any(|p| p == &fallback)
+        {
+            out.push(fallback);
+        }
+        return out;
     }
-    if let Some(sibling_path) = sibling_rust_monitor_path(path)
-        && let Ok(raw) = fs::read_to_string(&sibling_path)
-        && let Ok(sibling_doc) = serde_json::from_str::<Value>(&raw)
-    {
-        let sibling_at = sibling_doc.get("at").and_then(Value::as_i64);
-        let allow_sibling = match (primary_at, sibling_at) {
-            (Some(p_at), Some(s_at)) => {
-                p_at > 0 && s_at > 0 && p_at.abs_diff(s_at) <= SIBLING_MONITOR_MAX_AGE_SECS
+    if let Some(db) = db_clean {
+        out.push(format!("{db}.monitor.json"));
+    }
+    if let Some(fallback) = rust_fallback {
+        out.push(fallback);
+    }
+    out
+}
+
+/// Load the first existing monitor JSON object across [`monitor_candidate_paths`].
+#[must_use]
+pub fn load_monitor_snapshot(
+    db_path: Option<&str>,
+    explicit_path: Option<&str>,
+) -> MonitorSnapshotLoad {
+    for path in monitor_candidate_paths(db_path, explicit_path) {
+        match fs::read_to_string(&path) {
+            Ok(raw) => {
+                return match serde_json::from_str::<Value>(&raw) {
+                    Ok(val) if val.is_object() => MonitorSnapshotLoad::Loaded(val),
+                    _ => MonitorSnapshotLoad::Corrupt,
+                };
             }
-            (None, Some(s_at)) => primary_doc.is_none() && s_at > 0,
-            _ => false,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return MonitorSnapshotLoad::Corrupt,
+        }
+    }
+    MonitorSnapshotLoad::Absent
+}
+
+pub(super) fn normalize_unix_secs(raw: i64) -> Option<i64> {
+    if raw <= 0 {
+        return None;
+    }
+    Some(if raw >= MILLIS_CUTOFF {
+        raw / 1_000
+    } else {
+        raw
+    })
+}
+
+/// Return whether a monitor JSON document's `at` timestamp is within `max_age_secs` of `now_secs`.
+#[must_use]
+pub fn is_monitor_doc_fresh(doc: &Value, now_secs: i64, max_age_secs: i64) -> bool {
+    let Some(at_secs) = doc
+        .get("at")
+        .and_then(Value::as_i64)
+        .and_then(normalize_unix_secs)
+    else {
+        return false;
+    };
+    now_secs.saturating_sub(at_secs).abs() <= max_age_secs
+}
+
+/// Return whether a monitor snapshot scan timestamp is missing or older than [`MONITOR_STALE_SECS`].
+#[must_use]
+pub fn is_monitor_scan_stale(doc: &Value, now_secs: i64) -> bool {
+    !is_monitor_doc_fresh(doc, now_secs, MONITOR_STALE_SECS)
+}
+
+/// Return whether a per-host worker timestamp is current (non-future and under [`WORKER_FRESH_SECS`]).
+#[must_use]
+pub fn is_worker_host_fresh(raw_at: i64, now_secs: i64) -> bool {
+    let Some(at_secs) = normalize_unix_secs(raw_at) else {
+        return false;
+    };
+    now_secs >= at_secs && now_secs.saturating_sub(at_secs) < WORKER_FRESH_SECS
+}
+
+pub(super) fn load_live_fleet_agents(
+    db_path: Option<&str>,
+    monitor_json_path: Option<&str>,
+) -> LiveFleetAgents {
+    let candidates = monitor_candidate_paths(db_path, monitor_json_path);
+    if candidates.is_empty() {
+        return LiveFleetAgents::default();
+    }
+    let mut out = LiveFleetAgents::default();
+    let mut primary_at: Option<i64> = None;
+    let mut primary_found = false;
+    let max_sibling_age = MONITOR_STALE_SECS.unsigned_abs();
+    for path in candidates {
+        let Ok(raw) = fs::read_to_string(&path) else {
+            continue;
         };
+        let Ok(doc) = serde_json::from_str::<Value>(&raw) else {
+            continue;
+        };
+        if !doc.is_object() {
+            continue;
+        }
+        let doc_at = doc.get("at").and_then(Value::as_i64);
+        if !primary_found {
+            primary_found = true;
+            primary_at = doc_at;
+            merge_live_fleet_agents(&mut out, &doc);
+            continue;
+        }
+        let allow_sibling = matches!(
+            (primary_at, doc_at),
+            (Some(p_at), Some(s_at)) if p_at > 0 && s_at > 0 && p_at.abs_diff(s_at) <= max_sibling_age
+        );
         if allow_sibling {
-            merge_live_fleet_agents(&mut out, &sibling_doc);
+            merge_live_fleet_agents(&mut out, &doc);
         }
     }
     out
@@ -730,7 +912,7 @@ mod tests {
         )
         .expect("write sibling");
 
-        let live = load_live_fleet_agents(primary.to_str());
+        let live = load_live_fleet_agents(None, primary.to_str());
         assert!(live.labels.contains("WSPD1"));
         assert!(live.labels.contains("WTRR1"));
         assert!(live.labels.contains("WDBL1"));
@@ -768,7 +950,7 @@ mod tests {
         )
         .expect("write stale sibling");
 
-        let stale_live = load_live_fleet_agents(primary.to_str());
+        let stale_live = load_live_fleet_agents(None, primary.to_str());
         assert!(stale_live.labels.contains("WSPD1"));
         assert!(!stale_live.labels.contains("WTRR1"));
     }
@@ -812,5 +994,47 @@ mod tests {
 
         let stale = read_fresh_legacy_briefing_items(db_str, observed + 300_000).await;
         assert_eq!(stale.len(), 0);
+    }
+
+    #[test]
+    fn legacy_sync_mode_defaults_to_sqlite_only_until_explicit_opt_in() {
+        fn restore_env(key: &str, prior: Option<String>) {
+            match prior {
+                Some(val) => {
+                    // SAFETY: tests run with --test-threads=1; restoring saved env value.
+                    unsafe { std::env::set_var(key, val) };
+                }
+                None => {
+                    // SAFETY: tests run with --test-threads=1; removing test-only env value.
+                    unsafe { std::env::remove_var(key) };
+                }
+            }
+        }
+
+        let non_temp = "/var/lib/coord/coord.sqlite";
+        let prior_import = std::env::var(LEGACY_IMPORT_ENV).ok();
+        let prior_only = std::env::var(SQLITE_ONLY_ENV).ok();
+        // SAFETY: tests run with --test-threads=1; restored before exit.
+        unsafe { std::env::remove_var(LEGACY_IMPORT_ENV) };
+        // SAFETY: tests run with --test-threads=1; restored before exit.
+        unsafe { std::env::remove_var(SQLITE_ONLY_ENV) };
+        assert_eq!(
+            legacy_sync_mode_for_db(non_temp),
+            LegacySyncMode::CoordSqliteOnly
+        );
+        // SAFETY: tests run with --test-threads=1; restored before exit.
+        unsafe { std::env::set_var(LEGACY_IMPORT_ENV, "1") };
+        assert_eq!(
+            legacy_sync_mode_for_db(non_temp),
+            LegacySyncMode::RefreshIfPresent
+        );
+        // SAFETY: tests run with --test-threads=1; restored before exit.
+        unsafe { std::env::set_var(SQLITE_ONLY_ENV, "1") };
+        assert_eq!(
+            legacy_sync_mode_for_db(non_temp),
+            LegacySyncMode::CoordSqliteOnly
+        );
+        restore_env(LEGACY_IMPORT_ENV, prior_import);
+        restore_env(SQLITE_ONLY_ENV, prior_only);
     }
 }

@@ -5,13 +5,15 @@
 //! without spawning Node or `sqlite3` subprocesses.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
-use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use coord_intake::{
-    LivePresenceSnapshot,
-    worker_roster::{self, ResolvedWorker, ResolvedWorkerRoster, WORKER_FRESH_SECS},
+    LivePresenceSnapshot, resolve_project,
+    worker_roster::{
+        self, MONITOR_STALE_SECS, MonitorSnapshotLoad, ResolvedWorker, ResolvedWorkerRoster,
+        is_monitor_scan_stale, is_worker_host_fresh, load_monitor_snapshot,
+        monitor_candidate_paths,
+    },
 };
 use serde_json::{Map, Value, json};
 
@@ -20,20 +22,12 @@ const DAY_MS: i64 = 24 * HOUR_MS;
 const BANGKOK_OFFSET_MS: i64 = 7 * HOUR_MS;
 const BRIEFING_HOURS: [i64; 3] = [6, 12, 21];
 const RECENT_BRIEFINGS_LIMIT: usize = 8;
-const MONITOR_STALE_SECS: i64 = 180;
-const CI_STALE_SECS: i64 = 180;
 const CI_HISTORY_WINDOW_SECS: i64 = 35 * 60;
 const DISPLAY_TITLE_LIMIT: usize = 80;
 /// A feed observed within this window still counts as watched; older ones are earlier sessions.
 const WATCHING_WINDOW_SECS: i64 = 30 * 60;
 /// Feed signals that mean the session is being read right now.
 const LIVE_FEED_SIGNALS: [&str; 4] = ["running", "idle", "catching_up", "quiet"];
-
-enum MonitorState {
-    Absent,
-    Corrupt,
-    Loaded(Value),
-}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum DraftStatus {
@@ -86,7 +80,7 @@ pub(crate) fn board_input_paths(db_path: &str, monitor_json_path: Option<&str>) 
         PathBuf::from(format!("{db_path}-wal")),
     ];
     paths.extend(
-        monitor_candidate_paths(db_path, monitor_json_path)
+        monitor_candidate_paths(Some(db_path), monitor_json_path)
             .into_iter()
             .map(PathBuf::from),
     );
@@ -104,7 +98,7 @@ async fn enrich_board_at(
     presence: Option<&LivePresenceSnapshot>,
     now_secs: i64,
 ) -> Value {
-    let project = resolve_project();
+    let project = resolve_project(None);
     let (briefing, roster_res) = tokio::join!(
         load_briefing(db_path, now_secs),
         worker_roster::resolve_live_worker_roster(
@@ -116,7 +110,7 @@ async fn enrich_board_at(
         ),
     );
     let roster = roster_res.unwrap_or_default();
-    let monitor_state = load_monitor_state(db_path, monitor_json_path);
+    let monitor_state = load_monitor_snapshot(Some(db_path), monitor_json_path);
     let configured = configured_coordinator_source(read_env);
     let monitor = build_monitor(&base_board, &monitor_state, configured.as_deref(), now_secs);
     let relay_ids = classify_automated_relays(&base_board);
@@ -146,7 +140,7 @@ async fn enrich_board_at(
 }
 
 async fn load_briefing(db_path: &str, now_secs: i64) -> LoadedBriefing {
-    let project = resolve_project();
+    let project = resolve_project(None);
     let now_ms = unix_millis(now_secs);
     let max_age_seconds = read_tracker_max_age_secs();
 
@@ -700,47 +694,9 @@ fn next_briefing_slot_ms(now_ms: i64) -> i64 {
     day_start_utc.saturating_add((BRIEFING_HOURS[0] + 24).saturating_mul(HOUR_MS))
 }
 
-fn load_monitor_state(db_path: &str, explicit_path: Option<&str>) -> MonitorState {
-    let candidates = monitor_candidate_paths(db_path, explicit_path);
-    for path in candidates {
-        match fs::read_to_string(&path) {
-            Ok(raw) => {
-                return match serde_json::from_str::<Value>(&raw) {
-                    Ok(val) if val.is_object() => MonitorState::Loaded(val),
-                    _ => MonitorState::Corrupt,
-                };
-            }
-            Err(err) if err.kind() == ErrorKind::NotFound => {}
-            Err(_) => return MonitorState::Corrupt,
-        }
-    }
-    MonitorState::Absent
-}
-
-fn monitor_candidate_paths(db_path: &str, explicit_path: Option<&str>) -> Vec<String> {
-    let mut out = Vec::new();
-    let rust_fallback = format!("{db_path}.rust-monitor.json");
-    if let Some(path) = explicit_path.map(str::trim).filter(|s| !s.is_empty()) {
-        out.push(path.to_owned());
-        if let Some(stem) = path.strip_suffix(".monitor.json") {
-            let sibling = format!("{stem}.rust-monitor.json");
-            if sibling != path {
-                out.push(sibling);
-            }
-        }
-        if !out.iter().any(|p| p == &rust_fallback) {
-            out.push(rust_fallback);
-        }
-        return out;
-    }
-    out.push(format!("{db_path}.monitor.json"));
-    out.push(rust_fallback);
-    out
-}
-
 fn build_operations(
     base_board: &Value,
-    monitor: &MonitorState,
+    monitor: &MonitorSnapshotLoad,
     roster: &ResolvedWorkerRoster,
     briefing: &LoadedBriefing,
     relay_ids: &[i64],
@@ -749,12 +705,12 @@ fn build_operations(
     let workers = extract_workers(monitor, roster, now_secs);
     let alerts = collect_alerts(monitor, briefing, now_secs);
     let handoff = match monitor {
-        MonitorState::Loaded(doc) => doc
+        MonitorSnapshotLoad::Loaded(doc) => doc
             .get("handoff")
             .filter(|v| v.is_object())
             .cloned()
             .unwrap_or_else(|| json!({})),
-        MonitorState::Absent | MonitorState::Corrupt => json!({}),
+        _ => json!({}),
     };
     let intake = build_intake(base_board, briefing, relay_ids);
 
@@ -764,7 +720,7 @@ fn build_operations(
     ops.insert("handoff".to_owned(), handoff);
     ops.insert("intake".to_owned(), intake);
     ops.insert("stalled".to_owned(), json!([]));
-    if let MonitorState::Loaded(doc) = monitor
+    if let MonitorSnapshotLoad::Loaded(doc) = monitor
         && let Some(delivery) = doc.get("checkDelivery").and_then(Value::as_str)
     {
         ops.insert(
@@ -776,11 +732,11 @@ fn build_operations(
 }
 
 fn extract_workers(
-    monitor: &MonitorState,
+    monitor: &MonitorSnapshotLoad,
     roster: &ResolvedWorkerRoster,
     now_secs: i64,
 ) -> Vec<Value> {
-    let MonitorState::Loaded(doc) = monitor else {
+    let MonitorSnapshotLoad::Loaded(doc) = monitor else {
         return Vec::new();
     };
     let Some(rows) = doc
@@ -801,9 +757,7 @@ fn extract_workers(
         .filter_map(|row| {
             let host = row.get("host").and_then(Value::as_str)?;
             let at = row.get("at").and_then(Value::as_i64);
-            let is_fresh = at.is_some_and(|ts| {
-                now_secs >= ts && now_secs.saturating_sub(ts) < WORKER_FRESH_SECS
-            });
+            let is_fresh = at.is_some_and(|ts| is_worker_host_fresh(ts, now_secs));
             if !is_fresh {
                 return Some(json!({
                     "host": host,
@@ -851,10 +805,14 @@ fn serialize_resolved_worker(worker: &ResolvedWorker) -> Value {
     })
 }
 
-fn collect_alerts(monitor: &MonitorState, briefing: &LoadedBriefing, now_secs: i64) -> Vec<Value> {
+fn collect_alerts(
+    monitor: &MonitorSnapshotLoad,
+    briefing: &LoadedBriefing,
+    now_secs: i64,
+) -> Vec<Value> {
     let mut alerts = Vec::new();
     match monitor {
-        MonitorState::Corrupt => {
+        MonitorSnapshotLoad::Corrupt => {
             alerts.push(make_alert(
                 "monitor",
                 "scan",
@@ -863,12 +821,9 @@ fn collect_alerts(monitor: &MonitorState, briefing: &LoadedBriefing, now_secs: i
                 "",
             ));
         }
-        MonitorState::Loaded(doc) => {
+        MonitorSnapshotLoad::Loaded(doc) => {
             let failed = doc.get("failed").and_then(Value::as_bool).unwrap_or(false);
-            let stale_scan = doc
-                .get("at")
-                .and_then(Value::as_i64)
-                .is_some_and(|at| now_secs.saturating_sub(at).abs() > MONITOR_STALE_SECS);
+            let stale_scan = doc.get("at").is_some() && is_monitor_scan_stale(doc, now_secs);
             if failed || stale_scan {
                 alerts.push(make_alert(
                     "monitor",
@@ -895,7 +850,7 @@ fn collect_alerts(monitor: &MonitorState, briefing: &LoadedBriefing, now_secs: i
             }
             append_ci_alerts(doc.get("ci"), now_secs, &mut alerts);
         }
-        MonitorState::Absent => {}
+        _ => {}
     }
 
     if briefing.availability == WorkboardAvailability::Unavailable
@@ -938,7 +893,7 @@ fn append_ci_alerts(ci: Option<&Value>, now_secs: i64, alerts: &mut Vec<Value>) 
         let mut flags: BTreeSet<String> = BTreeSet::new();
         let reading_at = row.get("at").and_then(Value::as_i64);
         let stale = reading_at
-            .is_none_or(|at| now_secs < at || now_secs.saturating_sub(at) >= CI_STALE_SECS);
+            .is_none_or(|at| now_secs < at || now_secs.saturating_sub(at) >= MONITOR_STALE_SECS);
         if stale {
             flags.insert("Stale CI reading".to_owned());
         } else if let Some(raw_flags) = row.get("flags").and_then(Value::as_array) {
@@ -1112,7 +1067,7 @@ fn configured_coordinator_source(get_env: impl Fn(&str) -> Option<String>) -> Op
 
 fn build_monitor(
     base_board: &Value,
-    monitor: &MonitorState,
+    monitor: &MonitorSnapshotLoad,
     configured: Option<&str>,
     now_secs: i64,
 ) -> Value {
@@ -1182,13 +1137,10 @@ fn active_coordinator<'a>(
         .or(rotation_session)
 }
 
-fn is_monitor_missing(monitor: &MonitorState, now_secs: i64) -> bool {
+fn is_monitor_missing(monitor: &MonitorSnapshotLoad, now_secs: i64) -> bool {
     match monitor {
-        MonitorState::Absent | MonitorState::Corrupt => true,
-        MonitorState::Loaded(doc) => doc
-            .get("at")
-            .and_then(Value::as_i64)
-            .is_none_or(|at| now_secs.saturating_sub(at).abs() > MONITOR_STALE_SECS),
+        MonitorSnapshotLoad::Loaded(doc) => is_monitor_scan_stale(doc, now_secs),
+        _ => true,
     }
 }
 
@@ -1197,18 +1149,6 @@ fn read_env(name: &str) -> Option<String> {
         .ok()
         .map(|raw| raw.trim().to_owned())
         .filter(|raw| !raw.is_empty())
-}
-
-fn resolve_project() -> String {
-    for var in ["COORD_TRACKER_REPO", "COORD_REPO"] {
-        if let Ok(raw) = std::env::var(var) {
-            let trimmed = raw.trim();
-            if !trimmed.is_empty() {
-                return trimmed.to_owned();
-            }
-        }
-    }
-    coord_intake::DEFAULT_PROJECT.to_owned()
 }
 
 fn read_tracker_max_age_secs() -> Option<i64> {
@@ -1254,6 +1194,7 @@ fn unix_millis(now_secs: i64) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
     use tempfile::tempdir;
 
     #[test]
@@ -1313,7 +1254,7 @@ mod tests {
         )
         .unwrap();
 
-        let state = load_monitor_state(db_path.to_str().unwrap(), None);
+        let state = load_monitor_snapshot(Some(db_path.to_str().unwrap()), None);
         let workers = extract_workers(&state, &ResolvedWorkerRoster::default(), now);
         assert_eq!(workers.len(), 2);
         assert_eq!(workers[0]["host"], "pat-dev-ts");
@@ -1400,21 +1341,21 @@ mod tests {
         let board = json!({});
 
         assert_eq!(
-            build_monitor(&board, &MonitorState::Absent, None, now)["missing"],
+            build_monitor(&board, &MonitorSnapshotLoad::Absent, None, now)["missing"],
             Value::Bool(true)
         );
         assert_eq!(
-            build_monitor(&board, &MonitorState::Corrupt, None, now)["missing"],
+            build_monitor(&board, &MonitorSnapshotLoad::Corrupt, None, now)["missing"],
             Value::Bool(true)
         );
         assert_eq!(
-            build_monitor(&board, &MonitorState::Loaded(json!({})), None, now)["missing"],
+            build_monitor(&board, &MonitorSnapshotLoad::Loaded(json!({})), None, now)["missing"],
             Value::Bool(true)
         );
         assert_eq!(
             build_monitor(
                 &board,
-                &MonitorState::Loaded(json!({ "at": now - MONITOR_STALE_SECS - 1 })),
+                &MonitorSnapshotLoad::Loaded(json!({ "at": now - MONITOR_STALE_SECS - 1 })),
                 None,
                 now,
             )["missing"],
@@ -1423,7 +1364,7 @@ mod tests {
         assert_eq!(
             build_monitor(
                 &board,
-                &MonitorState::Loaded(json!({ "at": now - MONITOR_STALE_SECS })),
+                &MonitorSnapshotLoad::Loaded(json!({ "at": now - MONITOR_STALE_SECS })),
                 None,
                 now,
             )["missing"],
@@ -1500,7 +1441,7 @@ mod tests {
 
         let monitor = build_monitor(
             &live_board(now),
-            &MonitorState::Absent,
+            &MonitorSnapshotLoad::Absent,
             configured.as_deref(),
             now,
         );
@@ -1508,7 +1449,7 @@ mod tests {
 
         // Configured but not yet checked: still the coordinator, and first in `watching`.
         let fresh = json!({ "rotation": { "active": { "session": RETIRED_MAC } }, "feeds": [] });
-        let awaiting = build_monitor(&fresh, &MonitorState::Absent, Some(LIVE_VPS), now);
+        let awaiting = build_monitor(&fresh, &MonitorSnapshotLoad::Absent, Some(LIVE_VPS), now);
         assert_eq!(awaiting["coordinator"], LIVE_VPS);
         assert_eq!(awaiting["watching"], json!([LIVE_VPS]));
 
@@ -1527,14 +1468,14 @@ mod tests {
     #[test]
     fn unconfigured_board_prefers_live_feed_over_stale_rotation_session() {
         let now = 1_797_480_000_i64;
-        let monitor = build_monitor(&live_board(now), &MonitorState::Absent, None, now);
+        let monitor = build_monitor(&live_board(now), &MonitorSnapshotLoad::Absent, None, now);
         assert_eq!(monitor["coordinator"], LIVE_VPS);
 
         let live_rotation = json!({
             "rotation": { "active": { "session": RETIRED_MAC } },
             "feeds": [feed(LIVE_VPS, now - 10, "running"), feed(RETIRED_MAC, now - 30, "idle")]
         });
-        let kept = build_monitor(&live_rotation, &MonitorState::Absent, None, now);
+        let kept = build_monitor(&live_rotation, &MonitorSnapshotLoad::Absent, None, now);
         assert_eq!(
             kept["coordinator"], RETIRED_MAC,
             "a live rotation session stays"
@@ -1544,13 +1485,13 @@ mod tests {
             "rotation": { "active": { "session": RETIRED_MAC } },
             "feeds": [feed(RETIRED_MAC, now - 86_400, "stale")]
         });
-        let stale = build_monitor(&all_dead, &MonitorState::Absent, None, now);
+        let stale = build_monitor(&all_dead, &MonitorSnapshotLoad::Absent, None, now);
         assert_eq!(
             stale["coordinator"], RETIRED_MAC,
             "nothing live: show the rotation session"
         );
         assert_eq!(
-            build_monitor(&json!({}), &MonitorState::Absent, None, now)["coordinator"],
+            build_monitor(&json!({}), &MonitorSnapshotLoad::Absent, None, now)["coordinator"],
             Value::Null
         );
     }
@@ -1564,7 +1505,7 @@ mod tests {
             now - WATCHING_WINDOW_SECS,
             "quiet",
         ));
-        let monitor = build_monitor(&board, &MonitorState::Absent, Some(LIVE_VPS), now);
+        let monitor = build_monitor(&board, &MonitorSnapshotLoad::Absent, Some(LIVE_VPS), now);
         assert_eq!(
             monitor["watching"],
             json!([LIVE_VPS, "paseo/srv_7tuFhuo86P5u/worker-1"]),
@@ -1637,7 +1578,7 @@ mod tests {
         let empty = enrich_board_at(db, None, json!({}), None, now).await;
         assert_eq!(empty["briefing"]["production"], Value::Null);
 
-        let project = resolve_project();
+        let project = resolve_project(None);
         coord_intake::sync_github_workboard_with_client(db, &project, 50, now, &HotfixOnProduction)
             .await
             .unwrap();
@@ -1659,7 +1600,7 @@ mod tests {
         let db_path = dir.path().join("coord.sqlite");
         let db = db_path.to_str().unwrap();
         let now = 1_797_580_000_i64;
-        let project = resolve_project();
+        let project = resolve_project(None);
 
         let sync = coord_intake::administer(
             db,
