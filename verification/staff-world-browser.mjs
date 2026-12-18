@@ -239,6 +239,8 @@ const checkCrew = async (page) => {
   })
   const activeLabels = await rosterLabels()
   const selected = await page.locator('#worker-task').textContent()
+  const selectedName = await page.locator('#worker-name').textContent()
+  const fourthBuilder = await page.locator('#roster-list .worker-role').nth(9).innerText()
   await page.keyboard.press('ArrowLeft')
   const previous = await page.locator('#worker-task').textContent()
   const fits = () => page.locator('#roster-list').evaluate(list => {
@@ -290,7 +292,7 @@ const checkCrew = async (page) => {
     roster.querySelector('button.guild-close').click()
     return !roster.open
   })
-  return { activeTag, reducedTag: await tagText(), activeLabels, reducedLabels, layout, closing, immediate, glowing, stations, mobileStations: await actors.count(), selected, previous, desktop, mobile, working, reduced, canvases: await page.locator('.guild canvas').count() }
+  return { selectedName, fourthBuilder, activeTag, reducedTag: await tagText(), activeLabels, reducedLabels, layout, closing, immediate, glowing, stations, mobileStations: await actors.count(), selected, previous, desktop, mobile, working, reduced, canvases: await page.locator('.guild canvas').count() }
 }
 
 const checkRosterSprites = async (page) => {
@@ -511,6 +513,7 @@ try {
     assert.ok(crew.startsWith('{'), crew)
     assert.deepEqual(JSON.parse(crew), {
       stations: 3, mobileStations: 3, selected: 'Workshop task 20', previous: 'Workshop task 19',
+      selectedName: 'Fixer VII', fourthBuilder: 'Builder IV',
       activeTag: 'Builder', reducedTag: 'Builder · Working',
       activeLabels: ['Builder', false],
       reducedLabels: ['Builder · Working', true],
@@ -532,7 +535,7 @@ try {
     const swap = await cli('run-code', checkSessionSwap.toString())
     assert.ok(swap.startsWith('{'), swap)
     assert.deepEqual(JSON.parse(swap), {
-      selected: 'Builder', status: 'Idle', first: 'Builder 2 · Working',
+      selected: 'Builder', status: 'Idle', first: 'Builder II · Working',
       updated: 'Checker', task: 'Pickup times confirmed',
     })
     console.log('Staff World browser checks passed')

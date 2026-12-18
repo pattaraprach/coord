@@ -3187,6 +3187,21 @@
     };
   }
 
+  function romanNumeral(number) {
+    let result = "";
+    for (const [value, symbol] of [
+      [1000, "M"], [900, "CM"], [500, "D"], [400, "CD"], [100, "C"], [90, "XC"],
+      [50, "L"], [40, "XL"], [10, "X"], [9, "IX"], [5, "V"], [4, "IV"], [1, "I"]
+    ]) {
+      while (number >= value) {
+        result += symbol;
+        number -= value;
+      }
+      if (!number) break;
+    }
+    return result;
+  }
+
   function parseWorkers(data) {
     if (!Array.isArray(data?.workers)) return [];
     const previous = new Map(state.workers.map(worker => [worker.key, worker]));
@@ -3215,7 +3230,7 @@
         reserved.add(role + n);
         worker.number = n;
       }
-      worker.name = role[0].toUpperCase() + role.slice(1) + (worker.number > 1 ? " " + worker.number : "");
+      worker.name = role[0].toUpperCase() + role.slice(1) + (worker.number > 1 ? " " + romanNumeral(worker.number) : "");
     }
     return workers.sort((a, b) => Number(b.working) - Number(a.working));
   }
