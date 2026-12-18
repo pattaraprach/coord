@@ -30,7 +30,7 @@ const MAX_ACTIVE_STAFF_ITEMS: usize =
 const MAX_LIVE_STAFF_ITEMS: usize = MAX_STAFF_ITEMS - MAX_ACTIVE_STAFF_ITEMS;
 const MAX_IDLE_STAFF_WORKERS: usize = 2;
 
-/// Maximum age in seconds (14 days) for a PR-less `merged` task to appear as `Almost ready`.
+/// Maximum age in seconds (14 days) for a PR-less `merged` task to appear as `On staging`.
 const STALE_UNLINKED_MERGED_SECS: i64 = 14 * DAY_SECS;
 
 /// Maximum character length for a simplified staff-facing work title.
@@ -172,6 +172,16 @@ impl StaffWorkKind {
     }
 }
 
+/// Sub-state within the `almost_ready` stage distinguishing staging vs final sign-off.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
+pub enum AlmostReadyKind {
+    /// Change is merged and live on staging, lined up for the next production release.
+    OnStaging,
+    /// Open change has passed all checks and is waiting for final approval before release.
+    FinalSignOff,
+}
+
 /// Friendly progress stage shown on the staff status page.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[non_exhaustive]
@@ -182,8 +192,8 @@ pub enum StaffStage {
     Working,
     /// Change is under verification or review.
     Checking,
-    /// Change is approved or merged and about to go live.
-    AlmostReady,
+    /// Change is either live on staging or awaiting final sign-off before release.
+    AlmostReady(AlmostReadyKind),
     /// Change has been shipped to production and is ready to use.
     Live,
 }
@@ -195,7 +205,8 @@ impl StaffStage {
             Self::Received => "Received",
             Self::Working => "Being worked on",
             Self::Checking => "Being checked",
-            Self::AlmostReady => "Almost ready",
+            Self::AlmostReady(AlmostReadyKind::OnStaging) => "On staging",
+            Self::AlmostReady(AlmostReadyKind::FinalSignOff) => "Final sign-off",
             Self::Live => "Ready to use",
         }
     }
@@ -211,7 +222,7 @@ impl StaffStage {
             Self::Received => "received",
             Self::Working => "working",
             Self::Checking => "checking",
-            Self::AlmostReady => "almost_ready",
+            Self::AlmostReady(_) => "almost_ready",
             Self::Live => "live",
         }
     }
@@ -222,7 +233,7 @@ impl StaffStage {
             Self::Received => 20,
             Self::Working => 50,
             Self::Checking => 80,
-            Self::AlmostReady => 92,
+            Self::AlmostReady(_) => 92,
             Self::Live => 100,
         }
     }
@@ -331,7 +342,7 @@ pub struct StaffSummary {
     pub working: usize,
     /// Items currently in the `"Being checked"` stage.
     pub checking: usize,
-    /// Items currently in the `"Almost ready"` stage.
+    /// Items currently in the `"almost_ready"` stage (`"On staging"` or `"Final sign-off"`).
     pub almost_ready: usize,
     /// Items currently in the `"Ready to use"` stage (`ready == live_recently`).
     pub ready: usize,
@@ -536,6 +547,10 @@ fn merge_duplicate_items(ranked: Vec<RankedItem>, now_secs: i64) -> Vec<RankedIt
                 a.stage
                     .progress()
                     .cmp(&b.stage.progress())
+                    .then_with(|| {
+                        Reverse(almost_ready_subrank(a.stage))
+                            .cmp(&Reverse(almost_ready_subrank(b.stage)))
+                    })
                     .then_with(|| a.touched_secs.cmp(&b.touched_secs))
                     .then_with(|| compare_ranked_items(b, a))
             })?;
@@ -595,8 +610,19 @@ const fn stage_rank(stage: StaffStage) -> u8 {
         StaffStage::Received => 0,
         StaffStage::Working => 1,
         StaffStage::Checking => 2,
-        StaffStage::AlmostReady => 3,
+        StaffStage::AlmostReady(_) => 3,
         StaffStage::Live => 4,
+    }
+}
+
+const fn almost_ready_subrank(stage: StaffStage) -> u8 {
+    match stage {
+        StaffStage::AlmostReady(AlmostReadyKind::FinalSignOff) => 1,
+        StaffStage::Received
+        | StaffStage::Working
+        | StaffStage::Checking
+        | StaffStage::AlmostReady(AlmostReadyKind::OnStaging)
+        | StaffStage::Live => 0,
     }
 }
 
@@ -715,8 +741,9 @@ fn compare_ranked_items(left: &RankedItem, right: &RankedItem) -> std::cmp::Orde
                     .cmp(&Reverse(right.touched_secs))
                     .then_with(|| left.kind_rank.cmp(&right.kind_rank))
             } else {
-                left.kind_rank
-                    .cmp(&right.kind_rank)
+                almost_ready_subrank(left.stage)
+                    .cmp(&almost_ready_subrank(right.stage))
+                    .then_with(|| left.kind_rank.cmp(&right.kind_rank))
                     .then_with(|| Reverse(left.touched_secs).cmp(&Reverse(right.touched_secs)))
             }
         })
@@ -732,7 +759,7 @@ fn select_balanced_items(merged: Vec<RankedItem>) -> Vec<StaffItem> {
 
     for entry in merged {
         match entry.stage {
-            StaffStage::AlmostReady => almost_ready.push(entry),
+            StaffStage::AlmostReady(_) => almost_ready.push(entry),
             StaffStage::Working => working.push(entry),
             StaffStage::Checking => checking.push(entry),
             StaffStage::Received => received.push(entry),
@@ -1310,7 +1337,7 @@ fn classify_stage(input: &RawStaffTaskInput, now_secs: i64) -> Option<StaffStage
             {
                 None
             } else {
-                Some(StaffStage::AlmostReady)
+                Some(StaffStage::AlmostReady(AlmostReadyKind::OnStaging))
             }
         }
         "review" => {
@@ -1318,7 +1345,7 @@ fn classify_stage(input: &RawStaffTaskInput, now_secs: i64) -> Option<StaffStage
                 && input.pr_checks == PrChecksState::Passing
                 && is_finalizing_step(&step)
             {
-                Some(StaffStage::AlmostReady)
+                Some(StaffStage::AlmostReady(AlmostReadyKind::FinalSignOff))
             } else {
                 Some(StaffStage::Checking)
             }
@@ -1332,7 +1359,7 @@ fn classify_stage(input: &RawStaffTaskInput, now_secs: i64) -> Option<StaffStage
         }
         "waiting-owner" => {
             if input.pr_presence == PrPresence::Open && input.pr_checks == PrChecksState::Passing {
-                Some(StaffStage::AlmostReady)
+                Some(StaffStage::AlmostReady(AlmostReadyKind::FinalSignOff))
             } else if input.pr_presence == PrPresence::Open || is_checking_step(&step) {
                 Some(StaffStage::Checking)
             } else if input.worker_assignment == WorkerAssignment::Assigned {
@@ -1391,7 +1418,7 @@ fn stage_priority_bucket(
     now_secs: i64,
 ) -> u8 {
     match stage {
-        StaffStage::AlmostReady => 0,
+        StaffStage::AlmostReady(_) => 0,
         StaffStage::Working => match kind {
             StaffWorkKind::BugFix => 1,
             StaffWorkKind::Improvement => 4,
@@ -1479,12 +1506,22 @@ fn generate_latest_update(
         (StaffStage::Checking, StaffWorkKind::Improvement) => format!(
             "This improvement for {topic} is built and is now being checked for quality. It will be ready to use shortly."
         ),
-        (StaffStage::AlmostReady, StaffWorkKind::BugFix) => format!(
-            "This fix for {topic} has passed its checks and is lined up for the next update. Staff will see it very soon."
+        (StaffStage::AlmostReady(AlmostReadyKind::OnStaging), StaffWorkKind::BugFix) => format!(
+            "This fix for {topic} is live on staging to preview and lined up for the next production release."
         ),
-        (StaffStage::AlmostReady, StaffWorkKind::Improvement) => format!(
-            "This improvement for {topic} has passed its checks and is lined up for the next update. It will appear very soon."
+        (StaffStage::AlmostReady(AlmostReadyKind::OnStaging), StaffWorkKind::Improvement) => {
+            format!(
+                "This improvement for {topic} is live on staging to preview and lined up for the next production release."
+            )
+        }
+        (StaffStage::AlmostReady(AlmostReadyKind::FinalSignOff), StaffWorkKind::BugFix) => format!(
+            "This fix for {topic} passed all checks and is waiting for final approval before release."
         ),
+        (StaffStage::AlmostReady(AlmostReadyKind::FinalSignOff), StaffWorkKind::Improvement) => {
+            format!(
+                "This improvement for {topic} passed all checks and is waiting for final approval before release."
+            )
+        }
         (StaffStage::Live, StaffWorkKind::BugFix) => format!(
             "This issue with {topic} is now fixed and ready to use in the app. Refresh your page if you still see the old behavior."
         ),
@@ -1599,7 +1636,7 @@ fn build_timeline(
             checking: None,
             ready: None,
         },
-        StaffStage::Checking | StaffStage::AlmostReady => StaffTimeline {
+        StaffStage::Checking | StaffStage::AlmostReady(_) => StaffTimeline {
             received: Some(received_label.clone()),
             working: Some(received_label),
             checking: Some(latest_label),
@@ -2594,7 +2631,7 @@ mod tests {
                 "Add itinerary summary export",
             ]
         );
-        assert_eq!(snapshot.items[0].stage, "Almost ready");
+        assert_eq!(snapshot.items[0].stage, "On staging");
         assert_eq!(snapshot.items[0].progress, 92);
         assert_eq!(snapshot.items[1].stage, "Being worked on");
         assert_eq!(snapshot.items[1].progress, 50);
@@ -2789,7 +2826,8 @@ mod tests {
             StaffStage::Received,
             StaffStage::Working,
             StaffStage::Checking,
-            StaffStage::AlmostReady,
+            StaffStage::AlmostReady(AlmostReadyKind::OnStaging),
+            StaffStage::AlmostReady(AlmostReadyKind::FinalSignOff),
             StaffStage::Live,
         ];
         let kinds = [StaffWorkKind::BugFix, StaffWorkKind::Improvement];
@@ -2849,31 +2887,36 @@ mod tests {
             &[],
             NOW,
         );
-        let by_title: std::collections::BTreeMap<&str, (&str, u8)> = snapshot
+        let by_title: std::collections::BTreeMap<&str, (&str, &str, u8)> = snapshot
             .items
             .iter()
-            .map(|item| (item.title.as_str(), (item.stage_key, item.progress)))
+            .map(|item| {
+                (
+                    item.title.as_str(),
+                    (item.stage, item.stage_key, item.progress),
+                )
+            })
             .collect();
 
         assert_eq!(
             by_title.get("Transfer pickup time picker shows wrong hour"),
-            Some(&("checking", 80))
+            Some(&("Being checked", "checking", 80))
         );
         assert_eq!(
             by_title.get("Hotel room board basis badge spacing"),
-            Some(&("almost_ready", 92))
+            Some(&("Final sign-off", "almost_ready", 92))
         );
         assert_eq!(
             by_title.get("Invoice credit note total calculation"),
-            Some(&("almost_ready", 92))
+            Some(&("Final sign-off", "almost_ready", 92))
         );
         assert_eq!(
             by_title.get("Guide manifest print layout"),
-            Some(&("received", 20))
+            Some(&("Received", "received", 20))
         );
         assert_eq!(
             by_title.get("Voucher PDF guest header spacing"),
-            Some(&("working", 50))
+            Some(&("Being worked on", "working", 50))
         );
     }
 
@@ -3609,5 +3652,120 @@ mod tests {
             "merged task with an unshipped PR should stay in almost_ready: {titles:?}"
         );
         assert_eq!(snapshot.summary.almost_ready, 2);
+    }
+
+    #[test]
+    fn distinguishes_on_staging_from_final_sign_off_within_almost_ready() {
+        let mut merged_bug = sample_input(
+            "Bug: Transfer pickup vehicle picker drops van option",
+            "merged",
+        );
+        merged_bug.touched_secs = Some(NOW - 1_800);
+
+        let mut merged_improvement =
+            sample_input("Add itinerary daily summary print button", "merged");
+        merged_improvement.touched_secs = Some(NOW - 1_500);
+
+        let mut waiting_owner_bug = sample_input(
+            "Bug: Hotel room check-in date shifts on edit",
+            "waiting-owner",
+        );
+        waiting_owner_bug.pr_presence = PrPresence::Open;
+        waiting_owner_bug.pr_checks = PrChecksState::Passing;
+        waiting_owner_bug.touched_secs = Some(NOW - 600);
+
+        let mut review_finalizing_improvement =
+            sample_input("Invoice credit note export includes tax summary", "review");
+        review_finalizing_improvement.pr_presence = PrPresence::Open;
+        review_finalizing_improvement.pr_checks = PrChecksState::Passing;
+        review_finalizing_improvement.playbook_step = "merge_pr".to_owned();
+        review_finalizing_improvement.touched_secs = Some(NOW - 300);
+
+        let snapshot = build_staff_status(
+            &[
+                waiting_owner_bug,
+                review_finalizing_improvement,
+                merged_improvement,
+                merged_bug,
+            ],
+            &[],
+            NOW,
+        );
+
+        assert_eq!(snapshot.items.len(), 4);
+        assert_eq!(snapshot.summary.almost_ready, 4);
+
+        // On staging sorts before Final sign-off, with bug fixes ahead of improvements inside each.
+        let ordered_stages: Vec<(&str, &str, u8)> = snapshot
+            .items
+            .iter()
+            .map(|item| (item.stage, item.stage_key, item.progress))
+            .collect();
+        assert_eq!(
+            ordered_stages,
+            vec![
+                ("On staging", "almost_ready", 92),
+                ("On staging", "almost_ready", 92),
+                ("Final sign-off", "almost_ready", 92),
+                ("Final sign-off", "almost_ready", 92),
+            ]
+        );
+
+        assert_eq!(
+            snapshot.items[0].latest_update,
+            "This fix for transfer vehicles is live on staging to preview and lined up for the next production release."
+        );
+        assert_eq!(
+            snapshot.items[1].latest_update,
+            "This improvement for Itineraries is live on staging to preview and lined up for the next production release."
+        );
+        assert_eq!(
+            snapshot.items[2].latest_update,
+            "This fix for hotel check-in details passed all checks and is waiting for final approval before release."
+        );
+        assert_eq!(
+            snapshot.items[3].latest_update,
+            "This improvement for invoice tax details passed all checks and is waiting for final approval before release."
+        );
+
+        for item in &snapshot.items {
+            assert!(
+                sanitize_staff_update(&item.latest_update).is_some(),
+                "generated update must pass sanitizer: {}",
+                item.latest_update
+            );
+            assert!(
+                !contains_forbidden_staff_jargon(&item.latest_update),
+                "generated update must contain zero jargon: {}",
+                item.latest_update
+            );
+        }
+    }
+
+    #[test]
+    fn duplicate_on_staging_card_wins_over_final_sign_off_card() {
+        let mut sign_off = linked(
+            "Booking voucher prints guest phone number",
+            "waiting-owner",
+            "W2001",
+            &[3400],
+        );
+        sign_off.pr_presence = PrPresence::Open;
+        sign_off.pr_checks = PrChecksState::Passing;
+        sign_off.touched_secs = Some(NOW - 600);
+
+        let mut on_staging = linked(
+            "Booking voucher prints guest phone number",
+            "merged",
+            "W2002",
+            &[3400],
+        );
+        on_staging.touched_secs = Some(NOW - 1_200);
+
+        let snapshot = build_staff_status(&[sign_off, on_staging], &[], NOW);
+        assert_eq!(snapshot.items.len(), 1);
+        assert_eq!(snapshot.items[0].stage_key, "almost_ready");
+        assert_eq!(snapshot.items[0].stage, "On staging");
+        assert_eq!(snapshot.items[0].updated_label, "10m ago");
     }
 }

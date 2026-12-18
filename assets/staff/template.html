@@ -2605,7 +2605,7 @@
 
         <button type="button" class="status-pill" data-stage="almost_ready" aria-pressed="false">
           <span class="status-pill-icon" data-stage-icon="almost_ready" aria-hidden="true"></span>
-          <span class="status-pill-label">Almost ready</span>
+          <span class="status-pill-label">On staging</span>
           <span class="status-pill-count" id="count-almost_ready">0</span>
         </button>
 
@@ -2985,7 +2985,7 @@
     if (v === "ready" || v === "live" || v === "live_recently" || v === "fixed" || v === "fixed_live" || v === "fixed_and_live" || v === "done" || v === "deployed" || v === "shipped" || v === "merged") {
       return "ready";
     }
-    if (v === "almost_ready") return "almost_ready";
+    if (v === "almost_ready" || v === "on_staging" || v === "final_sign_off") return "almost_ready";
     if (v === "checking" || v === "double_checking" || v === "review" || v === "reviewing" || v === "verifying" || v === "testing" || v === "shipping" || v === "merging" || v === "deploying") {
       return "checking";
     }
@@ -2996,12 +2996,20 @@
   }
 
   function stageLabelFor(stageKey) {
-    if (stageKey === "almost_ready") return "Almost ready";
+    if (stageKey === "almost_ready") return "On staging";
     if (stageKey === "received") return "Received";
     if (stageKey === "working")  return "Being worked on";
     if (stageKey === "checking") return "Being checked";
     if (stageKey === "ready")    return "Ready to use";
     return "Being worked on";
+  }
+
+  function almostReadyStageLabel(rawStage) {
+    var clean = String(rawStage || "").trim();
+    var key = clean.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "");
+    if (key === "final_sign_off") return "Final sign-off";
+    if (key === "on_staging") return "On staging";
+    return "On staging";
   }
 
   function stageIndexOf(stageKey) {
@@ -3109,7 +3117,9 @@
     var rawStageKey = raw.stage_key || raw.stage || raw.status || raw.state;
     var stageKey = normalizeStageKey(rawStageKey);
     var isAlmostReady = stageKey === "almost_ready";
-    var stageLabel = stageLabelFor(stageKey);
+    var stageLabel = isAlmostReady
+      ? almostReadyStageLabel(raw.stage)
+      : stageLabelFor(stageKey);
     var kind = normalizeKind(raw.kind || raw.type || raw.category, raw.is_bug);
     var area = normalizeArea(raw.area || raw.module || raw.group);
     var tsMs = parseTimestampMs(raw.updated_at || raw.updated_at_secs || raw.updated_secs || raw.last_updated_at || raw.last_activity_secs);
@@ -3118,7 +3128,9 @@
     var latestUpdate = sanitizePlainText(raw.latest_update || raw.update_note || "");
     if (!latestUpdate) {
       latestUpdate = isAlmostReady
-        ? "This update has passed its main checks and is almost ready to go live for your team."
+        ? (stageLabel === "Final sign-off"
+          ? "This update passed all checks and is waiting for final approval before release."
+          : "This update is live on staging to preview and lined up for the next production release.")
         : DEFAULT_UPDATE_COPY[stageKey];
     }
 
