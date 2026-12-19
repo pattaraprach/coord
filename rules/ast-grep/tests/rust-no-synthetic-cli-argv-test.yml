@@ -1,0 +1,24 @@
+id: rust-no-synthetic-cli-argv
+valid:
+  - |
+    #[cfg(test)]
+    #[allow(dead_code)]
+    mod tests {
+        fn fixture() { oq_cli_rich(db, &["ls".into()], 0); }
+    }
+  - |
+    #[cfg(test)]
+    fn test_helper() { work_cli(db, &["ls".into()], 0); }
+  - |
+    fn handler() { list_open_questions(db, now); }
+invalid:
+  - |
+    #[cfg(test)]
+    fn test_helper() { oq_cli_rich(db, &["ls".into()], 0); }
+    fn prod_below_cfg_test() { oq_cli_rich(db, &["ls".into()], 0); }
+  - |
+    fn handler() { coord_intake::oq_rich::oq_cli_rich(db, &args, now); }
+  - |
+    fn handler() { coord_intake::work_cli(db, &args, now); }
+  - |
+    fn handler() { study_cli(db, &args, now); }

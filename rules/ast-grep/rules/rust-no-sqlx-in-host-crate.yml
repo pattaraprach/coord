@@ -1,0 +1,16 @@
+id: rust-no-sqlx-in-host-crate
+language: rust
+severity: error
+message: "Raw sqlx usage is forbidden in the host crate src/; keep all SQLite queries in crates/intake/src/."
+files:
+  - "src/**/*.rs"
+rule:
+  any:
+    - kind: scoped_identifier
+      regex: '^sqlx::'
+    - kind: scoped_type_identifier
+      regex: '^sqlx::'
+    - kind: use_declaration
+      regex: '\bsqlx\b'
+  not:
+    matches: in-cfg-test

@@ -1,0 +1,11 @@
+ruleDirs:
+  - rules/ast-grep/rules
+testConfigs:
+  - testDir: rules/ast-grep/tests
+utilDirs:
+  - rules/ast-grep/utils
+languageGlobs:
+  tsx:
+    - "*.ts"
+    - "*.tsx"
+    - "*.mts"

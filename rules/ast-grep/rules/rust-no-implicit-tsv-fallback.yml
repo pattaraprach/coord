@@ -1,0 +1,12 @@
+id: rust-no-implicit-tsv-fallback
+language: rust
+severity: error
+message: "Implicit TSV fallback literals are forbidden in host_observer.rs and worker_roster.rs; read canonical SQLite state."
+files:
+  - "crates/intake/src/execution/host_observer.rs"
+  - "crates/intake/src/execution/worker_roster.rs"
+rule:
+  kind: string_literal
+  regex: '^"(pr-owners\.tsv|coord/pr-owners\.tsv|coord/waiting\.tsv)"$'
+  not:
+    matches: in-cfg-test

@@ -1,0 +1,22 @@
+id: ts-no-direct-web-storage
+language: tsx
+severity: error
+message: "Do not access localStorage or sessionStorage directly outside sanctioned storage owners."
+files:
+  - "mockup/src/**/*.{ts,tsx}"
+ignores:
+  - "mockup/src/**/*.test.*"
+  # Shrink-only sanctioned/legacy allowlist:
+  - "mockup/src/appearance/Appearance.tsx"
+  - "mockup/src/board.tsx"
+  - "mockup/src/components/Pins.tsx"
+  - "mockup/src/components/worker-art.ts"
+  - "mockup/src/questions/state.ts"
+  - "mockup/src/components/SummaryPage.tsx"
+  - "mockup/src/components/overview/MergeTrainRail.tsx"
+rule:
+  any:
+    - pattern: localStorage.$METHOD($$$)
+    - pattern: sessionStorage.$METHOD($$$)
+    - pattern: window.localStorage.$METHOD($$$)
+    - pattern: window.sessionStorage.$METHOD($$$)

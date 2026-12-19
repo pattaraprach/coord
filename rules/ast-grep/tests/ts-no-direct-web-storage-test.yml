@@ -1,0 +1,12 @@
+id: ts-no-direct-web-storage
+valid:
+  - |
+    import { readPreference } from "@/lib/prefs";
+    export const theme = readPreference("theme");
+invalid:
+  - |
+    export const k = localStorage.getItem("owner");
+  - |
+    export const s = sessionStorage.setItem("k", "v");
+  - |
+    export const w = window.localStorage.removeItem("k");

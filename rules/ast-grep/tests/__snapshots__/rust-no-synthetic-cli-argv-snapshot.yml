@@ -1,0 +1,26 @@
+id: rust-no-synthetic-cli-argv
+snapshots:
+  "#[cfg(test)]\nfn test_helper() { oq_cli_rich(db, &[\"ls\".into()], 0); }\nfn prod_below_cfg_test() { oq_cli_rich(db, &[\"ls\".into()], 0); }\n":
+    labels:
+    - source: oq_cli_rich(db, &["ls".into()], 0)
+      style: primary
+      start: 97
+      end: 131
+  "fn handler() { coord_intake::oq_rich::oq_cli_rich(db, &args, now); }\n":
+    labels:
+    - source: coord_intake::oq_rich::oq_cli_rich(db, &args, now)
+      style: primary
+      start: 15
+      end: 65
+  "fn handler() { coord_intake::work_cli(db, &args, now); }\n":
+    labels:
+    - source: coord_intake::work_cli(db, &args, now)
+      style: primary
+      start: 15
+      end: 53
+  "fn handler() { study_cli(db, &args, now); }\n":
+    labels:
+    - source: study_cli(db, &args, now)
+      style: primary
+      start: 15
+      end: 40

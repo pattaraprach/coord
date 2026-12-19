@@ -1,0 +1,16 @@
+id: rust-domain-no-instant-now
+valid:
+  - |
+    #[cfg(test)]
+    mod tests {
+        fn perf() { let _ = std::time::Instant::now(); }
+    }
+  - |
+    fn elapsed(start_ms: i64, now_ms: i64) -> i64 { now_ms - start_ms }
+invalid:
+  - |
+    #[cfg(test)]
+    fn perf_helper() { let _ = std::time::Instant::now(); }
+    fn prod_clock() { let _ = std::time::Instant::now(); }
+  - |
+    fn prod_short() { let _ = Instant::now(); }

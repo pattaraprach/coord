@@ -1,0 +1,30 @@
+id: rust-no-wildcard-struct-destructure
+snapshots:
+  "#[cfg(test)]\nfn helper(row: TaskRow) { let TaskRow { id, .. } = row; let _ = id; }\nfn prod_projector(row: TaskRow) -> String {\n    let TaskRow { id, .. } = row;\n    id\n}\n":
+    labels:
+    - source: TaskRow { id, .. }
+      style: primary
+      start: 135
+      end: 153
+    - source: TaskRow
+      style: secondary
+      start: 135
+      end: 142
+    - source: ".."
+      style: secondary
+      start: 149
+      end: 151
+  "fn prod_param(TaskRow { id, .. }: TaskRow) -> String {\n    id\n}\n":
+    labels:
+    - source: TaskRow { id, .. }
+      style: primary
+      start: 14
+      end: 32
+    - source: TaskRow
+      style: secondary
+      start: 14
+      end: 21
+    - source: ".."
+      style: secondary
+      start: 28
+      end: 30

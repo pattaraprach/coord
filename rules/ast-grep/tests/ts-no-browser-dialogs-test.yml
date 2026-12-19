@@ -1,0 +1,12 @@
+id: ts-no-browser-dialogs
+valid:
+  - |
+    import { AlertDialog } from "@/components/ui/alert-dialog";
+    export function Confirm() { return <AlertDialog />; }
+invalid:
+  - |
+    if (confirm("Delete?")) { remove(); }
+  - |
+    alert("Done");
+  - |
+    window.prompt("Reason?");

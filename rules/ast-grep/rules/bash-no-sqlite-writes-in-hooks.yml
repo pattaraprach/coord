@@ -1,0 +1,15 @@
+id: bash-no-sqlite-writes-in-hooks
+language: bash
+severity: error
+message: "Hook scripts must not run direct sqlite3 CLI write statements (INSERT/UPDATE/DELETE/DROP/ALTER/CREATE); Coord owns all SQLite writes."
+files:
+  - "hooks/*.sh"
+ignores:
+  - "hooks/test-hooks.sh"
+rule:
+  kind: command
+  all:
+    - has:
+        field: name
+        regex: '^sqlite3$'
+    - regex: '(?i)\b(INSERT|UPDATE|DELETE|REPLACE|DROP|ALTER|CREATE)\b'

@@ -1,0 +1,14 @@
+id: rust-no-implicit-tsv-fallback
+snapshots:
+  "#[cfg(test)]\nfn fixture() -> &'static str { \"pr-owners.tsv\" }\nfn prod_fallback() -> &'static str { \"pr-owners.tsv\" }\n":
+    labels:
+    - source: "\"pr-owners.tsv\""
+      style: primary
+      start: 99
+      end: 114
+  "fn legacy() -> &'static str { \"coord/waiting.tsv\" }\n":
+    labels:
+    - source: "\"coord/waiting.tsv\""
+      style: primary
+      start: 30
+      end: 49

@@ -1,0 +1,11 @@
+id: ts-no-legacy-board-reads
+valid:
+  - |
+    export const latest = data.briefing?.editions ?? [];
+invalid:
+  - |
+    export const old = data.briefing.history;
+  - |
+    export const oldOpt = briefing?.history;
+  - |
+    function buildTaskLookup(tasks: any[]) { return tasks; }

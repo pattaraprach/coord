@@ -1,0 +1,18 @@
+id: bash-no-sleep-polling-in-hooks
+language: bash
+severity: error
+message: "Do not poll with sleep inside loops in Claude/agent hook scripts; hooks must return within the latency budget."
+files:
+  - "hooks/*.sh"
+ignores:
+  - "hooks/test-hooks.sh"
+rule:
+  kind: command
+  has:
+    field: name
+    regex: '^sleep$'
+  inside:
+    any:
+      - kind: while_statement
+      - kind: for_statement
+    stopBy: end

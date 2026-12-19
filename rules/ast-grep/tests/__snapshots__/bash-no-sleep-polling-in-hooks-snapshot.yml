@@ -1,0 +1,53 @@
+id: bash-no-sleep-polling-in-hooks
+snapshots:
+  "for i in 1 2 3; do\n  sleep 1\ndone\n":
+    labels:
+    - source: sleep 1
+      style: primary
+      start: 21
+      end: 28
+    - source: |-
+        for i in 1 2 3; do
+          sleep 1
+        done
+      style: secondary
+      start: 0
+      end: 33
+    - source: sleep
+      style: secondary
+      start: 21
+      end: 26
+  "until test -f /tmp/ready; do\n  sleep 0.5\ndone\n":
+    labels:
+    - source: sleep 0.5
+      style: primary
+      start: 31
+      end: 40
+    - source: |-
+        until test -f /tmp/ready; do
+          sleep 0.5
+        done
+      style: secondary
+      start: 0
+      end: 45
+    - source: sleep
+      style: secondary
+      start: 31
+      end: 36
+  "while true; do\n  sleep 1\ndone\n":
+    labels:
+    - source: sleep 1
+      style: primary
+      start: 17
+      end: 24
+    - source: |-
+        while true; do
+          sleep 1
+        done
+      style: secondary
+      start: 0
+      end: 29
+    - source: sleep
+      style: secondary
+      start: 17
+      end: 22

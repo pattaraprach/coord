@@ -1,0 +1,14 @@
+id: ts-no-raw-fetch-in-components
+snapshots:
+  "export async function load() {\n  return fetch(\"./api/status\");\n}\n":
+    labels:
+    - source: fetch("./api/status")
+      style: primary
+      start: 40
+      end: 61
+  "export async function loadWin() {\n  return window.fetch(\"./api/status\");\n}\n":
+    labels:
+    - source: window.fetch("./api/status")
+      style: primary
+      start: 43
+      end: 71

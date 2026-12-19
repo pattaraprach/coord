@@ -1,4 +1,11 @@
 {
+  "name": "coord",
   "language": "rust",
-  "telemetry": false
+  "telemetry": false,
+  "ignore": [
+    "target",
+    "mockup/node_modules",
+    "adapters",
+    "verification/coherence/node_modules"
+  ]
 }

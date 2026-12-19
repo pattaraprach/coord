@@ -1,0 +1,24 @@
+id: ts-no-legacy-board-reads
+snapshots:
+  "export const old = data.briefing.history;\n":
+    labels:
+    - source: data.briefing.history
+      style: primary
+      start: 19
+      end: 40
+  "export const oldOpt = briefing?.history;\n":
+    labels:
+    - source: briefing?.history
+      style: primary
+      start: 22
+      end: 39
+  "function buildTaskLookup(tasks: any[]) { return tasks; }\n":
+    labels:
+    - source: "function buildTaskLookup(tasks: any[]) { return tasks; }"
+      style: primary
+      start: 0
+      end: 56
+    - source: buildTaskLookup
+      style: secondary
+      start: 9
+      end: 24

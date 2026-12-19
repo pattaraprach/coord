@@ -1,0 +1,21 @@
+id: rust-no-wildcard-struct-destructure
+language: rust
+severity: error
+message: "Do not silently drop fields with `..` when destructuring structs in production Rust; name every field (or bind unused ones explicitly with `field: _`) so new fields force exhaustive updates."
+files:
+  - "src/**/*.rs"
+  - "crates/domain/src/**/*.rs"
+  - "crates/intake/src/**/*.rs"
+ignores:
+  # Shrink-only legacy allowlist (1 existing site: `let Review { request, revision, action, .. } = input;`):
+  - "crates/intake/src/requests/review.rs"
+rule:
+  kind: struct_pattern
+  all:
+    - has:
+        field: type
+        kind: type_identifier
+    - has:
+        kind: remaining_field_pattern
+  not:
+    matches: in-cfg-test

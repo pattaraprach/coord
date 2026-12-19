@@ -1,0 +1,17 @@
+id: rust-no-sqlx-in-host-crate
+valid:
+  - |
+    use coord_intake::Store;
+    fn load(store: &Store) {}
+  - |
+    #[cfg(test)]
+    mod tests {
+        use sqlx::SqliteConnection;
+    }
+invalid:
+  - |
+    #[cfg(test)]
+    fn helper() {}
+    use sqlx::SqliteConnection;
+  - |
+    fn bad() { let _ = sqlx::query("SELECT 1"); }

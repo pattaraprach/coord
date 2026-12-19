@@ -1,0 +1,18 @@
+id: ts-no-legacy-board-reads
+language: tsx
+severity: error
+message: "Do not reintroduce legacy briefing.history dual-reads or client-side buildTaskLookup guessing."
+files:
+  - "mockup/src/**/*.{ts,tsx}"
+ignores:
+  - "mockup/src/**/*.test.*"
+rule:
+  any:
+    - pattern: $OBJ.briefing.history
+    - pattern: $OBJ.briefing?.history
+    - pattern: briefing.history
+    - pattern: briefing?.history
+    - kind: function_declaration
+      has:
+        field: name
+        regex: '^buildTaskLookup$'

@@ -1,0 +1,12 @@
+id: rust-domain-no-instant-now
+language: rust
+severity: error
+message: "Do not call Instant::now() in production coord-domain code; inject timestamps/durations explicitly."
+files:
+  - "crates/domain/src/**/*.rs"
+rule:
+  any:
+    - pattern: std::time::Instant::now()
+    - pattern: Instant::now()
+  not:
+    matches: in-cfg-test

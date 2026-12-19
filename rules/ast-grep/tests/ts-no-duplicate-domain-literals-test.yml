@@ -1,0 +1,14 @@
+id: ts-no-duplicate-domain-literals
+valid:
+  - |
+    import { TERMINAL_TASK_STATES, FAILED_CI_CONCLUSIONS } from "@/lib/domain-constants";
+    export const isDone = (s: string) => TERMINAL_TASK_STATES.has(s);
+invalid:
+  - |
+    const TERMINAL_STATES = ["live", "done", "merged"];
+  - |
+    const bad = conclusion === "startup_failure";
+  - |
+    const states = ["live", "done", "dropped"];
+  - |
+    const mapped = status === "active" ? "building" : status;

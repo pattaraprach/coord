@@ -1,0 +1,12 @@
+id: bash-no-sqlite-writes-in-hooks
+valid:
+  - |
+    #!/usr/bin/env bash
+    sqlite3 -readonly "$DB" "SELECT count(*) FROM tasks;"
+invalid:
+  - |
+    sqlite3 "$DB" "INSERT INTO tasks(id) VALUES ('W1');"
+  - |
+    sqlite3 "$DB" "UPDATE tasks SET state = 'done';"
+  - |
+    sqlite3 "$DB" "DELETE FROM tasks WHERE id = 'W1';"

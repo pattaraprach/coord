@@ -1,0 +1,48 @@
+# Crate-local Clippy configuration for `coord-domain` (pure domain crate).
+# Clippy does not merge parent `clippy.toml` files, so this repeats the
+# BeautifulRust workspace baseline alongside type-resolved I/O and wall-clock
+# bans specific to `coord-domain`.
+
+max-fn-params-bools = 0
+allow-unwrap-in-tests = true
+allow-print-in-tests = true
+
+# RES-001 Layer 1: type-resolved I/O & wall-clock bans in `coord-domain`.
+# Every entry sets `allow-invalid = true` so this file can also be copied into
+# minimal std-only negative-control harnesses (such as `tests/clippy_ratchets.rs`)
+# without failing on optional dependencies like `jiff` or `plist`.
+#
+# Wave 2B / follow-up cleanup target:
+# - `std::time::Instant::now` is currently called inside two `#[cfg(test)]`
+#   perf assertions (`crates/domain/src/check_policy.rs:1591` and
+#   `crates/domain/src/check_digest.rs:1390`). Clippy's `disallowed_methods`
+#   lint fires inside `#[cfg(test)]` under `--all-targets`, so production
+#   `std::time::Instant::now` in `crates/domain/src/` is enforced by Layer 4
+#   `ast-grep` (`rust-domain-no-instant-now`, `#[cfg(test)]`-aware) and
+#   `tests/architecture.rs` until those two unit tests carry `#[expect]`.
+
+disallowed-methods = [
+    { path = "std::fs::read", reason = "coord-domain is pure; inject file bytes (&[u8] / &str) from coord-intake or host boundary", allow-invalid = true },
+    { path = "std::fs::read_to_string", reason = "coord-domain is pure; inject file contents (&str) from coord-intake or host boundary", allow-invalid = true },
+    { path = "std::fs::write", reason = "coord-domain is pure; return serialized bytes for the caller to persist", allow-invalid = true },
+    { path = "std::fs::OpenOptions::new", reason = "coord-domain is pure; filesystem handles belong in coord-intake or host boundary", allow-invalid = true },
+    { path = "std::fs::File::open", reason = "coord-domain is pure; filesystem I/O belongs in coord-intake or host boundary", allow-invalid = true },
+    { path = "std::fs::File::create", reason = "coord-domain is pure; filesystem I/O belongs in coord-intake or host boundary", allow-invalid = true },
+    { path = "std::env::var", reason = "coord-domain is pure; inject configuration values explicitly instead of reading ambient env", allow-invalid = true },
+    { path = "std::env::var_os", reason = "coord-domain is pure; inject configuration values explicitly instead of reading ambient env", allow-invalid = true },
+    { path = "std::process::Command::new", reason = "coord-domain is pure; subprocess execution belongs in sanctioned transport adapters", allow-invalid = true },
+    { path = "std::thread::sleep", reason = "coord-domain is pure and deterministic; return retry/backoff duration to caller instead of sleeping", allow-invalid = true },
+    { path = "std::time::SystemTime::now", reason = "coord-domain is pure and deterministic; inject now_secs: i64 from the boundary", allow-invalid = true },
+    { path = "jiff::Timestamp::now", reason = "coord-domain is pure and deterministic; inject timestamp via jiff::Timestamp::from_second(now_secs)", allow-invalid = true },
+    { path = "jiff::Zoned::now", reason = "coord-domain is pure and deterministic; inject explicit jiff::Timestamp and TimeZone from the boundary", allow-invalid = true },
+    { path = "plist::from_file", reason = "coord-domain is pure; parse plist bytes in memory with plist::from_bytes / from_reader_xml", allow-invalid = true },
+    { path = "plist::Value::from_file", reason = "coord-domain is pure; parse plist bytes in memory with plist::Value::from_reader_xml", allow-invalid = true },
+    { path = "plist::to_file_xml", reason = "coord-domain is pure; serialize plist to an in-memory buffer with plist::to_writer_xml_with_options", allow-invalid = true },
+    { path = "plist::to_file_binary", reason = "coord-domain is pure; serialize plist to an in-memory buffer with plist::to_writer_binary", allow-invalid = true },
+]
+
+disallowed-types = [
+    { path = "std::process::Command", reason = "coord-domain is pure; subprocess execution belongs in sanctioned transport adapters", allow-invalid = true },
+    { path = "std::fs::File", reason = "coord-domain is pure; filesystem handles belong in coord-intake or host boundary", allow-invalid = true },
+    { path = "std::fs::OpenOptions", reason = "coord-domain is pure; filesystem handles belong in coord-intake or host boundary", allow-invalid = true },
+]

@@ -8,5 +8,13 @@ fi
 export COHERENCE_TELEMETRY=0
 export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-2}"
 
-"$checker" run --no-server --fail-on-not-run --invariant Triage
+if [ -z "${COHERENCE_RUST_ANALYZER:-}" ]; then
+    if ra_path="$(rustup which rust-analyzer 2>/dev/null)" && [ -x "$ra_path" ]; then
+        export COHERENCE_RUST_ANALYZER="$ra_path"
+    elif ra_path="$(rustup which --toolchain stable rust-analyzer 2>/dev/null)" && [ -x "$ra_path" ]; then
+        export COHERENCE_RUST_ANALYZER="$ra_path"
+    fi
+fi
+
+"$checker" run --no-server --fail-on-not-run
 "$checker" spec --check

@@ -1,0 +1,22 @@
+id: bash-no-sleep-polling-in-hooks
+valid:
+  - |
+    #!/usr/bin/env bash
+    echo "instant check"
+  - |
+    for item in a b c; do
+      echo "$item"
+    done
+invalid:
+  - |
+    while true; do
+      sleep 1
+    done
+  - |
+    until test -f /tmp/ready; do
+      sleep 0.5
+    done
+  - |
+    for i in 1 2 3; do
+      sleep 1
+    done

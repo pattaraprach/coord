@@ -1,0 +1,16 @@
+id: rust-no-implicit-tsv-fallback
+valid:
+  - |
+    fn load_from_sqlite() -> &'static str { "coord.sqlite" }
+  - |
+    #[cfg(test)]
+    mod tests {
+        const LEGACY: &str = "coord/waiting.tsv";
+    }
+invalid:
+  - |
+    #[cfg(test)]
+    fn fixture() -> &'static str { "pr-owners.tsv" }
+    fn prod_fallback() -> &'static str { "pr-owners.tsv" }
+  - |
+    fn legacy() -> &'static str { "coord/waiting.tsv" }

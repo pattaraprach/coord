@@ -1,0 +1,32 @@
+id: bash-no-sqlite-writes-in-hooks
+snapshots:
+  "sqlite3 \"$DB\" \"DELETE FROM tasks WHERE id = 'W1';\"\n":
+    labels:
+    - source: sqlite3 "$DB" "DELETE FROM tasks WHERE id = 'W1';"
+      style: primary
+      start: 0
+      end: 50
+    - source: sqlite3
+      style: secondary
+      start: 0
+      end: 7
+  "sqlite3 \"$DB\" \"INSERT INTO tasks(id) VALUES ('W1');\"\n":
+    labels:
+    - source: sqlite3 "$DB" "INSERT INTO tasks(id) VALUES ('W1');"
+      style: primary
+      start: 0
+      end: 52
+    - source: sqlite3
+      style: secondary
+      start: 0
+      end: 7
+  "sqlite3 \"$DB\" \"UPDATE tasks SET state = 'done';\"\n":
+    labels:
+    - source: sqlite3 "$DB" "UPDATE tasks SET state = 'done';"
+      style: primary
+      start: 0
+      end: 48
+    - source: sqlite3
+      style: secondary
+      start: 0
+      end: 7

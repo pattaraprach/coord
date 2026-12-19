@@ -1,0 +1,32 @@
+id: rust-no-duplicate-domain-consts
+snapshots:
+  "#[cfg(test)]\nfn helper() {}\nconst TERMINAL_TASK_STATES: &[&str] = &[\"live\", \"done\"];\n":
+    labels:
+    - source: "const TERMINAL_TASK_STATES: &[&str] = &[\"live\", \"done\"];"
+      style: primary
+      start: 28
+      end: 84
+    - source: TERMINAL_TASK_STATES
+      style: secondary
+      start: 34
+      end: 54
+  "const BRIEFING_SLOTS: &[&str] = &[\"06:00\"];\n":
+    labels:
+    - source: "const BRIEFING_SLOTS: &[&str] = &[\"06:00\"];"
+      style: primary
+      start: 0
+      end: 43
+    - source: BRIEFING_SLOTS
+      style: secondary
+      start: 6
+      end: 20
+  "pub const FAILED_CI_CONCLUSIONS: &[&str] = &[\"failure\"];\n":
+    labels:
+    - source: "pub const FAILED_CI_CONCLUSIONS: &[&str] = &[\"failure\"];"
+      style: primary
+      start: 0
+      end: 56
+    - source: FAILED_CI_CONCLUSIONS
+      style: secondary
+      start: 10
+      end: 31

@@ -1,0 +1,1012 @@
+{
+  "kind": "health",
+  "finding_counts": {
+    "src/App.tsx": {
+      "complexity_critical": {
+        "count": 2
+      },
+      "crap_critical": {
+        "count": 2
+      },
+      "crap_moderate": {
+        "count": 1
+      }
+    },
+    "src/assets/coordinator/orc-overlord-player.mjs": {
+      "complexity_critical": {
+        "count": 1
+      },
+      "crap_critical": {
+        "count": 2
+      }
+    },
+    "src/assets/workers/orc-hover-player.mjs": {
+      "complexity_critical": {
+        "count": 1
+      },
+      "crap_critical": {
+        "count": 1
+      },
+      "crap_high": {
+        "count": 1
+      }
+    },
+    "src/board.tsx": {
+      "complexity_critical": {
+        "count": 3
+      },
+      "crap_critical": {
+        "count": 4
+      },
+      "crap_high": {
+        "count": 3
+      },
+      "crap_moderate": {
+        "count": 4
+      }
+    },
+    "src/components/Briefing.tsx": {
+      "crap_moderate": {
+        "count": 1
+      }
+    },
+    "src/components/CiJourney.tsx": {
+      "complexity_critical": {
+        "count": 2
+      },
+      "crap_critical": {
+        "count": 2
+      }
+    },
+    "src/components/Detail.tsx": {
+      "complexity_critical": {
+        "count": 1
+      },
+      "crap_critical": {
+        "count": 3
+      }
+    },
+    "src/components/FeatureFiles.tsx": {
+      "complexity_critical": {
+        "count": 2
+      },
+      "crap_critical": {
+        "count": 3
+      },
+      "crap_moderate": {
+        "count": 2
+      }
+    },
+    "src/components/Landing.tsx": {
+      "complexity_critical": {
+        "count": 1
+      },
+      "crap_critical": {
+        "count": 2
+      },
+      "crap_high": {
+        "count": 2
+      },
+      "crap_moderate": {
+        "count": 1
+      }
+    },
+    "src/components/ListPane.tsx": {
+      "crap_critical": {
+        "count": 2
+      },
+      "crap_moderate": {
+        "count": 1
+      }
+    },
+    "src/components/MergeQueue.tsx": {
+      "complexity_critical": {
+        "count": 1
+      },
+      "crap_critical": {
+        "count": 1
+      },
+      "crap_moderate": {
+        "count": 1
+      }
+    },
+    "src/components/Messages.tsx": {
+      "complexity_critical": {
+        "count": 1
+      },
+      "crap_critical": {
+        "count": 2
+      },
+      "crap_high": {
+        "count": 1
+      }
+    },
+    "src/components/Operations.tsx": {
+      "crap_critical": {
+        "count": 2
+      },
+      "crap_moderate": {
+        "count": 1
+      }
+    },
+    "src/components/OrcSprite.tsx": {
+      "crap_critical": {
+        "count": 1
+      }
+    },
+    "src/components/Overview.tsx": {
+      "crap_critical": {
+        "count": 2
+      },
+      "crap_high": {
+        "count": 1
+      },
+      "crap_moderate": {
+        "count": 4
+      }
+    },
+    "src/components/Owner.tsx": {
+      "complexity_critical": {
+        "count": 1
+      },
+      "crap_critical": {
+        "count": 2
+      },
+      "crap_moderate": {
+        "count": 1
+      }
+    },
+    "src/components/Pins.tsx": {
+      "crap_moderate": {
+        "count": 1
+      }
+    },
+    "src/components/ProjectSwitcher.tsx": {
+      "complexity_critical": {
+        "count": 1
+      },
+      "crap_critical": {
+        "count": 3
+      },
+      "crap_high": {
+        "count": 2
+      },
+      "crap_moderate": {
+        "count": 1
+      }
+    },
+    "src/components/ReleaseChanges.tsx": {
+      "crap_critical": {
+        "count": 1
+      },
+      "crap_high": {
+        "count": 1
+      }
+    },
+    "src/components/ReleaseCockpit.tsx": {
+      "complexity_critical": {
+        "count": 1
+      },
+      "crap_critical": {
+        "count": 1
+      }
+    },
+    "src/components/ReleaseGrid.tsx": {
+      "crap_critical": {
+        "count": 2
+      },
+      "crap_high": {
+        "count": 1
+      },
+      "crap_moderate": {
+        "count": 2
+      }
+    },
+    "src/components/ReleaseUpdate.tsx": {
+      "crap_critical": {
+        "count": 1
+      },
+      "crap_high": {
+        "count": 1
+      }
+    },
+    "src/components/ReleaseWorkTypes.tsx": {
+      "crap_critical": {
+        "count": 1
+      },
+      "crap_high": {
+        "count": 1
+      },
+      "crap_moderate": {
+        "count": 1
+      }
+    },
+    "src/components/Releases.tsx": {
+      "complexity_critical": {
+        "count": 1
+      },
+      "crap_critical": {
+        "count": 2
+      },
+      "crap_moderate": {
+        "count": 2
+      }
+    },
+    "src/components/Requests.tsx": {
+      "crap_high": {
+        "count": 1
+      },
+      "crap_moderate": {
+        "count": 1
+      }
+    },
+    "src/components/Rotation.tsx": {
+      "complexity_critical": {
+        "count": 1
+      },
+      "crap_critical": {
+        "count": 1
+      },
+      "crap_moderate": {
+        "count": 2
+      }
+    },
+    "src/components/SortHeader.tsx": {
+      "crap_moderate": {
+        "count": 1
+      }
+    },
+    "src/components/Suggestions.tsx": {
+      "complexity_critical": {
+        "count": 2
+      },
+      "crap_critical": {
+        "count": 2
+      },
+      "crap_high": {
+        "count": 2
+      },
+      "crap_moderate": {
+        "count": 2
+      }
+    },
+    "src/components/SummaryPage.tsx": {
+      "complexity_critical": {
+        "count": 6
+      },
+      "crap_critical": {
+        "count": 11
+      },
+      "crap_high": {
+        "count": 5
+      },
+      "crap_moderate": {
+        "count": 4
+      }
+    },
+    "src/components/TrainPath.tsx": {
+      "crap_critical": {
+        "count": 3
+      },
+      "crap_moderate": {
+        "count": 1
+      }
+    },
+    "src/components/TrainRow.tsx": {
+      "complexity_critical": {
+        "count": 1
+      },
+      "crap_critical": {
+        "count": 1
+      },
+      "crap_high": {
+        "count": 1
+      },
+      "crap_moderate": {
+        "count": 1
+      }
+    },
+    "src/components/Views.tsx": {
+      "crap_high": {
+        "count": 3
+      },
+      "crap_moderate": {
+        "count": 1
+      }
+    },
+    "src/components/WorkGantt.tsx": {
+      "crap_high": {
+        "count": 1
+      },
+      "crap_moderate": {
+        "count": 1
+      }
+    },
+    "src/components/WorkItem.tsx": {
+      "complexity_critical": {
+        "count": 2
+      },
+      "crap_critical": {
+        "count": 4
+      },
+      "crap_high": {
+        "count": 1
+      },
+      "crap_moderate": {
+        "count": 4
+      }
+    },
+    "src/components/WorkViews.tsx": {
+      "complexity_critical": {
+        "count": 1
+      },
+      "crap_critical": {
+        "count": 3
+      },
+      "crap_high": {
+        "count": 3
+      },
+      "crap_moderate": {
+        "count": 1
+      }
+    },
+    "src/components/WorkerIcon.tsx": {
+      "crap_moderate": {
+        "count": 1
+      }
+    },
+    "src/components/WorkerStrip.tsx": {
+      "crap_critical": {
+        "count": 1
+      }
+    },
+    "src/components/overview/MergeTrainRail.tsx": {
+      "complexity_critical": {
+        "count": 1
+      },
+      "crap_critical": {
+        "count": 1
+      },
+      "crap_moderate": {
+        "count": 2
+      }
+    },
+    "src/components/overview/PinnedWork.tsx": {
+      "crap_high": {
+        "count": 1
+      }
+    },
+    "src/components/overview/RailTimeline.tsx": {
+      "crap_moderate": {
+        "count": 1
+      }
+    },
+    "src/components/overview/Reconciliation.tsx": {
+      "complexity_critical": {
+        "count": 1
+      },
+      "crap_critical": {
+        "count": 1
+      },
+      "crap_moderate": {
+        "count": 1
+      }
+    },
+    "src/components/overview/ReleaseRail.tsx": {
+      "complexity_critical": {
+        "count": 1
+      },
+      "crap_critical": {
+        "count": 2
+      },
+      "crap_moderate": {
+        "count": 1
+      }
+    },
+    "src/components/reui/data-grid/data-grid-scroll-area.tsx": {
+      "complexity_critical": {
+        "count": 1
+      },
+      "crap_critical": {
+        "count": 2
+      },
+      "crap_high": {
+        "count": 1
+      },
+      "crap_moderate": {
+        "count": 2
+      }
+    },
+    "src/components/reui/data-grid/data-grid-table.tsx": {
+      "complexity_critical": {
+        "count": 10
+      },
+      "crap_critical": {
+        "count": 18
+      },
+      "crap_high": {
+        "count": 13
+      },
+      "crap_moderate": {
+        "count": 10
+      }
+    },
+    "src/components/reui/data-grid/data-grid.tsx": {
+      "complexity_critical": {
+        "count": 3
+      },
+      "crap_critical": {
+        "count": 4
+      },
+      "crap_high": {
+        "count": 1
+      },
+      "crap_moderate": {
+        "count": 1
+      }
+    },
+    "src/components/reui/gantt/gantt-bar.tsx": {
+      "complexity_critical": {
+        "count": 1
+      },
+      "crap_critical": {
+        "count": 1
+      }
+    },
+    "src/components/reui/gantt/gantt-dnd.tsx": {
+      "complexity_critical": {
+        "count": 4
+      },
+      "crap_critical": {
+        "count": 6
+      },
+      "crap_high": {
+        "count": 5
+      },
+      "crap_moderate": {
+        "count": 5
+      }
+    },
+    "src/components/reui/gantt/gantt-i18n.tsx": {
+      "crap_high": {
+        "count": 2
+      }
+    },
+    "src/components/reui/gantt/gantt-lib.tsx": {
+      "complexity_critical": {
+        "count": 1
+      },
+      "crap_critical": {
+        "count": 3
+      },
+      "crap_moderate": {
+        "count": 6
+      }
+    },
+    "src/components/reui/gantt/gantt-recurrence.tsx": {
+      "complexity_critical": {
+        "count": 2
+      },
+      "crap_critical": {
+        "count": 3
+      },
+      "crap_moderate": {
+        "count": 2
+      }
+    },
+    "src/components/reui/gantt/gantt-view.tsx": {
+      "complexity_critical": {
+        "count": 10
+      },
+      "crap_critical": {
+        "count": 20
+      },
+      "crap_high": {
+        "count": 8
+      },
+      "crap_moderate": {
+        "count": 26
+      }
+    },
+    "src/components/reui/gantt/gantt.tsx": {
+      "crap_critical": {
+        "count": 4
+      },
+      "crap_high": {
+        "count": 3
+      },
+      "crap_moderate": {
+        "count": 7
+      }
+    },
+    "src/components/reui/kanban.tsx": {
+      "complexity_critical": {
+        "count": 1
+      },
+      "complexity_high": {
+        "count": 1
+      },
+      "crap_critical": {
+        "count": 2
+      },
+      "crap_high": {
+        "count": 7
+      },
+      "crap_moderate": {
+        "count": 1
+      }
+    },
+    "src/components/ui/toggle-group.tsx": {
+      "crap_moderate": {
+        "count": 1
+      }
+    },
+    "src/components/worker-art.ts": {
+      "crap_high": {
+        "count": 1
+      },
+      "crap_moderate": {
+        "count": 1
+      }
+    },
+    "src/lib/age.ts": {
+      "crap_moderate": {
+        "count": 1
+      }
+    },
+    "src/lib/domain-constants.ts": {
+      "crap_moderate": {
+        "count": 1
+      }
+    },
+    "src/lib/inventory.ts": {
+      "complexity_critical": {
+        "count": 6
+      },
+      "crap_critical": {
+        "count": 8
+      },
+      "crap_high": {
+        "count": 1
+      },
+      "crap_moderate": {
+        "count": 2
+      }
+    },
+    "src/lib/landing.ts": {
+      "complexity_critical": {
+        "count": 3
+      },
+      "crap_critical": {
+        "count": 4
+      },
+      "crap_high": {
+        "count": 2
+      },
+      "crap_moderate": {
+        "count": 1
+      }
+    },
+    "src/lib/merge-pipeline.ts": {
+      "complexity_critical": {
+        "count": 2
+      },
+      "crap_critical": {
+        "count": 2
+      },
+      "crap_moderate": {
+        "count": 2
+      }
+    },
+    "src/lib/owner-wait.ts": {
+      "crap_critical": {
+        "count": 1
+      }
+    },
+    "src/lib/release-cockpit.ts": {
+      "complexity_critical": {
+        "count": 1
+      },
+      "crap_critical": {
+        "count": 1
+      },
+      "crap_high": {
+        "count": 2
+      },
+      "crap_moderate": {
+        "count": 1
+      }
+    },
+    "src/lib/releases.ts": {
+      "complexity_critical": {
+        "count": 1
+      },
+      "crap_critical": {
+        "count": 2
+      },
+      "crap_high": {
+        "count": 1
+      },
+      "crap_moderate": {
+        "count": 2
+      }
+    },
+    "src/lib/snapshot.ts": {
+      "crap_critical": {
+        "count": 1
+      },
+      "crap_moderate": {
+        "count": 2
+      }
+    },
+    "src/lib/store.ts": {
+      "crap_high": {
+        "count": 1
+      },
+      "crap_moderate": {
+        "count": 2
+      }
+    },
+    "src/lib/studies.ts": {
+      "complexity_critical": {
+        "count": 7
+      },
+      "crap_critical": {
+        "count": 10
+      },
+      "crap_high": {
+        "count": 4
+      },
+      "crap_moderate": {
+        "count": 2
+      }
+    },
+    "src/lib/summary.ts": {
+      "complexity_critical": {
+        "count": 1
+      },
+      "crap_critical": {
+        "count": 6
+      },
+      "crap_high": {
+        "count": 3
+      },
+      "crap_moderate": {
+        "count": 3
+      }
+    },
+    "src/lib/worker-activity.ts": {
+      "complexity_critical": {
+        "count": 2
+      },
+      "crap_critical": {
+        "count": 2
+      },
+      "crap_high": {
+        "count": 1
+      },
+      "crap_moderate": {
+        "count": 2
+      }
+    },
+    "src/questions/CoordinatorQueue.tsx": {
+      "complexity_critical": {
+        "count": 1
+      },
+      "crap_critical": {
+        "count": 1
+      },
+      "crap_high": {
+        "count": 1
+      }
+    },
+    "src/questions/DecisionBrief.tsx": {
+      "complexity_critical": {
+        "count": 1
+      },
+      "crap_critical": {
+        "count": 1
+      },
+      "crap_moderate": {
+        "count": 1
+      }
+    },
+    "src/questions/ExplainerPrimitives.tsx": {
+      "complexity_critical": {
+        "count": 5
+      },
+      "crap_critical": {
+        "count": 6
+      },
+      "crap_high": {
+        "count": 1
+      },
+      "crap_moderate": {
+        "count": 5
+      }
+    },
+    "src/questions/HistoryGrid.tsx": {
+      "crap_moderate": {
+        "count": 1
+      }
+    },
+    "src/questions/Island.tsx": {
+      "crap_high": {
+        "count": 1
+      }
+    },
+    "src/questions/Questions.tsx": {
+      "complexity_critical": {
+        "count": 2
+      },
+      "crap_critical": {
+        "count": 3
+      },
+      "crap_high": {
+        "count": 2
+      }
+    },
+    "src/questions/Timeline.tsx": {
+      "crap_critical": {
+        "count": 1
+      },
+      "crap_moderate": {
+        "count": 1
+      }
+    },
+    "src/questions/Visual.tsx": {
+      "crap_critical": {
+        "count": 1
+      },
+      "crap_moderate": {
+        "count": 1
+      }
+    },
+    "src/questions/WorkLinks.tsx": {
+      "crap_high": {
+        "count": 1
+      },
+      "crap_moderate": {
+        "count": 1
+      }
+    },
+    "src/questions/decision-layout.ts": {
+      "complexity_critical": {
+        "count": 3
+      },
+      "crap_critical": {
+        "count": 3
+      },
+      "crap_moderate": {
+        "count": 2
+      }
+    },
+    "src/questions/explainer.ts": {
+      "complexity_critical": {
+        "count": 4
+      },
+      "crap_critical": {
+        "count": 5
+      }
+    },
+    "src/questions/state.ts": {
+      "complexity_critical": {
+        "count": 1
+      },
+      "complexity_high": {
+        "count": 1
+      },
+      "crap_critical": {
+        "count": 3
+      },
+      "crap_high": {
+        "count": 2
+      }
+    },
+    "src/questions/triage.ts": {
+      "crap_high": {
+        "count": 1
+      },
+      "crap_moderate": {
+        "count": 1
+      }
+    },
+    "src/studies/StudiesPage.tsx": {
+      "complexity_critical": {
+        "count": 1
+      },
+      "crap_critical": {
+        "count": 3
+      },
+      "crap_high": {
+        "count": 2
+      },
+      "crap_moderate": {
+        "count": 2
+      }
+    },
+    "src/studies/StudyStandalonePage.tsx": {
+      "complexity_critical": {
+        "count": 1
+      },
+      "crap_critical": {
+        "count": 2
+      },
+      "crap_moderate": {
+        "count": 2
+      }
+    },
+    "src/studies/StudyVisual.tsx": {
+      "complexity_critical": {
+        "count": 2
+      },
+      "crap_critical": {
+        "count": 4
+      },
+      "crap_high": {
+        "count": 1
+      },
+      "crap_moderate": {
+        "count": 4
+      }
+    },
+    "src/world/Sawdust.tsx": {
+      "complexity_critical": {
+        "count": 1
+      },
+      "crap_critical": {
+        "count": 1
+      }
+    },
+    "src/world/Stage.tsx": {
+      "complexity_critical": {
+        "count": 1
+      },
+      "complexity_high": {
+        "count": 1
+      },
+      "crap_critical": {
+        "count": 1
+      },
+      "crap_high": {
+        "count": 1
+      },
+      "crap_moderate": {
+        "count": 1
+      }
+    },
+    "src/world/Swallows.tsx": {
+      "complexity_critical": {
+        "count": 1
+      },
+      "crap_critical": {
+        "count": 1
+      },
+      "crap_moderate": {
+        "count": 1
+      }
+    },
+    "src/world/World.tsx": {
+      "complexity_critical": {
+        "count": 1
+      },
+      "crap_critical": {
+        "count": 2
+      },
+      "crap_high": {
+        "count": 1
+      },
+      "crap_moderate": {
+        "count": 1
+      }
+    },
+    "src/world/eagle-route.ts": {
+      "crap_critical": {
+        "count": 1
+      },
+      "crap_high": {
+        "count": 2
+      }
+    },
+    "src/world/guild.ts": {
+      "crap_moderate": {
+        "count": 1
+      }
+    },
+    "src/world/jay-paint.ts": {
+      "crap_moderate": {
+        "count": 1
+      }
+    },
+    "src/world/load-model.ts": {
+      "crap_moderate": {
+        "count": 1
+      }
+    },
+    "src/world/skeletal-clip.ts": {
+      "crap_high": {
+        "count": 1
+      }
+    },
+    "src/world/state.ts": {
+      "crap_critical": {
+        "count": 1
+      }
+    },
+    "src/world/surfaces.ts": {
+      "complexity_critical": {
+        "count": 1
+      },
+      "crap_critical": {
+        "count": 1
+      }
+    },
+    "src/world/visits.ts": {
+      "complexity_critical": {
+        "count": 1
+      },
+      "crap_critical": {
+        "count": 2
+      }
+    }
+  },
+  "runtime_coverage_findings": [],
+  "target_keys": [
+    "src/components/WorkItem.tsx:high impact",
+    "src/components/Rotation.tsx:dead code",
+    "src/components/Owner.tsx:complexity",
+    "src/questions/Questions.tsx:complexity",
+    "src/components/reui/gantt/gantt-bar.tsx:dead code",
+    "src/components/WorkViews.tsx:untested risk",
+    "src/lib/landing.ts:high impact",
+    "src/components/ReleaseUpdate.tsx:untested risk",
+    "src/board.tsx:complexity",
+    "src/questions/state.ts:high impact",
+    "src/lib/releases.ts:high impact",
+    "src/lib/owner-wait.ts:high impact",
+    "src/components/Landing.tsx:complexity",
+    "src/components/Releases.tsx:complexity",
+    "src/questions/triage.ts:high impact",
+    "src/App.tsx:complexity",
+    "src/lib/domain-constants.ts:high impact",
+    "src/components/ui/context-menu.tsx:dead code",
+    "src/assets/coordinator/orc-overlord-player.mjs:untested risk",
+    "src/components/Suggestions.tsx:high impact",
+    "src/lib/release-cockpit.ts:high impact",
+    "src/questions/DecisionBrief.tsx:complexity",
+    "src/components/Operations.tsx:untested risk",
+    "src/components/overview/ReleaseRail.tsx:complexity",
+    "src/questions/WorkLinks.tsx:untested risk",
+    "src/components/Pins.tsx:high impact",
+    "src/components/TrainPath.tsx:untested risk",
+    "src/components/Messages.tsx:untested risk",
+    "src/lib/worker-activity.ts:complexity",
+    "src/components/Requests.tsx:untested risk",
+    "src/components/worker-art.ts:high impact",
+    "src/world/visits.ts:untested risk",
+    "src/components/ProjectSwitcher.tsx:untested risk",
+    "src/lib/store.ts:high impact",
+    "src/components/ReleaseWorkTypes.tsx:untested risk",
+    "src/components/overview/Reconciliation.tsx:untested risk",
+    "src/components/reui/gantt/gantt-recurrence.tsx:complexity",
+    "src/components/overview/MergeTrainRail.tsx:complexity",
+    "src/world/Swallows.tsx:complexity",
+    "src/components/ReleaseChanges.tsx:untested risk",
+    "src/questions/decision-layout.ts:complexity",
+    "src/lib/use-media-query.ts:high impact",
+    "src/components/reui/data-grid/data-grid-table.tsx:complexity",
+    "src/lib/merge-pipeline.ts:complexity",
+    "src/world/World.tsx:complexity",
+    "src/assets/workers/orc-hover-player.mjs:untested risk",
+    "src/lib/inventory.ts:complexity",
+    "src/components/reui/gantt/gantt-view.tsx:complexity",
+    "src/components/reui/kanban.tsx:dead code",
+    "src/studies/StudiesPage.tsx:complexity",
+    "src/components/SummaryPage.tsx:complexity",
+    "src/components/reui/gantt/gantt-lib.tsx:complexity",
+    "src/studies/StudyStandalonePage.tsx:complexity",
+    "src/studies/StudyVisual.tsx:complexity",
+    "src/lib/studies.ts:complexity",
+    "src/questions/explainer.ts:complexity"
+  ]
+}

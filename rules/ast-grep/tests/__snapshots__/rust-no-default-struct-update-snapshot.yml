@@ -1,0 +1,22 @@
+id: rust-no-default-struct-update
+snapshots:
+  "#[cfg(test)]\nfn fixture() -> Dto { Dto { id: 1, ..Default::default() } }\nfn prod_mapper() -> Dto {\n    Dto { id: 2, ..Default::default() }\n}\n":
+    labels:
+    - source: ..Default::default()
+      style: primary
+      start: 116
+      end: 136
+    - source: Default::default()
+      style: secondary
+      start: 118
+      end: 136
+  "fn prod_std_default() -> Dto {\n    Dto { id: 3, ..std::default::Default::default() }\n}\n":
+    labels:
+    - source: ..std::default::Default::default()
+      style: primary
+      start: 48
+      end: 82
+    - source: std::default::Default::default()
+      style: secondary
+      start: 50
+      end: 82

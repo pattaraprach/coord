@@ -1,0 +1,15 @@
+id: rust-no-hardcoded-project-slug
+language: rust
+severity: error
+message: "Do not hardcode \"royalsilkholidays/rsh-erp\" outside DEFAULT_PROJECT in legacy_import.rs."
+files:
+  - "src/**/*.rs"
+  - "crates/domain/src/**/*.rs"
+  - "crates/intake/src/**/*.rs"
+ignores:
+  - "crates/intake/src/execution/legacy_import.rs"
+rule:
+  kind: string_literal
+  regex: '^"royalsilkholidays/rsh-erp"$'
+  not:
+    matches: in-cfg-test

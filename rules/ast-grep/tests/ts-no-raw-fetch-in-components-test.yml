@@ -1,0 +1,16 @@
+id: ts-no-raw-fetch-in-components
+valid:
+  - |
+    import { loadSnapshot } from "@/lib/api";
+    export function Panel() {
+      return <div onClick={() => loadSnapshot()}>Load</div>;
+    }
+invalid:
+  - |
+    export async function load() {
+      return fetch("./api/status");
+    }
+  - |
+    export async function loadWin() {
+      return window.fetch("./api/status");
+    }

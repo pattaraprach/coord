@@ -1,0 +1,181 @@
+entry = [
+  "src/main.tsx",
+  "src/board.tsx",
+  "src/world/World.tsx",
+  "src/studies/StudyStandalonePage.tsx",
+]
+
+ignorePatterns = [
+  "dist/**",
+  "dist-board/**",
+  "dist-world/**",
+  "sky-guild-v2/**",
+  "research-audits-design/**",
+  "summary-page/**",
+  "zero-prose-handoff-design/**",
+  "tools/**",
+  "*.html",
+  "src/**/*.test.*",
+  "src/assets/**/*.d.mts",
+]
+
+ignoreExportsUsedInFile = true
+
+# Intentional identical sprite-player module interfaces
+[[ignoreExports]]
+file = "src/assets/coordinator/orc-overlord-player.mjs"
+exports = ["*"]
+
+[[ignoreExports]]
+file = "src/assets/workers/orc-hover-player.mjs"
+exports = ["*"]
+
+[rules]
+unused-files = "error"
+unused-exports = "warn"
+unused-types = "warn"
+private-type-leaks = "warn"
+unused-dependencies = "error"
+unused-dev-dependencies = "warn"
+unresolved-imports = "error"
+unlisted-dependencies = "error"
+duplicate-exports = "error"
+circular-dependencies = "error"
+re-export-cycle = "error"
+boundary-violation = "error"
+stale-suppressions = "error"
+require-suppression-reason = "error"
+type-only-dependencies = "warn"
+test-only-dependencies = "warn"
+policy-violation = "off"
+
+[duplicates]
+mode = "mild"
+minTokens = 50
+minLines = 5
+minOccurrences = 2
+threshold = 3.0
+ignoreDefaults = true
+ignoreImports = true
+
+[health]
+maxCyclomatic = 20
+maxCognitive = 15
+maxCrap = 30.0
+maxUnitSize = 60
+
+[audit]
+gate = "all"
+deadCodeBaseline = ".fallow-baselines/dead-code.json"
+healthBaseline = ".fallow-baselines/health.json"
+dupesBaseline = ".fallow-baselines/dupes.json"
+
+[boundaries]
+[boundaries.coverage]
+requireAllFiles = true
+allowUnmatched = ["vite.config.ts", "staff-world.config.ts", "src/index.css"]
+
+[[boundaries.zones]]
+name = "entrypoints"
+patterns = ["src/main.tsx", "src/App.tsx", "src/board.tsx"]
+
+[[boundaries.zones]]
+name = "lib"
+patterns = ["src/lib/**"]
+
+[[boundaries.zones]]
+name = "ui"
+patterns = ["src/components/ui/**"]
+
+[[boundaries.zones]]
+name = "reui"
+patterns = ["src/components/reui/**"]
+
+[[boundaries.zones]]
+name = "questions"
+patterns = ["src/questions/**"]
+
+[[boundaries.zones]]
+name = "studies"
+patterns = ["src/studies/**"]
+
+[[boundaries.zones]]
+name = "overview"
+patterns = ["src/components/overview/**"]
+
+[[boundaries.zones]]
+name = "components"
+patterns = ["src/components/*"]
+
+[[boundaries.zones]]
+name = "appearance"
+patterns = ["src/appearance/**"]
+
+[[boundaries.zones]]
+name = "world"
+patterns = ["src/world/**"]
+
+[[boundaries.zones]]
+name = "data"
+patterns = ["src/data/**"]
+
+[[boundaries.zones]]
+name = "assets"
+patterns = ["src/assets/**"]
+
+[[boundaries.rules]]
+from = "entrypoints"
+allow = ["lib", "ui", "reui", "components", "overview", "questions", "studies", "appearance", "data"]
+
+[[boundaries.rules]]
+from = "ui"
+allow = ["lib"]
+
+[[boundaries.rules]]
+from = "reui"
+allow = ["ui", "lib"]
+
+[[boundaries.rules]]
+from = "lib"
+allow = ["data", "questions"]
+allowTypeOnly = ["components", "reui"]
+
+[[boundaries.rules]]
+from = "questions"
+allow = ["lib", "ui", "reui", "components"]
+
+[[boundaries.rules]]
+from = "studies"
+allow = ["lib", "ui", "components", "questions"]
+
+[[boundaries.rules]]
+from = "overview"
+allow = ["lib", "ui", "reui", "components"]
+
+[[boundaries.rules]]
+from = "components"
+allow = ["lib", "ui", "reui", "overview", "questions", "data", "assets"]
+
+[[boundaries.rules]]
+from = "appearance"
+allow = ["ui", "components"]
+
+[[boundaries.rules]]
+from = "world"
+allow = ["lib"]
+
+[[boundaries.rules]]
+from = "data"
+allow = []
+
+[[boundaries.rules]]
+from = "assets"
+allow = []
+
+[[boundaries.calls.forbidden]]
+from = "ui"
+callee = ["fetch", "localStorage.*", "sessionStorage.*", "window.confirm", "window.alert", "confirm", "alert"]
+
+[[boundaries.calls.forbidden]]
+from = "reui"
+callee = ["fetch", "localStorage.*", "sessionStorage.*", "window.confirm", "window.alert", "confirm", "alert"]

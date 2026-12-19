@@ -1,0 +1,14 @@
+id: rust-domain-no-instant-now
+snapshots:
+  "#[cfg(test)]\nfn perf_helper() { let _ = std::time::Instant::now(); }\nfn prod_clock() { let _ = std::time::Instant::now(); }\n":
+    labels:
+    - source: std::time::Instant::now()
+      style: primary
+      start: 95
+      end: 120
+  "fn prod_short() { let _ = Instant::now(); }\n":
+    labels:
+    - source: Instant::now()
+      style: primary
+      start: 26
+      end: 40

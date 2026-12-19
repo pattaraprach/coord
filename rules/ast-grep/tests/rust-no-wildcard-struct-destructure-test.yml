@@ -1,0 +1,34 @@
+id: rust-no-wildcard-struct-destructure
+valid:
+  - |
+    fn explicit(input: TaskRow) -> String {
+        let TaskRow { id, title, state: _ } = input;
+        format!("{id}: {title}")
+    }
+  - |
+    fn match_enum(ev: Event) -> i64 {
+        match ev {
+            Event::Created { id, .. } => id,
+            Self::Closed { id, .. } => id,
+        }
+    }
+  - |
+    #[cfg(test)]
+    mod tests {
+        fn fixture(row: TaskRow) {
+            let TaskRow { id, .. } = row;
+            let _ = id;
+        }
+    }
+invalid:
+  - |
+    #[cfg(test)]
+    fn helper(row: TaskRow) { let TaskRow { id, .. } = row; let _ = id; }
+    fn prod_projector(row: TaskRow) -> String {
+        let TaskRow { id, .. } = row;
+        id
+    }
+  - |
+    fn prod_param(TaskRow { id, .. }: TaskRow) -> String {
+        id
+    }

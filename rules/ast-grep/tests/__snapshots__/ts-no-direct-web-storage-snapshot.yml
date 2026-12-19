@@ -1,0 +1,20 @@
+id: ts-no-direct-web-storage
+snapshots:
+  "export const k = localStorage.getItem(\"owner\");\n":
+    labels:
+    - source: localStorage.getItem("owner")
+      style: primary
+      start: 17
+      end: 46
+  "export const s = sessionStorage.setItem(\"k\", \"v\");\n":
+    labels:
+    - source: sessionStorage.setItem("k", "v")
+      style: primary
+      start: 17
+      end: 49
+  "export const w = window.localStorage.removeItem(\"k\");\n":
+    labels:
+    - source: window.localStorage.removeItem("k")
+      style: primary
+      start: 17
+      end: 52

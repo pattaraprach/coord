@@ -1,0 +1,24 @@
+id: rust-no-default-struct-update
+valid:
+  - |
+    fn explicit() -> Dto {
+        Dto { id: 1, name: "ok".into() }
+    }
+  - |
+    #[cfg(test)]
+    mod tests {
+        fn fixture() -> Dto {
+            Dto { id: 1, ..Default::default() }
+        }
+    }
+invalid:
+  - |
+    #[cfg(test)]
+    fn fixture() -> Dto { Dto { id: 1, ..Default::default() } }
+    fn prod_mapper() -> Dto {
+        Dto { id: 2, ..Default::default() }
+    }
+  - |
+    fn prod_std_default() -> Dto {
+        Dto { id: 3, ..std::default::Default::default() }
+    }

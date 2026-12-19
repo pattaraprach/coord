@@ -1,0 +1,17 @@
+id: rust-no-duplicate-domain-consts
+language: rust
+severity: error
+message: "Do not re-declare canonical domain constants outside crates/domain/src/constants.rs; import from coord_domain."
+files:
+  - "src/**/*.rs"
+  - "crates/domain/src/**/*.rs"
+  - "crates/intake/src/**/*.rs"
+ignores:
+  - "crates/domain/src/constants.rs"
+rule:
+  kind: const_item
+  has:
+    field: name
+    regex: '^(TERMINAL_TASK_STATES|FAILED_CI_CONCLUSIONS|EXPLAINER_BLOCK_TYPES|BRIEFING_SLOTS|MAX_UNSTRUCTURED_BODY_CHARS|BANGKOK_OFFSET_MS|BRIEFING_HOURS)$'
+  not:
+    matches: in-cfg-test

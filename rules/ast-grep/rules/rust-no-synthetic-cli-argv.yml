@@ -1,0 +1,27 @@
+id: rust-no-synthetic-cli-argv
+language: rust
+severity: error
+message: "Do not invoke oq_cli_rich/work_cli/study_cli with synthetic argv in production Rust; call typed store APIs."
+files:
+  - "src/**/*.rs"
+  - "crates/intake/src/**/*.rs"
+ignores:
+  # Sanctioned CLI/MCP entrypoints and command implementations:
+  - "src/main.rs"
+  - "src/mcp.rs"
+  - "crates/intake/src/execution/oq_rich.rs"
+  - "crates/intake/src/execution/tracker_cli.rs"
+  # Shrink-only legacy debt allowlist (migrate to typed store APIs and remove):
+  - "src/owner/questions.rs"
+  - "src/owner/view.rs"
+  - "crates/intake/src/execution/studies.rs"
+rule:
+  any:
+    - pattern: oq_cli_rich($$$)
+    - pattern: $MOD::oq_cli_rich($$$)
+    - pattern: work_cli($$$)
+    - pattern: $MOD::work_cli($$$)
+    - pattern: study_cli($$$)
+    - pattern: $MOD::study_cli($$$)
+  not:
+    matches: in-cfg-test

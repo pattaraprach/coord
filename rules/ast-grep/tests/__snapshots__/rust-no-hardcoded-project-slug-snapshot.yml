@@ -1,0 +1,14 @@
+id: rust-no-hardcoded-project-slug
+snapshots:
+  "#[cfg(test)]\nfn fixture() -> &'static str { \"royalsilkholidays/rsh-erp\" }\nfn prod_slug() -> &'static str { \"royalsilkholidays/rsh-erp\" }\n":
+    labels:
+    - source: "\"royalsilkholidays/rsh-erp\""
+      style: primary
+      start: 107
+      end: 134
+  "const SLUG: &str = \"royalsilkholidays/rsh-erp\";\n":
+    labels:
+    - source: "\"royalsilkholidays/rsh-erp\""
+      style: primary
+      start: 19
+      end: 46

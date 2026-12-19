@@ -1,0 +1,16 @@
+id: rust-no-hardcoded-project-slug
+valid:
+  - |
+    #[cfg(test)]
+    mod tests {
+        const REPO: &str = "royalsilkholidays/rsh-erp";
+    }
+  - |
+    fn load(project: &str) -> &str { project }
+invalid:
+  - |
+    #[cfg(test)]
+    fn fixture() -> &'static str { "royalsilkholidays/rsh-erp" }
+    fn prod_slug() -> &'static str { "royalsilkholidays/rsh-erp" }
+  - |
+    const SLUG: &str = "royalsilkholidays/rsh-erp";

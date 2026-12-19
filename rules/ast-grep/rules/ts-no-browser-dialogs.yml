@@ -1,0 +1,16 @@
+id: ts-no-browser-dialogs
+language: tsx
+severity: error
+message: "Do not use native browser dialogs (confirm/alert/prompt); use ui/alert-dialog.tsx."
+files:
+  - "mockup/src/**/*.{ts,tsx}"
+ignores:
+  - "mockup/src/**/*.test.*"
+rule:
+  any:
+    - pattern: confirm($$$)
+    - pattern: alert($$$)
+    - pattern: prompt($$$)
+    - pattern: window.confirm($$$)
+    - pattern: window.alert($$$)
+    - pattern: window.prompt($$$)

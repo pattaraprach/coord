@@ -1,5 +1,7 @@
-# BeautifulRust clippy configuration. Copy to your crate or workspace root, next to
-# Cargo.toml, alongside the [lints] block from lints.toml.
+# BeautifulRust clippy configuration + RES-001 Layer 1 semantic bans.
+# Workspace root config applies to crates without their own crate-local clippy.toml
+# (`coord` and `coord-intake`); `crates/domain/clippy.toml` extends these rules for
+# the pure domain crate.
 
 # Flag any function with a bool parameter, not just functions with four or more.
 # A bool argument is unreadable at the call site (report(true)) and can't grow a
@@ -10,3 +12,33 @@ max-fn-params-bools = 0
 # allows expect everywhere, so allow-expect-in-tests would have no effect.
 allow-unwrap-in-tests = true
 allow-print-in-tests = true
+
+# RES-001 Layer 1: workspace-wide zero-caller dangerous API bans.
+# Every entry sets `allow-invalid = true` because this workspace-root config is
+# read by crates that do not depend on every referenced external crate.
+#
+# Wave 2B / follow-up cleanup targets (have existing live callers; cannot be
+# enabled without adding sanctioned `#[expect]` annotations in `src/` / `crates/intake/src/`):
+# - `sqlx::query_with` (1 live caller: `crates/intake/src/execution/backup.rs:208`, VACUUM INTO ?)
+# - `sqlx::Connection::connect` / `sqlx::sqlite::SqliteConnection::connect_with` (live callers in `db.rs`, `backup.rs`, `legacy_import.rs`, `monitor_loop.rs`, and tests)
+# - `std::time::SystemTime::now` (11 live prod sites)
+# - `std::thread::sleep` (1 live prod site: `crates/intake/src/execution/ledger_bus.rs:2479`)
+# - `std::process::Command` / `tokio::process::Command` (live transport adapters & tests)
+# - `coord_intake::paseo::client::PaseoClient::{open_host_route,send_agent_message}` / `PaseoRoute::send_agent_message`
+
+disallowed-methods = [
+    { path = "sqlx::QueryBuilder::new", reason = "Dynamic SQL assembly bypasses crates/intake/tests/ownership.rs static SQL AST table-ownership verification; use static sqlx::query / query_as / query_scalar literals", allow-invalid = true },
+    { path = "sqlx::QueryBuilder::with_arguments", reason = "Dynamic SQL assembly bypasses crates/intake/tests/ownership.rs static SQL AST table-ownership verification; use static sqlx::query / query_as / query_scalar literals", allow-invalid = true },
+    { path = "sqlx::query_as_with", reason = "Bypasses crates/intake/tests/ownership.rs static SQL AST table-ownership check; use sqlx::query_as with a static SQL literal", replacement = "sqlx::query_as", allow-invalid = true },
+    { path = "sqlx::query_scalar_with", reason = "Bypasses crates/intake/tests/ownership.rs static SQL AST table-ownership check; use sqlx::query_scalar with a static SQL literal", replacement = "sqlx::query_scalar", allow-invalid = true },
+]
+
+disallowed-types = [
+    { path = "sqlx::QueryBuilder", reason = "Dynamic SQL assembly bypasses crates/intake/tests/ownership.rs static SQL AST table-ownership verification; use static sqlx::query / query_as / query_scalar literals", allow-invalid = true },
+]
+
+disallowed-macros = [
+    { path = "sqlx::query", reason = "sqlx::query! macro bypasses crates/intake/tests/ownership.rs syn::ExprCall SQL AST visitor; use the sqlx::query(...) function", allow-invalid = true },
+    { path = "sqlx::query_as", reason = "sqlx::query_as! macro bypasses crates/intake/tests/ownership.rs syn::ExprCall SQL AST visitor; use the sqlx::query_as(...) function", allow-invalid = true },
+    { path = "sqlx::query_scalar", reason = "sqlx::query_scalar! macro bypasses crates/intake/tests/ownership.rs syn::ExprCall SQL AST visitor; use the sqlx::query_scalar(...) function", allow-invalid = true },
+]

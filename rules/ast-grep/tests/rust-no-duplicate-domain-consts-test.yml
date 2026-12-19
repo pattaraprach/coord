@@ -1,0 +1,19 @@
+id: rust-no-duplicate-domain-consts
+valid:
+  - |
+    use coord_domain::TERMINAL_TASK_STATES;
+    fn check(s: &str) -> bool { TERMINAL_TASK_STATES.contains(&s) }
+  - |
+    #[cfg(test)]
+    mod tests {
+        const TERMINAL_TASK_STATES: &[&str] = &["done"];
+    }
+invalid:
+  - |
+    #[cfg(test)]
+    fn helper() {}
+    const TERMINAL_TASK_STATES: &[&str] = &["live", "done"];
+  - |
+    pub const FAILED_CI_CONCLUSIONS: &[&str] = &["failure"];
+  - |
+    const BRIEFING_SLOTS: &[&str] = &["06:00"];

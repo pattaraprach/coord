@@ -1,0 +1,19 @@
+id: rust-no-default-struct-update
+language: rust
+severity: error
+message: "Do not use `..Default::default()` struct update syntax in production Rust; name every field explicitly so new fields force compile-time exhaustiveness."
+files:
+  - "src/**/*.rs"
+  - "crates/domain/src/**/*.rs"
+  - "crates/intake/src/**/*.rs"
+rule:
+  kind: base_field_initializer
+  any:
+    - has:
+        pattern: Default::default()
+    - has:
+        pattern: std::default::Default::default()
+    - has:
+        pattern: core::default::Default::default()
+  not:
+    matches: in-cfg-test

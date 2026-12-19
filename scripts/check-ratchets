@@ -1,0 +1,46 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")/.."
+
+run_coherence=1
+for arg in "$@"; do
+    case "$arg" in
+        --fast)
+            run_coherence=0
+            ;;
+        *)
+            echo "usage: scripts/check-ratchets [--fast]" >&2
+            exit 2
+            ;;
+    esac
+done
+
+# Layer 4: ast-grep 0.51.0 structural rules + regression test suites
+if ! command -v ast-grep >/dev/null 2>&1; then
+    echo "error: ast-grep is required for Layer 4 architecture ratchets" >&2
+    exit 1
+fi
+ast-grep test
+ast-grep scan --error
+
+# Layer 5: Zero-worktree Fallow 3.31.0 (mockup/fallow.toml, gate = "all")
+if ! command -v fallow >/dev/null 2>&1; then
+    echo "error: fallow is required for Layer 5 mockup boundary/health ratchets" >&2
+    exit 1
+fi
+if [ ! -x mockup/node_modules/.bin/vite ]; then
+    npm ci --prefix mockup --ignore-scripts --no-audit --no-fund
+fi
+fallow dead-code --root mockup --no-cache --baseline mockup/.fallow-baselines/dead-code.json --fail-on-issues --quiet
+fallow dupes --root mockup --no-cache --baseline mockup/.fallow-baselines/dupes.json --threshold 3.0 --quiet
+fallow health --root mockup --no-cache --baseline mockup/.fallow-baselines/health.json --score --min-score 75 --quiet
+fallow audit --root mockup --gate all --no-cache --quiet
+
+# Layer 3: PostHog Coherence call-graph chokepoints (guarded when installed)
+if [ "$run_coherence" -eq 1 ]; then
+    if [ -x verification/coherence/node_modules/.bin/coherence ]; then
+        scripts/check-coherence
+    else
+        echo "note: skipping Coherence (run scripts/check-coherence to install and verify)" >&2
+    fi
+fi

@@ -1,0 +1,21 @@
+id: ts-no-duplicate-domain-literals
+language: tsx
+severity: error
+message: "Do not duplicate canonical domain literals (terminal states, CI failure conclusions, active->building normalizer) outside mockup/src/lib/domain-constants.ts."
+files:
+  - "mockup/src/**/*.{ts,tsx}"
+ignores:
+  - "mockup/src/lib/domain-constants.ts"
+  - "mockup/src/**/*.test.*"
+rule:
+  any:
+    - kind: string
+      regex: '^["'']startup_failure["'']$'
+    - kind: variable_declarator
+      has:
+        field: name
+        regex: '^(TERMINAL_STATES|TERMINAL_TASK_STATES|FAILED_CI_CONCLUSIONS)$'
+    - kind: array
+      regex: '["''](?:live|done|merged|dropped|parked)["''](?:\s*,\s*["''](?:live|done|merged|dropped|parked)["'']){2,}'
+    - pattern: '$X === "active" ? "building" : $Y'
+    - pattern: "$X === 'active' ? 'building' : $Y"

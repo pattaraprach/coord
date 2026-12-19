@@ -1,0 +1,14 @@
+id: rust-no-sqlx-in-host-crate
+snapshots:
+  "#[cfg(test)]\nfn helper() {}\nuse sqlx::SqliteConnection;\n":
+    labels:
+    - source: use sqlx::SqliteConnection;
+      style: primary
+      start: 28
+      end: 55
+  "fn bad() { let _ = sqlx::query(\"SELECT 1\"); }\n":
+    labels:
+    - source: sqlx::query
+      style: primary
+      start: 19
+      end: 30

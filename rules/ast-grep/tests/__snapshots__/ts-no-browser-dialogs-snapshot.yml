@@ -1,0 +1,20 @@
+id: ts-no-browser-dialogs
+snapshots:
+  "alert(\"Done\");\n":
+    labels:
+    - source: alert("Done")
+      style: primary
+      start: 0
+      end: 13
+  "if (confirm(\"Delete?\")) { remove(); }\n":
+    labels:
+    - source: confirm("Delete?")
+      style: primary
+      start: 4
+      end: 22
+  "window.prompt(\"Reason?\");\n":
+    labels:
+    - source: window.prompt("Reason?")
+      style: primary
+      start: 0
+      end: 24

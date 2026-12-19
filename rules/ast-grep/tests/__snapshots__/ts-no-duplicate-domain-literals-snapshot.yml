@@ -1,0 +1,30 @@
+id: ts-no-duplicate-domain-literals
+snapshots:
+  "const TERMINAL_STATES = [\"live\", \"done\", \"merged\"];\n":
+    labels:
+    - source: TERMINAL_STATES = ["live", "done", "merged"]
+      style: primary
+      start: 6
+      end: 50
+    - source: TERMINAL_STATES
+      style: secondary
+      start: 6
+      end: 21
+  "const bad = conclusion === \"startup_failure\";\n":
+    labels:
+    - source: "\"startup_failure\""
+      style: primary
+      start: 27
+      end: 44
+  "const mapped = status === \"active\" ? \"building\" : status;\n":
+    labels:
+    - source: "status === \"active\" ? \"building\" : status"
+      style: primary
+      start: 15
+      end: 56
+  "const states = [\"live\", \"done\", \"dropped\"];\n":
+    labels:
+    - source: "[\"live\", \"done\", \"dropped\"]"
+      style: primary
+      start: 15
+      end: 42

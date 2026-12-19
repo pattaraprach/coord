@@ -1,0 +1,20 @@
+id: ts-no-raw-fetch-in-components
+language: tsx
+severity: error
+message: "Do not call raw fetch() directly inside React components/views; route requests through centralized API clients in mockup/src/lib/."
+files:
+  - "mockup/src/components/**/*.{ts,tsx}"
+  - "mockup/src/studies/**/*.{ts,tsx}"
+  - "mockup/src/questions/**/*.{ts,tsx}"
+ignores:
+  - "mockup/src/**/*.test.*"
+  # Shrink-only legacy allowlist (extract to mockup/src/lib/ and remove):
+  - "mockup/src/components/Owner.tsx"
+  - "mockup/src/components/FeatureFiles.tsx"
+  - "mockup/src/questions/ExplainerPrimitives.tsx"
+  - "mockup/src/questions/state.ts"
+rule:
+  any:
+    - pattern: fetch($$$)
+    - pattern: window.fetch($$$)
+    - pattern: globalThis.fetch($$$)
