@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SessionStart hook (covers startup, resume, and post-compaction).
 # Delegates to native `coord boot-packet --compact --hook-json` when the `coord` binary
-# is available (`COORD_BIN` -> `/opt/coord/coord` -> `command -v coord`), falling back to
+# is available (`COORD_BIN` -> `command -v coord` -> `/opt/coord/coord`), falling back to
 # a lightweight read-only Python projection only when the binary is unavailable.
 # Fails open (exit 0 silently) if DB or tools are unavailable.
 set -uo pipefail
@@ -12,10 +12,9 @@ DB="${COORD_DB:-/var/lib/coord/coord.sqlite}"
 EXPLICIT_BIN="${COORD_BIN:-}"
 BIN="$EXPLICIT_BIN"
 if [ -z "$BIN" ] && [ -z "${COORD_NOW_UTC:-}" ] && [ -z "${COORD_BRIEFING_SLOTS:-}" ]; then
-  if [ -x /opt/coord/coord ]; then
+  BIN="$(command -v coord 2>/dev/null || true)"
+  if [ -z "$BIN" ] && [ -x /opt/coord/coord ]; then
     BIN="/opt/coord/coord"
-  else
-    BIN="$(command -v coord 2>/dev/null || true)"
   fi
 fi
 
