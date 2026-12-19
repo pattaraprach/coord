@@ -1745,3 +1745,262 @@ fn get_board_includes_ci_journey_from_sqlite() {
             .contains("## Split CI cache by crate")
     );
 }
+
+fn seed_study_findings_and_visual_via_cli(db: &Path) -> Value {
+    let visual = json!({
+        "schema": "coord.study_visual.v1",
+        "blocks": [
+            {
+                "type": "MetricStrip",
+                "items": [
+                    { "label": "p95 PR", "value": "7m 15s", "tone": "good" },
+                    { "label": "Savings", "value": "-61%", "tone": "good" }
+                ]
+            },
+            { "type": "FindingCards", "title": "Audit Findings" }
+        ]
+    });
+    for args in [
+        [
+            "study",
+            "finding",
+            "add",
+            "AUD-001",
+            "--code",
+            "C1",
+            "--severity",
+            "critical",
+            "--title",
+            "Cold EF migrations on 6 shards",
+            "--evidence",
+            "Adds 4m10s per shard",
+            "--fix",
+            "Use template DB",
+        ],
+        [
+            "study",
+            "finding",
+            "add",
+            "AUD-001",
+            "--code",
+            "C2",
+            "--severity",
+            "high",
+            "--title",
+            "Uncached NuGet restore",
+            "--evidence",
+            "420 MB per shard",
+            "--fix",
+            "Enable lockfile cache",
+        ],
+    ] {
+        let status = Command::new(env!("CARGO_BIN_EXE_coord"))
+            .arg(db.to_str().expect("db"))
+            .args(args)
+            .env("COORD_REPO", "acme/board")
+            .status()
+            .expect("run study finding add");
+        assert!(status.success(), "study finding add must succeed");
+    }
+    let visual_str = visual.to_string();
+    let status = Command::new(env!("CARGO_BIN_EXE_coord"))
+        .args([
+            db.to_str().expect("db"),
+            "study",
+            "update",
+            "AUD-001",
+            "--status",
+            "ready_for_review",
+            "--summary",
+            "Cuts p95 PR latency from 18m 40s to 7m 15s.",
+            "--recommendation",
+            "Approve C1 and C2 for execution.",
+            "--visual-json",
+            &visual_str,
+        ])
+        .env("COORD_REPO", "acme/board")
+        .status()
+        .expect("run study update");
+    assert!(status.success(), "study update must succeed");
+    visual
+}
+
+fn verify_study_document_endpoint(port: u16, key: &str, expected_digest: &str) {
+    let doc_req = format!(
+        "GET /api/studies/AUD-001/document?theme=studio HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\nAuthorization: Bearer {key}\r\n\r\n"
+    );
+    let (doc_status, doc_head, doc_body) = raw_http(port, &doc_req);
+    assert_eq!(doc_status, 200, "studio document status");
+    assert!(
+        doc_head.contains("content-type: text/html; charset=utf-8"),
+        "{doc_head}"
+    );
+    assert!(
+        doc_head.contains("content-security-policy: default-src 'none'; style-src 'unsafe-inline'; img-src data:; frame-ancestors 'self'"),
+        "{doc_head}"
+    );
+    let expected_etag = format!("etag: w/\"{expected_digest}\"");
+    assert!(
+        doc_head.contains(&expected_etag),
+        "expected {expected_etag} in:\n{doc_head}"
+    );
+    assert!(
+        doc_body.contains("data-theme=\"studio\""),
+        "studio theme attr"
+    );
+    assert!(!doc_body.contains("<script>"), "zero script tags in HTML");
+    assert!(
+        doc_body.contains("&lt;script&gt;alert(1)&lt;/script&gt;"),
+        "HTML must escape script payloads"
+    );
+
+    let not_modified_req = format!(
+        "GET /api/studies/AUD-001/document?theme=studio HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\nAuthorization: Bearer {key}\r\nIf-None-Match: W/\"{expected_digest}\"\r\n\r\n"
+    );
+    assert_eq!(
+        raw_http(port, &not_modified_req).0,
+        304,
+        "matching ETag returns 304"
+    );
+
+    let dark_req = format!(
+        "GET /api/studies/AUD-001/document?theme=midnight HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\nAuthorization: Bearer {key}\r\n\r\n"
+    );
+    let (dark_status, _, dark_body) = raw_http(port, &dark_req);
+    assert_eq!(dark_status, 200, "midnight document status");
+    assert!(
+        dark_body.contains("data-theme=\"midnight\""),
+        "midnight theme attr"
+    );
+}
+
+fn verify_study_owner_actions(db: &Path, port: u16, key: &str) {
+    let (dec_status, dec_val) = post_json(
+        port,
+        "/api/studies/AUD-001/decision",
+        key,
+        &json!({ "decision": "accept", "note": "Looks great" }),
+    );
+    assert_eq!(dec_status, 200, "{dec_val}");
+    assert_eq!(dec_val["ok"], true, "decision ok flag");
+    assert_eq!(dec_val["study"]["status"], "accepted", "accepted status");
+    assert!(dec_val["study"]["reviewed_at"].is_i64(), "reviewed_at set");
+
+    let (task_status, task_val) = post_json(
+        port,
+        "/api/studies/AUD-001/findings/C1",
+        key,
+        &json!({ "action": "accept_create_task", "note": "Staff on pat-dev2" }),
+    );
+    assert_eq!(task_status, 200, "{task_val}");
+    let created_task_id = task_val["created_task_id"]
+        .as_str()
+        .expect("created_task_id");
+    assert!(created_task_id.starts_with('W'), "{created_task_id}");
+    assert_eq!(
+        task_val["study"]["findings"][0]["status"], "tasked",
+        "finding marked tasked"
+    );
+
+    let work_show = Command::new(env!("CARGO_BIN_EXE_coord"))
+        .args([db.to_str().expect("db"), "work", "show", created_task_id])
+        .env("COORD_REPO", "acme/board")
+        .output()
+        .expect("work show");
+    assert!(work_show.status.success(), "work show must succeed");
+    let work_val: Value = serde_json::from_slice(&work_show.stdout).expect("work json");
+    assert_eq!(work_val["id"], created_task_id, "created task persisted");
+
+    let (q_status, q_val) = post_json(
+        port,
+        "/api/studies/AUD-001/findings/C2",
+        key,
+        &json!({ "action": "ask_question", "note": "Cap NuGet cache at 2 GB?" }),
+    );
+    assert_eq!(q_status, 200, "{q_val}");
+    let created_q_ref = q_val["created_question_ref"]
+        .as_str()
+        .expect("created_question_ref");
+    assert_eq!(created_q_ref, "AUD-001-C2", "created question ref");
+
+    let oq_show = Command::new(env!("CARGO_BIN_EXE_coord"))
+        .args([db.to_str().expect("db"), "oq", "show", created_q_ref])
+        .output()
+        .expect("oq show");
+    assert!(oq_show.status.success(), "oq show must succeed");
+    let oq_val: Value = serde_json::from_slice(&oq_show.stdout).expect("oq json");
+    assert_eq!(oq_val["ref"], created_q_ref, "created question persisted");
+
+    for (action, expected_status) in [
+        ("wontfix", "wontfix"),
+        ("reopen", "open"),
+        ("fixed", "fixed"),
+    ] {
+        let (st, val) = post_json(
+            port,
+            "/api/studies/AUD-001/findings/C2",
+            key,
+            &json!({ "action": action }),
+        );
+        assert_eq!(st, 200, "{val}");
+        assert_eq!(
+            val["study"]["findings"][1]["status"], expected_status,
+            "finding status after {action}"
+        );
+    }
+}
+
+#[test]
+fn studies_owner_api_lifecycle_actions_and_csp_standalone_document() {
+    let dir = tempdir().expect("tempdir");
+    let db = dir.path().join("coord.sqlite");
+    let (port, key, _guard) = spawn_server(
+        dir.path(),
+        &SpawnOptions {
+            envs: &[("COORD_REPO", "acme/board")],
+            unset_envs: &["COORD_TRACKER_REPO"],
+            board_html: None,
+        },
+    );
+
+    let unauth_req =
+        format!("GET /api/studies HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
+    assert_eq!(raw_http(port, &unauth_req).0, 401);
+
+    let (create_status, created) = post_json(
+        port,
+        "/api/studies",
+        &key,
+        &json!({
+            "kind": "audit",
+            "domain": "ci",
+            "title": "Backend CI Latency <script>alert(1)</script>",
+            "owner_request": "Audit runner minutes & PR queue time"
+        }),
+    );
+    assert_eq!(create_status, 200, "{created}");
+    assert_eq!(created["ok"], true);
+    assert_eq!(created["study"]["id"], "AUD-001");
+    assert_eq!(created["study"]["status"], "queued");
+
+    let visual = seed_study_findings_and_visual_via_cli(&db);
+
+    let (list_status, list_val) = get_json(port, "/api/studies?kind=audit&domain=ci", &key);
+    assert_eq!(list_status, 200, "{list_val}");
+    assert_eq!(list_val["items"].as_array().unwrap().len(), 1);
+    assert_eq!(list_val["counts"]["ready_for_review"], 1);
+    assert_eq!(list_val["counts"]["open_critical_high"], 2);
+    assert_eq!(list_val["items"][0]["visual_block_count"], 2);
+
+    let (show_status, detail) = get_json(port, "/api/studies/AUD-001", &key);
+    assert_eq!(show_status, 200, "{detail}");
+    assert_eq!(detail["visual"], visual);
+    assert_eq!(detail["findings"][0]["code"], "C1");
+    let expected_digest = detail["html_digest"]
+        .as_str()
+        .expect("html_digest")
+        .to_owned();
+
+    verify_study_document_endpoint(port, &key, &expected_digest);
+    verify_study_owner_actions(&db, port, &key);
+}

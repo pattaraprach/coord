@@ -13,11 +13,21 @@ mod decisions;
 mod error;
 mod evidence;
 mod execution;
+pub use coord_domain::StudyHtmlTheme;
 pub use execution::ci_journey;
 pub use execution::ledger_bus;
 pub use execution::mockup_sync;
 pub use execution::oq_rich;
+pub use execution::studies;
+pub use execution::studies_html;
 pub use execution::worker_roster::{self, LEGACY_IMPORT_ENV, resolve_project};
+pub use execution::{
+    AddFindingInput, CreateStudyInput, OpenOnlyFilter, OwnerDecisionInput, OwnerFindingActionInput,
+    RenderedStudyDocument, SetFindingInput, StudyDocumentError, StudyLinksInput, StudyListFilter,
+    UpdateStudyInput, VisualMode, add_study_findings, apply_owner_finding_action,
+    apply_owner_study_decision, create_study, get_study, link_study, list_studies,
+    render_study_document_html, set_study_finding, study_cli, supersede_study, update_study,
+};
 pub use execution::{
     AnswerDeliveryConfig, AnswerMessage, AnswerTransport, DEFAULT_ANSWER_RETRY_COOLDOWN_SECS,
     OWNER_API_NOTICE_TOKEN, PaseoAnswerTransport, deliver_pending_answers,

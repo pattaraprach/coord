@@ -48,6 +48,8 @@ const OWNERS: &[(&str, &str)] = &[
     ("owner_summaries", "execution"),
     ("ci_budget_readings", "execution"),
     ("ci_journey_entries", "execution"),
+    ("studies", "execution"),
+    ("study_findings", "execution"),
     ("ledger_entries", "execution"),
     ("pr_owners", "execution"),
     ("train_queue", "execution"),
@@ -180,6 +182,7 @@ fn permitted_execution_crud(file: &str, table: &str) -> bool {
         "staff_copy" => file == "execution/staff_status_store.rs",
         "owner_summaries" => file == "execution/owner_summary.rs",
         "ci_budget_readings" | "ci_journey_entries" => file == "execution/ci_journey.rs",
+        "studies" | "study_findings" => file == "execution/studies.rs",
         _ => false,
     }
 }
@@ -558,6 +561,35 @@ fn only_ci_journey_writes_ci_journey_tables() {
         ),
         ("work/items.rs", "SELECT * FROM ci_budget_readings"),
         ("work/items.rs", "SELECT * FROM ci_journey_entries"),
+    ] {
+        assert!(
+            check_sql(file, sql).unwrap_err().contains("no authority"),
+            "expected ownership failure for {sql}"
+        );
+    }
+}
+
+#[test]
+fn only_studies_writes_studies_tables() {
+    for (file, sql) in [
+        (
+            "execution/tracker.rs",
+            "INSERT INTO studies(id, project, kind, domain, status, title, created_at, updated_at) VALUES('AUD-001', 'p', 'audit', 'ci', 'queued', 't', 1, 1)",
+        ),
+        (
+            "execution/digest_store.rs",
+            "UPDATE studies SET status='accepted' WHERE id='AUD-001'",
+        ),
+        (
+            "execution/oq_rich.rs",
+            "INSERT INTO study_findings(study_id, code, severity, title, updated_at) VALUES('AUD-001', 'C1', 'critical', 't', 1)",
+        ),
+        (
+            "execution/tracker.rs",
+            "DELETE FROM study_findings WHERE study_id='AUD-001'",
+        ),
+        ("work/items.rs", "SELECT * FROM studies"),
+        ("requests/view.rs", "SELECT * FROM study_findings"),
     ] {
         assert!(
             check_sql(file, sql).unwrap_err().contains("no authority"),

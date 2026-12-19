@@ -102,6 +102,64 @@ pub const EXPLAINER_BLOCK_TYPES: &[&str] = &[
 /// without an attached structured explainer or mockup.
 pub const MAX_UNSTRUCTURED_BODY_CHARS: usize = 350;
 
+/// Schema version discriminator required on structured study visual payloads.
+pub const STUDY_VISUAL_SCHEMA_VERSION: &str = "coord.study_visual.v1";
+
+/// Maximum raw UTF-8 byte size for a structured study visual payload (48 KiB).
+pub const STUDY_VISUAL_MAX_BYTES: usize = 48 * 1024;
+
+/// Minimum number of top-level blocks required in a structured study visual payload.
+pub const STUDY_VISUAL_MIN_BLOCKS: usize = 2;
+
+/// Maximum number of top-level blocks allowed in a structured study visual payload.
+pub const STUDY_VISUAL_MAX_BLOCKS: usize = 12;
+
+/// Maximum JSON nesting depth allowed in a structured study visual payload.
+pub const STUDY_VISUAL_MAX_DEPTH: usize = 5;
+
+/// Maximum logical node count across top-level blocks and nested items/nodes/options/steps/phases/findings.
+pub const STUDY_VISUAL_MAX_NODES: usize = 80;
+
+/// Maximum character count (Unicode scalar values) for a study title.
+pub const STUDY_TITLE_MAX_CHARS: usize = 160;
+
+/// Maximum character count (Unicode scalar values) for a study executive summary.
+pub const STUDY_SUMMARY_MAX_CHARS: usize = 280;
+
+/// Maximum character count (Unicode scalar values) for a study recommendation.
+pub const STUDY_RECOMMENDATION_MAX_CHARS: usize = 220;
+
+/// Maximum character count (Unicode scalar values) for open narrative fields outside `EvidenceDrawer`.
+pub const STUDY_NARRATIVE_MAX_CHARS: usize = 420;
+
+/// Maximum character count (Unicode scalar values) for a study finding title.
+pub const STUDY_FINDING_TITLE_MAX_CHARS: usize = 140;
+
+/// Maximum character count (Unicode scalar values) for a study finding evidence field.
+pub const STUDY_FINDING_EVIDENCE_MAX_CHARS: usize = 320;
+
+/// Maximum character count (Unicode scalar values) for a study finding proposed fix field.
+pub const STUDY_FINDING_FIX_MAX_CHARS: usize = 320;
+
+/// Allowlist of declarative block primitives supported by [`STUDY_VISUAL_SCHEMA_VERSION`]
+/// (all 10 shared [`EXPLAINER_BLOCK_TYPES`] plus 4 study-specific primitives).
+pub const STUDY_VISUAL_BLOCK_TYPES: &[&str] = &[
+    "SummaryCallout",
+    "MetricStrip",
+    "FlowDiagram",
+    "OptionMatrix",
+    "BeforeAfter",
+    "StepTimeline",
+    "RiskList",
+    "EvidenceDrawer",
+    "FileRef",
+    "ScreenshotCompare",
+    "ArchitectureDiagram",
+    "BenchmarkCompare",
+    "PhaseRoadmap",
+    "FindingCards",
+];
+
 /// High-level classification of engineering work items and pull requests.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 #[non_exhaustive]
