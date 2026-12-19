@@ -423,6 +423,9 @@ pub(super) async fn evaluate_dropped_owner_work(
 /// Failed playbook runs older than this are not reported as `playbook-failed/*` (72 hours).
 const PLAYBOOK_FAILED_WINDOW_SECS: i64 = 72 * 3_600;
 
+/// Unlinked failed playbook runs (no resolved task or PR) expire faster than linked runs (24 hours).
+const UNLINKED_FAILED_PLAYBOOK_MAX_AGE_SECS: i64 = 24 * 3_600;
+
 /// A `running` playbook row not updated for this long is a zombie and no longer counts as live.
 const PLAYBOOK_RUNNING_FRESH_SECS: i64 = DROPPED_OWNER_WORK_STALE_SECS;
 
@@ -464,6 +467,8 @@ enum PlaybookStatus {
     Active,
     /// Finished successfully.
     Completed,
+    /// Operator-dismissed run: never emits `playbook-failed/*` and still supersedes older runs.
+    Dismissed,
     /// Failed at `current_step`.
     Failed,
 }
@@ -586,6 +591,7 @@ async fn load_recent_playbook_runs(
                 "completed" | "complete" | "done" | "succeeded" | "success" | "merged" => {
                     PlaybookStatus::Completed
                 }
+                "dismissed" => PlaybookStatus::Dismissed,
                 "failed" => PlaybookStatus::Failed,
                 _ => return None,
             };
@@ -1009,6 +1015,12 @@ fn check_failed_playbooks(
             continue;
         }
         let resolved = resolve_failed_run_targets(run, tasks, ctx);
+        if resolved.task_id.is_empty()
+            && resolved.pr_number.is_none()
+            && ctx.now_secs.saturating_sub(run.updated_at) >= UNLINKED_FAILED_PLAYBOOK_MAX_AGE_SECS
+        {
+            continue;
+        }
         let task_closed =
             !resolved.task_id.is_empty() && ctx.terminal_task_ids.contains(&resolved.task_id);
         let pr_closed = resolved
