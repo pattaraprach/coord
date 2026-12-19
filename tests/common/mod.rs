@@ -61,9 +61,121 @@ pub(crate) fn strip_rust_cfg_test(src: &str) -> String {
     out
 }
 
+/// Strip comments, docstrings, and string/char literals from Rust source, preserving newlines.
+pub(crate) fn strip_rust_comments_and_literals(src: &str) -> String {
+    let bytes = src.as_bytes();
+    let mut out = String::with_capacity(src.len());
+    let mut i = 0;
+
+    while i < bytes.len() {
+        if let Some(next) = skip_non_code_token(bytes, i) {
+            for &b in &bytes[i..next] {
+                if b == b'\n' {
+                    out.push('\n');
+                }
+            }
+            out.push(' ');
+            i = next;
+            continue;
+        }
+        let ch = src[i..].chars().next().expect("valid UTF-8 boundary");
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
 fn is_cfg_test_attr(inner: &str) -> bool {
     let compact: String = inner.chars().filter(|c| !c.is_ascii_whitespace()).collect();
-    compact == "cfg(test)"
+    let Some(rest) = compact.strip_prefix("cfg(") else {
+        return false;
+    };
+    let Some(body) = rest.strip_suffix(')') else {
+        return false;
+    };
+    cfg_predicate_implies_test(body)
+}
+
+fn cfg_predicate_implies_test(pred: &str) -> bool {
+    if pred == "test" {
+        return true;
+    }
+    let Some(rest) = pred.strip_prefix("all(") else {
+        return false;
+    };
+    let Some(inner) = rest.strip_suffix(')') else {
+        return false;
+    };
+    split_top_level_commas(inner)
+        .into_iter()
+        .any(cfg_predicate_implies_test)
+}
+
+fn split_top_level_commas(src: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut depth: usize = 0;
+    let mut start = 0;
+    for (idx, ch) in src.char_indices() {
+        match ch {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => {
+                parts.push(&src[start..idx]);
+                start = idx + 1;
+            }
+            _ => {}
+        }
+    }
+    if start <= src.len() {
+        parts.push(&src[start..]);
+    }
+    parts
+}
+
+fn read_ident(bytes: &[u8], i: usize) -> Option<(&str, usize)> {
+    let first = *bytes.get(i)?;
+    if !(first.is_ascii_alphabetic() || first == b'_') {
+        return None;
+    }
+    let mut end = i + 1;
+    while end < bytes.len() && is_ident_continue(bytes[end]) {
+        end += 1;
+    }
+    let word = std::str::from_utf8(&bytes[i..end]).ok()?;
+    Some((word, end))
+}
+
+fn starts_with_item_keyword(bytes: &[u8], mut i: usize) -> bool {
+    loop {
+        i = skip_ws_and_comments(bytes, i);
+        let Some((word, next)) = read_ident(bytes, i) else {
+            return false;
+        };
+        match word {
+            "pub" => {
+                let after = skip_ws_and_comments(bytes, next);
+                if bytes.get(after) == Some(&b'(')
+                    && let Some(end) = skip_balanced_delim(bytes, after, b'(', b')')
+                {
+                    i = end;
+                    continue;
+                }
+                i = next;
+            }
+            "default" | "async" | "unsafe" => i = next,
+            "extern" => {
+                let after = skip_ws_and_comments(bytes, next);
+                if bytes.get(after) == Some(&b'"') {
+                    i = skip_quoted(bytes, after);
+                } else {
+                    i = next;
+                }
+            }
+            "fn" | "mod" | "impl" | "trait" | "struct" | "enum" | "union" | "type" | "static"
+            | "const" | "use" | "macro_rules" => return true,
+            _ => return false,
+        }
+    }
 }
 
 fn skip_annotated_item(bytes: &[u8], mut i: usize) -> usize {
@@ -78,7 +190,14 @@ fn skip_annotated_item(bytes: &[u8], mut i: usize) -> usize {
         }
         break;
     }
+    if starts_with_item_keyword(bytes, i) {
+        skip_item_construct(bytes, i)
+    } else {
+        skip_member_or_stmt(bytes, i)
+    }
+}
 
+fn skip_item_construct(bytes: &[u8], mut i: usize) -> usize {
     let mut paren_depth: usize = 0;
     let mut bracket_depth: usize = 0;
     while i < bytes.len() {
@@ -88,14 +207,62 @@ fn skip_annotated_item(bytes: &[u8], mut i: usize) -> usize {
         }
         match bytes[i] {
             b'(' => paren_depth += 1,
-            b')' => paren_depth = paren_depth.saturating_sub(1),
+            b')' if paren_depth > 0 => paren_depth -= 1,
             b'[' => bracket_depth += 1,
-            b']' => bracket_depth = bracket_depth.saturating_sub(1),
+            b']' if bracket_depth > 0 => bracket_depth -= 1,
             b';' if paren_depth == 0 && bracket_depth == 0 => return i + 1,
             b'{' if paren_depth == 0 && bracket_depth == 0 => {
-                let end = skip_balanced_delim(bytes, i, b'{', b'}').unwrap_or(bytes.len());
+                let end = skip_balanced_delim(bytes, i, b'{', b'}')
+                    .expect("unbalanced `{` in #[cfg(test)] item");
                 let after_ws = skip_ws_and_comments(bytes, end);
                 if bytes.get(after_ws) == Some(&b';') {
+                    return after_ws + 1;
+                }
+                return end;
+            }
+            b'}' | b')' | b']' if paren_depth == 0 && bracket_depth == 0 => {
+                panic!("unexpected closing delimiter while stripping #[cfg(test)] item");
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    panic!("unterminated #[cfg(test)] item reached EOF");
+}
+
+fn skip_member_or_stmt(bytes: &[u8], mut i: usize) -> usize {
+    let mut paren_depth: usize = 0;
+    let mut bracket_depth: usize = 0;
+    let mut angle_depth: usize = 0;
+    while i < bytes.len() {
+        if let Some(next) = skip_non_code_token(bytes, i) {
+            i = next;
+            continue;
+        }
+        if matches!(bytes[i], b'-' | b'=') && bytes.get(i + 1) == Some(&b'>') {
+            i += 2;
+            continue;
+        }
+        match bytes[i] {
+            b'(' => paren_depth += 1,
+            b')' if paren_depth > 0 => paren_depth -= 1,
+            b'[' => bracket_depth += 1,
+            b']' if bracket_depth > 0 => bracket_depth -= 1,
+            b'<' if paren_depth == 0 && bracket_depth == 0 => angle_depth += 1,
+            b'>' if paren_depth == 0 && bracket_depth == 0 => {
+                angle_depth = angle_depth.saturating_sub(1);
+            }
+            b',' | b';' if paren_depth == 0 && bracket_depth == 0 && angle_depth == 0 => {
+                return i + 1;
+            }
+            b'}' | b')' | b']' if paren_depth == 0 && bracket_depth == 0 && angle_depth == 0 => {
+                return i;
+            }
+            b'{' if paren_depth == 0 && bracket_depth == 0 && angle_depth == 0 => {
+                let end = skip_balanced_delim(bytes, i, b'{', b'}')
+                    .expect("unbalanced `{` in #[cfg(test)] member");
+                let after_ws = skip_ws_and_comments(bytes, end);
+                if matches!(bytes.get(after_ws), Some(b',' | b';')) {
                     return after_ws + 1;
                 }
                 return end;
@@ -104,7 +271,7 @@ fn skip_annotated_item(bytes: &[u8], mut i: usize) -> usize {
         }
         i += 1;
     }
-    bytes.len()
+    panic!("unterminated #[cfg(test)] member or statement reached EOF");
 }
 
 fn skip_ws_and_comments(bytes: &[u8], mut i: usize) -> usize {

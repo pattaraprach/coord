@@ -131,50 +131,7 @@ fn sqlite_only_refuses_explicit_legacy_migration() {
     }
 }
 
-struct EnvGuard {
-    saved: Vec<(String, Option<String>)>,
-}
-
-impl EnvGuard {
-    fn new() -> Self {
-        Self { saved: Vec::new() }
-    }
-
-    fn set(&mut self, key: &str, value: &str) {
-        if !self.saved.iter().any(|(k, _)| k == key) {
-            self.saved.push((key.to_owned(), std::env::var(key).ok()));
-        }
-        // SAFETY: integration tests run with `--test-threads=1` and sibling tests in this binary
-        // spawn child `coord` processes with explicit env overrides.
-        unsafe { std::env::set_var(key, value) };
-    }
-
-    fn remove(&mut self, key: &str) {
-        if !self.saved.iter().any(|(k, _)| k == key) {
-            self.saved.push((key.to_owned(), std::env::var(key).ok()));
-        }
-        // SAFETY: integration tests run with `--test-threads=1` and sibling tests in this binary
-        // spawn child `coord` processes with explicit env overrides.
-        unsafe { std::env::remove_var(key) };
-    }
-}
-
-impl Drop for EnvGuard {
-    fn drop(&mut self) {
-        for (key, prev) in self.saved.iter().rev() {
-            match prev {
-                Some(val) => {
-                    // SAFETY: restoring saved env var on teardown under single-threaded test run.
-                    unsafe { std::env::set_var(key, val) };
-                }
-                None => {
-                    // SAFETY: removing test-set env var on teardown under single-threaded test run.
-                    unsafe { std::env::remove_var(key) };
-                }
-            }
-        }
-    }
-}
+const ROSTER_PROBE_ENV: &str = "COORD_TEST_ROSTER_PROBE";
 
 fn write_tsv_overlay_fixtures(
     dir: &Path,
@@ -190,9 +147,20 @@ fn write_tsv_overlay_fixtures(
     let waiting_tsv = dir.join("waiting.tsv");
     std::fs::write(
         &waiting_tsv,
-        "2026-12-18T12:00:00Z\tmain->WENV2\tLAUNCH\tW9002 (#9002) Env waiting.tsv leaked summary\t-\n",
+        concat!(
+            "2026-12-18T12:00:00Z\tmain->WENV2\tLAUNCH\tW9002 (#9002) Env waiting.tsv leaked summary\t-\n",
+            "2026-12-18T12:01:00Z\tmain->all\tPR-OWNER\t#9001 aaaaaaaa WENV1 implementer\t-\n",
+        ),
     )
     .expect("write waiting.tsv");
+
+    let accounting_dir = dir.join("accounting");
+    std::fs::create_dir_all(&accounting_dir).expect("create accounting dir");
+    std::fs::write(
+        accounting_dir.join("waiting.tsv"),
+        "2026-12-18T12:02:00Z\tmain->WENV3\tLAUNCH\tW9003 (#9003) Accounting sibling waiting.tsv row\t-\n",
+    )
+    .expect("write accounting/waiting.tsv");
 
     let monitor_path = dir.join("monitor.json");
     std::fs::write(
@@ -227,98 +195,210 @@ fn write_tsv_overlay_fixtures(
     (pr_owners_tsv, waiting_tsv, monitor_path)
 }
 
-#[tokio::test]
-async fn sqlite_only_ignores_tsv_env_overlays_in_worker_roster() {
+fn write_fake_gh(dir: &Path) -> std::path::PathBuf {
+    let bin_dir = dir.join("bin");
+    std::fs::create_dir_all(&bin_dir).expect("create fake bin dir");
+    let gh_path = bin_dir.join("gh");
+    std::fs::write(&gh_path, "#!/bin/sh\necho '[]'\n").expect("write fake gh");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mut perms = std::fs::metadata(&gh_path)
+            .expect("stat fake gh")
+            .permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&gh_path, perms).expect("chmod fake gh");
+    }
+    bin_dir
+}
+
+fn count_table_rows(db_path: &Path, table: &str) -> i64 {
+    let options = SqliteConnectOptions::new()
+        .filename(db_path)
+        .read_only(true);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("runtime");
+    runtime.block_on(async {
+        let mut conn = SqliteConnection::connect_with(&options)
+            .await
+            .expect("open coord.sqlite");
+        let exists: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?",
+        )
+        .bind(table)
+        .fetch_one(&mut conn)
+        .await
+        .expect("check table exists");
+        if exists == 0 {
+            return 0;
+        }
+        let sql = format!("SELECT COUNT(*) FROM {table}");
+        sqlx::query_scalar(&sql)
+            .fetch_one(&mut conn)
+            .await
+            .expect("count rows")
+    })
+}
+
+fn run_watch_cycle_counts(flag: Flag) -> (i64, i64, Value) {
     let dir = tempfile::tempdir().expect("tempdir");
+    let home = dir.path().join("home");
+    std::fs::create_dir_all(&home).expect("create home");
     let db_path = dir.path().join("coord.sqlite");
     let db = db_path.to_str().expect("utf8 db path");
     let now = 1_797_600_000_i64;
     let (pr_owners_tsv, waiting_tsv, monitor_path) = write_tsv_overlay_fixtures(dir.path(), now);
-    let monitor_str = monitor_path.to_str().expect("utf8 monitor path");
+    let bin_dir = write_fake_gh(dir.path());
+    let path_env = match std::env::var_os("PATH") {
+        Some(existing) => {
+            let mut joined = std::ffi::OsString::from(bin_dir.as_os_str());
+            joined.push(":");
+            joined.push(existing);
+            joined
+        }
+        None => bin_dir.into_os_string(),
+    };
 
-    let mut env = EnvGuard::new();
-    env.set(
-        "COORD_PR_OWNERS_TSV",
-        pr_owners_tsv.to_str().expect("utf8 pr-owners"),
-    );
-    env.set(
-        "COORD_WAITING_TSV",
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_coord"));
+    cmd.args([
+        db,
+        "watch",
+        "--repo",
+        "acme/demo",
+        "--once",
+        "--monitor-json",
+        monitor_path.to_str().expect("utf8 monitor"),
+        "--waiting-tsv",
         waiting_tsv.to_str().expect("utf8 waiting"),
-    );
+    ])
+    .env("HOME", &home)
+    .env("PATH", path_env)
+    .env("COORD_WAITING_TSV", &waiting_tsv)
+    .env("COORD_PR_OWNERS_TSV", &pr_owners_tsv)
+    .env_remove("COORD_SQLITE_ONLY")
+    .env_remove("COORD_DB");
+    if let Flag::SqliteOnly = flag {
+        cmd.env("COORD_SQLITE_ONLY", "1");
+    }
+    let output = cmd.output().expect("run coord watch --once");
+    let reply = ok_json(&output);
+    let ledger_rows = count_table_rows(&db_path, "ledger_entries");
+    let pr_owner_rows = count_table_rows(&db_path, "pr_owners");
+    (ledger_rows, pr_owner_rows, reply)
+}
 
-    // Negative control: when COORD_SQLITE_ONLY is unset, explicit env TSV overlays apply.
-    env.remove("COORD_SQLITE_ONLY");
-    assert_eq!(
-        coord_intake::worker_roster::roster_auxiliary_paths().len(),
-        2,
-        "without COORD_SQLITE_ONLY=1 both explicit TSV env overlays should be reported"
-    );
-    let with_tsv = coord_intake::worker_roster::resolve_live_worker_roster(
-        db,
-        Some(monitor_str),
-        None,
-        now,
-        None,
-    )
-    .await
-    .expect("resolve roster with env overlays");
-    let w1_with = with_tsv
-        .workers
-        .iter()
-        .find(|w| w.label.as_deref() == Some("WENV1"))
-        .expect("WENV1 present");
-    let w2_with = with_tsv
-        .workers
-        .iter()
-        .find(|w| w.label.as_deref() == Some("WENV2"))
-        .expect("WENV2 present");
-    assert_eq!(w1_with.pr_number, Some(9001));
-    assert_eq!(
-        w2_with.task_id.as_deref(),
-        Some("W9002"),
-        "negative control: waiting.tsv overlay should populate WENV2 task_id without COORD_SQLITE_ONLY=1: {w2_with:?}"
-    );
-    assert_eq!(
-        w2_with.pr_number,
-        Some(9002),
-        "negative control: waiting.tsv overlay should populate WENV2 pr_number without COORD_SQLITE_ONLY=1: {w2_with:?}"
-    );
-
-    // Strict SQLite-only mode: both COORD_PR_OWNERS_TSV and COORD_WAITING_TSV are ignored.
-    env.set("COORD_SQLITE_ONLY", "1");
+#[test]
+fn sqlite_only_watch_cycle_never_imports_waiting_tsv_or_pr_owners() {
+    let (unset_ledger, unset_owners, unset_reply) = run_watch_cycle_counts(Flag::Unset);
     assert!(
-        coord_intake::worker_roster::roster_auxiliary_paths().is_empty(),
-        "COORD_SQLITE_ONLY=1 must ignore COORD_PR_OWNERS_TSV and COORD_WAITING_TSV paths"
+        unset_ledger >= 3,
+        "negative control: without COORD_SQLITE_ONLY=1 watch --once should import waiting.tsv and accounting/waiting.tsv (got {unset_ledger}, reply={unset_reply})"
     );
-    let sqlite_only = coord_intake::worker_roster::resolve_live_worker_roster(
+    assert!(
+        unset_owners >= 1,
+        "negative control: without COORD_SQLITE_ONLY=1 watch --once should project PR-OWNER rows into pr_owners (got {unset_owners}, reply={unset_reply})"
+    );
+
+    let (only_ledger, only_owners, only_reply) = run_watch_cycle_counts(Flag::SqliteOnly);
+    assert_eq!(
+        only_ledger, 0,
+        "COORD_SQLITE_ONLY=1 must persist zero TSV-derived ledger_entries during watch --once (reply={only_reply})"
+    );
+    assert_eq!(
+        only_owners, 0,
+        "COORD_SQLITE_ONLY=1 must persist zero TSV-derived pr_owners during watch --once (reply={only_reply})"
+    );
+    assert!(
+        only_reply["ledger_import"].is_null(),
+        "COORD_SQLITE_ONLY=1 must skip watch ledger_import entirely (reply={only_reply})"
+    );
+}
+
+async fn run_worker_roster_probe(mode: &str) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("coord.sqlite");
+    let db = db_path.to_str().expect("utf8 db path");
+    let now = 1_797_600_000_i64;
+    let monitor_path = std::env::var("COORD_TEST_MONITOR_PATH").expect("monitor path env");
+
+    let roster = coord_intake::worker_roster::resolve_live_worker_roster(
         db,
-        Some(monitor_str),
+        Some(&monitor_path),
         None,
         now,
         None,
     )
     .await
-    .expect("resolve roster under COORD_SQLITE_ONLY=1");
-    let w1_only = sqlite_only
+    .expect("resolve roster");
+    let w1 = roster
         .workers
         .iter()
         .find(|w| w.label.as_deref() == Some("WENV1"))
         .expect("WENV1 present");
-    let w2_only = sqlite_only
+    let w2 = roster
         .workers
         .iter()
         .find(|w| w.label.as_deref() == Some("WENV2"))
         .expect("WENV2 present");
-    assert_eq!(
-        w1_only.pr_number, None,
-        "COORD_SQLITE_ONLY=1 must ignore COORD_PR_OWNERS_TSV overlay"
-    );
-    assert_eq!(
-        w2_only.task_id, None,
-        "COORD_SQLITE_ONLY=1 must ignore COORD_WAITING_TSV task overlay"
-    );
-    assert_eq!(
-        w2_only.pr_number, None,
-        "COORD_SQLITE_ONLY=1 must ignore COORD_WAITING_TSV PR overlay"
-    );
+
+    match mode {
+        "unset" => {
+            assert_eq!(
+                coord_intake::worker_roster::roster_auxiliary_paths().len(),
+                2,
+                "without COORD_SQLITE_ONLY=1 both explicit TSV env overlays should be reported"
+            );
+            assert_eq!(w1.pr_number, Some(9001));
+            assert_eq!(w2.task_id.as_deref(), Some("W9002"));
+            assert_eq!(w2.pr_number, Some(9002));
+        }
+        "sqlite_only" => {
+            assert!(
+                coord_intake::worker_roster::roster_auxiliary_paths().is_empty(),
+                "COORD_SQLITE_ONLY=1 must ignore COORD_PR_OWNERS_TSV and COORD_WAITING_TSV paths"
+            );
+            assert_eq!(w1.pr_number, None);
+            assert_eq!(w2.task_id, None);
+            assert_eq!(w2.pr_number, None);
+        }
+        other => panic!("unexpected probe mode: {other}"),
+    }
+}
+
+#[tokio::test]
+async fn sqlite_only_ignores_tsv_env_overlays_in_worker_roster() {
+    if let Ok(mode) = std::env::var(ROSTER_PROBE_ENV) {
+        run_worker_roster_probe(&mode).await;
+        return;
+    }
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let now = 1_797_600_000_i64;
+    let (pr_owners_tsv, waiting_tsv, monitor_path) = write_tsv_overlay_fixtures(dir.path(), now);
+    let exe = std::env::current_exe().expect("current test exe");
+
+    for (mode, flag) in [("unset", Flag::Unset), ("sqlite_only", Flag::SqliteOnly)] {
+        let mut cmd = Command::new(&exe);
+        cmd.args([
+            "--exact",
+            "sqlite_only_ignores_tsv_env_overlays_in_worker_roster",
+            "--nocapture",
+        ])
+        .env(ROSTER_PROBE_ENV, mode)
+        .env("COORD_TEST_MONITOR_PATH", &monitor_path)
+        .env("COORD_PR_OWNERS_TSV", &pr_owners_tsv)
+        .env("COORD_WAITING_TSV", &waiting_tsv)
+        .env_remove("COORD_SQLITE_ONLY");
+        if let Flag::SqliteOnly = flag {
+            cmd.env("COORD_SQLITE_ONLY", "1");
+        }
+        let output = cmd.output().expect("spawn worker_roster probe");
+        assert!(
+            output.status.success(),
+            "worker_roster probe `{mode}` failed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
 }

@@ -62,7 +62,9 @@ pub use ledger_relay::{
     relay_message_id,
 };
 mod legacy_import;
-pub use legacy_import::{LegacyDbPaths, LegacySyncMode, SQLITE_ONLY_ENV, migrate_legacy_dbs};
+pub use legacy_import::{
+    LegacyDbPaths, LegacySyncMode, SQLITE_ONLY_ENV, migrate_legacy_dbs, sqlite_only_mode,
+};
 pub mod mockup_sync;
 mod monitor_loop;
 pub use monitor_loop::{

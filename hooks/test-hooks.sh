@@ -464,11 +464,14 @@ assert_silent_pass "trigger g) silent on normal PR review prompt"
 # ---------------------------------------------------------------------------
 printf '\n=== 3. coord-reground.sh ===\n'
 
-COORD_DB="$MISSING_DB" run_hook "$REGROUND" '{"hook_event_name":"SessionStart"}'
+# Explicit non-executable path isolates Python fallback projection tests even when `coord` is on PATH.
+NO_COORD_BIN="$TMPDIR_TEST/no-coord-bin"
+
+COORD_DB="$MISSING_DB" COORD_BIN="$NO_COORD_BIN" run_hook "$REGROUND" '{"hook_event_name":"SessionStart"}'
 assert_silent_pass "missing DB fails open silently"
 
 # 2026-04-15T06:00:00Z = 13:00 Asia/Bangkok -> 06:00 published, 12:00 missing!
-COORD_DB="$DB" COORD_NOW_UTC="2026-04-15T06:00:00Z" run_hook "$REGROUND" '{"hook_event_name":"SessionStart"}'
+COORD_DB="$DB" COORD_BIN="$NO_COORD_BIN" COORD_NOW_UTC="2026-04-15T06:00:00Z" run_hook "$REGROUND" '{"hook_event_name":"SessionStart"}'
 assert_json_ctx "populated DB includes pending answers" "SessionStart" "Pending answers (3):" "" 80
 assert_json_ctx "populated DB includes actionable open OQs only (excludes later and P%)" "SessionStart" "Open OQs: 2" "" 80
 assert_json_ctx "populated DB includes unstaffed building and legacy active tasks" "SessionStart" "Unstaffed building: W200, W203" "" 80
@@ -476,19 +479,19 @@ assert_json_ctx "populated DB flags missing 12:00 BKK slot" "SessionStart" "miss
 assert_json_ctx "populated DB ends with Coord skill line" "SessionStart" "Coord skill: skills/coord/SKILL.md (+ vps.md)." "" 80
 
 # Custom COORD_BRIEFING_SLOTS override at 13:00 BKK -> 06:00 published, 10:00 missing, 15:00 not yet passed
-COORD_DB="$DB" COORD_NOW_UTC="2026-04-15T06:00:00Z" COORD_BRIEFING_SLOTS="06:00,10:00,15:00" run_hook "$REGROUND" '{"hook_event_name":"SessionStart"}'
+COORD_DB="$DB" COORD_BIN="$NO_COORD_BIN" COORD_NOW_UTC="2026-04-15T06:00:00Z" COORD_BRIEFING_SLOTS="06:00,10:00,15:00" run_hook "$REGROUND" '{"hook_event_name":"SessionStart"}'
 assert_json_ctx "COORD_BRIEFING_SLOTS override flags custom missing slot" "SessionStart" "missing today: 10:00" "12:00" 80
 
 # 2026-04-14T22:00:00Z = 05:00 Asia/Bangkok on 2026-04-15 -> no slots passed yet
-COORD_DB="$DB" COORD_NOW_UTC="2026-04-14T22:00:00Z" run_hook "$REGROUND" '{"hook_event_name":"SessionStart"}'
+COORD_DB="$DB" COORD_BIN="$NO_COORD_BIN" COORD_NOW_UTC="2026-04-14T22:00:00Z" run_hook "$REGROUND" '{"hook_event_name":"SessionStart"}'
 assert_json_ctx "before 06:00 BKK has no missing slots" "SessionStart" "latest 2026-04-15 06:00" "missing today" 80
 
 # Quiet DB omits empty sections
-COORD_DB="$QUIET_DB" COORD_NOW_UTC="2026-04-14T22:00:00Z" run_hook "$REGROUND" '{"hook_event_name":"Compact"}'
+COORD_DB="$QUIET_DB" COORD_BIN="$NO_COORD_BIN" COORD_NOW_UTC="2026-04-14T22:00:00Z" run_hook "$REGROUND" '{"hook_event_name":"Compact"}'
 assert_json_ctx "quiet DB stays minimal and echoes event name" "Compact" "Coord skill: skills/coord/SKILL.md (+ vps.md)." "Pending answers" 20
 
 # Pre-v24 DB (no studies/study_findings tables) fails open cleanly with no Studies line
-COORD_DB="$DB" COORD_NOW_UTC="2026-04-15T06:00:00Z" run_hook "$REGROUND" '{"hook_event_name":"SessionStart"}'
+COORD_DB="$DB" COORD_BIN="$NO_COORD_BIN" COORD_NOW_UTC="2026-04-15T06:00:00Z" run_hook "$REGROUND" '{"hook_event_name":"SessionStart"}'
 assert_json_ctx "pre-v24 DB omits Studies line cleanly" "SessionStart" "Coord skill: skills/coord/SKILL.md (+ vps.md)." "Studies:" 80
 
 # Create v24 DB with studies and study_findings tables
@@ -544,12 +547,12 @@ INSERT INTO study_findings (study_id, code, severity, title, status, linked_task
   ('AUD-041', 'C2', 'critical', 'Open unaccepted critical', 'open', '');
 SQL
 
-COORD_DB="$V24_DB" COORD_NOW_UTC="2026-04-14T22:00:00Z" run_hook "$REGROUND" '{"hook_event_name":"SessionStart"}'
+COORD_DB="$V24_DB" COORD_BIN="$NO_COORD_BIN" COORD_NOW_UTC="2026-04-14T22:00:00Z" run_hook "$REGROUND" '{"hook_event_name":"SessionStart"}'
 assert_json_ctx "v24 DB reports ready studies count" "SessionStart" "3 studies ready (PLN-018, AUD-042, AUD-043)" "" 80
 assert_json_ctx "v24 DB reports unstaffed accepted P0/P1 findings only" "SessionStart" "2 unstaffed P0/P1 findings (AUD-041/C1, AUD-042/C1)" "C5" 80
 
 # v24 DB with zero actionable studies/findings omits Studies line
-COORD_DB="$V24_EMPTY_DB" COORD_NOW_UTC="2026-04-14T22:00:00Z" run_hook "$REGROUND" '{"hook_event_name":"SessionStart"}'
+COORD_DB="$V24_EMPTY_DB" COORD_BIN="$NO_COORD_BIN" COORD_NOW_UTC="2026-04-14T22:00:00Z" run_hook "$REGROUND" '{"hook_event_name":"SessionStart"}'
 assert_json_ctx "v24 DB with 0 actionable studies omits Studies line" "SessionStart" "Coord skill: skills/coord/SKILL.md (+ vps.md)." "Studies:" 20
 
 # Native coord boot-packet delegation via COORD_BIN and PATH
@@ -615,6 +618,8 @@ if [ -x "$REAL_COORD_BIN" ]; then
   COORD_DB="$V25_DB" COORD_BIN="$REAL_COORD_BIN" COORD_REPO="acme/demo" COORD_NOW_UTC="1776216000" run_hook "$REGROUND" '{"hook_event_name":"Compact"}'
   assert_json_ctx "real coord binary boot-packet emits Focus from v25 checkpoint" "Compact" "Focus: PR #1842" "" 120
   assert_json_ctx "real coord binary boot-packet emits Orders from v25 checkpoint" "Compact" "Orders: Hold prod" "" 120
+  COORD_DB="$V25_DB" PATH="$(dirname "$REAL_COORD_BIN"):$PATH" COORD_BIN="" COORD_REPO="acme/demo" COORD_NOW_UTC="2026-04-15T06:00:00Z" run_hook "$REGROUND" '{"hook_event_name":"SessionStart"}'
+  assert_json_ctx "PATH real coord binary delegates boot-packet with ISO COORD_NOW_UTC" "SessionStart" "Focus: PR #1842" "" 120
 fi
 
 # ---------------------------------------------------------------------------

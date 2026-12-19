@@ -8,8 +8,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use coord_intake::{
-    BRIEFING_SLOTS, BRIEFING_TZ_OFFSET_SECS, LivePresenceSnapshot, WorkKind, classify_work_kind,
-    is_ci_failed, is_terminal_task_state, normalize_task_state, resolve_project,
+    BRIEFING_SLOTS, BRIEFING_TZ_OFFSET_SECS, ExplicitWorkKind, LivePresenceSnapshot,
+    classify_explicit_work_kind, is_ci_failed, is_terminal_task_state, normalize_task_state,
+    parse_explicit_work_prefix, resolve_project,
     worker_roster::{
         self, MONITOR_STALE_SECS, MonitorSnapshotLoad, ResolvedWorker, ResolvedWorkerRoster,
         is_monitor_scan_stale, is_worker_host_fresh, load_monitor_snapshot,
@@ -436,29 +437,18 @@ fn classify_pr_state(
 }
 
 fn classify_pr_kind(title: &str, branch: &str) -> (&'static str, &'static str) {
-    if let Some((kind, _)) = parse_explicit_prefix(title) {
-        return (kind, "Title");
-    }
-    if let Some((prefix, _)) = branch.split_once('/') {
-        if prefix.trim().eq_ignore_ascii_case("ci") {
-            return ("CI", "Branch");
-        }
-        let branch_label = prefix.rsplit_once('-').map_or(prefix, |(_, suffix)| suffix);
-        if is_recognized_prefix(prefix) || is_recognized_prefix(branch_label) {
-            return (
-                work_kind_owner_label(classify_work_kind("", Some(branch))),
-                "Branch",
-            );
-        }
-    }
-    ("Other", "Fallback")
+    let (kind, source) = classify_explicit_work_kind(title, Some(branch));
+    (
+        kind.map_or("Other", ExplicitWorkKind::owner_label),
+        source.label(),
+    )
 }
 
 fn display_work(title: &str, prs: &[Value]) -> Value {
     let collapsed: String = title.split_whitespace().collect::<Vec<_>>().join(" ");
-    if let Some((kind, rest)) = parse_explicit_prefix(&collapsed) {
+    if let Some((kind, rest)) = parse_explicit_work_prefix(&collapsed) {
         return json!({
-            "kind": kind,
+            "kind": kind.owner_label(),
             "title": short_title(rest)
         });
     }
@@ -476,74 +466,6 @@ fn display_work(title: &str, prs: &[Value]) -> Value {
         "kind": kind,
         "title": short_title(&collapsed)
     })
-}
-
-fn parse_explicit_prefix(text: &str) -> Option<(&'static str, &str)> {
-    let trimmed = text.trim();
-    if let Some((head, rest)) = trimmed.split_once(" · ")
-        && let Some(kind) = kind_from_label(head.trim())
-        && !rest.trim().is_empty()
-    {
-        return Some((kind, rest.trim()));
-    }
-    let (head, rest) = trimmed.split_once(':')?;
-    let rest = rest.trim();
-    if rest.is_empty() {
-        return None;
-    }
-    let head = head.trim_end_matches('!');
-    let prefix = head.split_once('(').map_or(head, |(label, _)| label).trim();
-    Some((kind_from_label(prefix)?, rest))
-}
-
-fn is_recognized_prefix(raw: &str) -> bool {
-    matches!(
-        raw.trim().to_ascii_lowercase().as_str(),
-        "fix"
-            | "bug"
-            | "bugfix"
-            | "hotfix"
-            | "feat"
-            | "feature"
-            | "ci"
-            | "chore"
-            | "maintenance"
-            | "refactor"
-            | "docs"
-            | "doc"
-            | "perf"
-            | "performance"
-            | "test"
-            | "tests"
-            | "testing"
-            | "build"
-            | "style"
-            | "deps"
-            | "cleanup"
-    )
-}
-
-fn work_kind_owner_label(kind: WorkKind) -> &'static str {
-    match kind {
-        WorkKind::BugFix => "Bug",
-        WorkKind::Feature => "Feature",
-        WorkKind::Chore => "Maintenance",
-        _ => "Other",
-    }
-}
-
-fn kind_from_label(raw: &str) -> Option<&'static str> {
-    let trimmed = raw.trim();
-    if trimmed.eq_ignore_ascii_case("ci") {
-        return Some("CI");
-    }
-    if !is_recognized_prefix(trimmed) {
-        return None;
-    }
-    Some(work_kind_owner_label(classify_work_kind(
-        &format!("{trimmed}: x"),
-        None,
-    )))
 }
 
 fn short_title(text: &str) -> String {

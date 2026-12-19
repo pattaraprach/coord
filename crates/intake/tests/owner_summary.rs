@@ -16,7 +16,6 @@ fn parse_reply(reply: &coord_intake::Reply) -> Value {
 
 fn sample_edition(date: &str, slot: &str, takeaway: &str) -> Value {
     json!({
-        "project": "rsh-erp",
         "date": date,
         "slot": slot,
         "headline": {
@@ -81,7 +80,7 @@ fn sample_edition(date: &str, slot: &str, takeaway: &str) -> Value {
 async fn seed_multi_day_history(db_str: &str) -> Value {
     let missed = record_missed_slot(
         db_str,
-        Some("rsh-erp"),
+        None,
         "2026-04-14",
         "06:00",
         "Mac mini host reboot overlapped 06:00 window.",
@@ -352,4 +351,105 @@ async fn validation_rejects_bad_inputs_and_over_three_decisions() {
     let search = search_briefings(db_str, None, "0.26", None).await;
     assert!(search.succeeded());
     assert!(!db.exists(), "read-only queries must not create database");
+}
+
+#[tokio::test]
+async fn explicit_project_overrides_default_and_stays_isolated() {
+    let dir = tempdir().unwrap();
+    let db = dir.path().join("coord.sqlite");
+    let db_str = db.to_str().unwrap();
+
+    let default_project = resolve_project(None);
+    let explicit_project = "acme/explicit-override";
+    assert_ne!(default_project, explicit_project);
+
+    let default_ed = sample_edition("2026-04-17", "06:00", "Default project takeaway.");
+    let default_reply =
+        publish_summary(db_str, &default_ed.to_string(), NOW_2026_04_17_0930_BKK).await;
+    assert!(default_reply.succeeded(), "{}", default_reply.json());
+    let default_pub = parse_reply(&default_reply);
+    assert_eq!(default_pub["project"], default_project);
+
+    let mut explicit_ed = sample_edition("2026-04-17", "12:00", "Explicit project takeaway.");
+    explicit_ed["project"] = json!(explicit_project);
+    let explicit_reply =
+        publish_summary(db_str, &explicit_ed.to_string(), NOW_2026_04_17_0930_BKK).await;
+    assert!(explicit_reply.succeeded(), "{}", explicit_reply.json());
+    let explicit_pub = parse_reply(&explicit_reply);
+    assert_eq!(explicit_pub["project"], explicit_project);
+
+    let explicit_day = parse_reply(
+        &get_day_briefings(
+            db_str,
+            Some(explicit_project),
+            None,
+            NOW_2026_04_17_0930_BKK,
+        )
+        .await,
+    );
+    assert_eq!(explicit_day["project"], explicit_project);
+    assert_eq!(
+        explicit_day["editions"][0]["headline"]["takeaway"],
+        "Explicit project takeaway."
+    );
+
+    let default_day =
+        parse_reply(&get_day_briefings(db_str, None, None, NOW_2026_04_17_0930_BKK).await);
+    assert_eq!(default_day["project"], default_project);
+    assert_eq!(
+        default_day["editions"][0]["headline"]["takeaway"],
+        "Default project takeaway."
+    );
+}
+
+const CUSTOM_REPO_PROBE_ENV: &str = "COORD_TEST_OWNER_SUMMARY_CUSTOM_REPO";
+
+#[tokio::test]
+async fn custom_tracker_repo_env_drives_default_and_short_name_normalization() {
+    if std::env::var(CUSTOM_REPO_PROBE_ENV).is_ok() {
+        let dir = tempdir().unwrap();
+        let db = dir.path().join("coord.sqlite");
+        let db_str = db.to_str().unwrap();
+        assert_eq!(resolve_project(None), "acme/custom-repo");
+
+        let omitted = sample_edition("2026-04-17", "06:00", "Omitted project uses custom env.");
+        let omitted_pub = parse_reply(
+            &publish_summary(db_str, &omitted.to_string(), NOW_2026_04_17_0930_BKK).await,
+        );
+        assert_eq!(omitted_pub["project"], "acme/custom-repo");
+
+        let mut short_ed = sample_edition("2026-04-17", "12:00", "Short name normalizes.");
+        short_ed["project"] = json!("custom-repo");
+        let short_pub = parse_reply(
+            &publish_summary(db_str, &short_ed.to_string(), NOW_2026_04_17_0930_BKK).await,
+        );
+        assert_eq!(short_pub["project"], "acme/custom-repo");
+
+        let mut explicit_ed = sample_edition("2026-04-17", "21:00", "Explicit wins over env.");
+        explicit_ed["project"] = json!("other/override");
+        let explicit_pub = parse_reply(
+            &publish_summary(db_str, &explicit_ed.to_string(), NOW_2026_04_17_0930_BKK).await,
+        );
+        assert_eq!(explicit_pub["project"], "other/override");
+        return;
+    }
+
+    let exe = std::env::current_exe().expect("current test exe");
+    let output = std::process::Command::new(&exe)
+        .args([
+            "--exact",
+            "custom_tracker_repo_env_drives_default_and_short_name_normalization",
+            "--nocapture",
+        ])
+        .env(CUSTOM_REPO_PROBE_ENV, "1")
+        .env("COORD_TRACKER_REPO", "acme/custom-repo")
+        .env_remove("COORD_REPO")
+        .output()
+        .expect("spawn custom repo probe");
+    assert!(
+        output.status.success(),
+        "custom repo probe failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
 }

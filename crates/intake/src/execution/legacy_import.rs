@@ -98,7 +98,7 @@ pub enum LegacySyncMode {
 impl LegacySyncMode {
     /// The requested mode, unless `COORD_SQLITE_ONLY=1` forbids any legacy refresh.
     pub(super) fn enforced(self) -> Self {
-        if sqlite_only() {
+        if sqlite_only_mode() {
             Self::CoordSqliteOnly
         } else {
             self
@@ -107,13 +107,14 @@ impl LegacySyncMode {
 }
 
 /// Whether `COORD_SQLITE_ONLY=1` is set for this process.
-pub(super) fn sqlite_only() -> bool {
+#[must_use]
+pub fn sqlite_only_mode() -> bool {
     std::env::var_os(SQLITE_ONLY_ENV).is_some_and(|value| value == "1")
 }
 
 /// Whether `COORD_LEGACY_IMPORT=1` explicitly opts this process into legacy imports.
 pub(super) fn legacy_import_opt_in() -> bool {
-    !sqlite_only() && std::env::var_os(LEGACY_IMPORT_ENV).is_some_and(|value| value == "1")
+    !sqlite_only_mode() && std::env::var_os(LEGACY_IMPORT_ENV).is_some_and(|value| value == "1")
 }
 
 /// Default legacy mode for `db_path`.
@@ -214,7 +215,7 @@ pub(super) async fn import_legacy_from_paths(
     paths: &LegacyDbPaths,
     now_secs: i64,
 ) -> Result<Value, AppError> {
-    if sqlite_only() {
+    if sqlite_only_mode() {
         return Err(AppError::Invalid(format!(
             "{SQLITE_ONLY_ENV}=1: legacy import is disabled; coord.sqlite is the only store"
         )));
@@ -475,7 +476,7 @@ fn merge_live_fleet_agents(out: &mut LiveFleetAgents, parsed: &Value) {
 /// in one read-only `SQLite` query, preserving all item fields (`results`, `topics`, `action`, etc.).
 /// Returns nothing when `COORD_SQLITE_ONLY=1`.
 pub(super) async fn read_fresh_legacy_briefing_items(db_path: &str, now_ms: i64) -> Vec<Value> {
-    if now_ms <= 0 || sqlite_only() {
+    if now_ms <= 0 || sqlite_only_mode() {
         return Vec::new();
     }
     let path = PathBuf::from(format!("{db_path}.briefings.sqlite"));

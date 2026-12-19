@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 
 use coord_domain::{
     BugHint, LiveStatus, LiveWorkerPhase, PrChecksState, PrPresence, RawStaffWorkerInput,
-    is_terminal_task_state, normalize_task_state, parse_touched_secs, parse_waiting_tsv,
+    normalize_task_state, parse_touched_secs, parse_waiting_tsv,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -41,7 +41,7 @@ pub use super::legacy_import::{
     WORKER_FRESH_SECS, is_monitor_doc_fresh, is_monitor_scan_stale, is_worker_host_fresh,
     load_monitor_snapshot, monitor_candidate_paths, resolve_project,
 };
-use super::legacy_import::{normalize_unix_secs, sqlite_only as sqlite_only_mode};
+use super::legacy_import::{normalize_unix_secs, sqlite_only_mode};
 
 /// Minimum schema version containing `tracker_tasks` and `tracker_prs`.
 pub(crate) const MIN_TRACKER_SCHEMA_VERSION: i64 = 10;
@@ -2412,7 +2412,6 @@ fn task_activity_priority(state: &str) -> u8 {
         "planned" | "untriaged" => 1,
         "merged" => 2,
         "live" => 3,
-        s if is_terminal_task_state(s) => 4,
         _ => 4,
     }
 }

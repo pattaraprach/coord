@@ -751,6 +751,9 @@ async fn sync_optional_mockups() -> Option<Value> {
 }
 
 async fn sync_optional_pr_owners(db_path: &str) -> Option<Value> {
+    if super::legacy_import::sqlite_only_mode() {
+        return None;
+    }
     let config = PrOwnersSyncConfig::from_env();
     if config.hosts.is_empty() {
         return None;
@@ -1437,9 +1440,12 @@ async fn evaluate_watch_ledger(
     waiting_tsv_path: Option<&str>,
     now_secs: i64,
 ) -> (Option<Value>, Option<Value>, Vec<Value>) {
-    let ledger_import = import_optional_ledgers(db_path, waiting_tsv_path).await;
+    let effective_waiting_tsv = (!super::legacy_import::sqlite_only_mode())
+        .then_some(waiting_tsv_path)
+        .flatten();
+    let ledger_import = import_optional_ledgers(db_path, effective_waiting_tsv).await;
     let rows = load_sqlite_ledger_rows(db_path).await;
-    if rows.is_empty() && waiting_tsv_path.is_none() {
+    if rows.is_empty() && effective_waiting_tsv.is_none() {
         return (ledger_import, None, Vec::new());
     }
     let closed_prs = load_closed_pr_numbers(db_path, repo).await;
@@ -1475,6 +1481,9 @@ async fn load_closed_pr_numbers(db_path: &str, project: &str) -> BTreeSet<u64> {
 }
 
 async fn import_optional_ledgers(db_path: &str, waiting_tsv_path: Option<&str>) -> Option<Value> {
+    if super::legacy_import::sqlite_only_mode() {
+        return None;
+    }
     let primary_path = waiting_tsv_path.map(str::trim).filter(|p| !p.is_empty())?;
     let primary_reply =
         ledger_bus::import_waiting_tsv_incremental(db_path, primary_path, "waiting.tsv").await;

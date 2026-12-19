@@ -16,6 +16,7 @@ import {
   checkStudyDigestibility,
   compileStudyVisualToSpec,
   computeFindingsRollup,
+  countStudyLogicalNodes,
   createStudy,
   decideStudy,
   extractStudyToc,
@@ -619,5 +620,100 @@ describe("findings rollup, sorting & REST API path builders", () => {
         "studies/AUD-042/findings/C1",
       ],
     );
+  });
+});
+
+describe("parseStudyVisual — Rust/TS parity for node counts, nested arrays, and UTF-8 bytes", () => {
+  it("enforces exact 80/81 logical node boundary including ScreenshotCompare and BeforeAfter", () => {
+    const compareBlocks = [
+      {
+        type: "ScreenshotCompare",
+        before: { fileId: "shot_before.png", label: "Before" },
+        after: { fileId: "shot_after.png", label: "After" },
+      },
+      {
+        type: "BeforeAfter",
+        before: { kind: "text", label: "Before", text: "Old" },
+        after: { kind: "text", label: "After", text: "New" },
+      },
+    ];
+    assert.equal(countStudyLogicalNodes(compareBlocks), 6);
+
+    const exact = {
+      schema: STUDY_VISUAL_SCHEMA,
+      blocks: [
+        ...compareBlocks,
+        {
+          type: "MetricStrip",
+          items: Array.from({ length: 73 }, (_, i) => ({ label: `m${i}`, value: `${i}` })),
+        },
+      ],
+    };
+    assert.equal(countStudyLogicalNodes(exact.blocks), STUDY_VISUAL_MAX_NODES);
+    assert.equal(parseStudyVisual(exact).ok, true);
+
+    const over = {
+      schema: STUDY_VISUAL_SCHEMA,
+      blocks: [
+        ...compareBlocks,
+        {
+          type: "MetricStrip",
+          items: Array.from({ length: 74 }, (_, i) => ({ label: `m${i}`, value: `${i}` })),
+        },
+      ],
+    };
+    assert.equal(countStudyLogicalNodes(over.blocks), STUDY_VISUAL_MAX_NODES + 1);
+    assert.equal(parseStudyVisual(over).ok, false);
+  });
+
+  it("rejects nested arrays exceeding depth 5 and matches exact multibyte UTF-8 byte boundary", () => {
+    const deepArrays = {
+      schema: STUDY_VISUAL_SCHEMA,
+      blocks: [
+        { type: "FindingCards" },
+        { type: "FindingCards", nested: [[[[[1]]]]] },
+      ],
+    };
+    assert.equal(parseStudyVisual(deepArrays).ok, false);
+
+    const base = {
+      schema: STUDY_VISUAL_SCHEMA,
+      blocks: [
+        { type: "FindingCards" },
+        { type: "EvidenceDrawer", title: "UTF-8", items: [{ kind: "code", language: "text", content: "" }] },
+      ],
+    };
+    const baseBytes = new TextEncoder().encode(JSON.stringify(base)).length;
+    const remaining = STUDY_VISUAL_MAX_BYTES - baseBytes;
+    const thaiCount = Math.floor(remaining / 3);
+    const asciiPad = remaining % 3;
+
+    const exactUtf8 = {
+      schema: STUDY_VISUAL_SCHEMA,
+      blocks: [
+        { type: "FindingCards" },
+        {
+          type: "EvidenceDrawer",
+          title: "UTF-8",
+          items: [{ kind: "code", language: "text", content: "ก".repeat(thaiCount) + "a".repeat(asciiPad) }],
+        },
+      ],
+    };
+    assert.equal(new TextEncoder().encode(JSON.stringify(exactUtf8)).length, STUDY_VISUAL_MAX_BYTES);
+    assert.equal(parseStudyVisual(exactUtf8).ok, true);
+
+    const overUtf8 = {
+      schema: STUDY_VISUAL_SCHEMA,
+      blocks: [
+        { type: "FindingCards" },
+        {
+          type: "EvidenceDrawer",
+          title: "UTF-8",
+          items: [{ kind: "code", language: "text", content: "ก".repeat(thaiCount) + "a".repeat(asciiPad + 1) }],
+        },
+      ],
+    };
+    assert.equal(new TextEncoder().encode(JSON.stringify(overUtf8)).length, STUDY_VISUAL_MAX_BYTES + 1);
+    assert.equal(parseStudyVisual(overUtf8).ok, false);
   });
 });

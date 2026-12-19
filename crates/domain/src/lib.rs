@@ -53,14 +53,15 @@ pub use ci_health::{
 pub use constants::{
     BRIEFING_SLOTS, BRIEFING_TZ_OFFSET_SECS, BriefingSlotSpec, EXPLAINER_BLOCK_TYPES,
     EXPLAINER_MAX_BLOCKS, EXPLAINER_MAX_BYTES, EXPLAINER_MAX_DEPTH, EXPLAINER_MAX_NODES,
-    EXPLAINER_MIN_BLOCKS, EXPLAINER_SCHEMA_VERSION, FAILED_CI_CONCLUSIONS,
+    EXPLAINER_MIN_BLOCKS, EXPLAINER_SCHEMA_VERSION, ExplicitWorkKind, FAILED_CI_CONCLUSIONS,
     MAX_UNSTRUCTURED_BODY_CHARS, STUDY_FINDING_EVIDENCE_MAX_CHARS, STUDY_FINDING_FIX_MAX_CHARS,
     STUDY_FINDING_TITLE_MAX_CHARS, STUDY_NARRATIVE_MAX_CHARS, STUDY_RECOMMENDATION_MAX_CHARS,
     STUDY_SUMMARY_MAX_CHARS, STUDY_TITLE_MAX_CHARS, STUDY_VISUAL_BLOCK_TYPES,
     STUDY_VISUAL_MAX_BLOCKS, STUDY_VISUAL_MAX_BYTES, STUDY_VISUAL_MAX_DEPTH,
     STUDY_VISUAL_MAX_NODES, STUDY_VISUAL_MIN_BLOCKS, STUDY_VISUAL_SCHEMA_VERSION,
-    TERMINAL_TASK_STATES, WorkKind, classify_work_kind, find_briefing_slot, is_ci_failed,
-    is_terminal_task_state, normalize_task_state,
+    TERMINAL_TASK_STATES, WorkKind, WorkKindSource, classify_explicit_work_kind,
+    classify_work_kind, find_briefing_slot, is_ci_failed, is_terminal_task_state,
+    normalize_task_state, parse_explicit_work_prefix,
 };
 pub use coordinator_checks::{
     ActiveCiRun, BriefHandoffDecision, CiRunStatus, CoordinatorFinding, FIRST_TOOL_CALL_SLA_SECS,
@@ -132,10 +133,7 @@ pub use studies::{
     validate_study_recommendation, validate_study_summary, validate_study_title,
     validate_study_visual,
 };
-pub use visual_validation::{
-    MAX_CATALOG_FILE_ID_CHARS, MAX_CHOICE_KEY_CHARS, NestingDepth, count_logical_nodes,
-    is_explicit_choice_key, is_valid_catalog_file_id, measure_nesting_depth, validate_explainer,
-};
+pub use visual_validation::{MAX_CHOICE_KEY_CHARS, is_explicit_choice_key, validate_explainer};
 pub use workflow_automation::{
     ALLOWED_PLAYBOOK_PROVIDERS, EnqueueDecision, EnqueueGateInput, GateCheck, LedgerTriageClass,
     MAX_PASS_BRIEF_BYTES, OwnerHoldState, PassBriefRow, PlaybookRunSnapshot, StackPriority,

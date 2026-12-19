@@ -14,9 +14,10 @@ mod error;
 mod evidence;
 mod execution;
 pub use coord_domain::{
-    BRIEFING_SLOTS, BRIEFING_TZ_OFFSET_SECS, HandoffPhase, HandoffTrigger, ProfileStatus,
-    SessionHealth, StudyHtmlTheme, WorkKind, classify_work_kind, is_ci_failed,
-    is_terminal_task_state, normalize_task_state,
+    BRIEFING_SLOTS, BRIEFING_TZ_OFFSET_SECS, ExplicitWorkKind, HandoffPhase, HandoffTrigger,
+    ProfileStatus, SessionHealth, StudyHtmlTheme, WorkKind, WorkKindSource,
+    classify_explicit_work_kind, classify_work_kind, is_ci_failed, is_terminal_task_state,
+    normalize_task_state, parse_explicit_work_prefix,
 };
 pub use execution::boot_packet;
 pub use execution::ci_journey;
@@ -78,7 +79,7 @@ pub use execution::{
     publish_staff_snapshot, publish_summary, read_ci_journey_view, record_answer_notice,
     record_budget_reading, record_missed_slot, rotation, run_watch_cycle_with_client,
     run_watch_loop_with_client, save_briefing_snapshot, search_briefings, set_summary_read,
-    staff_copy_list, staff_copy_set, staff_status, staff_status_with_presence,
+    sqlite_only_mode, staff_copy_list, staff_copy_set, staff_status, staff_status_with_presence,
     sync_github_workboard_with_client, upsert_release_history_batch, watch, watch_with_presence,
     work_cli,
 };

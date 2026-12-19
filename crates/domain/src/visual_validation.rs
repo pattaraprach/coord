@@ -9,7 +9,7 @@ use crate::constants::{
 };
 
 /// Maximum byte length of a safe Coord catalog `fileId` inside visual blocks.
-pub const MAX_CATALOG_FILE_ID_CHARS: usize = 64;
+pub(crate) const MAX_CATALOG_FILE_ID_CHARS: usize = 64;
 
 /// Maximum length of an explicit choice key (`[a-z0-9][a-z0-9_-]{0,31}`).
 pub const MAX_CHOICE_KEY_CHARS: usize = 32;
@@ -17,22 +17,19 @@ pub const MAX_CHOICE_KEY_CHARS: usize = 32;
 /// Canonical choice key reserved for an owner-written manual reply.
 const MANUAL_CHOICE_KEY: &str = "manual";
 
-/// Nested array keys counted toward [`EXPLAINER_MAX_NODES`].
-const EXPLAINER_NODE_ARRAY_KEYS: &[&str] = &["items", "nodes", "options", "steps"];
-
 /// Measured JSON container nesting depths for a visual payload.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct NestingDepth {
+pub(crate) struct NestingDepth {
     /// Maximum nested JSON object depth along any root-to-leaf path.
-    pub objects: usize,
+    pub(crate) objects: usize,
     /// Maximum nested JSON array depth along any root-to-leaf path.
-    pub arrays: usize,
+    pub(crate) arrays: usize,
     /// Maximum combined JSON container (object + array) depth along any root-to-leaf path.
-    pub containers: usize,
+    pub(crate) containers: usize,
 }
 
 /// Return whether `id` is a safe Coord catalog `fileId` (rejecting traversal, paths, and URL schemes).
-pub fn is_valid_catalog_file_id(id: &str) -> bool {
+pub(crate) fn is_valid_catalog_file_id(id: &str) -> bool {
     if id.is_empty()
         || id.len() > MAX_CATALOG_FILE_ID_CHARS
         || id.contains("..")
@@ -66,7 +63,7 @@ pub fn is_explicit_choice_key(raw: &str) -> bool {
 }
 
 /// Measure object, array, and combined container nesting depth of a JSON value.
-pub fn measure_nesting_depth(value: &Value) -> NestingDepth {
+pub(crate) fn measure_nesting_depth(value: &Value) -> NestingDepth {
     match value {
         Value::Object(map) => {
             let (mut max_obj, mut max_arr, mut max_cont) = (0_usize, 0_usize, 0_usize);
@@ -104,17 +101,30 @@ pub fn measure_nesting_depth(value: &Value) -> NestingDepth {
     }
 }
 
-/// Count logical visual nodes across top-level blocks and the specified nested array keys.
-pub fn count_logical_nodes(blocks: &[Value], array_keys: &[&str]) -> usize {
+/// Count logical visual nodes across top-level blocks using the canonical per-block rule shared
+/// with `mockup/src/questions/explainer.ts` and `mockup/src/lib/studies.ts`.
+pub(crate) fn count_logical_nodes(blocks: &[Value]) -> usize {
+    fn array_len(block: &Value, key: &str) -> usize {
+        block.get(key).and_then(Value::as_array).map_or(0, Vec::len)
+    }
+
     blocks
         .iter()
+        .filter(|block| block.is_object())
         .map(|block| {
-            let nested: usize = array_keys
-                .iter()
-                .filter_map(|key| block.get(*key).and_then(Value::as_array))
-                .map(Vec::len)
-                .sum();
-            1 + nested
+            let block_type = block.get("type").and_then(Value::as_str).unwrap_or("");
+            let extra = match block_type {
+                "MetricStrip" | "RiskList" | "EvidenceDrawer" | "BenchmarkCompare" => {
+                    array_len(block, "items")
+                }
+                "OptionMatrix" => array_len(block, "options"),
+                "FlowDiagram" | "ArchitectureDiagram" => array_len(block, "nodes"),
+                "StepTimeline" => array_len(block, "steps"),
+                "PhaseRoadmap" => array_len(block, "phases"),
+                "BeforeAfter" | "ScreenshotCompare" => 2,
+                _ => 0,
+            };
+            1 + extra
         })
         .sum()
 }
@@ -156,7 +166,7 @@ pub fn validate_explainer(raw: &str, valid_choice_keys: &[&str]) -> Result<Strin
             "--explainer-json nesting depth exceeds {EXPLAINER_MAX_DEPTH}"
         ));
     }
-    if count_logical_nodes(blocks, EXPLAINER_NODE_ARRAY_KEYS) > EXPLAINER_MAX_NODES {
+    if count_logical_nodes(blocks) > EXPLAINER_MAX_NODES {
         return Err(format!(
             "--explainer-json logical node count exceeds {EXPLAINER_MAX_NODES}"
         ));
@@ -355,5 +365,62 @@ mod tests {
         assert_eq!(depth.arrays, 8);
         assert_eq!(depth.containers, 10);
         assert!(validate_explainer(&doc.to_string(), &[]).is_err());
+    }
+
+    #[test]
+    fn logical_node_limit_counts_before_after_and_screenshot_compare_as_three() {
+        let compare_blocks = [
+            json!({
+                "type": "ScreenshotCompare",
+                "before": { "fileId": "shot_before.png" },
+                "after": { "fileId": "shot_after.png" }
+            }),
+            json!({
+                "type": "BeforeAfter",
+                "before": { "kind": "text", "label": "Before", "text": "Old" },
+                "after": { "kind": "text", "label": "After", "text": "New" }
+            }),
+        ];
+        assert_eq!(count_logical_nodes(&compare_blocks), 6);
+
+        // 2 compare blocks (6 nodes) + MetricStrip with 33 items (34 nodes) = 40 (exact limit)
+        let exact_items: Vec<Value> = (0..33)
+            .map(|i| json!({ "label": format!("m{i}") }))
+            .collect();
+        let exact = json!({
+            "schema": EXPLAINER_SCHEMA_VERSION,
+            "blocks": [
+                compare_blocks[0].clone(),
+                compare_blocks[1].clone(),
+                { "type": "MetricStrip", "items": exact_items }
+            ]
+        });
+        assert_eq!(
+            count_logical_nodes(exact["blocks"].as_array().unwrap()),
+            EXPLAINER_MAX_NODES
+        );
+        assert!(validate_explainer(&exact.to_string(), &[]).is_ok());
+
+        // +1 item => 41 > EXPLAINER_MAX_NODES (40) -> rejected
+        let over_items: Vec<Value> = (0..34)
+            .map(|i| json!({ "label": format!("m{i}") }))
+            .collect();
+        let over = json!({
+            "schema": EXPLAINER_SCHEMA_VERSION,
+            "blocks": [
+                compare_blocks[0].clone(),
+                compare_blocks[1].clone(),
+                { "type": "MetricStrip", "items": over_items }
+            ]
+        });
+        assert_eq!(
+            count_logical_nodes(over["blocks"].as_array().unwrap()),
+            EXPLAINER_MAX_NODES + 1
+        );
+        assert!(
+            validate_explainer(&over.to_string(), &[])
+                .unwrap_err()
+                .contains("logical node count")
+        );
     }
 }

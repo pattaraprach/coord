@@ -11,7 +11,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use common::{collect_files, strip_rust_cfg_test};
+use common::{collect_files, strip_rust_cfg_test, strip_rust_comments_and_literals};
 use coord_domain::{
     BRIEFING_SLOTS, EXPLAINER_BLOCK_TYPES, EXPLAINER_MAX_BLOCKS, EXPLAINER_MAX_BYTES,
     EXPLAINER_MAX_DEPTH, EXPLAINER_MAX_NODES, EXPLAINER_SCHEMA_VERSION, FAILED_CI_CONCLUSIONS,
@@ -246,11 +246,11 @@ fn ratchet_hooks_align_with_domain_ci_and_owner_attention_rules() {
             && reground.contains("'active'"),
         "hooks/coord-reground.sh must exclude parked/later OQs and normalize `active` tasks alongside `building`"
     );
-    let hook_slots = extract_python_tuple_strings(&reground, "DEFAULT_BRIEFING_SLOTS");
-    let rust_slots: BTreeSet<String> = BRIEFING_SLOTS.iter().map(|s| s.label.to_owned()).collect();
+    let hook_slots = extract_python_tuple_strings_vec(&reground, "DEFAULT_BRIEFING_SLOTS");
+    let rust_slots: Vec<String> = BRIEFING_SLOTS.iter().map(|s| s.label.to_owned()).collect();
     assert_eq!(
         hook_slots, rust_slots,
-        "hooks/coord-reground.sh DEFAULT_BRIEFING_SLOTS must match coord_domain::BRIEFING_SLOTS"
+        "hooks/coord-reground.sh DEFAULT_BRIEFING_SLOTS must match coord_domain::BRIEFING_SLOTS in order"
     );
 }
 
@@ -282,11 +282,11 @@ fn ratchet_rust_ts_domain_constants_parity() {
         "mockup/src/lib/domain-constants.ts FAILED_CI_CONCLUSIONS drifted from coord_domain"
     );
 
-    let rust_slots: BTreeSet<String> = BRIEFING_SLOTS.iter().map(|s| s.label.to_owned()).collect();
-    let ts_slots = extract_ts_string_array(&summary_ts, "BRIEFING_SLOTS");
+    let rust_slots: Vec<String> = BRIEFING_SLOTS.iter().map(|s| s.label.to_owned()).collect();
+    let ts_slots = extract_ts_string_array_vec(&summary_ts, "BRIEFING_SLOTS");
     assert_eq!(
         ts_slots, rust_slots,
-        "mockup/src/lib/summary.ts BRIEFING_SLOTS drifted from coord_domain"
+        "mockup/src/lib/summary.ts BRIEFING_SLOTS drifted from coord_domain (order or entries)"
     );
 
     for failed in FAILED_CI_CONCLUSIONS {
@@ -297,9 +297,9 @@ fn ratchet_rust_ts_domain_constants_parity() {
     }
     let github_sync = fs::read_to_string(root.join("crates/domain/src/github_sync.rs"))
         .expect("read github_sync.rs");
-    let github_sync_prod = strip_rust_cfg_test(&github_sync);
+    let github_sync_code = strip_rust_comments_and_literals(&strip_rust_cfg_test(&github_sync));
     assert!(
-        github_sync_prod.contains("is_ci_failed("),
+        github_sync_code.contains("is_ci_failed("),
         "crates/domain/src/github_sync.rs must delegate CI failure checks to coord_domain::is_ci_failed"
     );
 }
@@ -388,11 +388,10 @@ fn ratchet_rust_ts_study_enums_parity() {
     let studies_ts =
         fs::read_to_string(root.join("mockup/src/lib/studies.ts")).expect("read studies.ts");
 
-    let rust_study_kinds: BTreeSet<String> =
-        [StudyKind::Audit, StudyKind::Plan, StudyKind::Research]
-            .into_iter()
-            .map(|k| k.as_str().to_owned())
-            .collect();
+    let rust_study_kinds: BTreeSet<String> = StudyKind::ALL
+        .iter()
+        .map(|k| k.as_str().to_owned())
+        .collect();
     assert_eq!(
         extract_ts_string_array(&studies_ts, "STUDY_KINDS"),
         rust_study_kinds
@@ -407,49 +406,28 @@ fn ratchet_rust_ts_study_enums_parity() {
         rust_study_domains
     );
 
-    let rust_study_statuses: BTreeSet<String> = [
-        StudyStatus::Queued,
-        StudyStatus::InProgress,
-        StudyStatus::ReadyForReview,
-        StudyStatus::Accepted,
-        StudyStatus::InExecution,
-        StudyStatus::Completed,
-        StudyStatus::Superseded,
-        StudyStatus::Archived,
-    ]
-    .into_iter()
-    .map(|s| s.as_str().to_owned())
-    .collect();
+    let rust_study_statuses: BTreeSet<String> = StudyStatus::ALL
+        .iter()
+        .map(|s| s.as_str().to_owned())
+        .collect();
     assert_eq!(
         extract_ts_string_array(&studies_ts, "STUDY_STATUSES"),
         rust_study_statuses
     );
 
-    let rust_severities: BTreeSet<String> = [
-        StudyFindingSeverity::Critical,
-        StudyFindingSeverity::High,
-        StudyFindingSeverity::Medium,
-        StudyFindingSeverity::Low,
-        StudyFindingSeverity::Info,
-    ]
-    .into_iter()
-    .map(|s| s.as_str().to_owned())
-    .collect();
+    let rust_severities: BTreeSet<String> = StudyFindingSeverity::ALL
+        .iter()
+        .map(|s| s.as_str().to_owned())
+        .collect();
     assert_eq!(
         extract_ts_string_array(&studies_ts, "FINDING_SEVERITIES"),
         rust_severities
     );
 
-    let rust_finding_statuses: BTreeSet<String> = [
-        StudyFindingStatus::Open,
-        StudyFindingStatus::Accepted,
-        StudyFindingStatus::Tasked,
-        StudyFindingStatus::Fixed,
-        StudyFindingStatus::Wontfix,
-    ]
-    .into_iter()
-    .map(|s| s.as_str().to_owned())
-    .collect();
+    let rust_finding_statuses: BTreeSet<String> = StudyFindingStatus::ALL
+        .iter()
+        .map(|s| s.as_str().to_owned())
+        .collect();
     assert_eq!(
         extract_ts_string_array(&studies_ts, "FINDING_STATUSES"),
         rust_finding_statuses
@@ -519,7 +497,7 @@ fn extract_ts_object_keys(src: &str, prefix: &str) -> BTreeSet<String> {
         .collect()
 }
 
-fn extract_ts_string_array(src: &str, name: &str) -> BTreeSet<String> {
+fn extract_ts_string_array_vec(src: &str, name: &str) -> Vec<String> {
     let needle = format!("export const {name} = [");
     let start = src
         .find(&needle)
@@ -530,8 +508,10 @@ fn extract_ts_string_array(src: &str, name: &str) -> BTreeSet<String> {
         .find(']')
         .unwrap_or_else(|| panic!("unterminated array `{name}` in TS source"));
     extract_double_quoted_strings(&rest[..end])
-        .into_iter()
-        .collect()
+}
+
+fn extract_ts_string_array(src: &str, name: &str) -> BTreeSet<String> {
+    extract_ts_string_array_vec(src, name).into_iter().collect()
 }
 
 fn extract_jq_equality_values(src: &str, field: &str) -> BTreeSet<String> {
@@ -550,7 +530,7 @@ fn extract_jq_equality_values(src: &str, field: &str) -> BTreeSet<String> {
     out
 }
 
-fn extract_python_tuple_strings(src: &str, name: &str) -> BTreeSet<String> {
+fn extract_python_tuple_strings_vec(src: &str, name: &str) -> Vec<String> {
     let needle = format!("{name} = (");
     let start = src
         .find(&needle)
@@ -561,8 +541,6 @@ fn extract_python_tuple_strings(src: &str, name: &str) -> BTreeSet<String> {
         .find(')')
         .unwrap_or_else(|| panic!("unterminated tuple `{name}` in Python source"));
     extract_double_quoted_strings(&rest[..end])
-        .into_iter()
-        .collect()
 }
 
 fn extract_double_quoted_strings(slice: &str) -> Vec<String> {
@@ -627,4 +605,87 @@ mod tests {
             && !stripped.contains("test_only"),
         "#[cfg(test)] items must be stripped: {stripped}"
     );
+}
+
+#[test]
+fn strip_rust_cfg_test_handles_struct_fields_enum_variants_and_cfg_all_test() {
+    let synthetic = r#"
+struct WithField {
+    #[cfg(test)]
+    probe: std::collections::BTreeMap<String, bool>,
+    live: bool,
+}
+fn prod_after_struct_field() {
+    let _ = std::fs::read("caught");
+}
+
+struct WithTrailingField {
+    live: bool,
+    #[cfg(test)]
+    last_probe: bool
+}
+fn prod_after_trailing_field() {
+    let _ = sqlx::query("SELECT 2");
+}
+
+enum MixedEnum {
+    Alpha,
+    #[cfg(test)]
+    TestTuple(u32),
+    #[cfg(test)]
+    TestStruct { x: i32 },
+    Beta,
+}
+fn prod_after_enum_variants() {
+    let _ = sqlx::query("SELECT 3");
+}
+
+#[cfg(all(test, unix))]
+fn unix_test_helper() {
+    let _ = sqlx::query("SELECT 99");
+}
+fn prod_after_cfg_all_test() {
+    let _ = sqlx::query("SELECT 4");
+}
+
+#[cfg(not(test))]
+fn prod_only_fn() {}
+
+#[cfg(any(test, feature = "extra"))]
+fn dual_fn() {}
+"#;
+
+    let stripped = strip_rust_cfg_test(synthetic);
+    for must_keep in [
+        "live: bool",
+        "fn prod_after_struct_field()",
+        "std::fs::read(\"caught\")",
+        "fn prod_after_trailing_field()",
+        "SELECT 2",
+        "Beta,",
+        "fn prod_after_enum_variants()",
+        "SELECT 3",
+        "fn prod_after_cfg_all_test()",
+        "SELECT 4",
+        "fn prod_only_fn()",
+        "fn dual_fn()",
+    ] {
+        assert!(
+            stripped.contains(must_keep),
+            "expected `{must_keep}` to remain visible after stripping #[cfg(test)]:\n{stripped}"
+        );
+    }
+    for must_strip in [
+        "probe:",
+        "last_probe",
+        "TestTuple",
+        "TestStruct",
+        "unix_test_helper",
+        "SELECT 99",
+    ] {
+        assert!(
+            !stripped.contains(must_strip),
+            "expected `{must_strip}` to be stripped:\n{stripped}"
+        );
+    }
 }

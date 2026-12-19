@@ -595,27 +595,40 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-export function measureStudyDepth(value: unknown, current = 0, seen = new Set<object>()): number {
-  if (value === null || typeof value !== "object") return current;
+function measureStudyDepthPair(
+  value: unknown,
+  objDepth: number,
+  arrDepth: number,
+  seen: Set<object>,
+): number {
+  if (value === null || typeof value !== "object") return Math.max(objDepth, arrDepth);
   if (seen.has(value)) return STUDY_VISUAL_MAX_DEPTH + 1;
-  if (current > STUDY_VISUAL_MAX_DEPTH) return current;
+  if (objDepth > STUDY_VISUAL_MAX_DEPTH || arrDepth > STUDY_VISUAL_MAX_DEPTH) {
+    return Math.max(objDepth, arrDepth);
+  }
   seen.add(value);
-  let max = current;
+  let max = Math.max(objDepth, arrDepth);
   if (Array.isArray(value)) {
+    const nextArr = arrDepth + 1;
+    max = Math.max(max, nextArr);
     for (const item of value) {
-      max = Math.max(max, measureStudyDepth(item, current, seen));
+      max = Math.max(max, measureStudyDepthPair(item, objDepth, nextArr, seen));
       if (max > STUDY_VISUAL_MAX_DEPTH) break;
     }
   } else {
-    const nextDepth = current + 1;
-    max = nextDepth;
+    const nextObj = objDepth + 1;
+    max = Math.max(max, nextObj);
     for (const entry of Object.values(value)) {
-      max = Math.max(max, measureStudyDepth(entry, nextDepth, seen));
+      max = Math.max(max, measureStudyDepthPair(entry, nextObj, arrDepth, seen));
       if (max > STUDY_VISUAL_MAX_DEPTH) break;
     }
   }
   seen.delete(value);
   return max;
+}
+
+export function measureStudyDepth(value: unknown, current = 0, seen = new Set<object>()): number {
+  return measureStudyDepthPair(value, current, current, seen);
 }
 
 export function countStudyLogicalNodes(blocks: readonly unknown[]): number {

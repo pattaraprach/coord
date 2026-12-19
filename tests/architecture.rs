@@ -3,6 +3,7 @@ mod common;
 
 use serde_json::Value;
 use std::{
+    collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
     process::Command,
@@ -102,19 +103,245 @@ fn opencode_loads_both_rust_guides() {
     }
 }
 
+const FORBIDDEN_DOMAIN_PREFIXES: &[&str] = &[
+    "std::fs",
+    "std::process",
+    "std::env",
+    "std::net",
+    "std::time::SystemTime",
+    "std::time::Instant",
+    "std::io::stdin",
+    "std::io::stdout",
+    "std::io::stderr",
+    "std::path::Path::exists",
+    "std::path::Path::metadata",
+    "std::path::Path::read_dir",
+    "jiff::Timestamp::now",
+    "Timestamp::now",
+    "SystemTime::now",
+    "Instant::now",
+];
+
+const FORBIDDEN_DOMAIN_MACROS: &[&str] = &["println", "eprintln", "dbg"];
+const FORBIDDEN_DOMAIN_METHODS: &[&str] = &["exists", "metadata", "read_dir"];
+
+fn path_matches_forbidden(path: &str) -> Option<&'static str> {
+    let trimmed = path.trim_start_matches("::");
+    FORBIDDEN_DOMAIN_PREFIXES
+        .iter()
+        .copied()
+        .find(|&banned| trimmed == banned || trimmed.starts_with(&format!("{banned}::")))
+}
+
+fn join_rust_path(prefix: &str, seg: &str) -> String {
+    let seg = seg.trim().trim_start_matches("::");
+    if prefix.is_empty() {
+        seg.to_owned()
+    } else if seg.is_empty() {
+        prefix.to_owned()
+    } else {
+        format!("{prefix}::{seg}")
+    }
+}
+
+fn split_top_level_braces(tree: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut depth: usize = 0;
+    let mut start = 0;
+    for (idx, ch) in tree.char_indices() {
+        match ch {
+            '{' => depth += 1,
+            '}' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => {
+                parts.push(&tree[start..idx]);
+                start = idx + 1;
+            }
+            _ => {}
+        }
+    }
+    if start <= tree.len() {
+        parts.push(&tree[start..]);
+    }
+    parts
+}
+
+fn expand_use_tree(
+    prefix: &str,
+    tree: &str,
+    paths: &mut Vec<String>,
+    aliases: &mut BTreeMap<String, String>,
+) {
+    let trimmed = tree.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    if let Some(open) = trimmed.find('{')
+        && let Some(close) = trimmed.rfind('}')
+        && close > open
+    {
+        let head = trimmed[..open]
+            .chars()
+            .filter(|c| !c.is_ascii_whitespace())
+            .collect::<String>();
+        let next_prefix = join_rust_path(prefix, head.trim_end_matches("::"));
+        for part in split_top_level_braces(&trimmed[open + 1..close]) {
+            expand_use_tree(&next_prefix, part, paths, aliases);
+        }
+        return;
+    }
+    let (raw_path, alias) = match trimmed.split_once(" as ") {
+        Some((p, a)) => (p, Some(a.trim())),
+        None => (trimmed, None),
+    };
+    let compact: String = raw_path
+        .chars()
+        .filter(|c| !c.is_ascii_whitespace())
+        .collect();
+    let full = if compact == "self" {
+        prefix.to_owned()
+    } else {
+        join_rust_path(prefix, &compact)
+    };
+    if full.is_empty() {
+        return;
+    }
+    if let Some(alias_name) = alias {
+        if alias_name != "_" {
+            aliases.insert(alias_name.to_owned(), full.clone());
+        }
+    } else if !full.ends_with("::*")
+        && let Some(last) = full.rsplit("::").next()
+    {
+        aliases.insert(last.to_owned(), full.clone());
+    }
+    paths.push(full);
+}
+
+fn is_rust_ident_char(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
+}
+
+fn extract_use_statements(code: &str) -> (Vec<String>, BTreeMap<String, String>) {
+    let bytes = code.as_bytes();
+    let mut paths = Vec::new();
+    let mut aliases = BTreeMap::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i..].starts_with(b"use")
+            && (i == 0 || !is_rust_ident_char(bytes[i - 1]))
+            && bytes.get(i + 3).is_some_and(u8::is_ascii_whitespace)
+        {
+            let start = i + 3;
+            if let Some(rel_semi) = code[start..].find(';') {
+                let stmt = &code[start..start + rel_semi];
+                expand_use_tree("", stmt, &mut paths, &mut aliases);
+                i = start + rel_semi + 1;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    (paths, aliases)
+}
+
+fn find_domain_purity_violations(raw: &str) -> Vec<String> {
+    let prod = common::strip_rust_cfg_test(raw);
+    let code = common::strip_rust_comments_and_literals(&prod);
+    let (use_paths, aliases) = extract_use_statements(&code);
+    let mut violations = Vec::new();
+
+    for path in &use_paths {
+        if let Some(banned) = path_matches_forbidden(path) {
+            violations.push(format!("forbidden import `{path}` (matches `{banned}`)"));
+        }
+    }
+
+    let bytes = code.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'.' {
+            let mut j = i + 1;
+            while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                j += 1;
+            }
+            let start = j;
+            while j < bytes.len() && is_rust_ident_char(bytes[j]) {
+                j += 1;
+            }
+            let method = &code[start..j];
+            let mut k = j;
+            while k < bytes.len() && bytes[k].is_ascii_whitespace() {
+                k += 1;
+            }
+            if bytes.get(k) == Some(&b'(') && FORBIDDEN_DOMAIN_METHODS.contains(&method) {
+                violations.push(format!("forbidden path I/O method `.{method}()`"));
+            }
+            i = j.max(i + 1);
+            continue;
+        }
+        if bytes[i].is_ascii_alphabetic() || bytes[i] == b'_' {
+            let start = i;
+            let mut segments = Vec::new();
+            let mut j = i;
+            loop {
+                let seg_start = j;
+                while j < bytes.len() && is_rust_ident_char(bytes[j]) {
+                    j += 1;
+                }
+                segments.push(&code[seg_start..j]);
+                let mut k = j;
+                while k < bytes.len() && bytes[k].is_ascii_whitespace() {
+                    k += 1;
+                }
+                if bytes.get(k) == Some(&b':') && bytes.get(k + 1) == Some(&b':') {
+                    k += 2;
+                    while k < bytes.len() && bytes[k].is_ascii_whitespace() {
+                        k += 1;
+                    }
+                    if k < bytes.len() && (bytes[k].is_ascii_alphabetic() || bytes[k] == b'_') {
+                        j = k;
+                        continue;
+                    }
+                }
+                break;
+            }
+            let mut after = j;
+            while after < bytes.len() && bytes[after].is_ascii_whitespace() {
+                after += 1;
+            }
+            if bytes.get(after) == Some(&b'!')
+                && let Some(&last) = segments.last()
+                && FORBIDDEN_DOMAIN_MACROS.contains(&last)
+            {
+                violations.push(format!("forbidden stdout/stderr macro `{last}!`"));
+            }
+            let joined = segments.join("::");
+            if let Some(banned) = path_matches_forbidden(&joined) {
+                violations.push(format!("forbidden path `{joined}` (matches `{banned}`)"));
+            } else if let Some(&head) = segments.first()
+                && let Some(resolved_head) = aliases.get(head)
+            {
+                let resolved = if segments.len() == 1 {
+                    resolved_head.clone()
+                } else {
+                    format!("{resolved_head}::{}", segments[1..].join("::"))
+                };
+                if let Some(banned) = path_matches_forbidden(&resolved) {
+                    violations.push(format!(
+                        "forbidden aliased path `{joined}` -> `{resolved}` (matches `{banned}`)"
+                    ));
+                }
+            }
+            i = j.max(start + 1);
+            continue;
+        }
+        i += 1;
+    }
+    violations
+}
+
 #[test]
 fn ratchet_domain_is_io_and_clock_free() {
-    const FORBIDDEN: &[&str] = &[
-        "std::fs",
-        "std::process",
-        "std::env",
-        "std::net",
-        "std::time::SystemTime",
-        "std::time::Instant",
-        "SystemTime::",
-        "Instant::",
-        "Timestamp::now",
-    ];
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let domain_src = root.join("crates/domain/src");
     let mut rs_files = Vec::new();
@@ -131,12 +358,60 @@ fn ratchet_domain_is_io_and_clock_free() {
             .to_string_lossy()
             .replace('\\', "/");
         let raw = fs::read_to_string(&path).expect("read domain source");
-        let prod = common::strip_rust_cfg_test(&raw);
-        for banned in FORBIDDEN {
-            assert!(
-                !prod.contains(banned),
-                "crates/domain must stay pure (no stdlib I/O or wall-clock reads); found `{banned}` in `{rel}`"
-            );
-        }
+        let violations = find_domain_purity_violations(&raw);
+        assert!(
+            violations.is_empty(),
+            "crates/domain must stay pure (no stdlib I/O, stdout/stderr, or wall-clock reads); violations in `{rel}`: {violations:?}"
+        );
     }
+}
+
+#[test]
+fn domain_purity_scanner_catches_grouped_aliased_imports_and_ignores_docs_and_literals() {
+    for (label, bad_src) in [
+        (
+            "grouped and aliased import",
+            "use std::{fs, time::SystemTime as Clock};\nfn f() { let _ = Clock::now(); }",
+        ),
+        (
+            "nested grouped import",
+            "use std::{collections::BTreeMap, env::{self, var}};\nfn f() { let _ = var(\"X\"); }",
+        ),
+        ("stdin call", "fn f() { let _ = std::io::stdin(); }"),
+        (
+            "path exists call",
+            "fn f(p: &std::path::Path) -> bool { p.exists() }",
+        ),
+        ("println macro", "fn f() { println!(\"leaked\"); }"),
+        (
+            "eprintln and dbg macros",
+            "fn f(x: i32) { eprintln!(\"{x}\"); let _ = dbg!(x); }",
+        ),
+        (
+            "prod after cfg(test) struct field",
+            "struct S { #[cfg(test)] probe: bool, live: bool }\nfn f() { let _ = std::fs::read(\"x\"); }",
+        ),
+    ] {
+        let violations = find_domain_purity_violations(bad_src);
+        assert!(
+            !violations.is_empty(),
+            "expected purity scanner to reject `{label}`:\n{bad_src}"
+        );
+    }
+
+    let clean_src = r##"
+//! Pure domain module. Never calls `std::fs::read`, `std::time::SystemTime::now()`, or `println!`.
+/// Docstring mentioning std::env::var("HOME") and std::net::TcpStream and p.exists().
+pub fn describe_rule() -> &'static str {
+    let _msg = "std::fs::read_to_string and std::process::Command and dbg!(x)";
+    let _raw = r#"use std::{fs, time::SystemTime as Clock};"#;
+    /* block comment: std::io::stdin() println!("hi") */
+    "pure"
+}
+"##;
+    let violations = find_domain_purity_violations(clean_src);
+    assert!(
+        violations.is_empty(),
+        "doc comments and string literals must not trigger purity violations: {violations:?}"
+    );
 }

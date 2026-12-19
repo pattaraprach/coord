@@ -2,7 +2,9 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
   EXPLAINER_SCHEMA_VERSION,
+  MAX_EXPLAINER_NODES,
   compileExplainerToSpec,
+  countLogicalNodes,
   layoutFlowDiagram,
   parseExplainer,
 } from "./explainer.ts";
@@ -439,5 +441,89 @@ describe("layoutFlowDiagram — Kahn layering & cycle-safe fallback", () => {
       assert.ok(Number.isFinite(edge.labelX) && Number.isFinite(edge.labelY));
     }
     assert.ok(layout.edges.some((e) => e.isBackEdge));
+  });
+});
+
+describe("parseExplainer — Rust/TS parity for manual choice and logical node boundaries", () => {
+  it("accepts reserved manual choiceKey in OptionMatrix matching oq_rich.rs regression fixture", () => {
+    const manualFixture = {
+      schema: EXPLAINER_SCHEMA_VERSION,
+      blocks: [
+        {
+          type: "OptionMatrix",
+          criteria: [{ id: "c1", label: "Risk" }],
+          options: [
+            { choiceKey: "hotfix", label: "Hotfix", scores: {} },
+            { choiceKey: "manual", label: "Custom", scores: {} },
+          ],
+        },
+      ],
+    };
+    const ok = parseExplainer(manualFixture, ["hotfix"]);
+    assert.equal(ok.ok, true);
+    if (!ok.ok) return;
+    assert.equal(ok.validCount, 1);
+    assert.equal(ok.errorCount, 0);
+
+    const unknownFixture = {
+      schema: EXPLAINER_SCHEMA_VERSION,
+      blocks: [
+        {
+          type: "OptionMatrix",
+          criteria: [{ id: "c1", label: "Risk" }],
+          options: [
+            { choiceKey: "hotfix", label: "Hotfix", scores: {} },
+            { choiceKey: "nonexistent", label: "Other", scores: {} },
+          ],
+        },
+      ],
+    };
+    const bad = parseExplainer(unknownFixture, ["hotfix"]);
+    assert.equal(bad.ok, true);
+    if (!bad.ok) return;
+    assert.equal(bad.validCount, 0);
+    assert.equal(bad.errorCount, 1);
+  });
+
+  it("enforces exact 40/41 logical node boundary including ScreenshotCompare and BeforeAfter", () => {
+    const compareBlocks = [
+      {
+        type: "ScreenshotCompare",
+        before: { fileId: "shot_before.png", label: "Before" },
+        after: { fileId: "shot_after.png", label: "After" },
+      },
+      {
+        type: "BeforeAfter",
+        before: { kind: "text", label: "Before", text: "Old" },
+        after: { kind: "text", label: "After", text: "New" },
+      },
+    ];
+    assert.equal(countLogicalNodes(compareBlocks), 6);
+
+    const exact = {
+      schema: EXPLAINER_SCHEMA_VERSION,
+      blocks: [
+        ...compareBlocks,
+        {
+          type: "MetricStrip",
+          items: Array.from({ length: 33 }, (_, i) => ({ label: `m${i}`, value: `${i}` })),
+        },
+      ],
+    };
+    assert.equal(countLogicalNodes(exact.blocks), MAX_EXPLAINER_NODES);
+    assert.equal(parseExplainer(exact).ok, true);
+
+    const over = {
+      schema: EXPLAINER_SCHEMA_VERSION,
+      blocks: [
+        ...compareBlocks,
+        {
+          type: "MetricStrip",
+          items: Array.from({ length: 34 }, (_, i) => ({ label: `m${i}`, value: `${i}` })),
+        },
+      ],
+    };
+    assert.equal(countLogicalNodes(over.blocks), MAX_EXPLAINER_NODES + 1);
+    assert.equal(parseExplainer(over).ok, false);
   });
 });

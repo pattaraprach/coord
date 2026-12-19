@@ -198,6 +198,105 @@ impl fmt::Display for WorkKind {
     }
 }
 
+/// Source that determined a recognized explicit work-kind classification.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[non_exhaustive]
+pub enum WorkKindSource {
+    /// Classified from an explicit title prefix (`fix:`, `feat:`, `ci:`, `Bug · ...`).
+    Title,
+    /// Classified from an explicit branch prefix (`fix/...`, `ci/...`, `main-ci/...`).
+    Branch,
+    /// No explicit prefix matched.
+    Fallback,
+}
+
+impl WorkKindSource {
+    /// Owner-board display label (`"Title"`, `"Branch"`, or `"Fallback"`).
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Title => "Title",
+            Self::Branch => "Branch",
+            Self::Fallback => "Fallback",
+        }
+    }
+}
+
+/// Recognized explicit work-kind category, preserving distinct `Ci` vs `Maintenance` for owner views.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[non_exhaustive]
+pub enum ExplicitWorkKind {
+    /// Defect, regression, or hotfix (`fix`, `bug`, `bugfix`, `hotfix`).
+    Bug,
+    /// New capability or user-facing enhancement (`feat`, `feature`).
+    Feature,
+    /// Continuous integration or workflow tooling (`ci`).
+    Ci,
+    /// Maintenance, refactoring, docs, perf, tests, build, style, deps, or cleanup.
+    Maintenance,
+}
+
+impl ExplicitWorkKind {
+    /// Owner-board display label (`"Bug"`, `"Feature"`, `"CI"`, or `"Maintenance"`).
+    pub const fn owner_label(self) -> &'static str {
+        match self {
+            Self::Bug => "Bug",
+            Self::Feature => "Feature",
+            Self::Ci => "CI",
+            Self::Maintenance => "Maintenance",
+        }
+    }
+
+    /// Coarse [`WorkKind`] corresponding to this explicit category.
+    pub const fn work_kind(self) -> WorkKind {
+        match self {
+            Self::Bug => WorkKind::BugFix,
+            Self::Feature => WorkKind::Feature,
+            Self::Ci | Self::Maintenance => WorkKind::Chore,
+        }
+    }
+}
+
+/// Parse an explicit work-kind prefix from `title` (`fix(scope)!: ...`, `ci: ...`, `Bug · ...`)
+/// and return the recognized [`ExplicitWorkKind`] together with the trimmed title remainder.
+pub fn parse_explicit_work_prefix(title: &str) -> Option<(ExplicitWorkKind, &str)> {
+    let trimmed = title.trim();
+    if let Some((head, rest)) = trimmed.split_once(" · ") {
+        let rest = rest.trim();
+        if !rest.is_empty()
+            && let Some(kind) = explicit_kind_from_prefix(head)
+        {
+            return Some((kind, rest));
+        }
+    }
+    let (head, rest) = trimmed.split_once(':')?;
+    let rest = rest.trim();
+    if rest.is_empty() {
+        return None;
+    }
+    let head = head.trim().trim_end_matches('!');
+    let prefix = head.split_once('(').map_or(head, |(label, _)| label).trim();
+    Some((explicit_kind_from_prefix(prefix)?, rest))
+}
+
+/// Classify explicit title or branch work-kind prefixes and report which source matched.
+///
+/// Precedence: explicit title prefix -> explicit branch prefix (supporting both `ci/foo` and
+/// `main-ci/foo` hyphenated prefixes) -> `(None, WorkKindSource::Fallback)`.
+pub fn classify_explicit_work_kind(
+    title: &str,
+    branch: Option<&str>,
+) -> (Option<ExplicitWorkKind>, WorkKindSource) {
+    if let Some((kind, _)) = parse_explicit_work_prefix(title) {
+        return (Some(kind), WorkKindSource::Title);
+    }
+    if let Some(branch_name) = branch
+        && let Some(kind) = classify_explicit_branch_prefix(branch_name)
+    {
+        return (Some(kind), WorkKindSource::Branch);
+    }
+    (None, WorkKindSource::Fallback)
+}
+
 /// Deterministically classify a task or PR into a [`WorkKind`] from its title and optional branch.
 ///
 /// Precedence:
@@ -206,56 +305,35 @@ impl fmt::Display for WorkKind {
 /// 3. Whole-word keyword signals in the title (bug signals before chore signals)
 /// 4. Fallback to [`WorkKind::Feature`]
 pub fn classify_work_kind(title: &str, branch: Option<&str>) -> WorkKind {
-    if let Some(kind) = classify_explicit_title_prefix(title) {
-        return kind;
-    }
-    if let Some(branch_name) = branch
-        && let Some(kind) = classify_branch_prefix(branch_name)
-    {
-        return kind;
+    if let (Some(explicit), _) = classify_explicit_work_kind(title, branch) {
+        return explicit.work_kind();
     }
     classify_title_keywords(title)
 }
 
-fn kind_from_prefix_label(raw: &str) -> Option<WorkKind> {
+fn explicit_kind_from_prefix(raw: &str) -> Option<ExplicitWorkKind> {
     let lower = raw.trim().to_ascii_lowercase();
     match lower.as_str() {
-        "fix" | "bug" | "bugfix" | "hotfix" => Some(WorkKind::BugFix),
-        "feat" | "feature" => Some(WorkKind::Feature),
+        "fix" | "bug" | "bugfix" | "hotfix" => Some(ExplicitWorkKind::Bug),
+        "feat" | "feature" => Some(ExplicitWorkKind::Feature),
+        "ci" => Some(ExplicitWorkKind::Ci),
         "chore" | "maintenance" | "refactor" | "docs" | "doc" | "perf" | "performance" | "test"
-        | "tests" | "testing" | "ci" | "build" | "style" | "deps" | "cleanup" => {
-            Some(WorkKind::Chore)
+        | "tests" | "testing" | "build" | "style" | "deps" | "cleanup" => {
+            Some(ExplicitWorkKind::Maintenance)
         }
         _ => None,
     }
 }
 
-fn classify_explicit_title_prefix(title: &str) -> Option<WorkKind> {
-    let trimmed = title.trim();
-    if let Some((head, rest)) = trimmed.split_once(" · ")
-        && !rest.trim().is_empty()
-        && let Some(kind) = kind_from_prefix_label(head)
-    {
-        return Some(kind);
-    }
-    let (head, rest) = trimmed.split_once(':')?;
-    if rest.trim().is_empty() {
-        return None;
-    }
-    let head = head.trim().trim_end_matches('!');
-    let prefix = head.split_once('(').map_or(head, |(label, _)| label).trim();
-    kind_from_prefix_label(prefix)
-}
-
-fn classify_branch_prefix(branch: &str) -> Option<WorkKind> {
+fn classify_explicit_branch_prefix(branch: &str) -> Option<ExplicitWorkKind> {
     let trimmed = branch.trim();
     let (segment, _) = trimmed.split_once('/')?;
-    if let Some(kind) = kind_from_prefix_label(segment) {
+    if let Some(kind) = explicit_kind_from_prefix(segment) {
         return Some(kind);
     }
     segment
         .rsplit_once('-')
-        .and_then(|(_, suffix)| kind_from_prefix_label(suffix))
+        .and_then(|(_, suffix)| explicit_kind_from_prefix(suffix))
 }
 
 fn classify_title_keywords(title: &str) -> WorkKind {
@@ -496,6 +574,58 @@ mod tests {
         assert_eq!(WorkKind::Feature.label(), "Feature");
         assert_eq!(WorkKind::Chore.label(), "Maintenance");
         assert_eq!(WorkKind::BugFix.to_string(), "Bug fix");
+    }
+
+    #[test]
+    fn explicit_work_kind_covers_title_branch_prefixed_branch_ci_and_fallback() {
+        assert_eq!(
+            parse_explicit_work_prefix("fix(auth)!: tighten token check"),
+            Some((ExplicitWorkKind::Bug, "tighten token check"))
+        );
+        assert_eq!(
+            parse_explicit_work_prefix("ci(gha): cache nuget packages"),
+            Some((ExplicitWorkKind::Ci, "cache nuget packages"))
+        );
+        assert_eq!(
+            parse_explicit_work_prefix("Bug · Booking calendar freezes"),
+            Some((ExplicitWorkKind::Bug, "Booking calendar freezes"))
+        );
+        assert_eq!(
+            parse_explicit_work_prefix("Plain title without prefix"),
+            None
+        );
+
+        assert_eq!(
+            classify_explicit_work_kind("feat: export invoices", Some("ci/ignored")),
+            (Some(ExplicitWorkKind::Feature), WorkKindSource::Title)
+        );
+        assert_eq!(
+            classify_explicit_work_kind("Speed up build pipeline", Some("ci/cache-nuget")),
+            (Some(ExplicitWorkKind::Ci), WorkKindSource::Branch)
+        );
+        assert_eq!(
+            classify_explicit_work_kind("Speed up build pipeline", Some("main-ci/cache-nuget")),
+            (Some(ExplicitWorkKind::Ci), WorkKindSource::Branch)
+        );
+        assert_eq!(
+            classify_explicit_work_kind("Repair quote save", Some("main-fix/w1479-quote")),
+            (Some(ExplicitWorkKind::Bug), WorkKindSource::Branch)
+        );
+        assert_eq!(
+            classify_explicit_work_kind("Clean up docs", Some("chore/cleanup-hooks")),
+            (Some(ExplicitWorkKind::Maintenance), WorkKindSource::Branch)
+        );
+        assert_eq!(
+            classify_explicit_work_kind("Unprefixed title", Some("topic/misc")),
+            (None, WorkKindSource::Fallback)
+        );
+        assert_eq!(ExplicitWorkKind::Ci.owner_label(), "CI");
+        assert_eq!(ExplicitWorkKind::Bug.owner_label(), "Bug");
+        assert_eq!(ExplicitWorkKind::Feature.owner_label(), "Feature");
+        assert_eq!(ExplicitWorkKind::Maintenance.owner_label(), "Maintenance");
+        assert_eq!(WorkKindSource::Title.label(), "Title");
+        assert_eq!(WorkKindSource::Branch.label(), "Branch");
+        assert_eq!(WorkKindSource::Fallback.label(), "Fallback");
     }
 
     #[test]

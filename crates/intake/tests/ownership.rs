@@ -10,8 +10,10 @@ use std::{
     path::Path,
 };
 use syn::{
-    Expr, ExprCall, ExprMacro, ExprMethodCall, Lit, LitStr, Pat, Token, Type,
+    BinOp, Expr, ExprAssign, ExprCall, ExprClosure, ExprMacro, ExprMethodCall, Lit, Pat, Token,
+    Type,
     parse::{Parse, ParseStream},
+    punctuated::Punctuated,
     visit::{self, Visit},
 };
 
@@ -468,23 +470,56 @@ fn drain_tokens(input: ParseStream<'_>) -> syn::Result<()> {
     })
 }
 
-struct MacroSqlFirst(LitStr);
+struct MacroSqlFirst(Expr);
 impl Parse for MacroSqlFirst {
     fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
-        let sql: LitStr = input.parse()?;
+        let sql: Expr = input.parse()?;
         drain_tokens(input)?;
         Ok(Self(sql))
     }
 }
 
-struct MacroSqlAfterType(LitStr);
+struct MacroSqlAfterType(Expr);
 impl Parse for MacroSqlAfterType {
     fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
         let _ty: Type = input.parse()?;
         let _comma: Token![,] = input.parse()?;
-        let sql: LitStr = input.parse()?;
+        let sql: Expr = input.parse()?;
         drain_tokens(input)?;
         Ok(Self(sql))
+    }
+}
+
+struct ConcatArgs(Punctuated<Expr, Token![,]>);
+impl Parse for ConcatArgs {
+    fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
+        Ok(Self(Punctuated::parse_terminated(input)?))
+    }
+}
+
+fn eval_static_sql_expr(expr: &Expr) -> Result<String, &'static str> {
+    match expr {
+        Expr::Lit(literal) => match &literal.lit {
+            Lit::Str(s) => Ok(s.value()),
+            _ => Err("expected string literal"),
+        },
+        Expr::Group(group) => eval_static_sql_expr(&group.expr),
+        Expr::Paren(paren) => eval_static_sql_expr(&paren.expr),
+        Expr::Binary(bin) if matches!(bin.op, BinOp::Add(_)) => {
+            let mut out = eval_static_sql_expr(&bin.left)?;
+            out.push_str(&eval_static_sql_expr(&bin.right)?);
+            Ok(out)
+        }
+        Expr::Macro(expr_mac) if expr_mac.mac.path.is_ident("concat") => {
+            let parsed: ConcatArgs =
+                syn::parse2(expr_mac.mac.tokens.clone()).map_err(|_| "invalid concat! args")?;
+            let mut out = String::new();
+            for part in &parsed.0 {
+                out.push_str(&eval_static_sql_expr(part)?);
+            }
+            Ok(out)
+        }
+        _ => Err("non-literal SQL expression"),
     }
 }
 
@@ -501,21 +536,40 @@ fn is_query_builder_new(call: &ExprCall) -> bool {
     matches!(segs.as_slice(), [.., prev, last] if prev == "QueryBuilder" && last == "new")
 }
 
-fn extract_str_literal<'a>(expr: &'a Expr, file: &str, context: &str) -> &'a LitStr {
-    let Expr::Lit(literal) = expr else {
-        panic!("{file} requires static SQL in {context}");
-    };
-    let Lit::Str(sql) = &literal.lit else {
-        panic!("{file} needs a query literal in {context}");
-    };
-    sql
+fn flatten_expr_chain(mut expr: &Expr) -> (&Expr, Vec<&ExprMethodCall>) {
+    let mut chain = Vec::new();
+    while let Expr::MethodCall(call) = expr {
+        chain.push(call);
+        expr = &call.receiver;
+    }
+    chain.reverse();
+    (expr, chain)
+}
+
+fn flatten_method_call_chain(call: &ExprMethodCall) -> (&Expr, Vec<&ExprMethodCall>) {
+    let (root, mut chain) = flatten_expr_chain(&call.receiver);
+    chain.push(call);
+    (root, chain)
+}
+
+fn simple_pat_ident(pat: &Pat) -> Option<String> {
+    match pat {
+        Pat::Ident(pat_ident) => Some(pat_ident.ident.to_string()),
+        Pat::Type(pat_type) => simple_pat_ident(&pat_type.pat),
+        _ => None,
+    }
+}
+
+struct QbBuffer {
+    sql: String,
+    dirty: bool,
 }
 
 struct Queries<'a> {
     file: &'a str,
     observed_cross_reads: &'a mut BTreeSet<(String, String)>,
     violations: Vec<String>,
-    qb_buffers: BTreeMap<String, String>,
+    qb_scopes: Vec<BTreeMap<String, QbBuffer>>,
     in_cfg_test: bool,
 }
 
@@ -525,7 +579,7 @@ impl<'a> Queries<'a> {
             file,
             observed_cross_reads,
             violations: Vec::new(),
-            qb_buffers: BTreeMap::new(),
+            qb_scopes: vec![BTreeMap::new()],
             in_cfg_test: false,
         }
     }
@@ -537,11 +591,146 @@ impl<'a> Queries<'a> {
         }
     }
 
-    fn flush_query_builders(&mut self) {
-        let buffers = std::mem::take(&mut self.qb_buffers);
-        for (_, sql) in buffers {
-            self.verify_sql(&sql);
+    fn verify_static_arg(&mut self, expr: Option<&Expr>, context: &str) -> Option<String> {
+        let Some(first) = expr else {
+            self.violations
+                .push(format!("{} requires static SQL in {context}", self.file));
+            return None;
+        };
+        match eval_static_sql_expr(first) {
+            Ok(sql) => Some(sql),
+            Err(reason) => {
+                self.violations.push(format!(
+                    "{} requires static SQL in {context} ({reason})",
+                    self.file
+                ));
+                None
+            }
         }
+    }
+
+    fn flush_buffer(&mut self, buf: &QbBuffer) {
+        if buf.dirty && !buf.sql.is_empty() {
+            self.verify_sql(&buf.sql);
+        }
+    }
+
+    fn push_scope(&mut self) {
+        self.qb_scopes.push(BTreeMap::new());
+    }
+
+    fn pop_scope(&mut self) {
+        if let Some(scope) = self.qb_scopes.pop() {
+            for (_, buf) in scope {
+                self.flush_buffer(&buf);
+            }
+        }
+    }
+
+    fn flush_query_builders(&mut self) {
+        while !self.qb_scopes.is_empty() {
+            self.pop_scope();
+        }
+        self.qb_scopes.push(BTreeMap::new());
+    }
+
+    fn find_qb_scope(&self, name: &str) -> Option<usize> {
+        self.qb_scopes
+            .iter()
+            .rposition(|scope| scope.contains_key(name))
+    }
+
+    fn insert_qb_in_current_scope(&mut self, name: String, buf: QbBuffer) {
+        if let Some(prev) = self
+            .qb_scopes
+            .last_mut()
+            .and_then(|scope| scope.insert(name, buf))
+        {
+            self.flush_buffer(&prev);
+        }
+    }
+
+    fn apply_qb_chain(&mut self, buf: &mut QbBuffer, methods: &[&ExprMethodCall]) {
+        let mut built = false;
+        for m in methods {
+            for arg in &m.args {
+                self.visit_expr(arg);
+            }
+            if built {
+                continue;
+            }
+            let method = m.method.to_string();
+            match method.as_str() {
+                "push" | "push_unseparated" => {
+                    if let Some(part) =
+                        self.verify_static_arg(m.args.first(), &format!("QueryBuilder::{method}"))
+                    {
+                        buf.sql.push_str(&part);
+                        buf.dirty = true;
+                    }
+                }
+                "push_bind" => {
+                    buf.sql.push_str(" ? ");
+                    buf.dirty = true;
+                }
+                "separated" => {
+                    if let Some(sep) =
+                        self.verify_static_arg(m.args.first(), "QueryBuilder::separated")
+                    {
+                        buf.sql.push_str(&sep);
+                        buf.dirty = true;
+                    }
+                }
+                "build" | "build_query_as" | "build_query_scalar" | "sql" => {
+                    if !buf.sql.is_empty() {
+                        let sql = buf.sql.clone();
+                        self.verify_sql(&sql);
+                    }
+                    buf.dirty = false;
+                    built = true;
+                }
+                "reset" => {
+                    if buf.dirty && !buf.sql.is_empty() {
+                        let sql = buf.sql.clone();
+                        self.verify_sql(&sql);
+                    }
+                    buf.sql.clear();
+                    buf.dirty = false;
+                }
+                other => {
+                    self.violations.push(format!(
+                        "{} uses unsupported QueryBuilder method `{other}`",
+                        self.file
+                    ));
+                }
+            }
+        }
+    }
+
+    fn eval_qb_new_chain(&mut self, call: &ExprCall, methods: &[&ExprMethodCall]) -> QbBuffer {
+        for arg in call.args.iter().skip(1) {
+            self.visit_expr(arg);
+        }
+        let mut buf = match self.verify_static_arg(call.args.first(), "QueryBuilder::new") {
+            Some(sql) => QbBuffer { sql, dirty: true },
+            None => QbBuffer {
+                sql: String::new(),
+                dirty: false,
+            },
+        };
+        self.apply_qb_chain(&mut buf, methods);
+        buf
+    }
+
+    fn try_eval_qb_init(&mut self, expr: &Expr) -> Option<QbBuffer> {
+        let (root, methods) = flatten_expr_chain(expr);
+        let Expr::Call(call) = root else {
+            return None;
+        };
+        if !is_query_builder_new(call) {
+            return None;
+        }
+        Some(self.eval_qb_new_chain(call, &methods))
     }
 }
 
@@ -576,47 +765,83 @@ impl<'ast> Visit<'ast> for Queries<'_> {
         if has_cfg_test_attr(&item.attrs) {
             self.in_cfg_test = true;
         }
-        let prev_qbs = std::mem::take(&mut self.qb_buffers);
+        self.push_scope();
         visit::visit_item_fn(self, item);
-        self.flush_query_builders();
-        self.qb_buffers = prev_qbs;
+        self.pop_scope();
         self.in_cfg_test = prev_test;
     }
 
+    fn visit_block(&mut self, block: &'ast syn::Block) {
+        self.push_scope();
+        visit::visit_block(self, block);
+        self.pop_scope();
+    }
+
+    fn visit_expr_closure(&mut self, closure: &'ast ExprClosure) {
+        self.push_scope();
+        visit::visit_expr_closure(self, closure);
+        self.pop_scope();
+    }
+
     fn visit_local(&mut self, local: &'ast syn::Local) {
+        let ident = simple_pat_ident(&local.pat);
         if let Some(init) = &local.init
-            && let Expr::Call(call) = init.expr.as_ref()
-            && is_query_builder_new(call)
+            && let Some(buf) = self.try_eval_qb_init(&init.expr)
         {
-            let sql = extract_str_literal(
-                call.args.first().expect("QueryBuilder::new takes SQL arg"),
-                self.file,
-                "QueryBuilder::new",
-            );
-            let ident = match &local.pat {
-                Pat::Ident(pat_ident) => Some(pat_ident.ident.to_string()),
-                Pat::Type(pat_type) => match pat_type.pat.as_ref() {
-                    Pat::Ident(pat_ident) => Some(pat_ident.ident.to_string()),
-                    _ => None,
-                },
-                _ => None,
-            };
             if let Some(name) = ident {
-                self.qb_buffers.insert(name, sql.value());
+                self.insert_qb_in_current_scope(name, buf);
+            } else {
+                self.flush_buffer(&buf);
+            }
+            if let Some((_, diverge)) = &init.diverge {
+                self.visit_expr(diverge);
+            }
+            return;
+        }
+        visit::visit_local(self, local);
+        if let Some(name) = ident
+            && let Some(prev) = self
+                .qb_scopes
+                .last_mut()
+                .and_then(|scope| scope.remove(&name))
+        {
+            self.flush_buffer(&prev);
+        }
+    }
+
+    fn visit_expr_assign(&mut self, assign: &'ast ExprAssign) {
+        if let Expr::Path(path) = assign.left.as_ref()
+            && let Some(ident) = path.path.get_ident()
+        {
+            let name = ident.to_string();
+            if let Some(buf) = self.try_eval_qb_init(&assign.right) {
+                if let Some(scope_idx) = self.find_qb_scope(&name) {
+                    if let Some(prev) = self.qb_scopes[scope_idx].insert(name, buf) {
+                        self.flush_buffer(&prev);
+                    }
+                } else {
+                    self.insert_qb_in_current_scope(name, buf);
+                }
+                return;
+            }
+            if let Some(scope_idx) = self.find_qb_scope(&name) {
+                self.visit_expr(&assign.right);
+                if let Some(prev) = self.qb_scopes[scope_idx].remove(&name) {
+                    self.flush_buffer(&prev);
+                }
                 return;
             }
         }
-        visit::visit_local(self, local);
+        visit::visit_expr_assign(self, assign);
     }
 
     fn visit_expr_call(&mut self, call: &'ast ExprCall) {
         if is_query_builder_new(call) {
-            let Some(first) = call.args.first() else {
-                panic!("{} requires static SQL in QueryBuilder::new", self.file);
-            };
-            let sql = extract_str_literal(first, self.file, "QueryBuilder::new");
-            self.verify_sql(&sql.value());
-        } else if let Expr::Path(path) = call.func.as_ref()
+            let buf = self.eval_qb_new_chain(call, &[]);
+            self.flush_buffer(&buf);
+            return;
+        }
+        if let Expr::Path(path) = call.func.as_ref()
             && let Some(method) = path.path.segments.last()
             && matches!(
                 method.ident.to_string().as_str(),
@@ -628,65 +853,79 @@ impl<'ast> Visit<'ast> for Queries<'_> {
                     | "query_scalar_with"
                     | "raw_sql"
             )
+            && let Some(sql) = self.verify_static_arg(call.args.first(), &method.ident.to_string())
         {
-            let Some(first) = call.args.first() else {
-                panic!("{} requires static SQL", self.file);
-            };
-            let sql = extract_str_literal(first, self.file, &method.ident.to_string());
-            self.verify_sql(&sql.value());
+            self.verify_sql(&sql);
         }
         visit::visit_expr_call(self, call);
     }
 
     fn visit_expr_method_call(&mut self, call: &'ast ExprMethodCall) {
-        let method = call.method.to_string();
-        if let Expr::Path(recv) = call.receiver.as_ref()
-            && let Some(ident) = recv.path.get_ident()
-            && let Some(buf) = self.qb_buffers.get_mut(&ident.to_string())
-        {
-            if method == "push" {
-                let Some(first) = call.args.first() else {
-                    panic!("{} requires static SQL in QueryBuilder::push", self.file);
-                };
-                let sql = extract_str_literal(first, self.file, "QueryBuilder::push");
-                buf.push_str(&sql.value());
-            } else if method == "push_bind" {
-                buf.push('?');
-            }
-        } else if method == "push"
-            && let Expr::Call(inner) = call.receiver.as_ref()
+        let (root, methods) = flatten_method_call_chain(call);
+        if let Expr::Call(inner) = root
             && is_query_builder_new(inner)
         {
-            let Some(first_new) = inner.args.first() else {
-                panic!("{} requires static SQL in QueryBuilder::new", self.file);
-            };
-            let Some(first_push) = call.args.first() else {
-                panic!("{} requires static SQL in QueryBuilder::push", self.file);
-            };
-            let base = extract_str_literal(first_new, self.file, "QueryBuilder::new");
-            let ext = extract_str_literal(first_push, self.file, "QueryBuilder::push");
-            self.verify_sql(&format!("{}{}", base.value(), ext.value()));
+            let buf = self.eval_qb_new_chain(inner, &methods);
+            self.flush_buffer(&buf);
             return;
+        }
+        if let Expr::Path(recv) = root
+            && let Some(ident) = recv.path.get_ident()
+        {
+            let name = ident.to_string();
+            if let Some(scope_idx) = self.find_qb_scope(&name)
+                && let Some(mut buf) = self.qb_scopes[scope_idx].remove(&name)
+            {
+                self.apply_qb_chain(&mut buf, &methods);
+                self.qb_scopes[scope_idx].insert(name, buf);
+                return;
+            }
         }
         visit::visit_expr_method_call(self, call);
     }
 
     fn visit_expr_macro(&mut self, expr_mac: &'ast ExprMacro) {
         if let Some(last) = expr_mac.mac.path.segments.last() {
-            match last.ident.to_string().as_str() {
+            let name = last.ident.to_string();
+            match name.as_str() {
                 "query" | "query_scalar" | "query_unchecked" | "query_scalar_unchecked" => {
-                    let parsed: MacroSqlFirst = syn::parse2(expr_mac.mac.tokens.clone())
-                        .unwrap_or_else(|e| {
-                            panic!("{} requires static SQL in {}!: {e}", self.file, last.ident)
-                        });
-                    self.verify_sql(&parsed.0.value());
+                    match syn::parse2::<MacroSqlFirst>(expr_mac.mac.tokens.clone()) {
+                        Ok(parsed) => {
+                            if let Some(sql) =
+                                self.verify_static_arg(Some(&parsed.0), &format!("{name}!"))
+                            {
+                                self.verify_sql(&sql);
+                            }
+                        }
+                        Err(e) => self
+                            .violations
+                            .push(format!("{} requires static SQL in {name}!: {e}", self.file)),
+                    }
                 }
                 "query_as" | "query_as_unchecked" => {
-                    let parsed: MacroSqlAfterType = syn::parse2(expr_mac.mac.tokens.clone())
-                        .unwrap_or_else(|e| {
-                            panic!("{} requires static SQL in {}!: {e}", self.file, last.ident)
-                        });
-                    self.verify_sql(&parsed.0.value());
+                    match syn::parse2::<MacroSqlAfterType>(expr_mac.mac.tokens.clone()) {
+                        Ok(parsed) => {
+                            if let Some(sql) =
+                                self.verify_static_arg(Some(&parsed.0), &format!("{name}!"))
+                            {
+                                self.verify_sql(&sql);
+                            }
+                        }
+                        Err(e) => self
+                            .violations
+                            .push(format!("{} requires static SQL in {name}!: {e}", self.file)),
+                    }
+                }
+                "query_file"
+                | "query_file_as"
+                | "query_file_scalar"
+                | "query_file_unchecked"
+                | "query_file_as_unchecked"
+                | "query_file_scalar_unchecked" => {
+                    self.violations.push(format!(
+                        "{} uses forbidden `{name}!` macro (inline static SQL required for ownership verification)",
+                        self.file
+                    ));
                 }
                 _ => {}
             }
@@ -1218,6 +1457,128 @@ fn scanner_catches_query_with_query_builder_and_sqlx_macros() {
                 .any(|v| v.contains("no authority") && v.contains(expected_table)),
             "expected scanner to reject {expected_table} in {code}, got {:?}",
             visitor.violations
+        );
+    }
+}
+
+fn scan_synthetic(file: &str, code: &str) -> Vec<String> {
+    let syntax = syn::parse_file(code).expect("parse synthetic Rust");
+    let mut observed = BTreeSet::new();
+    let mut visitor = Queries::new(file, &mut observed);
+    visitor.visit_file(&syntax);
+    visitor.flush_query_builders();
+    visitor.violations
+}
+
+#[test]
+fn scanner_catches_query_builder_chains_shadowing_reuse_and_dynamic_tails() {
+    let cases = [
+        (
+            "chained push on local",
+            r#"fn f() {
+                let mut qb = sqlx::QueryBuilder::new("SELECT *");
+                let _ = qb.push(" ").push("FROM pr_watches").build();
+            }"#,
+            "pr_watches",
+        ),
+        (
+            "chained push on QueryBuilder::new",
+            r#"fn f() {
+                let _ = sqlx::QueryBuilder::new("SELECT * ").push("FROM ").push("studies").build();
+            }"#,
+            "studies",
+        ),
+        (
+            "shadowed unverified builder",
+            r#"fn f() {
+                let mut qb = sqlx::QueryBuilder::new("SELECT * FROM studies");
+                let mut qb = sqlx::QueryBuilder::new("SELECT 1");
+                let _ = qb.build();
+            }"#,
+            "studies",
+        ),
+        (
+            "builder reuse after reset",
+            r#"fn f() {
+                let mut qb = sqlx::QueryBuilder::new("SELECT * FROM pr_watches");
+                qb.reset();
+                qb.push("SELECT 1");
+                let _ = qb.build();
+            }"#,
+            "pr_watches",
+        ),
+        (
+            "dynamic tail in QueryBuilder::push",
+            r#"fn f(tail: &str) {
+                let mut qb = sqlx::QueryBuilder::new("SELECT *");
+                qb.push(tail);
+            }"#,
+            "requires static SQL",
+        ),
+        (
+            "unsupported QueryBuilder method fails closed",
+            r#"fn f() {
+                let mut qb = sqlx::QueryBuilder::new("INSERT INTO studies(id)");
+                qb.push_values([1], |mut b, v| { b.push_bind(v); });
+            }"#,
+            "unsupported QueryBuilder method",
+        ),
+    ];
+
+    for (label, code, expected) in cases {
+        let violations = scan_synthetic("execution/tracker.rs", code);
+        assert!(
+            violations.iter().any(|v| v.contains(expected)),
+            "case `{label}` expected violation containing `{expected}`, got {violations:?}"
+        );
+    }
+}
+
+#[test]
+fn scanner_catches_sqlx_macro_concat_dynamic_and_query_file() {
+    let cases = [
+        (
+            "query! + concat",
+            r#"fn f() { let _ = sqlx::query!("SELECT * " + "FROM pr_watches"); }"#,
+            "pr_watches",
+        ),
+        (
+            "query_as! + concat",
+            r#"fn f() { let _ = sqlx::query_as!(Row, "SELECT * " + "FROM ledger_relay_state", id); }"#,
+            "ledger_relay_state",
+        ),
+        (
+            "query_scalar! + concat",
+            r#"fn f() { let _ = sqlx::query_scalar!("SELECT COUNT(*) " + "FROM studies"); }"#,
+            "studies",
+        ),
+        (
+            "dynamic macro SQL fails closed",
+            r"fn f(sql: &str) { let _ = sqlx::query!(sql); }",
+            "requires static SQL",
+        ),
+        (
+            "query_file! forbidden",
+            r#"fn f() { let _ = sqlx::query_file!("queries/read_studies.sql"); }"#,
+            "forbidden `query_file!`",
+        ),
+        (
+            "query_file_as! forbidden",
+            r#"fn f() { let _ = sqlx::query_file_as!(Row, "queries/read_studies.sql"); }"#,
+            "forbidden `query_file_as!`",
+        ),
+        (
+            "query_file_scalar! forbidden",
+            r#"fn f() { let _ = sqlx::query_file_scalar!("queries/count.sql"); }"#,
+            "forbidden `query_file_scalar!`",
+        ),
+    ];
+
+    for (label, code, expected) in cases {
+        let violations = scan_synthetic("execution/tracker.rs", code);
+        assert!(
+            violations.iter().any(|v| v.contains(expected)),
+            "case `{label}` expected violation containing `{expected}`, got {violations:?}"
         );
     }
 }

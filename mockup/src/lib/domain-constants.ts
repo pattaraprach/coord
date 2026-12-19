@@ -38,9 +38,11 @@ export const LOOK_QUESTION_OPTIONS: readonly (readonly [string, string])[] = [
   ["change", "Request changes"],
 ] as const;
 
+export const MANUAL_CHOICE_KEY = "manual" as const;
+
 export function isManualChoiceKey(key: string | null | undefined): boolean {
   const k = (key ?? "").trim().toLowerCase();
-  return k === "manual" || k === "custom";
+  return k === MANUAL_CHOICE_KEY || k === "custom";
 }
 
 export function questionOptions(question: QuestionLike | undefined): readonly (readonly [string, string])[] {

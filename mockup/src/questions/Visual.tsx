@@ -4,7 +4,7 @@ import { schema } from "@json-render/react/schema";
 import { JSONUIProvider, Renderer, defineRegistry } from "@json-render/react";
 import { z } from "zod";
 import { Plus, Minus, ArrowRight } from "lucide-react";
-import { options, type Catalog, type Question } from "./state";
+import { MANUAL_CHOICE_KEY, options, type Catalog, type Question } from "./state";
 import {
   BeforeAfterPropsSchema,
   ChoiceKeySchema,
@@ -245,7 +245,7 @@ export function ExplainerSurface({
     () => ({
       selectChoice: (params: Record<string, unknown>) => {
         const key = typeof params.choiceKey === "string" ? params.choiceKey : "";
-        if (key && (!validChoiceKeys.size || validChoiceKeys.has(key))) {
+        if (key && (!validChoiceKeys.size || key === MANUAL_CHOICE_KEY || validChoiceKeys.has(key))) {
           onSelectChoice(key);
         }
       },

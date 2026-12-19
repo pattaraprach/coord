@@ -20,10 +20,8 @@ use crate::visual_validation::{
 /// Narrative field keys subject to [`STUDY_NARRATIVE_MAX_CHARS`] outside `EvidenceDrawer`.
 const OPEN_NARRATIVE_KEYS: &[&str] = &["text", "body", "summary", "detail", "description"];
 
-/// Nested array keys counted toward [`STUDY_VISUAL_MAX_NODES`].
-const LOGICAL_NODE_ARRAY_KEYS: &[&str] = &[
-    "items", "nodes", "options", "steps", "phases", "findings", "layers",
-];
+/// Generous raw input `DoS` ceiling before parsing JSON to measure compacted UTF-8 bytes.
+const STUDY_VISUAL_RAW_DOS_LIMIT: usize = STUDY_VISUAL_MAX_BYTES * 4;
 
 /// High-level category of a curated Coord study.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -39,6 +37,9 @@ pub enum StudyKind {
 }
 
 impl StudyKind {
+    /// All supported study kinds in canonical display order.
+    pub const ALL: &[Self] = &[Self::Audit, Self::Plan, Self::Research];
+
     /// Canonical lowercase wire string (`"audit"`, `"plan"`, or `"research"`).
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -180,6 +181,18 @@ pub enum StudyStatus {
 }
 
 impl StudyStatus {
+    /// All supported study lifecycle statuses in canonical progression order.
+    pub const ALL: &[Self] = &[
+        Self::Queued,
+        Self::InProgress,
+        Self::ReadyForReview,
+        Self::Accepted,
+        Self::InExecution,
+        Self::Completed,
+        Self::Superseded,
+        Self::Archived,
+    ];
+
     /// Canonical lowercase wire string.
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -244,6 +257,15 @@ pub enum StudyFindingSeverity {
 }
 
 impl StudyFindingSeverity {
+    /// All supported study finding severities from highest to lowest.
+    pub const ALL: &[Self] = &[
+        Self::Critical,
+        Self::High,
+        Self::Medium,
+        Self::Low,
+        Self::Info,
+    ];
+
     /// Canonical lowercase wire string.
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -308,6 +330,15 @@ pub enum StudyFindingStatus {
 }
 
 impl StudyFindingStatus {
+    /// All supported study finding resolution statuses in canonical lifecycle order.
+    pub const ALL: &[Self] = &[
+        Self::Open,
+        Self::Accepted,
+        Self::Tasked,
+        Self::Fixed,
+        Self::Wontfix,
+    ];
+
     /// Canonical lowercase wire string.
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -550,14 +581,32 @@ pub fn validate_artifact_path(raw: &str) -> Result<String, String> {
 ///
 /// Returns a descriptive error string when any digestibility, schema, or safety bound fails.
 pub fn validate_study_visual(raw_json: &str) -> Result<Value, String> {
-    if raw_json.len() > STUDY_VISUAL_MAX_BYTES {
+    if raw_json.len() > STUDY_VISUAL_RAW_DOS_LIMIT {
         return Err(format!(
             "study visual payload is {} bytes (max {STUDY_VISUAL_MAX_BYTES})",
             raw_json.len()
         ));
     }
-    let value: Value = serde_json::from_str(raw_json)
-        .map_err(|err| format!("study visual is not valid JSON: {err}"))?;
+    let value: Value = match serde_json::from_str(raw_json) {
+        Ok(val) => val,
+        Err(err) => {
+            if raw_json.len() > STUDY_VISUAL_MAX_BYTES {
+                return Err(format!(
+                    "study visual payload is {} bytes (max {STUDY_VISUAL_MAX_BYTES})",
+                    raw_json.len()
+                ));
+            }
+            return Err(format!("study visual is not valid JSON: {err}"));
+        }
+    };
+    let compact_bytes = serde_json::to_string(&value)
+        .map_err(|err| format!("study visual serialization failed: {err}"))?
+        .len();
+    if compact_bytes > STUDY_VISUAL_MAX_BYTES {
+        return Err(format!(
+            "study visual payload is {compact_bytes} bytes (max {STUDY_VISUAL_MAX_BYTES})"
+        ));
+    }
     let Some(obj) = value.as_object() else {
         return Err("study visual must be a JSON object".to_owned());
     };
@@ -658,7 +707,7 @@ fn check_open_narrative_value(value: &Value, block_index: usize) -> Result<(), S
 
 /// Count logical visual nodes across all top-level blocks and their primary item collections.
 pub fn count_study_logical_nodes(blocks: &[Value]) -> usize {
-    count_logical_nodes(blocks, LOGICAL_NODE_ARRAY_KEYS)
+    count_logical_nodes(blocks)
 }
 
 #[cfg(test)]
@@ -858,6 +907,128 @@ mod tests {
         // Oversized > 48 KiB
         let big = "a".repeat(STUDY_VISUAL_MAX_BYTES + 10);
         assert!(validate_study_visual(&big).unwrap_err().contains("49152"));
+    }
+
+    #[test]
+    fn validate_study_visual_matches_ts_node_array_depth_and_utf8_byte_boundaries() {
+        let compare_blocks = [
+            json!({
+                "type": "ScreenshotCompare",
+                "before": { "fileId": "shot_before.png" },
+                "after": { "fileId": "shot_after.png" }
+            }),
+            json!({
+                "type": "BeforeAfter",
+                "before": { "kind": "text", "label": "Before", "text": "Old" },
+                "after": { "kind": "text", "label": "After", "text": "New" }
+            }),
+        ];
+        // 2 compare blocks (6) + MetricStrip(73 items = 74) = 80 (exact limit)
+        let exact_items: Vec<Value> = (0..73)
+            .map(|i| json!({ "label": format!("m{i}") }))
+            .collect();
+        let at_limit = json!({
+            "schema": STUDY_VISUAL_SCHEMA_VERSION,
+            "blocks": [
+                compare_blocks[0].clone(),
+                compare_blocks[1].clone(),
+                { "type": "MetricStrip", "items": exact_items }
+            ]
+        });
+        assert_eq!(
+            count_study_logical_nodes(at_limit["blocks"].as_array().unwrap()),
+            STUDY_VISUAL_MAX_NODES
+        );
+        assert!(validate_study_visual(&at_limit.to_string()).is_ok());
+
+        // 2 compare blocks (6) + MetricStrip(74 items = 75) = 81 > 80 -> rejected
+        let over_items: Vec<Value> = (0..74)
+            .map(|i| json!({ "label": format!("m{i}") }))
+            .collect();
+        let over_limit = json!({
+            "schema": STUDY_VISUAL_SCHEMA_VERSION,
+            "blocks": [
+                compare_blocks[0].clone(),
+                compare_blocks[1].clone(),
+                { "type": "MetricStrip", "items": over_items }
+            ]
+        });
+        assert_eq!(
+            count_study_logical_nodes(over_limit["blocks"].as_array().unwrap()),
+            STUDY_VISUAL_MAX_NODES + 1
+        );
+        assert!(
+            validate_study_visual(&over_limit.to_string())
+                .unwrap_err()
+                .contains("node count")
+        );
+    }
+
+    #[test]
+    fn validate_study_visual_enforces_nested_array_depth_and_compacted_utf8_bytes() {
+        // Nested arrays exceeding depth 5 (blocks=1 -> nested=[[[[[1]]]]]=6)
+        let deep_arrays = json!({
+            "schema": STUDY_VISUAL_SCHEMA_VERSION,
+            "blocks": [
+                { "type": "FindingCards" },
+                { "type": "FindingCards", "nested": [[[[[1]]]]] }
+            ]
+        });
+        assert!(
+            validate_study_visual(&deep_arrays.to_string())
+                .unwrap_err()
+                .contains("depth")
+        );
+
+        // Pretty-printed whitespace pushing raw > 48 KiB while compacted <= 48 KiB is accepted.
+        let padded_pretty = format!(
+            "{}{}",
+            " ".repeat(STUDY_VISUAL_MAX_BYTES + 200),
+            json!({
+                "schema": STUDY_VISUAL_SCHEMA_VERSION,
+                "blocks": [{ "type": "FindingCards" }, { "type": "SummaryCallout", "text": "ok" }]
+            })
+        );
+        assert!(padded_pretty.len() > STUDY_VISUAL_MAX_BYTES);
+        assert!(validate_study_visual(&padded_pretty).is_ok());
+
+        // Multibyte UTF-8 (3-byte Thai char 'ก') exact boundary at 49,152 vs 49,153 bytes.
+        let base = json!({
+            "schema": STUDY_VISUAL_SCHEMA_VERSION,
+            "blocks": [
+                { "type": "FindingCards" },
+                { "type": "EvidenceDrawer", "items": [{ "content": "" }] }
+            ]
+        });
+        let base_len = base.to_string().len();
+        let remaining = STUDY_VISUAL_MAX_BYTES - base_len;
+        let thai_count = remaining / 3;
+        let ascii_pad = remaining % 3;
+        let exact_utf8 = format!("{}{}", "ก".repeat(thai_count), "a".repeat(ascii_pad));
+        let exact_payload = json!({
+            "schema": STUDY_VISUAL_SCHEMA_VERSION,
+            "blocks": [
+                { "type": "FindingCards" },
+                { "type": "EvidenceDrawer", "items": [{ "content": exact_utf8 }] }
+            ]
+        });
+        assert_eq!(exact_payload.to_string().len(), STUDY_VISUAL_MAX_BYTES);
+        assert!(validate_study_visual(&exact_payload.to_string()).is_ok());
+
+        let over_utf8 = format!("{}{}", "ก".repeat(thai_count), "a".repeat(ascii_pad + 1));
+        let over_payload = json!({
+            "schema": STUDY_VISUAL_SCHEMA_VERSION,
+            "blocks": [
+                { "type": "FindingCards" },
+                { "type": "EvidenceDrawer", "items": [{ "content": over_utf8 }] }
+            ]
+        });
+        assert_eq!(over_payload.to_string().len(), STUDY_VISUAL_MAX_BYTES + 1);
+        assert!(
+            validate_study_visual(&over_payload.to_string())
+                .unwrap_err()
+                .contains("49152")
+        );
     }
 
     #[test]

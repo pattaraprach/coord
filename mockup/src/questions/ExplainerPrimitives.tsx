@@ -444,13 +444,15 @@ export function FlowDiagramView({ props }: { props: FlowDiagramProps }) {
 export function OptionMatrixView({ props }: { props: OptionMatrixProps }) {
   const { selectedKey, validChoiceKeys } = useContext(ExplainerRuntimeContext);
   const { execute } = useActions();
-  const hasInteractiveChoices = props.options.some(
-    (opt) => opt.choiceKey && (!validChoiceKeys.size || validChoiceKeys.has(opt.choiceKey)),
-  );
+  const isSelectableChoice = (choiceKey?: string) =>
+    Boolean(
+      choiceKey &&
+        (!validChoiceKeys.size || choiceKey === "manual" || validChoiceKeys.has(choiceKey)),
+    );
+  const hasInteractiveChoices = props.options.some((opt) => isSelectableChoice(opt.choiceKey));
 
   const triggerSelect = (choiceKey?: string) => {
-    if (!choiceKey) return;
-    if (validChoiceKeys.size > 0 && !validChoiceKeys.has(choiceKey)) return;
+    if (!choiceKey || !isSelectableChoice(choiceKey)) return;
     void execute({ action: "selectChoice", params: { choiceKey } });
   };
 
@@ -464,11 +466,13 @@ export function OptionMatrixView({ props }: { props: OptionMatrixProps }) {
       ) : null}
       <div className="ex-matrix-grid" data-option-count={props.options.length}>
         {props.options.map((opt, idx) => {
-          const canSelect = Boolean(
-            opt.choiceKey && (!validChoiceKeys.size || validChoiceKeys.has(opt.choiceKey)),
-          );
+          const canSelect = isSelectableChoice(opt.choiceKey);
           const isSelected = Boolean(
-            canSelect && opt.choiceKey && !isManualChoice(selectedKey) && selectedKey === opt.choiceKey,
+            canSelect &&
+              opt.choiceKey &&
+              (opt.choiceKey === "manual"
+                ? isManualChoice(selectedKey)
+                : !isManualChoice(selectedKey) && selectedKey === opt.choiceKey),
           );
 
           const onColKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {

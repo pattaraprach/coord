@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { Spec } from "@json-render/core";
+import { MANUAL_CHOICE_KEY } from "../lib/domain-constants.ts";
 
 export const EXPLAINER_SCHEMA_VERSION = "coord.question_explainer.v1" as const;
 export const MAX_EXPLAINER_BYTES = 24 * 1024;
@@ -582,7 +583,11 @@ function parseSingleBlock(
   const block = parsed.data;
   if (block.type === "OptionMatrix" && validChoices.size > 0) {
     for (const option of block.options) {
-      if (option.choiceKey && !validChoices.has(option.choiceKey)) {
+      if (
+        option.choiceKey &&
+        option.choiceKey !== MANUAL_CHOICE_KEY &&
+        !validChoices.has(option.choiceKey)
+      ) {
         return {
           ok: false,
           index,

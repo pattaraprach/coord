@@ -937,7 +937,11 @@ async fn run_watch(db_path: &str, m: &ArgMatches) -> io::Result<ExitCode> {
     let mut config = coord_intake::WatchConfig::new(db_path.to_owned(), repo, mode);
     config.interval_secs = m.get_one::<u64>("interval").copied().unwrap_or(60);
     config.monitor_json_path = m.get_one::<String>("monitor-json").cloned();
-    config.waiting_tsv_path = m.get_one::<String>("waiting-tsv").cloned();
+    config.waiting_tsv_path = if coord_intake::sqlite_only_mode() {
+        None
+    } else {
+        m.get_one::<String>("waiting-tsv").cloned()
+    };
     config.staff_snapshot_path = resolve_staff_snapshot(m);
 
     let continuous = !matches!(config.mode, coord_intake::WatchMode::Once);
@@ -1041,12 +1045,16 @@ fn build_unified_watch_config(
     .map_err(|err| io::Error::new(io::ErrorKind::InvalidInput, err))?;
     watch_config.interval_secs = m.get_one::<u64>("interval").copied().unwrap_or(60);
     watch_config.monitor_json_path = m.get_one::<String>("monitor-json").cloned();
-    watch_config.waiting_tsv_path = m.get_one::<String>("waiting-tsv").cloned().or_else(|| {
-        std::env::var("COORD_WAITING_TSV")
-            .ok()
-            .map(|s| s.trim().to_owned())
-            .filter(|s| !s.is_empty())
-    });
+    watch_config.waiting_tsv_path = if coord_intake::sqlite_only_mode() {
+        None
+    } else {
+        m.get_one::<String>("waiting-tsv").cloned().or_else(|| {
+            std::env::var("COORD_WAITING_TSV")
+                .ok()
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty())
+        })
+    };
     if let Some(snapshot) = resolve_staff_snapshot(m) {
         watch_config.staff_snapshot_path = Some(snapshot);
     }
