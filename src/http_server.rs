@@ -66,7 +66,7 @@ struct AppState {
     monitor_json_path: Option<String>,
     owner_key: String,
     board_html: Option<BoardShell>,
-    board_cache: BoardCache,
+    board_cache: Arc<BoardCache>,
     allowed_hosts: Vec<String>,
     allowed_tailscale_hosts: Vec<String>,
     allowed_tailscale_users: Vec<String>,
@@ -74,6 +74,7 @@ struct AppState {
     artifacts: ArtifactStore,
     question_events: QuestionEventBus,
     live_presence: Option<Arc<coord_intake::LivePresenceStore>>,
+    handoff_wakeup: Option<Arc<tokio::sync::Notify>>,
 }
 
 /// The built owner UI, held as shared bytes with a content hash so reloads revalidate
@@ -116,7 +117,7 @@ impl BoardShell {
 /// is younger than [`BOARD_CACHE_TTL`]. The slot lock is held while rebuilding, so concurrent
 /// reloads wait for one build instead of each spending a full board read.
 #[derive(Default)]
-struct BoardCache {
+pub(crate) struct BoardCache {
     generation: AtomicU64,
     slot: tokio::sync::Mutex<Option<CachedBoard>>,
 }
@@ -134,7 +135,7 @@ type FileStamp = Option<(u64, SystemTime)>;
 
 impl BoardCache {
     /// Drop the cached snapshot after any owner mutation.
-    fn invalidate(&self) {
+    pub(crate) fn invalidate(&self) {
         self.generation.fetch_add(1, Ordering::AcqRel);
     }
 }
@@ -209,6 +210,14 @@ pub(crate) async fn serve(config: ServeConfig) -> io::Result<ExitCode> {
     serve_with_listener(listener, config, shutdown_signal()).await
 }
 
+/// Shared runtime handles passed between `coord run` background tasks and the owner HTTP server.
+pub(crate) struct ServerSharedHandles {
+    pub(crate) question_events: QuestionEventBus,
+    pub(crate) board_cache: Arc<BoardCache>,
+    pub(crate) live_presence: Option<Arc<coord_intake::LivePresenceStore>>,
+    pub(crate) handoff_wakeup: Option<Arc<tokio::sync::Notify>>,
+}
+
 pub(crate) async fn serve_with_listener<F>(
     listener: TcpListener,
     config: ServeConfig,
@@ -217,19 +226,30 @@ pub(crate) async fn serve_with_listener<F>(
 where
     F: Future<Output = ()> + Send + 'static,
 {
-    serve_with_listener_and_bus(listener, config, QuestionEventBus::new(), None, shutdown).await
+    let shared = ServerSharedHandles {
+        question_events: QuestionEventBus::new(),
+        board_cache: Arc::new(BoardCache::default()),
+        live_presence: None,
+        handoff_wakeup: None,
+    };
+    serve_with_listener_and_bus(listener, config, shared, shutdown).await
 }
 
 pub(crate) async fn serve_with_listener_and_bus<F>(
     listener: TcpListener,
     config: ServeConfig,
-    question_events: QuestionEventBus,
-    live_presence: Option<Arc<coord_intake::LivePresenceStore>>,
+    shared: ServerSharedHandles,
     shutdown: F,
 ) -> io::Result<ExitCode>
 where
     F: Future<Output = ()> + Send + 'static,
 {
+    let ServerSharedHandles {
+        question_events,
+        board_cache,
+        live_presence,
+        handoff_wakeup,
+    } = shared;
     let board_html = config
         .board_html_path
         .as_deref()
@@ -269,7 +289,7 @@ where
         monitor_json_path: config.monitor_json_path,
         owner_key,
         board_html,
-        board_cache: BoardCache::default(),
+        board_cache,
         allowed_hosts,
         allowed_tailscale_hosts,
         allowed_tailscale_users,
@@ -277,6 +297,7 @@ where
         artifacts,
         question_events,
         live_presence,
+        handoff_wakeup,
     });
     let bus =
         crate::bus_api::BusState::from_env(state.db_path.clone(), Some(state.owner_key.clone()))
@@ -907,7 +928,7 @@ async fn handle_post(
 ) -> Response {
     let now_secs = now_unix_secs();
     let res = match endpoint.as_str() {
-        "rotate" => handle_rotate(&state, &data).await,
+        "rotate" => handle_rotate(&state, &data, now_secs).await,
         "inspect" => handle_inspect(&state, &data).await,
         "capture" => handle_capture(&state, &data).await,
         "link" => handle_link(&state, &data).await,
@@ -937,8 +958,34 @@ async fn handle_post(
     res
 }
 
-async fn handle_rotate(state: &AppState, data: &Value) -> Response {
-    let Some(generation) = data
+async fn handle_rotate(state: &AppState, data: &Value, now_secs: i64) -> Response {
+    let Some(obj) = data.as_object() else {
+        return json_response(StatusCode::BAD_REQUEST, json!({"error": "invalid body"}));
+    };
+    let action = match obj.get("action") {
+        None | Some(Value::Null) => "rotate",
+        Some(Value::String(raw)) => raw.trim(),
+        Some(_) => {
+            return json_response(StatusCode::BAD_REQUEST, json!({"error": "invalid action"}));
+        }
+    };
+    match action {
+        "" | "rotate" => handle_rotate_enqueue(state, obj, now_secs).await,
+        "set_auto" => handle_rotate_set_auto(state, obj, now_secs).await,
+        "clear_cooldown" => handle_rotate_clear_cooldown(state, obj, now_secs).await,
+        _ => json_response(
+            StatusCode::BAD_REQUEST,
+            json!({"error": "unsupported rotate action"}),
+        ),
+    }
+}
+
+async fn handle_rotate_enqueue(
+    state: &AppState,
+    obj: &serde_json::Map<String, Value>,
+    now_secs: i64,
+) -> Response {
+    let Some(generation) = obj
         .get("generation")
         .and_then(Value::as_i64)
         .filter(|&g| g > 0)
@@ -948,8 +995,216 @@ async fn handle_rotate(state: &AppState, data: &Value) -> Response {
             json!({"error": "invalid generation"}),
         );
     };
-    let cmd = json!({"kind": "signal", "generation": generation, "reason": "owner"});
-    reply_to_http(&coord_intake::administer(&state.db_path, &cmd.to_string()).await)
+    let target_profile = match obj.get("profile") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(raw)) => {
+            let trimmed = raw.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_owned())
+        }
+        Some(_) => {
+            return json_response(StatusCode::BAD_REQUEST, json!({"error": "invalid profile"}));
+        }
+    };
+    let force = match obj.get("force") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(val)) => *val,
+        Some(_) => {
+            return json_response(StatusCode::BAD_REQUEST, json!({"error": "invalid force"}));
+        }
+    };
+    if let Some(rejection) = validate_rotate_policy(state, obj, now_secs).await {
+        return rejection;
+    }
+
+    let input = coord_intake::EnqueueHandoffInput {
+        project: None,
+        trigger: coord_intake::HandoffTrigger::Owner,
+        target_profile,
+        force,
+        expected_generation: Some(generation),
+        from_session: None,
+        from_profile: None,
+    };
+    let reply = coord_intake::enqueue_handoff(&state.db_path, &input, now_secs).await;
+    if !reply.succeeded() {
+        return handoff_error_to_http(&reply);
+    }
+    wake_handoff_supervisor(state);
+    continuity_ok_response(state, now_secs).await
+}
+
+async fn handle_rotate_set_auto(
+    state: &AppState,
+    obj: &serde_json::Map<String, Value>,
+    now_secs: i64,
+) -> Response {
+    let Some(generation) = obj
+        .get("generation")
+        .and_then(Value::as_i64)
+        .filter(|&g| g > 0)
+    else {
+        return json_response(
+            StatusCode::BAD_REQUEST,
+            json!({"error": "invalid generation"}),
+        );
+    };
+    let Some(automatic) = obj.get("automatic").and_then(Value::as_bool) else {
+        return json_response(
+            StatusCode::BAD_REQUEST,
+            json!({"error": "invalid automatic"}),
+        );
+    };
+    let hygiene_interval_secs = match obj
+        .get("hygieneIntervalSecs")
+        .or_else(|| obj.get("hygiene_interval_secs"))
+    {
+        None | Some(Value::Null) => None,
+        Some(val) => match val.as_i64() {
+            Some(secs) => Some(secs),
+            None => {
+                return json_response(
+                    StatusCode::BAD_REQUEST,
+                    json!({"error": "invalid hygieneIntervalSecs"}),
+                );
+            }
+        },
+    };
+    if let Some(rejection) = validate_rotate_policy(state, obj, now_secs).await {
+        return rejection;
+    }
+    let active_gen = current_active_generation(&state.db_path).await;
+    if active_gen != generation {
+        return json_response(
+            StatusCode::CONFLICT,
+            json!({
+                "error": "conflict",
+                "message": format!("stale generation {generation}: active generation is {active_gen}")
+            }),
+        );
+    }
+
+    let input = coord_intake::AutoPolicyInput {
+        project: None,
+        automatic,
+        hygiene_interval_secs,
+    };
+    let reply = coord_intake::set_auto_policy(&state.db_path, &input, now_secs).await;
+    if !reply.succeeded() {
+        return handoff_error_to_http(&reply);
+    }
+    wake_handoff_supervisor(state);
+    let continuity: Value = serde_json::from_str(reply.json()).unwrap_or(Value::Null);
+    json_response(
+        StatusCode::OK,
+        json!({ "ok": true, "continuity": continuity }),
+    )
+}
+
+async fn handle_rotate_clear_cooldown(
+    state: &AppState,
+    obj: &serde_json::Map<String, Value>,
+    now_secs: i64,
+) -> Response {
+    let Some(profile) = obj
+        .get("profile")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return json_response(StatusCode::BAD_REQUEST, json!({"error": "invalid profile"}));
+    };
+    let reply = coord_intake::clear_profile_cooldown(&state.db_path, profile, now_secs).await;
+    if !reply.succeeded() {
+        return clear_cooldown_error_to_http(&reply);
+    }
+    wake_handoff_supervisor(state);
+    continuity_ok_response(state, now_secs).await
+}
+
+async fn validate_rotate_policy(
+    state: &AppState,
+    obj: &serde_json::Map<String, Value>,
+    now_secs: i64,
+) -> Option<Response> {
+    let expected = match obj.get("policy") {
+        None | Some(Value::Null) => return None,
+        Some(Value::String(raw)) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                return None;
+            }
+            trimmed
+        }
+        Some(_) => {
+            return Some(json_response(
+                StatusCode::BAD_REQUEST,
+                json!({"error": "invalid policy"}),
+            ));
+        }
+    };
+    let view_reply = coord_intake::read_continuity_view(&state.db_path, None, now_secs).await;
+    let current = view_reply
+        .succeeded()
+        .then(|| serde_json::from_str::<Value>(view_reply.json()).ok())
+        .flatten()
+        .and_then(|v| v.get("policy").and_then(Value::as_str).map(str::to_owned));
+    if current.as_deref() != Some(expected) {
+        return Some(json_response(
+            StatusCode::CONFLICT,
+            json!({
+                "error": "conflict",
+                "message": "stale continuity policy"
+            }),
+        ));
+    }
+    None
+}
+
+async fn current_active_generation(db_path: &str) -> i64 {
+    let reply = coord_intake::rotation(db_path).await;
+    reply
+        .succeeded()
+        .then(|| serde_json::from_str::<Value>(reply.json()).ok())
+        .flatten()
+        .and_then(|v| v.get("active")?.get("generation")?.as_i64())
+        .unwrap_or(0)
+}
+
+async fn continuity_ok_response(state: &AppState, now_secs: i64) -> Response {
+    let view_reply = coord_intake::read_continuity_view(&state.db_path, None, now_secs).await;
+    let continuity = view_reply
+        .succeeded()
+        .then(|| serde_json::from_str::<Value>(view_reply.json()).ok())
+        .flatten()
+        .unwrap_or(Value::Null);
+    json_response(
+        StatusCode::OK,
+        json!({ "ok": true, "continuity": continuity }),
+    )
+}
+
+fn wake_handoff_supervisor(state: &AppState) {
+    if let Some(notify) = state.handoff_wakeup.as_deref() {
+        notify.notify_one();
+    }
+}
+
+fn handoff_error_to_http(reply: &coord_intake::Reply) -> Response {
+    let body: Value = serde_json::from_str(reply.json()).unwrap_or_else(|_| json!({}));
+    let status = match body.get("error").and_then(Value::as_str) {
+        Some("invalid_input" | "invalid_json") => StatusCode::BAD_REQUEST,
+        _ => StatusCode::CONFLICT,
+    };
+    json_response(status, body)
+}
+
+fn clear_cooldown_error_to_http(reply: &coord_intake::Reply) -> Response {
+    let body: Value = serde_json::from_str(reply.json()).unwrap_or_else(|_| json!({}));
+    let status = match body.get("error").and_then(Value::as_str) {
+        Some("invalid_input" | "invalid_json" | "not_found") => StatusCode::BAD_REQUEST,
+        _ => StatusCode::CONFLICT,
+    };
+    json_response(status, body)
 }
 
 async fn handle_inspect(state: &AppState, data: &Value) -> Response {
@@ -1542,7 +1797,7 @@ mod tests {
             monitor_json_path: None,
             owner_key: "a".repeat(64),
             board_html: None,
-            board_cache: BoardCache::default(),
+            board_cache: Arc::new(BoardCache::default()),
             allowed_hosts: build_allowed_hosts_for_addr(local_addr, &configured),
             allowed_tailscale_hosts: build_remote_allowed_hosts(7840, &configured),
             allowed_tailscale_users: normalize_tailscale_users(&["Pattaraprach@GitHub".to_owned()]),
@@ -1550,6 +1805,7 @@ mod tests {
             artifacts: ArtifactStore::from_env(),
             question_events: QuestionEventBus::new(),
             live_presence: None,
+            handoff_wakeup: None,
         };
 
         let make_req = |host: &str, ts_users: &[&str]| {

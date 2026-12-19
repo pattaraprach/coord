@@ -552,6 +552,62 @@ assert_json_ctx "v24 DB reports unstaffed accepted P0/P1 findings only" "Session
 COORD_DB="$V24_EMPTY_DB" COORD_NOW_UTC="2026-04-14T22:00:00Z" run_hook "$REGROUND" '{"hook_event_name":"SessionStart"}'
 assert_json_ctx "v24 DB with 0 actionable studies omits Studies line" "SessionStart" "Coord skill: skills/coord/SKILL.md (+ vps.md)." "Studies:" 20
 
+# Native coord boot-packet delegation via COORD_BIN and PATH
+MOCK_COORD_DIR="$TMPDIR_TEST/mock-coord-bin"
+mkdir -p "$MOCK_COORD_DIR"
+MOCK_COORD="$MOCK_COORD_DIR/coord"
+cat > "$MOCK_COORD" <<'MOCKCOORD'
+#!/usr/bin/env bash
+set -euo pipefail
+DB_ARG="$1"
+shift
+SUB="$1"
+shift
+ARGS="$*"
+STDIN_DATA="$(cat)"
+EV="$(python3 -c '
+import json, sys
+raw = sys.argv[1].strip()
+ev = "SessionStart"
+if raw:
+    try:
+        ev = json.loads(raw).get("hook_event_name") or ev
+    except Exception:
+        pass
+print(ev)
+' "$STDIN_DATA")"
+printf '{"hookSpecificOutput":{"hookEventName":"%s","additionalContext":"MOCK_BOOT_PACKET db=%s sub=%s args=%s"}}\n' "$EV" "$DB_ARG" "$SUB" "$ARGS"
+MOCKCOORD
+chmod +x "$MOCK_COORD"
+
+FAIL_COORD="$TMPDIR_TEST/fail-coord"
+cat > "$FAIL_COORD" <<'FAILCOORD'
+#!/usr/bin/env bash
+exit 1
+FAILCOORD
+chmod +x "$FAIL_COORD"
+
+COORD_DB="$DB" COORD_BIN="$MOCK_COORD" run_hook "$REGROUND" '{"hook_event_name":"Compact"}'
+assert_json_ctx "COORD_BIN delegates to coord boot-packet --compact --hook-json" "Compact" "MOCK_BOOT_PACKET db=$DB sub=boot-packet args=--compact --hook-json" "" 40
+
+COORD_DB="$DB" COORD_BIN="$MOCK_COORD" COORD_NOW_UTC="1776216000" run_hook "$REGROUND" '{"hook_event_name":"SessionStart"}'
+assert_json_ctx "COORD_BIN forwards numeric COORD_NOW_UTC via --now" "SessionStart" "--compact --hook-json --now 1776216000" "" 40
+
+COORD_DB="$DB" PATH="$MOCK_COORD_DIR:$PATH" COORD_NOW_UTC="" COORD_BRIEFING_SLOTS="" run_hook "$REGROUND" '{"hook_event_name":"SessionStart"}'
+assert_json_ctx "PATH coord delegates to boot-packet when no test clock overrides" "SessionStart" "MOCK_BOOT_PACKET db=$DB sub=boot-packet args=--compact --hook-json" "" 40
+
+COORD_DB="$DB" COORD_BIN="$FAIL_COORD" run_hook "$REGROUND" '{"hook_event_name":"SessionStart"}'
+assert_silent_pass "failing explicit COORD_BIN fails open silently"
+
+REAL_COORD_BIN="$SCRIPT_DIR/../target/debug/coord"
+if [ -x "$REAL_COORD_BIN" ]; then
+  V25_DB="$TMPDIR_TEST/coord-v25.sqlite"
+  "$REAL_COORD_BIN" "$V25_DB" checkpoint set --focus "PR #1842" --watching "CI green" --orders "Hold prod" --next "Advance train" --project "acme/demo" >/dev/null
+  COORD_DB="$V25_DB" COORD_BIN="$REAL_COORD_BIN" COORD_REPO="acme/demo" COORD_NOW_UTC="1776216000" run_hook "$REGROUND" '{"hook_event_name":"Compact"}'
+  assert_json_ctx "real coord binary boot-packet emits Focus from v25 checkpoint" "Compact" "Focus: PR #1842" "" 120
+  assert_json_ctx "real coord binary boot-packet emits Orders from v25 checkpoint" "Compact" "Orders: Hold prod" "" 120
+fi
+
 # ---------------------------------------------------------------------------
 # 4. coord-tool-guard.sh
 # ---------------------------------------------------------------------------

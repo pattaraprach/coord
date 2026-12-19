@@ -35,6 +35,7 @@ async fn main() -> io::Result<ExitCode> {
         "run" => run_unified(db, sub).await,
         "serve-staff" => run_serve_staff(db, sub).await,
         "feedback" => run_feedback(db, sub).await,
+        "boot-packet" => run_boot_packet(db, sub).await,
         _ => write_reply(&dispatch_command(db, name, sub).await?),
     }
 }
@@ -141,6 +142,10 @@ fn arg_subcommands() -> Vec<ClapCommand> {
         ledger_subcommand(),
         pr_owner_subcommand(),
         train_subcommand(),
+        boot_packet_subcommand(),
+        checkpoint_subcommand(),
+        accept_subcommand(),
+        handoff_subcommand(),
         ClapCommand::new("feedback")
             .about("Run native coord-feedback operations")
             .arg(flag_path("monitor-json"))
@@ -552,6 +557,138 @@ fn train_subcommand() -> ClapCommand {
         .subcommand(ClapCommand::new("ls").about("List active merge-train entries"))
 }
 
+fn boot_packet_subcommand() -> ClapCommand {
+    ClapCommand::new("boot-packet")
+        .about("Project a deterministic <=2,200-char coordinator boot packet from SQLite")
+        .arg(
+            Arg::new("compact")
+                .long("compact")
+                .action(ArgAction::SetTrue)
+                .help("Emit compact structured Markdown instead of full JSON"),
+        )
+        .arg(
+            Arg::new("hook-json")
+                .long("hook-json")
+                .action(ArgAction::SetTrue)
+                .help("Wrap compact Markdown in Claude Code hookSpecificOutput JSON"),
+        )
+        .arg(opt_str_flag("event", "HOOK_EVENT"))
+        .arg(opt_i64_flag("now", "UNIX_SECONDS"))
+        .arg(opt_str_flag("project", "PROJECT"))
+}
+
+fn checkpoint_subcommand() -> ClapCommand {
+    ClapCommand::new("checkpoint")
+        .about("Update or inspect the rolling 4-slot coordinator intent checkpoint")
+        .subcommand_required(true)
+        .subcommand(
+            ClapCommand::new("set")
+                .about("Partially update rolling coordinator intent slots")
+                .arg(opt_str_flag("focus", "TEXT").alias("focus-now"))
+                .arg(opt_str_flag("watching", "TEXT").alias("watching-for"))
+                .arg(opt_str_flag("orders", "TEXT").alias("standing-orders"))
+                .arg(opt_str_flag("next", "TEXT").alias("next-action"))
+                .arg(opt_str_flag("by", "WHO").alias("updated-by"))
+                .arg(opt_str_flag("project", "PROJECT")),
+        )
+        .subcommand(
+            ClapCommand::new("show")
+                .about("Show the current rolling coordinator checkpoint")
+                .arg(opt_str_flag("project", "PROJECT")),
+        )
+}
+
+fn accept_subcommand() -> ClapCommand {
+    ClapCommand::new("accept")
+        .about("Confirm candidate liveness and request atomic coordinator handoff cutover")
+        .arg(opt_str_flag("session", "SESSION"))
+        .arg(opt_i64_flag("generation", "N").required(true))
+        .arg(opt_str_flag("operation", "OP_ID").alias("operation-id"))
+        .arg(opt_str_flag("project", "PROJECT"))
+}
+
+fn handoff_subcommand() -> ClapCommand {
+    ClapCommand::new("handoff")
+        .about("Inspect and control coordinator handoff state and failover profiles")
+        .subcommand_required(true)
+        .subcommand(
+            ClapCommand::new("status")
+                .about("Show current coordinator handoff continuity view")
+                .arg(opt_str_flag("project", "PROJECT")),
+        )
+        .subcommand(
+            ClapCommand::new("rotate")
+                .about("Enqueue a coordinator handoff")
+                .arg(opt_i64_flag("generation", "N"))
+                .arg(opt_str_flag("profile", "PROFILE_ID"))
+                .arg(opt_str_flag(
+                    "trigger",
+                    "owner|quota_limit|error|age_hygiene",
+                ))
+                .arg(Arg::new("force").long("force").action(ArgAction::SetTrue))
+                .arg(opt_str_flag("project", "PROJECT")),
+        )
+        .subcommand(
+            ClapCommand::new("set-auto")
+                .about("Enable or disable automatic coordinator handoff and age hygiene")
+                .arg(Arg::new("on").long("on").action(ArgAction::SetTrue))
+                .arg(Arg::new("off").long("off").action(ArgAction::SetTrue))
+                .arg(
+                    Arg::new("automatic")
+                        .long("automatic")
+                        .value_name("BOOL")
+                        .value_parser(value_parser!(bool)),
+                )
+                .group(
+                    ArgGroup::new("auto-mode")
+                        .args(["on", "off", "automatic"])
+                        .required(true),
+                )
+                .arg(opt_i64_flag("hygiene-interval-secs", "SECONDS"))
+                .arg(opt_str_flag("project", "PROJECT")),
+        )
+        .subcommand(handoff_profile_subcommand())
+}
+
+fn handoff_profile_subcommand() -> ClapCommand {
+    ClapCommand::new("profile")
+        .about("Manage the ordered coordinator failover profile ring")
+        .subcommand_required(true)
+        .subcommand(
+            ClapCommand::new("list")
+                .alias("ls")
+                .about("List coordinator failover profiles in priority order"),
+        )
+        .subcommand(
+            ClapCommand::new("set")
+                .about("Insert or update a coordinator failover profile")
+                .arg(Arg::new("id").value_name("PROFILE_ID").required(true))
+                .arg(opt_str_flag("label", "LABEL").required(true))
+                .arg(opt_str_flag("provider", "PROVIDER").required(true))
+                .arg(opt_i64_flag("priority", "N").required(true))
+                .arg(opt_str_flag("model", "MODEL"))
+                .arg(opt_str_flag("thinking", "LEVEL"))
+                .arg(opt_str_flag("mode-id", "MODE"))
+                .arg(
+                    Arg::new("disabled")
+                        .long("disabled")
+                        .action(ArgAction::SetTrue),
+                ),
+        )
+        .subcommand(
+            ClapCommand::new("cooldown")
+                .about("Place a profile into cooldown until a Unix timestamp")
+                .arg(Arg::new("id").value_name("PROFILE_ID").required(true))
+                .arg(opt_i64_flag("until", "UNIX_SECONDS").required(true))
+                .arg(opt_str_flag("error", "MESSAGE")),
+        )
+        .subcommand(
+            ClapCommand::new("clear-cooldown")
+                .about("Clear a profile's active cooldown immediately")
+                .arg(Arg::new("id").value_name("PROFILE_ID").required(true)),
+        )
+}
+
 fn check_rules_subcommand() -> ClapCommand {
     ClapCommand::new("check-rules")
         .about("Evaluate coordination rules against stdin JSON or a waiting ledger")
@@ -645,12 +782,10 @@ async fn run_mcp(db_path: &str, m: &ArgMatches) -> io::Result<ExitCode> {
         let parts: Vec<&str> = vals.map(String::as_str).collect();
         let binding = match parts.as_slice() {
             [_session] => mcp::CoordinatorBinding::Board,
-            [session, generation] => {
-                mcp::CoordinatorBinding::Term(coord_intake::Coordinator::bind(
-                    (*session).to_owned(),
-                    generation.parse().map_err(io::Error::other)?,
-                ))
-            }
+            [session, generation] => mcp::CoordinatorBinding::term(
+                (*session).to_owned(),
+                generation.parse().map_err(io::Error::other)?,
+            ),
             _ => {
                 return Err(io::Error::other(
                     "expected --coordinator SESSION [GENERATION]",
@@ -692,6 +827,9 @@ async fn dispatch_command(
         "ledger" => run_ledger(path, m).await?,
         "pr-owner" => run_pr_owner(path, m).await?,
         "train" => run_train(path, m).await?,
+        "checkpoint" => run_checkpoint(path, m).await?,
+        "accept" => run_accept(path, m).await?,
+        "handoff" => run_handoff(path, m).await?,
         "backup" => coord_intake::backup_database(path, req_str(m, "dest")?).await,
         "launchd-plist" => coord_intake::launchd_plist(&read_stdin()?),
         "gh-sync" => coord_intake::gh_sync(path, req_str(m, "repo")?, now()?).await,
@@ -878,17 +1016,28 @@ async fn run_unified_with_watch(
 ) -> io::Result<ExitCode> {
     let question_events = owner::sse::QuestionEventBus::new();
     let live_presence = Arc::new(coord_intake::LivePresenceStore::new());
-    let server_bus = question_events.clone();
-    let server_presence = Arc::clone(&live_presence);
+    let board_cache = Arc::new(http_server::BoardCache::default());
+    let handoff_wakeup = Arc::new(tokio::sync::Notify::new());
+
+    let shared_handles = http_server::ServerSharedHandles {
+        question_events: question_events.clone(),
+        board_cache: Arc::clone(&board_cache),
+        live_presence: Some(Arc::clone(&live_presence)),
+        handoff_wakeup: Some(Arc::clone(&handoff_wakeup)),
+    };
     let watch_bus = question_events.clone();
     let watch_presence = Arc::clone(&live_presence);
+    let handoff_bus = question_events.clone();
+    let handoff_cache = Arc::clone(&board_cache);
+    let handoff_presence = Arc::clone(&live_presence);
+    let handoff_config = watch_config.clone();
+
     let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
     let mut server_task = tokio::spawn(async move {
         http_server::serve_with_listener_and_bus(
             listener,
             serve_config,
-            server_bus,
-            Some(server_presence),
+            shared_handles,
             async move {
                 let _ = shutdown_rx.await;
             },
@@ -897,15 +1046,26 @@ async fn run_unified_with_watch(
     });
 
     let stop = {
-        let watch_fut =
-            coord_intake::watch_with_presence(watch_config, Some(watch_presence), move |cycle| {
+        let watch_fut = Box::pin(coord_intake::watch_with_presence(
+            watch_config,
+            Some(watch_presence),
+            move |cycle| {
                 let _ = writeln!(io::stdout().lock(), "{cycle}");
                 watch_bus.notify_refresh();
-            });
-        tokio::pin!(watch_fut);
+            },
+        ));
+        let handoff_fut = Box::pin(handoff_config.run_handoff_supervisor(
+            Some(handoff_presence),
+            handoff_wakeup,
+            move || {
+                handoff_cache.invalidate();
+                handoff_bus.notify_board();
+            },
+        ));
         tokio::select! {
             () = http_server::shutdown_signal() => UnifiedStop::Signal,
-            reply = &mut watch_fut => UnifiedStop::WatchExited(reply),
+            reply = watch_fut => UnifiedStop::WatchExited(reply),
+            () = handoff_fut => UnifiedStop::Signal,
             res = &mut server_task => UnifiedStop::ServerExited(res),
         }
     };
@@ -1553,6 +1713,197 @@ async fn run_train(db_path: &str, m: &ArgMatches) -> io::Result<coord_intake::Re
     }
 }
 
+async fn run_boot_packet(db_path: &str, m: &ArgMatches) -> io::Result<ExitCode> {
+    let project = m.get_one::<String>("project").map(String::as_str);
+    let ts = opt_ts(m, "now")?;
+    let hook_json = m.get_flag("hook-json");
+    let compact = m.get_flag("compact");
+
+    if hook_json || compact {
+        let packet = coord_intake::build_boot_packet(db_path, project, ts)
+            .await
+            .map_err(io::Error::other)?;
+        if hook_json {
+            let event = m
+                .get_one::<String>("event")
+                .cloned()
+                .or_else(read_hook_event_from_stdin);
+            writeln!(
+                io::stdout().lock(),
+                "{}",
+                packet.hook_json(event.as_deref())
+            )?;
+        } else {
+            writeln!(io::stdout().lock(), "{}", packet.compact_markdown)?;
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
+
+    let reply = coord_intake::boot_packet_reply(db_path, project, ts).await;
+    write_reply(&reply)
+}
+
+fn read_hook_event_from_stdin() -> Option<String> {
+    if io::stdin().is_terminal() {
+        return None;
+    }
+    let raw = read_stdin().ok()?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let parsed: serde_json::Value = serde_json::from_str(trimmed).ok()?;
+    parsed
+        .get("hook_event_name")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+}
+
+async fn run_checkpoint(db_path: &str, m: &ArgMatches) -> io::Result<coord_intake::Reply> {
+    let (sub_name, sub_m) = m
+        .subcommand()
+        .ok_or_else(|| io::Error::other("missing checkpoint subcommand"))?;
+    match sub_name {
+        "set" => {
+            let patch = coord_intake::CheckpointPatchInput {
+                project: sub_m.get_one::<String>("project").cloned(),
+                focus_now: sub_m.get_one::<String>("focus").cloned(),
+                watching_for: sub_m.get_one::<String>("watching").cloned(),
+                standing_orders: sub_m.get_one::<String>("orders").cloned(),
+                next_action: sub_m.get_one::<String>("next").cloned(),
+                updated_by: sub_m.get_one::<String>("by").cloned(),
+            };
+            Ok(coord_intake::set_checkpoint(db_path, &patch, now()?).await)
+        }
+        "show" => {
+            let project = sub_m.get_one::<String>("project").map(String::as_str);
+            Ok(coord_intake::get_checkpoint(db_path, project).await)
+        }
+        other => Err(io::Error::other(format!(
+            "unknown checkpoint subcommand: {other}"
+        ))),
+    }
+}
+
+async fn run_accept(db_path: &str, m: &ArgMatches) -> io::Result<coord_intake::Reply> {
+    let session = m
+        .get_one::<String>("session")
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .or_else(mcp::resolve_session_from_env)
+        .ok_or_else(|| {
+            io::Error::other("missing --session (or set PASEO_AGENT_ID + COORD_COORDINATOR_SERVER)")
+        })?;
+    let generation = req_i64(m, "generation")?;
+    let operation_id = m
+        .get_one::<String>("operation")
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            std::env::var("COORD_HANDOFF_OPERATION")
+                .ok()
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty())
+        })
+        .ok_or_else(|| io::Error::other("missing --operation <OP_ID>"))?;
+    let input = coord_intake::AcceptHandoffInput {
+        project: m.get_one::<String>("project").cloned(),
+        session,
+        generation,
+        operation_id,
+    };
+    Ok(coord_intake::accept_handoff(db_path, &input, now()?).await)
+}
+
+async fn run_handoff(db_path: &str, m: &ArgMatches) -> io::Result<coord_intake::Reply> {
+    let (sub_name, sub_m) = m
+        .subcommand()
+        .ok_or_else(|| io::Error::other("missing handoff subcommand"))?;
+    match sub_name {
+        "status" => {
+            let project = sub_m.get_one::<String>("project").map(String::as_str);
+            Ok(coord_intake::read_continuity_view(db_path, project, now()?).await)
+        }
+        "rotate" => {
+            let trigger = match sub_m.get_one::<String>("trigger") {
+                Some(raw) => raw
+                    .parse::<coord_intake::HandoffTrigger>()
+                    .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e.to_string()))?,
+                None => coord_intake::HandoffTrigger::Owner,
+            };
+            let input = coord_intake::EnqueueHandoffInput {
+                project: sub_m.get_one::<String>("project").cloned(),
+                trigger,
+                target_profile: sub_m.get_one::<String>("profile").cloned(),
+                force: sub_m.get_flag("force"),
+                expected_generation: sub_m.get_one::<i64>("generation").copied(),
+                from_session: None,
+                from_profile: None,
+            };
+            Ok(coord_intake::enqueue_handoff(db_path, &input, now()?).await)
+        }
+        "set-auto" => {
+            let automatic = if sub_m.get_flag("on") {
+                true
+            } else if sub_m.get_flag("off") {
+                false
+            } else {
+                sub_m
+                    .get_one::<bool>("automatic")
+                    .copied()
+                    .ok_or_else(|| io::Error::other("expected --on, --off, or --automatic"))?
+            };
+            let input = coord_intake::AutoPolicyInput {
+                project: sub_m.get_one::<String>("project").cloned(),
+                automatic,
+                hygiene_interval_secs: sub_m.get_one::<i64>("hygiene-interval-secs").copied(),
+            };
+            Ok(coord_intake::set_auto_policy(db_path, &input, now()?).await)
+        }
+        "profile" => run_handoff_profile(db_path, sub_m).await,
+        other => Err(io::Error::other(format!(
+            "unknown handoff subcommand: {other}"
+        ))),
+    }
+}
+
+async fn run_handoff_profile(db_path: &str, m: &ArgMatches) -> io::Result<coord_intake::Reply> {
+    let (sub_name, sub_m) = m
+        .subcommand()
+        .ok_or_else(|| io::Error::other("missing handoff profile subcommand"))?;
+    match sub_name {
+        "list" => Ok(coord_intake::list_profiles(db_path).await),
+        "set" => {
+            let input = coord_intake::UpsertProfileInput {
+                id: req_str(sub_m, "id")?.to_owned(),
+                label: req_str(sub_m, "label")?.to_owned(),
+                provider: req_str(sub_m, "provider")?.to_owned(),
+                model: sub_m.get_one::<String>("model").cloned(),
+                thinking: sub_m.get_one::<String>("thinking").cloned(),
+                mode_id: sub_m.get_one::<String>("mode-id").cloned(),
+                priority: req_i64(sub_m, "priority")?,
+                enabled: Some(!sub_m.get_flag("disabled")),
+            };
+            Ok(coord_intake::upsert_profile(db_path, &input, now()?).await)
+        }
+        "cooldown" => {
+            let id = req_str(sub_m, "id")?;
+            let until = req_i64(sub_m, "until")?;
+            let error = sub_m.get_one::<String>("error").map_or("", String::as_str);
+            Ok(coord_intake::set_profile_cooldown(db_path, id, until, error, now()?).await)
+        }
+        "clear-cooldown" => {
+            let id = req_str(sub_m, "id")?;
+            Ok(coord_intake::clear_profile_cooldown(db_path, id, now()?).await)
+        }
+        other => Err(io::Error::other(format!(
+            "unknown handoff profile subcommand: {other}"
+        ))),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::ffi::OsString;
@@ -1668,6 +2019,60 @@ mod tests {
     }
 
     #[test]
+    fn handoff_cli_subcommands_resolve_default_db_and_parse_cleanly() {
+        let tails: &[&[&str]] = &[
+            &["boot-packet", "--compact", "--hook-json", "--now", "1700"],
+            &[
+                "checkpoint",
+                "set",
+                "--focus",
+                "PR #99",
+                "--watching",
+                "CI",
+                "--orders",
+                "Hold prod",
+                "--next",
+                "Advance train",
+                "--by",
+                "main",
+            ],
+            &["checkpoint", "show"],
+            &[
+                "accept",
+                "--session",
+                "paseo/srv_1/agent-1",
+                "--generation",
+                "2",
+                "--operation",
+                "op-1",
+            ],
+            &["handoff", "status"],
+            &["handoff", "rotate", "--profile", "claude-p", "--force"],
+            &[
+                "handoff",
+                "set-auto",
+                "--off",
+                "--hygiene-interval-secs",
+                "14400",
+            ],
+            &["handoff", "profile", "list"],
+            &["handoff", "profile", "clear-cooldown", "claude-m"],
+        ];
+        for tail in tails {
+            let explicit: Vec<&str> = ["coord", "/path/db"].iter().chain(*tail).copied().collect();
+            let omitted: Vec<&str> = std::iter::once("coord")
+                .chain(tail.iter().copied())
+                .collect();
+            let resolved = with_default_db(os_args(&omitted), coord_db_env, |_| true).unwrap();
+            assert_eq!(resolved, os_args(&explicit), "argv for {tail:?}");
+            let from_env = build_cli().try_get_matches_from(resolved).unwrap();
+            let from_arg = build_cli().try_get_matches_from(explicit).unwrap();
+            assert_eq!(from_env, from_arg, "parse for {tail:?}");
+            assert_eq!(req_str(&from_env, "db").unwrap(), "/path/db");
+        }
+    }
+
+    #[test]
     fn system_db_is_used_when_coord_db_is_unset_and_readable() {
         let argv = os_args(&["coord", "work", "ls"]);
         let no_env = |_: &str| None;
@@ -1745,6 +2150,10 @@ mod tests {
             "ledger",
             "pr-owner",
             "train",
+            "boot-packet",
+            "checkpoint",
+            "accept",
+            "handoff",
             "feedback",
             "dispatch",
             "admin",

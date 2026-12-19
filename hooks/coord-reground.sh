@@ -1,11 +1,35 @@
 #!/usr/bin/env bash
 # SessionStart hook (covers startup, resume, and post-compaction).
-# Queries COORD_DB in read-only mode and emits a <=80-token state card.
-# Fails open (exit 0 silently) if DB or python3 is unavailable.
+# Delegates to native `coord boot-packet --compact --hook-json` when the `coord` binary
+# is available (`COORD_BIN` -> `/opt/coord/coord` -> `command -v coord`), falling back to
+# a lightweight read-only Python projection only when the binary is unavailable.
+# Fails open (exit 0 silently) if DB or tools are unavailable.
 set -uo pipefail
 
 DB="${COORD_DB:-/var/lib/coord/coord.sqlite}"
 [ -f "$DB" ] || exit 0
+
+EXPLICIT_BIN="${COORD_BIN:-}"
+BIN="$EXPLICIT_BIN"
+if [ -z "$BIN" ] && [ -z "${COORD_NOW_UTC:-}" ] && [ -z "${COORD_BRIEFING_SLOTS:-}" ]; then
+  if [ -x /opt/coord/coord ]; then
+    BIN="/opt/coord/coord"
+  else
+    BIN="$(command -v coord 2>/dev/null || true)"
+  fi
+fi
+
+if [ -n "$BIN" ] && [ -x "$BIN" ]; then
+  NOW_ARGS=()
+  if [ -n "${COORD_NOW_UTC:-}" ] && [[ "${COORD_NOW_UTC}" =~ ^[0-9]+$ ]]; then
+    NOW_ARGS=(--now "$COORD_NOW_UTC")
+  fi
+  if "$BIN" "$DB" boot-packet --compact --hook-json "${NOW_ARGS[@]}" 2>/dev/null; then
+    exit 0
+  fi
+  [ -n "$EXPLICIT_BIN" ] && exit 0
+fi
+
 command -v python3 >/dev/null 2>&1 || exit 0
 
 PY_CODE=$(cat <<'PY'

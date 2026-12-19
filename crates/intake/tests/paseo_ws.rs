@@ -1,10 +1,14 @@
 //! End-to-end integration tests for the native Paseo WebSocket client, replay prover, and sync.
 
+use std::collections::{BTreeMap, HashMap};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use coord_intake::{
-    ActiveTurnBehavior, PaseoClient, PaseoClientError, PaseoSessionTarget, PaseoSyncConfig,
-    SendAgentMessageParams, inbox, status, sync_paseo_session,
+    ActiveTurnBehavior, ArchiveAgentParams, CoordinatorRuntime, CreateAgentConfig,
+    CreateAgentParams, LivePresenceStore, PaseoClient, PaseoClientError, PaseoCoordinatorRuntime,
+    PaseoRuntimeConfig, PaseoSessionTarget, PaseoSyncConfig, SendAgentMessageParams, SessionHealth,
+    SpawnCoordinatorRequest, inbox, status, sync_paseo_session,
 };
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
@@ -705,4 +709,410 @@ async fn client_close_completes_within_timeout_when_peer_stalls() {
         "close must finish within the 2s close timeout"
     );
     handle.abort();
+}
+
+#[tokio::test]
+async fn create_and_archive_agent_ws_rpcs_round_trip_wire_payload() {
+    let seen = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let seen_ref = Arc::clone(&seen);
+
+    let server = MockServer::start(Arc::new(move |frame| {
+        if frame["type"] == "hello" {
+            return vec![server_info_frame("srv_local")];
+        }
+        let msg = &frame["message"];
+        let req_id = msg["requestId"].as_str().unwrap_or_default();
+        seen_ref.lock().unwrap().push(msg.clone());
+        match msg["type"].as_str() {
+            Some("create_agent_request") => vec![session_frame(
+                "create_agent_response",
+                &json!({
+                    "requestId": req_id,
+                    "agent": {
+                        "id": msg["agentId"],
+                        "status": "idle",
+                        "provider": msg["config"]["provider"],
+                        "cwd": msg["config"]["cwd"],
+                        "labels": msg["labels"]
+                    },
+                    "error": null
+                }),
+            )],
+            Some("archive_agent_request") => vec![session_frame(
+                "archive_agent_response",
+                &json!({
+                    "requestId": req_id,
+                    "agentId": msg["agentId"],
+                    "archived": true,
+                    "error": null
+                }),
+            )],
+            other => panic!("unexpected RPC: {other:?}"),
+        }
+    }))
+    .await;
+
+    let mut client = PaseoClient::connect_port(server.port).await.unwrap();
+    let mut labels = BTreeMap::new();
+    labels.insert("coordTransfer".to_owned(), "op-create-1".to_owned());
+    let created = client
+        .create_agent(&CreateAgentParams {
+            agent_id: Some("op-create-1".to_owned()),
+            idempotency_key: Some("op-create-1".to_owned()),
+            workspace_id: Some("ws-main".to_owned()),
+            config: CreateAgentConfig {
+                provider: "claude".to_owned(),
+                cwd: "/home/coord/src".to_owned(),
+                model: Some("claude-opus-4-6".to_owned()),
+                thinking_option_id: Some("high".to_owned()),
+                mode_id: Some("bypassPermissions".to_owned()),
+                title: Some("Coord #5 (claude-m)".to_owned()),
+            },
+            labels,
+            initial_prompt: Some("Review boot packet".to_owned()),
+        })
+        .await
+        .unwrap();
+    assert_eq!(created.resolved_agent_id(), Some("op-create-1"));
+
+    let archived = client
+        .archive_agent(&ArchiveAgentParams {
+            agent_id: "op-create-1".to_owned(),
+            force: true,
+        })
+        .await
+        .unwrap();
+    assert_eq!(archived.archived, Some(true));
+    client.close().await.unwrap();
+
+    let calls = seen.lock().unwrap();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0]["type"], "create_agent_request");
+    assert_eq!(calls[0]["agentId"], "op-create-1");
+    assert_eq!(calls[0]["idempotencyKey"], "op-create-1");
+    assert_eq!(calls[0]["workspaceId"], "ws-main");
+    assert_eq!(calls[0]["config"]["provider"], "claude");
+    assert_eq!(calls[0]["config"]["cwd"], "/home/coord/src");
+    assert_eq!(calls[0]["config"]["title"], "Coord #5 (claude-m)");
+    assert_eq!(calls[0]["initialPrompt"], "Review boot packet");
+    assert_eq!(calls[1]["type"], "archive_agent_request");
+    assert_eq!(calls[1]["agentId"], "op-create-1");
+    assert_eq!(calls[1]["force"], true);
+}
+
+#[derive(Default)]
+struct MockRuntimeDaemon {
+    agents: HashMap<String, Value>,
+    created_count: usize,
+    boot_messages: Vec<Value>,
+    archive_calls: Vec<String>,
+    fetch_calls: usize,
+}
+
+impl MockRuntimeDaemon {
+    fn seeded() -> Arc<Mutex<Self>> {
+        let mut s = Self::default();
+        for (id, val) in [
+            (
+                "agent-quota",
+                json!({
+                    "id": "agent-quota",
+                    "status": "error",
+                    "lastError": "HTTP 429 You have hit your usage limit",
+                    "pendingPermissions": []
+                }),
+            ),
+            (
+                "agent-timeline-quota",
+                json!({
+                    "id": "agent-timeline-quota",
+                    "status": "error",
+                    "pendingPermissions": []
+                }),
+            ),
+            (
+                "agent-err",
+                json!({
+                    "id": "agent-err",
+                    "status": "error",
+                    "lastError": "upstream socket closed",
+                    "pendingPermissions": []
+                }),
+            ),
+            (
+                "agent-archived",
+                json!({
+                    "id": "agent-archived",
+                    "status": "idle",
+                    "archivedAt": "2026-12-19T01:00:00Z",
+                    "pendingPermissions": []
+                }),
+            ),
+            (
+                "agent-active-turn",
+                json!({
+                    "id": "agent-active-turn",
+                    "status": "idle",
+                    "activeTurn": { "id": "turn-1" },
+                    "pendingPermissions": []
+                }),
+            ),
+        ] {
+            s.agents.insert(id.to_owned(), val);
+        }
+        Arc::new(Mutex::new(s))
+    }
+
+    fn handle_frame(&mut self, frame: &Value) -> Vec<Value> {
+        if frame["type"] == "hello" {
+            return vec![server_info_frame("srv_vps")];
+        }
+        let msg = &frame["message"];
+        let req_id = msg["requestId"].as_str().unwrap_or_default();
+        match msg["type"].as_str() {
+            Some("fetch_agent_request") => {
+                self.fetch_calls += 1;
+                let aid = msg["agentId"].as_str().unwrap_or_default();
+                let found = self.agents.get(aid).cloned();
+                vec![session_frame(
+                    "fetch_agent_response",
+                    &json!({ "requestId": req_id, "agent": found, "error": null }),
+                )]
+            }
+            Some("fetch_agent_timeline_request") => {
+                let aid = msg["agentId"].as_str().unwrap_or_default();
+                let entries = if aid == "agent-timeline-quota" {
+                    vec![json!({
+                        "seqStart": 10,
+                        "seqEnd": 10,
+                        "item": { "type": "error", "text": "rate_limit_error: slow down" },
+                        "timestamp": "2026-12-19T01:00:00Z"
+                    })]
+                } else {
+                    Vec::new()
+                };
+                vec![timeline_response(req_id, aid, "ep1", &entries, None, None)]
+            }
+            Some("create_agent_request") => {
+                self.created_count += 1;
+                let aid = msg["agentId"]
+                    .as_str()
+                    .expect("create_agent_request agentId")
+                    .to_owned();
+                let snapshot = json!({
+                    "id": aid,
+                    "status": "idle",
+                    "provider": msg["config"]["provider"],
+                    "cwd": msg["config"]["cwd"],
+                    "labels": msg["labels"],
+                    "pendingPermissions": []
+                });
+                self.agents.insert(aid, snapshot.clone());
+                vec![session_frame(
+                    "create_agent_response",
+                    &json!({ "requestId": req_id, "agent": snapshot, "error": null }),
+                )]
+            }
+            Some("send_agent_message_request") => {
+                self.boot_messages.push(msg.clone());
+                vec![session_frame(
+                    "send_agent_message_response",
+                    &json!({
+                        "requestId": req_id,
+                        "agentId": msg["agentId"],
+                        "accepted": true,
+                        "deliveryStatus": "queued",
+                        "activeTurnBehavior": "queue",
+                        "error": null
+                    }),
+                )]
+            }
+            Some("archive_agent_request") => {
+                let aid = msg["agentId"]
+                    .as_str()
+                    .expect("archive_agent_request agentId")
+                    .to_owned();
+                self.archive_calls.push(aid.clone());
+                let payload = if self.agents.remove(&aid).is_some() {
+                    json!({ "requestId": req_id, "agentId": aid, "archived": true, "error": null })
+                } else {
+                    json!({
+                        "requestId": req_id,
+                        "agentId": aid,
+                        "archived": false,
+                        "error": "agent already archived"
+                    })
+                };
+                vec![session_frame("archive_agent_response", &payload)]
+            }
+            other => panic!("unexpected RPC: {other:?}"),
+        }
+    }
+}
+
+async fn verify_runtime_health_probes(
+    runtime: &PaseoCoordinatorRuntime,
+    state: &Arc<Mutex<MockRuntimeDaemon>>,
+) {
+    let fast = runtime
+        .check_health("paseo/srv_vps/fast-working-agent")
+        .await
+        .expect("fast working check_health");
+    assert_eq!(fast, SessionHealth::Running, "fast path must be Running");
+    assert_eq!(
+        state.lock().expect("lock daemon").fetch_calls,
+        0,
+        "LivePresenceStore working fast path must make zero WS RPCs"
+    );
+    assert!(
+        matches!(
+            runtime
+                .check_health("paseo/srv_vps/agent-quota")
+                .await
+                .expect("quota check_health"),
+            SessionHealth::QuotaExhausted(msg) if msg.contains("429")
+        ),
+        "lastError 429 must classify as QuotaExhausted"
+    );
+    assert!(
+        matches!(
+            runtime
+                .check_health("paseo/srv_vps/agent-timeline-quota")
+                .await
+                .expect("timeline quota check_health"),
+            SessionHealth::QuotaExhausted(msg) if msg.contains("rate_limit_error")
+        ),
+        "timeline tail rate_limit_error must classify as QuotaExhausted"
+    );
+    assert!(
+        matches!(
+            runtime
+                .check_health("paseo/srv_vps/agent-err")
+                .await
+                .expect("error check_health"),
+            SessionHealth::Errored(msg) if msg.contains("socket closed")
+        ),
+        "non-quota error must classify as Errored"
+    );
+    assert_eq!(
+        runtime
+            .check_health("paseo/srv_vps/agent-archived")
+            .await
+            .expect("archived check_health"),
+        SessionHealth::Missing,
+        "archived agent must classify as Missing"
+    );
+    assert_eq!(
+        runtime
+            .check_health("paseo/srv_vps/nonexistent")
+            .await
+            .expect("missing check_health"),
+        SessionHealth::Missing,
+        "absent agent must classify as Missing"
+    );
+    assert_eq!(
+        runtime
+            .check_health("paseo/srv_vps/agent-active-turn")
+            .await
+            .expect("activeTurn check_health"),
+        SessionHealth::Running,
+        "agent with activeTurn must classify as Running"
+    );
+}
+
+#[tokio::test]
+async fn paseo_coordinator_runtime_end_to_end_lifecycle_and_health_classification() {
+    let state = MockRuntimeDaemon::seeded();
+    let state_ref = Arc::clone(&state);
+    let server = MockServer::start(Arc::new(move |frame| {
+        state_ref.lock().unwrap().handle_frame(frame)
+    }))
+    .await;
+
+    let presence = Arc::new(LivePresenceStore::new());
+    let now_secs = i64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs(),
+    )
+    .unwrap();
+    presence.apply_session_frame(
+        "local",
+        "agent_stream",
+        &json!({
+            "agentId": "fast-working-agent",
+            "event": { "type": "turn_started" }
+        }),
+        now_secs,
+    );
+
+    let runtime = PaseoCoordinatorRuntime::with_live_presence(
+        PaseoRuntimeConfig::for_port(server.port, PathBuf::from("/home/coord"))
+            .with_workspace_id("ws-coord"),
+        Some(Arc::clone(&presence)),
+    );
+
+    verify_runtime_health_probes(&runtime, &state).await;
+
+    assert_eq!(
+        runtime.find_by_operation("op-handoff-77").await.unwrap(),
+        None
+    );
+
+    let req = SpawnCoordinatorRequest {
+        operation_id: "op-handoff-77".to_owned(),
+        project: "org/repo".to_owned(),
+        generation: 5,
+        profile_id: "claude-p".to_owned(),
+        provider: "claude".to_owned(),
+        model: "claude-opus-4-6".to_owned(),
+        thinking: "high".to_owned(),
+        mode_id: "bypassPermissions".to_owned(),
+        title: "Coord #5 (claude-p)".to_owned(),
+    };
+    let first = runtime.spawn_coordinator(&req).await.unwrap();
+    assert_eq!(first.session_id, "paseo/srv_vps/op-handoff-77");
+    assert_eq!(first.runtime_id, "op-handoff-77");
+    assert_eq!(first.profile_id, "claude-p");
+
+    let second = runtime.spawn_coordinator(&req).await.unwrap();
+    assert_eq!(second, first);
+    assert_eq!(state.lock().unwrap().created_count, 1);
+
+    let found = runtime
+        .find_by_operation("op-handoff-77")
+        .await
+        .unwrap()
+        .expect("spawned coordinator must be discoverable by operation_id");
+    assert_eq!(found, first);
+    assert_eq!(
+        runtime.check_health(&first.session_id).await.unwrap(),
+        SessionHealth::Idle
+    );
+
+    runtime
+        .send_boot_prompt(&first.session_id, "[Coord handoff #5] Boot packet")
+        .await
+        .unwrap();
+    runtime
+        .send_boot_prompt(&first.session_id, "[Coord handoff #5] Boot packet")
+        .await
+        .unwrap();
+    {
+        let s = state.lock().unwrap();
+        assert_eq!(s.boot_messages.len(), 2);
+        assert_eq!(s.boot_messages[0]["activeTurnBehavior"], "queue");
+        assert_eq!(
+            s.boot_messages[0]["messageId"],
+            s.boot_messages[1]["messageId"]
+        );
+    }
+
+    runtime.archive_session(&first.session_id).await.unwrap();
+    runtime.archive_session(&first.session_id).await.unwrap();
+    assert_eq!(
+        runtime.check_health(&first.session_id).await.unwrap(),
+        SessionHealth::Missing
+    );
 }

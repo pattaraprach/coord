@@ -99,7 +99,7 @@ async fn enrich_board_at(
     now_secs: i64,
 ) -> Value {
     let project = resolve_project(None);
-    let (briefing, roster_res, ci_journey) = tokio::join!(
+    let (briefing, roster_res, ci_journey, continuity_reply) = tokio::join!(
         load_briefing(db_path, now_secs),
         worker_roster::resolve_live_worker_roster(
             db_path,
@@ -109,7 +109,9 @@ async fn enrich_board_at(
             presence,
         ),
         coord_intake::read_ci_journey_view(db_path, Some(&project)),
+        coord_intake::read_continuity_view(db_path, Some(&project), now_secs),
     );
+    let continuity = parse_continuity_view(&continuity_reply);
     let roster = roster_res.unwrap_or_default();
     let monitor_state = load_monitor_snapshot(Some(db_path), monitor_json_path);
     let configured = configured_coordinator_source(read_env);
@@ -123,6 +125,7 @@ async fn enrich_board_at(
         &monitor_state,
         &roster,
         &briefing,
+        continuity.as_ref(),
         &relay_ids,
         now_secs,
     );
@@ -701,16 +704,25 @@ fn next_briefing_slot_ms(now_ms: i64) -> i64 {
     day_start_utc.saturating_add((BRIEFING_HOURS[0] + 24).saturating_mul(HOUR_MS))
 }
 
+fn parse_continuity_view(reply: &coord_intake::Reply) -> Option<Value> {
+    reply
+        .succeeded()
+        .then(|| serde_json::from_str::<Value>(reply.json()).ok())
+        .flatten()
+        .filter(Value::is_object)
+}
+
 fn build_operations(
     base_board: &Value,
     monitor: &MonitorSnapshotLoad,
     roster: &ResolvedWorkerRoster,
     briefing: &LoadedBriefing,
+    continuity: Option<&Value>,
     relay_ids: &[i64],
     now_secs: i64,
 ) -> Value {
     let workers = extract_workers(monitor, roster, now_secs);
-    let alerts = collect_alerts(monitor, briefing, now_secs);
+    let alerts = collect_alerts(monitor, briefing, continuity, now_secs);
     let handoff = match monitor {
         MonitorSnapshotLoad::Loaded(doc) => doc
             .get("handoff")
@@ -725,6 +737,9 @@ fn build_operations(
     ops.insert("workers".to_owned(), Value::Array(workers));
     ops.insert("alerts".to_owned(), Value::Array(alerts));
     ops.insert("handoff".to_owned(), handoff);
+    if let Some(flow) = continuity {
+        ops.insert("continuity".to_owned(), flow.clone());
+    }
     ops.insert("intake".to_owned(), intake);
     ops.insert("stalled".to_owned(), json!([]));
     if let MonitorSnapshotLoad::Loaded(doc) = monitor
@@ -815,6 +830,7 @@ fn serialize_resolved_worker(worker: &ResolvedWorker) -> Value {
 fn collect_alerts(
     monitor: &MonitorSnapshotLoad,
     briefing: &LoadedBriefing,
+    continuity: Option<&Value>,
     now_secs: i64,
 ) -> Vec<Value> {
     let mut alerts = Vec::new();
@@ -881,6 +897,24 @@ fn collect_alerts(
             "tracker",
             "operator",
             "Last workboard sync failed; using prior snapshot until expiry.",
+            detail,
+        ));
+    }
+
+    if let Some(flow) = continuity
+        && flow.get("phase").and_then(Value::as_str) == Some("failed")
+    {
+        let detail = flow
+            .get("problem")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Automatic coordinator handoff halted.");
+        alerts.push(make_alert(
+            "handoff halted",
+            "coordinator/handoff",
+            "owner",
+            "Inspect failover profiles, clear cooldowns if ready, and retry coordinator handoff.",
             detail,
         ));
     }
@@ -1356,7 +1390,7 @@ mod tests {
             freshness_status: "ok".to_owned(),
             freshness_error: None,
         };
-        let alerts = collect_alerts(&state, &fresh_briefing, now);
+        let alerts = collect_alerts(&state, &fresh_briefing, None, now);
         assert!(
             alerts
                 .iter()
