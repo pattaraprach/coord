@@ -1373,7 +1373,7 @@ async fn load_local_open_prs(db_path: &str) -> Option<Vec<u64>> {
     let resolved_db = paths::resolve_existing_db_path(db_path)?;
     let cmd = serde_json::json!({
         "kind": "load_workboard",
-        "project": coord_intake::DEFAULT_PROJECT
+        "project": coord_intake::resolve_project(None)
     });
     let reply = coord_intake::administer(&resolved_db, &cmd.to_string()).await;
     if !reply.succeeded() {

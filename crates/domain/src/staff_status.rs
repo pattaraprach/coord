@@ -7,6 +7,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
+use crate::constants::{WorkKind, classify_work_kind};
 use crate::github_sync::referenced_task_ids;
 
 /// Window in seconds (7 days) during which recently deployed items stay visible as live.
@@ -1552,7 +1553,10 @@ fn is_checking_step(step: &str) -> bool {
 }
 
 fn classify_kind(bug_hint: BugHint, raw_title: &str) -> StaffWorkKind {
-    if bug_hint == BugHint::Bug || BUG_SIGNAL_RE.is_match(raw_title) {
+    if bug_hint == BugHint::Bug
+        || classify_work_kind(raw_title, None) == WorkKind::BugFix
+        || BUG_SIGNAL_RE.is_match(raw_title)
+    {
         StaffWorkKind::BugFix
     } else {
         StaffWorkKind::Improvement

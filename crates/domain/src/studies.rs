@@ -13,9 +13,9 @@ use crate::constants::{
     STUDY_VISUAL_MAX_BYTES, STUDY_VISUAL_MAX_DEPTH, STUDY_VISUAL_MAX_NODES,
     STUDY_VISUAL_MIN_BLOCKS, STUDY_VISUAL_SCHEMA_VERSION,
 };
-
-/// Maximum length of a safe Coord catalog `fileId` inside study visual blocks.
-const MAX_FILE_ID_CHARS: usize = 64;
+use crate::visual_validation::{
+    count_logical_nodes, measure_nesting_depth, validate_all_file_ids, validate_block_file_refs,
+};
 
 /// Narrative field keys subject to [`STUDY_NARRATIVE_MAX_CHARS`] outside `EvidenceDrawer`.
 const OPEN_NARRATIVE_KEYS: &[&str] = &["text", "body", "summary", "detail", "description"];
@@ -576,8 +576,8 @@ pub fn validate_study_visual(raw_json: &str) -> Result<Value, String> {
             blocks.len()
         ));
     }
-    let (obj_depth, arr_depth) = measure_nesting_depth(&value);
-    if obj_depth > STUDY_VISUAL_MAX_DEPTH || arr_depth > STUDY_VISUAL_MAX_DEPTH {
+    let depth = measure_nesting_depth(&value);
+    if depth.objects > STUDY_VISUAL_MAX_DEPTH || depth.arrays > STUDY_VISUAL_MAX_DEPTH {
         return Err(format!(
             "study visual nesting depth exceeds {STUDY_VISUAL_MAX_DEPTH}"
         ));
@@ -592,7 +592,7 @@ pub fn validate_study_visual(raw_json: &str) -> Result<Value, String> {
     for (index, block) in blocks.iter().enumerate() {
         validate_study_block(block, index)?;
     }
-    validate_file_ids(&value)?;
+    validate_all_file_ids(&value)?;
     Ok(value)
 }
 
@@ -625,7 +625,7 @@ fn validate_study_block(block: &Value, index: usize) -> Result<(), String> {
     if block_type != "EvidenceDrawer" {
         check_open_narrative_value(block, index)?;
     }
-    validate_block_file_refs(obj, block_type, index)?;
+    validate_block_file_refs(obj, block_type, &format!("study visual block {index}"))?;
     Ok(())
 }
 
@@ -656,139 +656,9 @@ fn check_open_narrative_value(value: &Value, block_index: usize) -> Result<(), S
     Ok(())
 }
 
-fn validate_block_file_refs(
-    obj: &Map<String, Value>,
-    block_type: &str,
-    index: usize,
-) -> Result<(), String> {
-    match block_type {
-        "FileRef" => require_file_id_field(obj, &format!("study visual block {index} FileRef")),
-        "ScreenshotCompare" => {
-            for side in ["before", "after"] {
-                let Some(side_obj) = obj.get(side).and_then(Value::as_object) else {
-                    return Err(format!(
-                        "study visual block {index} ScreenshotCompare.{side} must be an object"
-                    ));
-                };
-                require_file_id_field(
-                    side_obj,
-                    &format!("study visual block {index} ScreenshotCompare.{side}"),
-                )?;
-            }
-            Ok(())
-        }
-        "BeforeAfter" => {
-            for side in ["before", "after"] {
-                if let Some(side_obj) = obj.get(side).and_then(Value::as_object)
-                    && side_obj.get("kind").and_then(Value::as_str) == Some("screenshot")
-                {
-                    require_file_id_field(
-                        side_obj,
-                        &format!("study visual block {index} BeforeAfter.{side}"),
-                    )?;
-                }
-            }
-            Ok(())
-        }
-        _ => Ok(()),
-    }
-}
-
-fn require_file_id_field(obj: &Map<String, Value>, context: &str) -> Result<(), String> {
-    match obj.get("fileId").and_then(Value::as_str) {
-        Some(id) if is_valid_catalog_file_id(id) => Ok(()),
-        Some(id) => Err(format!("{context} has invalid fileId: {id}")),
-        None => Err(format!("{context} is missing string fileId")),
-    }
-}
-
-fn validate_file_ids(value: &Value) -> Result<(), String> {
-    match value {
-        Value::Array(items) => {
-            for item in items {
-                validate_file_ids(item)?;
-            }
-        }
-        Value::Object(map) => {
-            for (key, val) in map {
-                if key == "fileId" {
-                    let Some(id) = val.as_str() else {
-                        return Err("fileId must be a string".to_owned());
-                    };
-                    if !is_valid_catalog_file_id(id) {
-                        return Err(format!("invalid fileId: {id}"));
-                    }
-                } else {
-                    validate_file_ids(val)?;
-                }
-            }
-        }
-        _ => {}
-    }
-    Ok(())
-}
-
-fn is_valid_catalog_file_id(id: &str) -> bool {
-    if id.is_empty()
-        || id.len() > MAX_FILE_ID_CHARS
-        || id.contains("..")
-        || id.contains('/')
-        || id.contains('\\')
-    {
-        return false;
-    }
-    let lower = id.to_ascii_lowercase();
-    if lower.starts_with("http:")
-        || lower.starts_with("https:")
-        || lower.starts_with("data:")
-        || lower.starts_with("javascript:")
-        || lower.starts_with("file:")
-    {
-        return false;
-    }
-    let mut bytes = id.bytes();
-    bytes.next().is_some_and(|b| b.is_ascii_alphanumeric())
-        && bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'))
-}
-
-/// Measure `(max_object_depth, max_array_depth)` matching `mockup/src/questions/explainer.ts`.
-fn measure_nesting_depth(value: &Value) -> (usize, usize) {
-    match value {
-        Value::Object(map) => {
-            let (mut max_obj, mut max_arr) = (0_usize, 0_usize);
-            for child in map.values() {
-                let (o, a) = measure_nesting_depth(child);
-                max_obj = max_obj.max(o);
-                max_arr = max_arr.max(a);
-            }
-            (1 + max_obj, max_arr)
-        }
-        Value::Array(items) => {
-            let (mut max_obj, mut max_arr) = (0_usize, 0_usize);
-            for child in items {
-                let (o, a) = measure_nesting_depth(child);
-                max_obj = max_obj.max(o);
-                max_arr = max_arr.max(a);
-            }
-            (max_obj, 1 + max_arr)
-        }
-        _ => (0, 0),
-    }
-}
-
 /// Count logical visual nodes across all top-level blocks and their primary item collections.
 pub fn count_study_logical_nodes(blocks: &[Value]) -> usize {
-    blocks
-        .iter()
-        .map(|block| {
-            let nested: usize = LOGICAL_NODE_ARRAY_KEYS
-                .iter()
-                .filter_map(|key| block.get(*key).and_then(Value::as_array))
-                .map(Vec::len)
-                .sum();
-            1 + nested
-        })
-        .sum()
+    count_logical_nodes(blocks, LOGICAL_NODE_ARRAY_KEYS)
 }
 
 #[cfg(test)]

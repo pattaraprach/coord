@@ -6,6 +6,8 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
+use crate::constants::{is_terminal_task_state, normalize_task_state};
+
 /// Maximum permitted threshold window in minutes (one non-leap year).
 pub const MAX_THRESHOLD_MINUTES: i64 = 525_600;
 
@@ -579,7 +581,7 @@ fn evaluate_single_task(
     let history = build_history(prior, previous_at, task.state.as_str());
     let drafts = build_draft_clocks(task, prior, read_at);
     let reviews = build_review_clocks(task, prior, read_at);
-    let open = (!is_ended_state(task.state.as_str())).then(|| OpenTaskSnapshot {
+    let open = (!is_terminal_task_state(task.state.as_str())).then(|| OpenTaskSnapshot {
         title: task.title.clone(),
         who: task.who.clone(),
         missing_since: task.missing_since,
@@ -659,10 +661,7 @@ fn build_review_clocks(
     prior: Option<&TaskClock>,
     read_at: i64,
 ) -> BTreeMap<i64, ReviewClock> {
-    if matches!(
-        task.state.as_str(),
-        "waiting-owner" | "done" | "live" | "merged" | "parked" | "dropped"
-    ) {
+    if task.state == "waiting-owner" || is_terminal_task_state(task.state.as_str()) {
         return BTreeMap::new();
     }
     let mut reviews = BTreeMap::new();
@@ -720,7 +719,7 @@ fn collect_task_conditions(
         );
         return None;
     }
-    if is_ended_state(state) {
+    if is_terminal_task_state(state) {
         return None;
     }
 
@@ -736,7 +735,7 @@ fn evaluate_worker_and_holds(
     clock_since: i64,
     collector: &mut ConditionCollector<'_>,
 ) {
-    let state = task.state.as_str();
+    let state = normalize_task_state(task.state.as_str());
     if state == "building"
         && let Some(agent) = &task.agent
         && agent.status != "running"
@@ -1073,10 +1072,6 @@ fn parse_deadline_millis(raw: &str) -> Option<i64> {
     }
     let ms = eta.parse::<jiff::Timestamp>().ok()?.as_millisecond();
     (ms > 0).then_some(ms)
-}
-
-fn is_ended_state(state: &str) -> bool {
-    matches!(state, "merged" | "live" | "done" | "parked" | "dropped")
 }
 
 fn is_priority_key(key: &str) -> bool {

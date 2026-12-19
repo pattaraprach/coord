@@ -490,22 +490,21 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-function measureObjectDepth(value: unknown, current = 0, seen = new Set<object>()): number {
+function measureContainerDepth(value: unknown, current = 0, seen = new Set<object>()): number {
   if (value === null || typeof value !== "object") return current;
   if (seen.has(value)) return MAX_EXPLAINER_RAW_DEPTH + 1;
   if (current > MAX_EXPLAINER_RAW_DEPTH) return current;
   seen.add(value);
-  let max = current;
+  const nextDepth = current + 1;
+  let max = nextDepth;
   if (Array.isArray(value)) {
     for (const item of value) {
-      max = Math.max(max, measureObjectDepth(item, current, seen));
+      max = Math.max(max, measureContainerDepth(item, nextDepth, seen));
       if (max > MAX_EXPLAINER_RAW_DEPTH) break;
     }
   } else {
-    const nextDepth = current + 1;
-    max = nextDepth;
     for (const entry of Object.values(value)) {
-      max = Math.max(max, measureObjectDepth(entry, nextDepth, seen));
+      max = Math.max(max, measureContainerDepth(entry, nextDepth, seen));
       if (max > MAX_EXPLAINER_RAW_DEPTH) break;
     }
   }
@@ -620,7 +619,7 @@ export function parseExplainer(
     return { ok: false, error: "Explainer payload must be a JSON object.", bytes: 0 };
   }
 
-  const rawDepth = measureObjectDepth(raw);
+  const rawDepth = measureContainerDepth(raw);
   if (rawDepth > MAX_EXPLAINER_RAW_DEPTH) {
     return {
       ok: false,

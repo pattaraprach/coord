@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 
 use coord_domain::{
     BugHint, LiveStatus, LiveWorkerPhase, PrChecksState, PrPresence, RawStaffWorkerInput,
-    parse_touched_secs, parse_waiting_tsv,
+    is_terminal_task_state, normalize_task_state, parse_touched_secs, parse_waiting_tsv,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -36,12 +36,12 @@ use crate::{
     paseo::{LivePresenceSnapshot, staff_roster_key},
 };
 
-use super::legacy_import::normalize_unix_secs;
 pub use super::legacy_import::{
     LEGACY_IMPORT_ENV, MONITOR_STALE_LIMIT_SECS, MONITOR_STALE_SECS, MonitorSnapshotLoad,
     WORKER_FRESH_SECS, is_monitor_doc_fresh, is_monitor_scan_stale, is_worker_host_fresh,
     load_monitor_snapshot, monitor_candidate_paths, resolve_project,
 };
+use super::legacy_import::{normalize_unix_secs, sqlite_only as sqlite_only_mode};
 
 /// Minimum schema version containing `tracker_tasks` and `tracker_prs`.
 pub(crate) const MIN_TRACKER_SCHEMA_VERSION: i64 = 10;
@@ -618,6 +618,9 @@ async fn fetch_ledger_rows(conn: &mut SqliteConnection) -> Result<Vec<LedgerClai
 }
 
 fn pr_owners_tsv_path() -> Option<PathBuf> {
+    if sqlite_only_mode() {
+        return None;
+    }
     std::env::var("COORD_PR_OWNERS_TSV")
         .ok()
         .map(|val| val.trim().to_owned())
@@ -729,6 +732,9 @@ impl PrOwnerLookup {
 }
 
 fn waiting_tsv_path() -> Option<PathBuf> {
+    if sqlite_only_mode() {
+        return None;
+    }
     std::env::var("COORD_WAITING_TSV")
         .ok()
         .map(|val| val.trim().to_owned())
@@ -1611,7 +1617,7 @@ fn canonicalize_status(
     let lower = raw_status.trim().to_ascii_lowercase();
     match lower.as_str() {
         "running" | "initializing" | "working" | "active" => "running".to_owned(),
-        "idle" | "waiting" => match task_state.unwrap_or("") {
+        "idle" | "waiting" => match task_state.map_or("", normalize_task_state) {
             "waiting-owner" | "blocked" => "blocked".to_owned(),
             "live" | "done" | "completed" => "completed".to_owned(),
             _ => "idle".to_owned(),
@@ -2401,11 +2407,12 @@ fn insert_preferred_task<'a>(
 }
 
 fn task_activity_priority(state: &str) -> u8 {
-    match state.trim().to_ascii_lowercase().as_str() {
+    match normalize_task_state(state) {
         "building" | "review" | "waiting-owner" | "waiting" => 0,
         "planned" | "untriaged" => 1,
         "merged" => 2,
         "live" => 3,
+        s if is_terminal_task_state(s) => 4,
         _ => 4,
     }
 }

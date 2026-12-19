@@ -229,8 +229,11 @@ def handle_work(args: list[str]) -> list[str]:
     task_id, state, has_who = parse_work_set(args)
     if not task_id or not state:
         return []
+    state_norm = state.strip().lower()
+    if state_norm == "active":
+        state_norm = "building"
     out: list[str] = []
-    if state == "live":
+    if state_norm == "live":
         ans_msg = nudge_live_answers(task_id)
         if ans_msg:
             out.append(ans_msg)
@@ -238,7 +241,7 @@ def handle_work(args: list[str]) -> list[str]:
         if study_msg:
             out.append(study_msg)
         return out
-    if state == "building" and not has_who:
+    if state_norm == "building" and not has_who:
         who_msg = nudge_building_who(task_id)
         if who_msg:
             out.append(who_msg)

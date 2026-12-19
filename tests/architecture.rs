@@ -1,6 +1,12 @@
 //! Rust workspace constraints and project skill configuration.
+mod common;
+
 use serde_json::Value;
-use std::{fs, path::Path, process::Command};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
 
 fn allowed(package: &str, dependency: &str) -> bool {
     match package {
@@ -93,5 +99,44 @@ fn opencode_loads_both_rust_guides() {
                 .contains(&Value::String(file.clone()))
         );
         assert!(Path::new(&file).metadata().unwrap().len() > 0);
+    }
+}
+
+#[test]
+fn ratchet_domain_is_io_and_clock_free() {
+    const FORBIDDEN: &[&str] = &[
+        "std::fs",
+        "std::process",
+        "std::env",
+        "std::net",
+        "std::time::SystemTime",
+        "std::time::Instant",
+        "SystemTime::",
+        "Instant::",
+        "Timestamp::now",
+    ];
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let domain_src = root.join("crates/domain/src");
+    let mut rs_files = Vec::new();
+    common::collect_files(&domain_src, &["rs"], &mut rs_files);
+    assert!(
+        !rs_files.is_empty(),
+        "ratchet walker must scan crates/domain/src/ Rust files"
+    );
+
+    for path in rs_files {
+        let rel = path
+            .strip_prefix(&root)
+            .unwrap_or(&path)
+            .to_string_lossy()
+            .replace('\\', "/");
+        let raw = fs::read_to_string(&path).expect("read domain source");
+        let prod = common::strip_rust_cfg_test(&raw);
+        for banned in FORBIDDEN {
+            assert!(
+                !prod.contains(banned),
+                "crates/domain must stay pure (no stdlib I/O or wall-clock reads); found `{banned}` in `{rel}`"
+            );
+        }
     }
 }

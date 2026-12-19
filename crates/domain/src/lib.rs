@@ -16,6 +16,7 @@ mod passages;
 mod placement;
 mod staff_status;
 mod studies;
+mod visual_validation;
 mod workflow_automation;
 pub use answers::{
     AnswerFlag, AnswerRuleError, AnswerStage, MAX_ANSWER_NOTE_CHARS, MAX_ANSWERS_PER_BATCH,
@@ -130,6 +131,10 @@ pub use studies::{
     count_study_logical_nodes, validate_artifact_path, validate_finding_texts, validate_study_id,
     validate_study_recommendation, validate_study_summary, validate_study_title,
     validate_study_visual,
+};
+pub use visual_validation::{
+    MAX_CATALOG_FILE_ID_CHARS, MAX_CHOICE_KEY_CHARS, NestingDepth, count_logical_nodes,
+    is_explicit_choice_key, is_valid_catalog_file_id, measure_nesting_depth, validate_explainer,
 };
 pub use workflow_automation::{
     ALLOWED_PLAYBOOK_PROVIDERS, EnqueueDecision, EnqueueGateInput, GateCheck, LedgerTriageClass,

@@ -26,6 +26,9 @@ test("TERMINAL_TASK_STATES and isTerminalTaskState include parked and normalize 
 test("normalizeTaskState maps active to building while preserving canonical states", () => {
   assert.equal(normalizeTaskState("active"), "building");
   assert.equal(normalizeTaskState(" ACTIVE "), "building");
+  assert.equal(normalizeTaskState("Active"), "building");
+  assert.equal(normalizeTaskState("DONE"), "done");
+  assert.equal(normalizeTaskState("  Waiting-Owner "), "waiting-owner");
   assert.equal(normalizeTaskState("building"), "building");
   assert.equal(normalizeTaskState("waiting-owner"), "waiting-owner");
   assert.equal(normalizeTaskState(null), "");

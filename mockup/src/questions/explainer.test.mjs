@@ -327,6 +327,15 @@ describe("parseExplainer — per-block isolation & top-level fallback", () => {
     if (!oversized.ok) {
       assert.match(oversized.error, /24 KB/);
     }
+
+    const tooDeepArrays = parseExplainer({
+      schema: EXPLAINER_SCHEMA_VERSION,
+      blocks: [{ type: "SummaryCallout", extra: [[[[[[["too deep"]]]]]]] }],
+    });
+    assert.equal(tooDeepArrays.ok, false);
+    if (!tooDeepArrays.ok) {
+      assert.match(tooDeepArrays.error, /nesting depth/i);
+    }
   });
 });
 
@@ -336,6 +345,8 @@ describe("parseExplainer — strict fileId safety bounds", () => {
       "https://evil.example/image.png",
       "http://localhost:8080/x.png",
       "data:image/svg+xml;base64,PHN2Zz4=",
+      "file:///etc/passwd",
+      "file:secret.png",
       "../etc/passwd",
       "dir/file.png",
       "safe..traversal",

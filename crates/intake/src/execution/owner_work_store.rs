@@ -11,7 +11,7 @@ use coord_domain::{
     PendingLaunchRecord, WaitTargetStatus, WorkerPresence, check_dropped_owner_work,
     check_pending_launches, evaluate_wait_target_status, has_external_sandbox_worker,
     is_terminal_task_state, is_valid_work_id, match_live_worker, match_open_owner_question,
-    parse_iso_utc_millis,
+    normalize_task_state, parse_iso_utc_millis,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -676,20 +676,20 @@ fn build_watch_input(row: &SqliteRow, ctx: &WatchContext<'_>) -> Option<WatchCan
     if is_terminal_task_state(&state) {
         return None;
     }
-    let state_lower = state.trim().to_ascii_lowercase();
+    let state_norm = normalize_task_state(&state);
     let self_id = task_id.trim().to_ascii_uppercase();
     let title: String = row.get("title");
     let who: String = row.get("who");
     let waits: String = row.get("waits");
     let touched: String = row.get("touched");
-    let is_waiting_owner = state_lower == "waiting-owner";
+    let is_waiting_owner = state_norm == "waiting-owner";
 
     let waits_refs = extract_wait_refs(&waits);
-    let unblocked = WAITING_STATES.contains(&state_lower.as_str())
+    let unblocked = WAITING_STATES.contains(&state_norm)
         && !waits_refs.is_empty()
         && waits_refs.iter().all(|r| ctx.is_closed_ref(r));
     let watched = ctx.linked_task_ids.contains(&task_id)
-        || ACTIVE_CLAIM_STATES.contains(&state_lower.as_str())
+        || ACTIVE_CLAIM_STATES.contains(&state_norm)
         || unblocked;
     if !watched {
         return None;
@@ -757,7 +757,7 @@ fn build_watch_input(row: &SqliteRow, ctx: &WatchContext<'_>) -> Option<WatchCan
     );
 
     let reason_prefix = reason_prefix(
-        &state_lower,
+        state_norm,
         failed_latest,
         owner_question,
         unblocked.then_some(waits_refs.as_slice()),

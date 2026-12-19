@@ -5,6 +5,8 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
+use crate::constants::is_ci_failed;
+
 /// Default GitHub open PR fetch cap; reaching this count refuses partial sync.
 pub const DEFAULT_OPEN_PR_LIMIT: usize = 500;
 
@@ -347,12 +349,10 @@ pub fn select_rollup_required_check(checks: &[(&str, &str)]) -> String {
         .filter(|&state| state != "skipped" && state != "cancelled")
         .collect();
     if has_cancelled
-        && let Some(&failing) = decisive.iter().rev().find(|&&state| {
-            matches!(
-                state,
-                "failure" | "error" | "timed_out" | "action_required" | "startup_failure"
-            )
-        })
+        && let Some(&failing) = decisive
+            .iter()
+            .rev()
+            .find(|&&state| is_ci_failed(state) || state == "error")
     {
         return failing.to_owned();
     }

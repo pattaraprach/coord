@@ -1,8 +1,8 @@
 //! Integration tests for the Scheduled Owner Summary Page store and query engine.
 
 use coord_intake::{
-    DEFAULT_PROJECT, OWNER_SUMMARY_SCHEMA_VERSION, SummaryReadState, get_calendar_month,
-    get_day_briefings, publish_summary, record_missed_slot, search_briefings, set_summary_read,
+    OWNER_SUMMARY_SCHEMA_VERSION, SummaryReadState, get_calendar_month, get_day_briefings,
+    publish_summary, record_missed_slot, resolve_project, search_briefings, set_summary_read,
 };
 use serde_json::{Value, json};
 use tempfile::tempdir;
@@ -148,9 +148,10 @@ async fn day_view_and_calendar_cover_published_missed_pending_and_empty() {
     let db = dir.path().join("coord.sqlite");
     let db_str = db.to_str().unwrap();
 
+    let default_project = resolve_project(None);
     let pub_val = seed_multi_day_history(db_str).await;
     assert_eq!(pub_val["edition_id"], "2026-04-17-0600");
-    assert_eq!(pub_val["project"], DEFAULT_PROJECT);
+    assert_eq!(pub_val["project"], default_project);
     assert_eq!(pub_val["shipped"], true);
     assert_eq!(
         pub_val["edition"]["schema_version"],
@@ -159,7 +160,7 @@ async fn day_view_and_calendar_cover_published_missed_pending_and_empty() {
 
     let today = parse_reply(&get_day_briefings(db_str, None, None, NOW_2026_04_17_0930_BKK).await);
     assert_eq!(today["schema_version"], OWNER_SUMMARY_SCHEMA_VERSION);
-    assert_eq!(today["project"], DEFAULT_PROJECT);
+    assert_eq!(today["project"], default_project);
     assert_eq!(today["today_date"], "2026-04-17");
     assert_eq!(today["date"], "2026-04-17");
     assert_eq!(today["latest_date"], "2026-04-17");

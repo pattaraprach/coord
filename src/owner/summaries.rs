@@ -7,6 +7,7 @@
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use coord_intake::resolve_project;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -114,21 +115,6 @@ pub(crate) async fn handle_mark_read(db_path: &str, data: &Value, now_secs: i64)
     let state = coord_intake::SummaryReadState::from(read_flag);
     let reply = coord_intake::set_summary_read(db_path, edition_id, state, now_secs).await;
     reply_to_summary_response(&reply)
-}
-
-fn resolve_project(explicit: Option<&str>) -> String {
-    if let Some(trimmed) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
-        return trimmed.to_owned();
-    }
-    for var in ["COORD_TRACKER_REPO", "COORD_REPO"] {
-        if let Ok(raw) = std::env::var(var) {
-            let trimmed = raw.trim();
-            if !trimmed.is_empty() {
-                return trimmed.to_owned();
-            }
-        }
-    }
-    coord_intake::DEFAULT_PROJECT.to_owned()
 }
 
 fn reply_to_summary_response(reply: &coord_intake::Reply) -> Response {

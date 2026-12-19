@@ -30,7 +30,7 @@ use super::{
 };
 
 /// Default repository project key when migrating legacy `~/.rsh-coord/*.db` files.
-pub const DEFAULT_PROJECT: &str = "royalsilkholidays/rsh-erp";
+pub(crate) const DEFAULT_PROJECT: &str = "royalsilkholidays/rsh-erp";
 
 /// Environment flag that makes `coord.sqlite` the only store. When it is `1`, nothing reads
 /// or imports the legacy `~/.rsh-coord/*.db` files or the `<db>.answers.sqlite` and
@@ -56,7 +56,7 @@ const NATIVE_TABLES_SCHEMA_VERSION: i64 = 10;
 
 /// Resolve the active repository project slug (`owner/repo`).
 ///
-/// Precedence: non-empty `explicit` -> `COORD_TRACKER_REPO` -> `COORD_REPO` -> [`DEFAULT_PROJECT`].
+/// Precedence: non-empty `explicit` -> `COORD_TRACKER_REPO` -> `COORD_REPO` -> `DEFAULT_PROJECT`.
 #[must_use]
 pub fn resolve_project(explicit: Option<&str>) -> String {
     if let Some(val) = explicit.map(str::trim).filter(|s| !s.is_empty()) {

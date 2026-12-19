@@ -13,12 +13,14 @@ use std::path::Path;
 
 use coord_domain::{FetchedClosedPr, FetchedOpenPr};
 use coord_intake::{
-    CommitInclusion, DEFAULT_PROJECT, GitHubClient, LEGACY_IMPORT_ENV, LegacySyncMode,
-    SQLITE_ONLY_ENV, WatchConfig, WatchMode, administer, dropped_work_check, feedback,
+    CommitInclusion, GitHubClient, LEGACY_IMPORT_ENV, LegacySyncMode, SQLITE_ONLY_ENV, WatchConfig,
+    WatchMode, administer, dropped_work_check, feedback,
     ledger_bus::{self, LedgerAddInput, PrOwnerInput},
     resolve_project, run_watch_cycle_with_client, staff_copy_list, staff_copy_set, staff_status,
     work_cli, worker_roster,
 };
+
+const TEST_DEFAULT_PROJECT: &str = "royalsilkholidays/rsh-erp";
 use serde_json::{Value, json};
 use sqlx::Connection as _;
 use tempfile::tempdir;
@@ -115,7 +117,7 @@ async fn resolve_project_env_precedence_applies_across_tracker_roster_and_staff_
     env.remove("COORD_PR_OWNERS_TSV");
     env.remove("COORD_WAITING_TSV");
 
-    assert_eq!(resolve_project(None), DEFAULT_PROJECT);
+    assert_eq!(resolve_project(None), TEST_DEFAULT_PROJECT);
     assert_eq!(resolve_project(Some("custom/explicit")), "custom/explicit");
 
     env.set("COORD_REPO", "fallback/repo");
@@ -226,7 +228,7 @@ async fn worker_roster_does_not_silently_truncate_past_200_tasks() {
         db,
         &json!({
             "kind": "sync_workboard",
-            "project": DEFAULT_PROJECT,
+            "project": TEST_DEFAULT_PROJECT,
             "attempt_at": (now - 5) * 1_000,
             "completed_at": now * 1_000,
             "tasks": tasks,
@@ -280,7 +282,7 @@ async fn seed_workboard_and_stale_home_tsvs(db: &str, fake_home: &Path, now: i64
         db,
         &json!({
             "kind": "sync_workboard",
-            "project": DEFAULT_PROJECT,
+            "project": TEST_DEFAULT_PROJECT,
             "attempt_at": (now - 10) * 1_000,
             "completed_at": now * 1_000,
             "tasks": [
@@ -476,8 +478,11 @@ async fn sqlite_only_pr_owners_and_ledger_entries_drive_roster_staff_workflow_an
     assert_eq!(fleet["liveness"], "live");
     assert_eq!(fleet["hosts"].as_array().unwrap().len(), 1);
 
-    let mut watch_cfg =
-        WatchConfig::new(db.to_owned(), DEFAULT_PROJECT.to_owned(), WatchMode::Once);
+    let mut watch_cfg = WatchConfig::new(
+        db.to_owned(),
+        TEST_DEFAULT_PROJECT.to_owned(),
+        WatchMode::Once,
+    );
     watch_cfg.waiting_tsv_path = None;
     let watch_now = i64::try_from(
         std::time::SystemTime::now()
@@ -558,7 +563,11 @@ async fn sqlite_only_default_never_resurrects_stale_sidecar_or_legacy_dbs() {
     .await;
     assert!(pub_sidecar.succeeded(), "{}", pub_sidecar.json());
 
-    let watch_cfg = WatchConfig::new(db.to_owned(), DEFAULT_PROJECT.to_owned(), WatchMode::Once);
+    let watch_cfg = WatchConfig::new(
+        db.to_owned(),
+        TEST_DEFAULT_PROJECT.to_owned(),
+        WatchMode::Once,
+    );
     let report = run_watch_cycle_with_client(&watch_cfg, 1, now + 10, &EmptyGitHub)
         .await
         .expect("watch cycle");

@@ -11,7 +11,7 @@ DB="${COORD_DB:-/var/lib/coord/coord.sqlite}"
 
 EXPLICIT_BIN="${COORD_BIN:-}"
 BIN="$EXPLICIT_BIN"
-if [ -z "$BIN" ] && [ -z "${COORD_NOW_UTC:-}" ] && [ -z "${COORD_BRIEFING_SLOTS:-}" ]; then
+if [ -z "$BIN" ] && [ -z "${COORD_BRIEFING_SLOTS:-}" ]; then
   BIN="$(command -v coord 2>/dev/null || true)"
   if [ -z "$BIN" ] && [ -x /opt/coord/coord ]; then
     BIN="/opt/coord/coord"
@@ -20,8 +20,23 @@ fi
 
 if [ -n "$BIN" ] && [ -x "$BIN" ]; then
   NOW_ARGS=()
-  if [ -n "${COORD_NOW_UTC:-}" ] && [[ "${COORD_NOW_UTC}" =~ ^[0-9]+$ ]]; then
-    NOW_ARGS=(--now "$COORD_NOW_UTC")
+  if [ -n "${COORD_NOW_UTC:-}" ]; then
+    if [[ "${COORD_NOW_UTC}" =~ ^[0-9]+$ ]]; then
+      NOW_ARGS=(--now "$COORD_NOW_UTC")
+    elif command -v python3 >/dev/null 2>&1; then
+      NOW_EPOCH="$(python3 -c '
+import datetime, sys
+raw = sys.argv[1].strip()
+iso = raw[:-1] + "+00:00" if raw.endswith("Z") else raw
+dt = datetime.datetime.fromisoformat(iso)
+if dt.tzinfo is None:
+    dt = dt.replace(tzinfo=datetime.timezone.utc)
+print(int(dt.timestamp()))
+' "$COORD_NOW_UTC" 2>/dev/null || true)"
+      if [[ "$NOW_EPOCH" =~ ^[0-9]+$ ]]; then
+        NOW_ARGS=(--now "$NOW_EPOCH")
+      fi
+    fi
   fi
   if "$BIN" "$DB" boot-packet --compact --hook-json "${NOW_ARGS[@]}" 2>/dev/null; then
     exit 0

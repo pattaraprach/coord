@@ -17,7 +17,7 @@ use crate::{
     error::{AppError, CommandReply},
 };
 
-use super::legacy_import::DEFAULT_PROJECT;
+use super::legacy_import::resolve_project;
 
 /// Schema version tag emitted by owner summary payloads and read responses.
 pub const OWNER_SUMMARY_SCHEMA_VERSION: &str = "coord.owner_summary.v1";
@@ -1124,13 +1124,14 @@ async fn set_summary_read_inner(
 }
 
 fn normalize_project(raw: Option<&str>) -> String {
+    let default_project = resolve_project(None);
     let Some(trimmed) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
-        return DEFAULT_PROJECT.to_owned();
+        return default_project;
     };
-    if let Some((_, short_default)) = DEFAULT_PROJECT.rsplit_once('/')
+    if let Some((_, short_default)) = default_project.rsplit_once('/')
         && trimmed.eq_ignore_ascii_case(short_default)
     {
-        return DEFAULT_PROJECT.to_owned();
+        return default_project;
     }
     trimmed.to_owned()
 }
@@ -1435,13 +1436,13 @@ mod tests {
 
     #[test]
     fn normalize_project_maps_short_default_to_full_repo() {
-        assert_eq!(normalize_project(None), DEFAULT_PROJECT);
-        assert_eq!(normalize_project(Some("")), DEFAULT_PROJECT);
-        assert_eq!(normalize_project(Some("rsh-erp")), DEFAULT_PROJECT);
-        assert_eq!(
-            normalize_project(Some("royalsilkholidays/rsh-erp")),
-            DEFAULT_PROJECT
-        );
+        let default_project = resolve_project(None);
+        assert_eq!(normalize_project(None), default_project);
+        assert_eq!(normalize_project(Some("")), default_project);
+        if let Some((_, short)) = default_project.rsplit_once('/') {
+            assert_eq!(normalize_project(Some(short)), default_project);
+        }
+        assert_eq!(normalize_project(Some(&default_project)), default_project);
         assert_eq!(normalize_project(Some("acme/other")), "acme/other");
     }
 }

@@ -886,11 +886,8 @@ impl Monitor {
             }
             "gh_deployed" => {
                 let Parameters(deployed): Parameters<Deployed> = call.args()?;
-                let repo = deployed
-                    .repo
-                    .as_deref()
-                    .unwrap_or(coord_intake::DEFAULT_PROJECT);
-                output(&coord_intake::gh_deployed(&self.path, repo, &deployed.sha, clock()?).await)
+                let repo = coord_intake::resolve_project(deployed.repo.as_deref());
+                output(&coord_intake::gh_deployed(&self.path, &repo, &deployed.sha, clock()?).await)
             }
             "feedback_write" => {
                 let Parameters(RequiredArgs { args }) = call.args()?;

@@ -8,7 +8,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use coord_intake::{
-    LivePresenceSnapshot, resolve_project,
+    BRIEFING_SLOTS, BRIEFING_TZ_OFFSET_SECS, LivePresenceSnapshot, WorkKind, classify_work_kind,
+    is_ci_failed, is_terminal_task_state, normalize_task_state, resolve_project,
     worker_roster::{
         self, MONITOR_STALE_SECS, MonitorSnapshotLoad, ResolvedWorker, ResolvedWorkerRoster,
         is_monitor_scan_stale, is_worker_host_fresh, load_monitor_snapshot,
@@ -19,8 +20,6 @@ use serde_json::{Map, Value, json};
 
 const HOUR_MS: i64 = 3_600_000;
 const DAY_MS: i64 = 24 * HOUR_MS;
-const BANGKOK_OFFSET_MS: i64 = 7 * HOUR_MS;
-const BRIEFING_HOURS: [i64; 3] = [6, 12, 21];
 const RECENT_BRIEFINGS_LIMIT: usize = 8;
 const CI_HISTORY_WINDOW_SECS: i64 = 35 * 60;
 const DISPLAY_TITLE_LIMIT: usize = 80;
@@ -187,13 +186,14 @@ async fn load_briefing(db_path: &str, now_secs: i64) -> LoadedBriefing {
         .flatten()
         .and_then(|doc| doc.get("tasks").and_then(Value::as_array).cloned());
 
+    let briefing_hours: Vec<u8> = BRIEFING_SLOTS.iter().map(|slot| slot.hour).collect();
     let Some(raw_tasks) = parsed_tasks else {
         return LoadedBriefing {
             value: json!({
                 "tasks": [],
                 "history": history,
                 "freshness": freshness_json,
-                "hours": BRIEFING_HOURS,
+                "hours": briefing_hours,
                 "next": next_slot,
                 "latest": Value::Null,
                 "modified": Value::Null,
@@ -218,7 +218,7 @@ async fn load_briefing(db_path: &str, now_secs: i64) -> LoadedBriefing {
             "tasks": tasks,
             "history": history,
             "freshness": freshness_json,
-            "hours": BRIEFING_HOURS,
+            "hours": briefing_hours,
             "next": next_slot,
             "latest": latest,
             "modified": modified,
@@ -419,7 +419,7 @@ fn classify_pr_state(
     if merge == "DIRTY" {
         return "conflict".to_owned();
     }
-    if is_failed_ci(checks) {
+    if is_ci_failed(checks) {
         return "failed checks".to_owned();
     }
     if draft == DraftStatus::Draft {
@@ -435,21 +435,21 @@ fn classify_pr_state(
     }
 }
 
-fn is_failed_ci(checks: &str) -> bool {
-    matches!(
-        checks,
-        "failure" | "timed_out" | "action_required" | "startup_failure"
-    )
-}
-
 fn classify_pr_kind(title: &str, branch: &str) -> (&'static str, &'static str) {
     if let Some((kind, _)) = parse_explicit_prefix(title) {
         return (kind, "Title");
     }
-    if let Some((prefix, _)) = branch.split_once('/')
-        && let Some(kind) = kind_from_label(prefix)
-    {
-        return (kind, "Branch");
+    if let Some((prefix, _)) = branch.split_once('/') {
+        if prefix.trim().eq_ignore_ascii_case("ci") {
+            return ("CI", "Branch");
+        }
+        let branch_label = prefix.rsplit_once('-').map_or(prefix, |(_, suffix)| suffix);
+        if is_recognized_prefix(prefix) || is_recognized_prefix(branch_label) {
+            return (
+                work_kind_owner_label(classify_work_kind("", Some(branch))),
+                "Branch",
+            );
+        }
     }
     ("Other", "Fallback")
 }
@@ -496,15 +496,54 @@ fn parse_explicit_prefix(text: &str) -> Option<(&'static str, &str)> {
     Some((kind_from_label(prefix)?, rest))
 }
 
-fn kind_from_label(raw: &str) -> Option<&'static str> {
-    match raw.to_ascii_lowercase().as_str() {
-        "fix" | "bug" => Some("Bug"),
-        "feat" | "feature" => Some("Feature"),
-        "ci" => Some("CI"),
-        "chore" | "maintenance" | "refactor" | "docs" | "perf" | "performance" | "test"
-        | "testing" => Some("Maintenance"),
-        _ => None,
+fn is_recognized_prefix(raw: &str) -> bool {
+    matches!(
+        raw.trim().to_ascii_lowercase().as_str(),
+        "fix"
+            | "bug"
+            | "bugfix"
+            | "hotfix"
+            | "feat"
+            | "feature"
+            | "ci"
+            | "chore"
+            | "maintenance"
+            | "refactor"
+            | "docs"
+            | "doc"
+            | "perf"
+            | "performance"
+            | "test"
+            | "tests"
+            | "testing"
+            | "build"
+            | "style"
+            | "deps"
+            | "cleanup"
+    )
+}
+
+fn work_kind_owner_label(kind: WorkKind) -> &'static str {
+    match kind {
+        WorkKind::BugFix => "Bug",
+        WorkKind::Feature => "Feature",
+        WorkKind::Chore => "Maintenance",
+        _ => "Other",
     }
+}
+
+fn kind_from_label(raw: &str) -> Option<&'static str> {
+    let trimmed = raw.trim();
+    if trimmed.eq_ignore_ascii_case("ci") {
+        return Some("CI");
+    }
+    if !is_recognized_prefix(trimmed) {
+        return None;
+    }
+    Some(work_kind_owner_label(classify_work_kind(
+        &format!("{trimmed}: x"),
+        None,
+    )))
 }
 
 fn short_title(text: &str) -> String {
@@ -546,24 +585,22 @@ fn summarize_latest(tasks: &[Value], read_at_ms: i64, modified_ms: i64) -> Value
                 }
             }
         }
-        if state == "dropped" {
+        let norm_state = normalize_task_state(&state);
+        if norm_state == "dropped" {
             dropped.push(json!({ "id": id, "title": title, "note": Value::Null }));
         }
-        if matches!(state.as_str(), "waiting-owner" | "untriaged") || task_has_blocker {
+        if matches!(norm_state, "waiting-owner" | "untriaged") || task_has_blocker {
             needs_attention.push(Value::String(id.clone()));
         }
-        if !matches!(
-            state.as_str(),
-            "merged" | "live" | "dropped" | "done" | "parked"
-        ) {
-            *counts.entry(state.clone()).or_insert(0) += 1;
+        if !is_terminal_task_state(norm_state) {
+            *counts.entry(norm_state.to_owned()).or_insert(0) += 1;
             next_steps.push(json!({
                 "id": id,
                 "title": title,
                 "next": str_field(task, "next", ""),
                 "who": str_field(task, "who", ""),
                 "waits": str_field(task, "waits", ""),
-                "state": state,
+                "state": norm_state,
                 "quiet": false
             }));
         }
@@ -684,24 +721,25 @@ fn normalize_history_entry(row: &Value) -> Value {
 }
 
 fn next_briefing_slot_ms(now_ms: i64) -> i64 {
-    let bangkok_ms = now_ms.saturating_add(BANGKOK_OFFSET_MS);
+    let offset_ms = BRIEFING_TZ_OFFSET_SECS.saturating_mul(1_000);
+    let bangkok_ms = now_ms.saturating_add(offset_ms);
     let day_start_utc = bangkok_ms
         .div_euclid(DAY_MS)
         .saturating_mul(DAY_MS)
-        .saturating_sub(BANGKOK_OFFSET_MS);
-    let candidates = [
-        BRIEFING_HOURS[0],
-        BRIEFING_HOURS[1],
-        BRIEFING_HOURS[2],
-        BRIEFING_HOURS[0] + 24,
-    ];
-    for hour in candidates {
-        let slot = day_start_utc.saturating_add(hour.saturating_mul(HOUR_MS));
-        if slot > now_ms {
-            return slot;
+        .saturating_sub(offset_ms);
+    for slot in BRIEFING_SLOTS {
+        let slot_ms =
+            day_start_utc.saturating_add(i64::from(slot.minutes_of_day()).saturating_mul(60_000));
+        if slot_ms > now_ms {
+            return slot_ms;
         }
     }
-    day_start_utc.saturating_add((BRIEFING_HOURS[0] + 24).saturating_mul(HOUR_MS))
+    let first_minutes = BRIEFING_SLOTS
+        .first()
+        .map_or(0, |slot| i64::from(slot.minutes_of_day()));
+    day_start_utc
+        .saturating_add(DAY_MS)
+        .saturating_add(first_minutes.saturating_mul(60_000))
 }
 
 fn parse_continuity_view(reply: &coord_intake::Reply) -> Option<Value> {
@@ -1495,7 +1533,13 @@ mod tests {
 
     #[test]
     fn failed_ci_conclusions_classify_as_failed_checks_and_blockers() {
-        for conclusion in ["failure", "timed_out", "action_required", "startup_failure"] {
+        for conclusion in [
+            "failure",
+            "timed_out",
+            "cancelled",
+            "action_required",
+            "startup_failure",
+        ] {
             let state =
                 classify_pr_state("open", DraftStatus::Ready, "CLEAN", conclusion, "main", "");
             assert_eq!(

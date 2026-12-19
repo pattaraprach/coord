@@ -14,7 +14,9 @@ mod error;
 mod evidence;
 mod execution;
 pub use coord_domain::{
-    HandoffPhase, HandoffTrigger, ProfileStatus, SessionHealth, StudyHtmlTheme,
+    BRIEFING_SLOTS, BRIEFING_TZ_OFFSET_SECS, HandoffPhase, HandoffTrigger, ProfileStatus,
+    SessionHealth, StudyHtmlTheme, WorkKind, classify_work_kind, is_ci_failed,
+    is_terminal_task_state, normalize_task_state,
 };
 pub use execution::boot_packet;
 pub use execution::ci_journey;
@@ -63,8 +65,8 @@ pub use execution::{
     is_actionable_for_main, read_ledger_relay_status, relay_message_id,
 };
 pub use execution::{
-    BudgetReadingInput, CommitInclusion, Coordinator, DEFAULT_PROJECT, FleetObserverConfig,
-    GhCliClient, GitHubClient, ImportSources, JourneyEntryInput, LedgerImportMode, LegacyDbPaths,
+    BudgetReadingInput, CommitInclusion, Coordinator, FleetObserverConfig, GhCliClient,
+    GitHubClient, ImportSources, JourneyEntryInput, LedgerImportMode, LegacyDbPaths,
     LegacySyncMode, OWNER_SUMMARY_SCHEMA_VERSION, ReferencePrRow, ReferenceQuestionRow,
     ReferenceRows, ReferenceTaskRow, ReleaseHistoryEntry, SQLITE_ONLY_ENV, SummaryReadState,
     WatchConfig, WatchMode, add_journey_entry, administer, backup_database, check_brief,

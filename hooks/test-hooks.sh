@@ -596,6 +596,15 @@ assert_json_ctx "COORD_BIN forwards numeric COORD_NOW_UTC via --now" "SessionSta
 COORD_DB="$DB" PATH="$MOCK_COORD_DIR:$PATH" COORD_NOW_UTC="" COORD_BRIEFING_SLOTS="" run_hook "$REGROUND" '{"hook_event_name":"SessionStart"}'
 assert_json_ctx "PATH coord delegates to boot-packet when no test clock overrides" "SessionStart" "MOCK_BOOT_PACKET db=$DB sub=boot-packet args=--compact --hook-json" "" 40
 
+COORD_DB="$DB" PATH="$MOCK_COORD_DIR:$PATH" COORD_NOW_UTC="1776216000" COORD_BRIEFING_SLOTS="" run_hook "$REGROUND" '{"hook_event_name":"SessionStart"}'
+assert_json_ctx "PATH coord delegates to boot-packet with numeric COORD_NOW_UTC" "SessionStart" "MOCK_BOOT_PACKET db=$DB sub=boot-packet args=--compact --hook-json --now 1776216000" "" 40
+
+COORD_DB="$DB" PATH="$MOCK_COORD_DIR:$PATH" COORD_NOW_UTC="2026-04-15T06:00:00Z" COORD_BRIEFING_SLOTS="" run_hook "$REGROUND" '{"hook_event_name":"SessionStart"}'
+assert_json_ctx "PATH coord delegates to boot-packet with ISO COORD_NOW_UTC converted to epoch" "SessionStart" "MOCK_BOOT_PACKET db=$DB sub=boot-packet args=--compact --hook-json --now 1776232800" "" 40
+
+COORD_DB="$DB" PATH="$MOCK_COORD_DIR:$PATH" COORD_NOW_UTC="2026-04-15T06:00:00Z" COORD_BRIEFING_SLOTS="06:00,10:00,15:00" run_hook "$REGROUND" '{"hook_event_name":"SessionStart"}'
+assert_json_ctx "COORD_BRIEFING_SLOTS override still falls back to Python projection" "SessionStart" "missing today: 10:00" "MOCK_BOOT_PACKET" 80
+
 COORD_DB="$DB" COORD_BIN="$FAIL_COORD" run_hook "$REGROUND" '{"hook_event_name":"SessionStart"}'
 assert_silent_pass "failing explicit COORD_BIN fails open silently"
 
@@ -915,6 +924,9 @@ assert_silent_pass "Trigger b) gh-deployed silent on missing DB (fail-open)"
 # Trigger c): work set --state building without --who
 COORD_DB="$DB" run_hook "$POST_NUDGE" "$(bash_post_payload 'coord work set W200 --state building')"
 assert_json_ctx "Trigger c) Bash building without --who (DB empty who)" "PostToolUse" "Set --who <worker> on W200" "" 40
+
+COORD_DB="$DB" run_hook "$POST_NUDGE" "$(bash_post_payload 'coord work set W200 --state active')"
+assert_json_ctx "Trigger c) Bash legacy active normalizes to building without --who" "PostToolUse" "Set --who <worker> on W200" "" 40
 
 COORD_DB="$DB" run_hook "$POST_NUDGE" '{"tool_name":"mcp__coord__coord_write","tool_input":{"workflow":"work","input":{"args":["set","W200","--state","building"]}}}'
 assert_json_ctx "Trigger c) MCP building without --who (DB empty who)" "PostToolUse" "Set --who <worker> on W200" "" 40

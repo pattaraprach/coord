@@ -8,12 +8,11 @@ use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
 use coord_domain::{
-    EXPLAINER_BLOCK_TYPES, EXPLAINER_MAX_BLOCKS, EXPLAINER_MAX_BYTES, EXPLAINER_MAX_DEPTH,
-    EXPLAINER_MAX_NODES, EXPLAINER_MIN_BLOCKS, EXPLAINER_SCHEMA_VERSION,
-    MAX_UNSTRUCTURED_BODY_CHARS, validate_owner_approval_paths_with_codeowners,
+    EXPLAINER_MAX_BYTES, MAX_CHOICE_KEY_CHARS, MAX_UNSTRUCTURED_BODY_CHARS, is_explicit_choice_key,
+    validate_explainer as validate_domain_explainer, validate_owner_approval_paths_with_codeowners,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use sqlx::{Row, SqliteConnection};
 
 use crate::{
@@ -26,16 +25,10 @@ use super::owner_work_store::{self, OqListFilter};
 
 /// The owner board renders a trade-off line in at most this many characters.
 const MAX_TRADEOFF_CHARS: usize = 195;
-/// Generated choice keys stay short enough to read in an answer receipt.
-const MAX_KEY_CHARS: usize = 32;
 /// Maximum raw UTF-8 byte size read when discovering `.github/CODEOWNERS` (256 KiB).
 const MAX_CODEOWNERS_BYTES: usize = 262_144;
 /// Minimum `PRAGMA user_version` that includes `owner_questions.explainer_json`.
 const MIN_EXPLAINER_SCHEMA_VERSION: i64 = 22;
-/// Maximum byte length of a validated Coord catalog `fileId`.
-const MAX_FILE_ID_CHARS: usize = 64;
-/// Canonical choice key reserved for an owner-written manual reply.
-const MANUAL_CHOICE_KEY: &str = "manual";
 
 const ADD_USAGE: &str = "oq add REF TITLE [--task W####] [--prs N,...] [--body TEXT] [--kind q|later] \
      [--choice \"[key:]Label[|detail]\"]... [--choices-json JSON] [--rec KEY --why TEXT] \
@@ -256,7 +249,8 @@ impl Question {
             }
         }
         if !self.explainer_json.trim().is_empty() {
-            self.explainer_json = validate_explainer(&self.explainer_json, &self.choices)?;
+            self.explainer_json =
+                validate_explainer_for_choices(&self.explainer_json, &self.choices)?;
         }
         if self.kind == QuestionKind::Decide && self.explainer_json.trim().is_empty() {
             let len = self.body.trim().chars().count();
@@ -616,7 +610,7 @@ fn parse_choice_text(raw: &str) -> Result<Choice, AppError> {
     let head = parts.next().unwrap_or_default();
     let rest: Vec<&str> = parts.collect();
     let (key, label) = match head.split_once(':') {
-        Some((key, label)) if is_explicit_key(key.trim()) => (key.trim(), label.trim()),
+        Some((key, label)) if is_explicit_choice_key(key.trim()) => (key.trim(), label.trim()),
         _ => ("", head),
     };
     let (detail, benefit, cost) = match rest.as_slice() {
@@ -711,11 +705,11 @@ fn build_choice(
     let key = key.trim();
     let key = if key.is_empty() {
         slug(label)
-    } else if is_explicit_key(key) {
+    } else if is_explicit_choice_key(key) {
         key.to_owned()
     } else {
         return Err(AppError::Invalid(format!(
-            "choice key {key}: use lowercase letters, digits, - or _ (at most {MAX_KEY_CHARS})"
+            "choice key {key}: use lowercase letters, digits, - or _ (at most {MAX_CHOICE_KEY_CHARS})"
         )));
     };
     for (name, text) in [("benefit", benefit), ("cost", cost)] {
@@ -739,15 +733,6 @@ fn build_choice(
     })
 }
 
-fn is_explicit_key(raw: &str) -> bool {
-    let mut bytes = raw.bytes();
-    bytes
-        .next()
-        .is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
-        && raw.len() <= MAX_KEY_CHARS
-        && bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
-}
-
 /// Derive a key from a label: lowercase ASCII words joined by `-`.
 fn slug(label: &str) -> String {
     let mut out = String::new();
@@ -755,7 +740,7 @@ fn slug(label: &str) -> String {
         .split(|c: char| !c.is_ascii_alphanumeric())
         .filter(|w| !w.is_empty())
     {
-        if out.len() + word.len() + 1 > MAX_KEY_CHARS {
+        if out.len() + word.len() + 1 > MAX_CHOICE_KEY_CHARS {
             break;
         }
         if !out.is_empty() {
@@ -824,231 +809,10 @@ fn load_explainer_arg(raw: &str) -> Result<String, AppError> {
     Ok(loaded)
 }
 
-/// Validate a `coord.question_explainer.v1` payload and return its canonical compacted JSON.
-fn validate_explainer(raw: &str, choices: &[Choice]) -> Result<String, AppError> {
-    if raw.len() > EXPLAINER_MAX_BYTES {
-        return Err(AppError::Invalid(format!(
-            "--explainer-json exceeds {EXPLAINER_MAX_BYTES} bytes"
-        )));
-    }
-    let value: Value = serde_json::from_str(raw)
-        .map_err(|err| AppError::Invalid(format!("--explainer-json is not valid JSON: {err}")))?;
-    let Some(obj) = value.as_object() else {
-        return Err(AppError::Invalid(
-            "--explainer-json must be a JSON object".into(),
-        ));
-    };
-    let schema = obj.get("schema").and_then(Value::as_str);
-    if schema != Some(EXPLAINER_SCHEMA_VERSION) {
-        return Err(AppError::Invalid(format!(
-            "--explainer-json schema must be {EXPLAINER_SCHEMA_VERSION}"
-        )));
-    }
-    let Some(blocks) = obj.get("blocks").and_then(Value::as_array) else {
-        return Err(AppError::Invalid(
-            "--explainer-json blocks must be a JSON array".into(),
-        ));
-    };
-    if blocks.len() < EXPLAINER_MIN_BLOCKS || blocks.len() > EXPLAINER_MAX_BLOCKS {
-        return Err(AppError::Invalid(format!(
-            "--explainer-json blocks must contain {EXPLAINER_MIN_BLOCKS}..={EXPLAINER_MAX_BLOCKS} blocks"
-        )));
-    }
-    if json_container_depth(&value) > EXPLAINER_MAX_DEPTH {
-        return Err(AppError::Invalid(format!(
-            "--explainer-json nesting depth exceeds {EXPLAINER_MAX_DEPTH}"
-        )));
-    }
-    if count_logical_nodes(blocks) > EXPLAINER_MAX_NODES {
-        return Err(AppError::Invalid(format!(
-            "--explainer-json logical node count exceeds {EXPLAINER_MAX_NODES}"
-        )));
-    }
-    for (index, block) in blocks.iter().enumerate() {
-        validate_explainer_block(block, index, choices)?;
-    }
-    validate_file_ids(&value)?;
-    let compact = serde_json::to_string(&value)?;
-    if compact.len() > EXPLAINER_MAX_BYTES {
-        return Err(AppError::Invalid(format!(
-            "--explainer-json exceeds {EXPLAINER_MAX_BYTES} bytes"
-        )));
-    }
-    Ok(compact)
-}
-
-fn validate_explainer_block(
-    block: &Value,
-    index: usize,
-    choices: &[Choice],
-) -> Result<(), AppError> {
-    let Some(obj) = block.as_object() else {
-        return Err(AppError::Invalid(format!(
-            "explainer block {index} must be a JSON object"
-        )));
-    };
-    let Some(block_type) = obj.get("type").and_then(Value::as_str) else {
-        return Err(AppError::Invalid(format!(
-            "explainer block {index} is missing string type"
-        )));
-    };
-    if !EXPLAINER_BLOCK_TYPES.contains(&block_type) {
-        return Err(AppError::Invalid(format!(
-            "explainer block {index} has unknown type: {block_type}"
-        )));
-    }
-    match block_type {
-        "OptionMatrix" => validate_option_matrix(obj, index, choices)?,
-        "FileRef" => require_file_id_field(obj, &format!("explainer block {index} FileRef"))?,
-        "ScreenshotCompare" => {
-            for side in ["before", "after"] {
-                let Some(side_obj) = obj.get(side).and_then(Value::as_object) else {
-                    return Err(AppError::Invalid(format!(
-                        "explainer block {index} ScreenshotCompare.{side} must be an object"
-                    )));
-                };
-                require_file_id_field(
-                    side_obj,
-                    &format!("explainer block {index} ScreenshotCompare.{side}"),
-                )?;
-            }
-        }
-        "BeforeAfter" => {
-            for side in ["before", "after"] {
-                if let Some(side_obj) = obj.get(side).and_then(Value::as_object)
-                    && side_obj.get("kind").and_then(Value::as_str) == Some("screenshot")
-                {
-                    require_file_id_field(
-                        side_obj,
-                        &format!("explainer block {index} BeforeAfter.{side}"),
-                    )?;
-                }
-            }
-        }
-        _ => {}
-    }
-    Ok(())
-}
-
-fn validate_option_matrix(
-    block: &Map<String, Value>,
-    index: usize,
-    choices: &[Choice],
-) -> Result<(), AppError> {
-    let Some(options) = block.get("options").and_then(Value::as_array) else {
-        return Err(AppError::Invalid(format!(
-            "explainer block {index} OptionMatrix requires an options array"
-        )));
-    };
-    for (opt_idx, opt) in options.iter().enumerate() {
-        let Some(opt_obj) = opt.as_object() else {
-            return Err(AppError::Invalid(format!(
-                "explainer block {index} OptionMatrix option {opt_idx} must be an object"
-            )));
-        };
-        let Some(raw_key) = opt_obj.get("choiceKey") else {
-            continue;
-        };
-        if raw_key.is_null() {
-            continue;
-        }
-        let Some(key) = raw_key.as_str() else {
-            return Err(AppError::Invalid(format!(
-                "explainer block {index} OptionMatrix option {opt_idx} choiceKey must be a string"
-            )));
-        };
-        if !is_explicit_key(key) {
-            return Err(AppError::Invalid(format!(
-                "explainer block {index} OptionMatrix invalid choiceKey: {key}"
-            )));
-        }
-        if !choices.is_empty()
-            && key != MANUAL_CHOICE_KEY
-            && !choices.iter().any(|choice| choice.key == key)
-        {
-            return Err(AppError::Invalid(format!(
-                "explainer block {index} OptionMatrix choiceKey '{key}' matches no defined choice"
-            )));
-        }
-    }
-    Ok(())
-}
-
-fn require_file_id_field(obj: &Map<String, Value>, context: &str) -> Result<(), AppError> {
-    match obj.get("fileId").and_then(Value::as_str) {
-        Some(id) if is_valid_file_id(id) => Ok(()),
-        Some(id) => Err(AppError::Invalid(format!(
-            "{context} has invalid fileId: {id}"
-        ))),
-        None => Err(AppError::Invalid(format!(
-            "{context} is missing string fileId"
-        ))),
-    }
-}
-
-fn validate_file_ids(value: &Value) -> Result<(), AppError> {
-    match value {
-        Value::Array(items) => {
-            for item in items {
-                validate_file_ids(item)?;
-            }
-        }
-        Value::Object(map) => {
-            for (key, val) in map {
-                if key == "fileId" {
-                    let Some(id) = val.as_str() else {
-                        return Err(AppError::Invalid("fileId must be a string".into()));
-                    };
-                    if !is_valid_file_id(id) {
-                        return Err(AppError::Invalid(format!("invalid fileId: {id}")));
-                    }
-                } else {
-                    validate_file_ids(val)?;
-                }
-            }
-        }
-        _ => {}
-    }
-    Ok(())
-}
-
-fn is_valid_file_id(id: &str) -> bool {
-    if id.is_empty() || id.len() > MAX_FILE_ID_CHARS || id.contains("..") || id.contains('/') {
-        return false;
-    }
-    let lower = id.to_ascii_lowercase();
-    if lower.starts_with("http:")
-        || lower.starts_with("https:")
-        || lower.starts_with("data:")
-        || lower.starts_with("javascript:")
-    {
-        return false;
-    }
-    let mut bytes = id.bytes();
-    bytes.next().is_some_and(|b| b.is_ascii_alphanumeric())
-        && bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'))
-}
-
-fn json_container_depth(value: &Value) -> usize {
-    match value {
-        Value::Array(items) => 1 + items.iter().map(json_container_depth).max().unwrap_or(0),
-        Value::Object(map) => 1 + map.values().map(json_container_depth).max().unwrap_or(0),
-        _ => 0,
-    }
-}
-
-fn count_logical_nodes(blocks: &[Value]) -> usize {
-    blocks
-        .iter()
-        .map(|block| {
-            let nested: usize = ["items", "nodes", "options", "steps"]
-                .iter()
-                .filter_map(|key| block.get(*key).and_then(Value::as_array))
-                .map(Vec::len)
-                .sum();
-            1 + nested
-        })
-        .sum()
+/// Validate a `coord.question_explainer.v1` payload via `coord_domain::validate_explainer`.
+fn validate_explainer_for_choices(raw: &str, choices: &[Choice]) -> Result<String, AppError> {
+    let choice_keys: Vec<&str> = choices.iter().map(|c| c.key.as_str()).collect();
+    validate_domain_explainer(raw, &choice_keys).map_err(AppError::Invalid)
 }
 
 /// Insert or replace one owner question with its full decision content, reopening it.
@@ -1221,7 +985,9 @@ pub(super) async fn list_owner_questions_rich(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use coord_domain::EXPLAINER_SCHEMA_VERSION;
+
+    use super::{validate_explainer_for_choices as validate_explainer, *};
 
     #[test]
     fn choice_text_forms_normalize() {
@@ -1536,6 +1302,8 @@ mod tests {
             "data:image/png;base64,AAAA",
             "data:abc123",
             "javascript:alert",
+            "file:///etc/passwd",
+            "file:secret.png",
             "../secret.png",
             "dir/file.png",
             "has space.png",

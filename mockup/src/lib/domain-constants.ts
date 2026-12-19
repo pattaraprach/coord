@@ -4,8 +4,8 @@ export type TerminalTaskState = (typeof TERMINAL_TASK_STATES)[number];
 const TERMINAL_TASK_STATE_SET: ReadonlySet<string> = new Set(TERMINAL_TASK_STATES);
 
 export function normalizeTaskState(state: string | null | undefined): string {
-  const trimmed = (state ?? "").trim();
-  return trimmed.toLowerCase() === "active" ? "building" : trimmed;
+  const lower = (state ?? "").trim().toLowerCase();
+  return lower === "active" ? "building" : lower;
 }
 
 export function isTerminalTaskState(state: string | null | undefined): boolean {

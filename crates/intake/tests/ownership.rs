@@ -3,9 +3,15 @@ use sqlparser::ast::{Statement, visit_relations};
 use sqlparser::dialect::SQLiteDialect;
 use sqlparser::parser::Parser;
 use sqlx::{Connection, SqliteConnection};
-use std::{fs, ops::ControlFlow, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    ops::ControlFlow,
+    path::Path,
+};
 use syn::{
-    Expr, ExprCall, Lit,
+    Expr, ExprCall, ExprMacro, ExprMethodCall, Lit, LitStr, Pat, Token, Type,
+    parse::{Parse, ParseStream},
     visit::{self, Visit},
 };
 
@@ -95,6 +101,155 @@ const LEGACY_EXTERNAL_TABLES: &[&str] = &[
     "source_decisions",
     "source_reopened",
 ];
+
+/// Shrink-only allowlist of legacy tables still living in the generic `"execution"` bucket in
+/// [`OWNERS`]. Zero new tables may be added to `"execution"` — every new `SQLite` table must have
+/// its own dedicated owner module. Removing a table from `"execution"` requires deleting it here.
+const LEGACY_EXECUTION_BUCKET_TABLES: &[&str] = &[
+    "answer_batches",
+    "answer_events",
+    "answer_items",
+    "answer_notices",
+    "answer_review_outcomes",
+    "answer_source_decisions",
+    "answer_source_reopened",
+    "briefings",
+    "check_digest",
+    "check_followup",
+    "check_receipt",
+    "ci_budget_readings",
+    "ci_journey_entries",
+    "coordinator_checkpoint",
+    "coordinator_handoffs",
+    "coordinator_notes",
+    "coordinator_profiles",
+    "coordinator_terms",
+    "dispatch_actions",
+    "dispatch_attempts",
+    "dispatch_control",
+    "dispatch_hosts",
+    "dispatch_queue",
+    "launch_retry_specs",
+    "ledger_entries",
+    "ledger_relay_state",
+    "owner_holds",
+    "owner_questions",
+    "owner_summaries",
+    "owner_work_links",
+    "pending_launches",
+    "playbook_runs",
+    "pr_owners",
+    "pr_watches",
+    "release_history",
+    "stack_slots",
+    "staff_copy",
+    "status_clocks",
+    "studies",
+    "study_findings",
+    "topic_reports",
+    "tracker_prs",
+    "tracker_sync_state",
+    "tracker_task_notes",
+    "tracker_tasks",
+    "tracker_view",
+    "train_queue",
+];
+
+/// Shrink-only baseline of `(execution_file, table)` pairs permitted to `SELECT` across
+/// sub-owner boundaries under `crates/intake/src/execution/`.
+///
+/// Any NEW cross-owner `SELECT` fails the ownership suite immediately, and any entry that is no
+/// longer present in source fails as stale so the baseline can only shrink over time.
+const EXECUTION_CROSS_READ_BASELINE: &[(&str, &str)] = &[
+    ("execution/answer_store.rs", "owner_questions"),
+    ("execution/boot_packet.rs", "answer_items"),
+    ("execution/boot_packet.rs", "owner_holds"),
+    ("execution/boot_packet.rs", "owner_questions"),
+    ("execution/boot_packet.rs", "owner_summaries"),
+    ("execution/boot_packet.rs", "studies"),
+    ("execution/boot_packet.rs", "study_findings"),
+    ("execution/boot_packet.rs", "tracker_tasks"),
+    ("execution/boot_packet.rs", "train_queue"),
+    ("execution/ci_journey.rs", "ledger_entries"),
+    ("execution/ledger_bus.rs", "tracker_prs"),
+    ("execution/ledger_relay.rs", "ledger_entries"),
+    ("execution/legacy_import.rs", "check_digest"),
+    ("execution/legacy_import.rs", "check_followup"),
+    ("execution/legacy_import.rs", "check_receipt"),
+    ("execution/legacy_import.rs", "status_clocks"),
+    ("execution/legacy_import.rs", "topic_reports"),
+    ("execution/monitor_loop.rs", "tracker_prs"),
+    ("execution/owner_work_store.rs", "playbook_runs"),
+    ("execution/owner_work_store.rs", "tracker_prs"),
+    ("execution/owner_work_store.rs", "tracker_tasks"),
+    ("execution/pr_watch.rs", "tracker_prs"),
+    ("execution/reference_index.rs", "owner_questions"),
+    ("execution/reference_index.rs", "tracker_prs"),
+    ("execution/reference_index.rs", "tracker_tasks"),
+    ("execution/staff_status_store.rs", "tracker_tasks"),
+    ("execution/studies.rs", "owner_questions"),
+    ("execution/studies.rs", "tracker_tasks"),
+    ("execution/submission.rs", "dispatch_attempts"),
+    ("execution/tracker_cli.rs", "tracker_task_notes"),
+    ("execution/worker_roster.rs", "ledger_entries"),
+    ("execution/worker_roster.rs", "playbook_runs"),
+    ("execution/worker_roster.rs", "pr_owners"),
+    ("execution/worker_roster.rs", "staff_copy"),
+    ("execution/worker_roster.rs", "tracker_prs"),
+    ("execution/worker_roster.rs", "tracker_tasks"),
+    ("execution/workflow_cli.rs", "ledger_entries"),
+    ("execution/workflow_cli.rs", "pr_owners"),
+    ("execution/workflow_store.rs", "pending_launches"),
+    ("execution/workflow_store.rs", "tracker_prs"),
+    ("execution/workflow_store.rs", "tracker_tasks"),
+];
+
+fn is_execution_sub_owner(file: &str, table: &str) -> bool {
+    match table {
+        "dispatch_control" | "dispatch_hosts" | "dispatch_queue" | "dispatch_actions"
+        | "dispatch_attempts" => file.starts_with("execution/dispatch/"),
+        "coordinator_terms" | "coordinator_notes" => file == "execution/handoffs.rs",
+        "coordinator_checkpoint" | "coordinator_handoffs" | "coordinator_profiles" => {
+            file == "execution/handoff_store.rs"
+        }
+        "tracker_view" => file == "execution/tracker.rs",
+        "tracker_sync_state" => {
+            matches!(file, "execution/tracker.rs" | "execution/workboard_sync.rs")
+        }
+        "tracker_tasks" | "tracker_prs" => file == "execution/workboard_sync.rs",
+        "status_clocks" | "check_digest" | "check_receipt" | "check_followup" | "topic_reports"
+        | "briefings" | "release_history" => file == "execution/digest_store.rs",
+        "answer_batches"
+        | "answer_items"
+        | "answer_events"
+        | "answer_review_outcomes"
+        | "answer_source_decisions"
+        | "answer_source_reopened"
+        | "answer_notices" => file == "execution/answer_store.rs",
+        "owner_work_links" | "pending_launches" | "tracker_task_notes" => {
+            file == "execution/owner_work_store.rs"
+        }
+        "owner_questions" => {
+            matches!(
+                file,
+                "execution/owner_work_store.rs" | "execution/oq_rich.rs"
+            )
+        }
+        "stack_slots" | "playbook_runs" | "launch_retry_specs" => {
+            file == "execution/workflow_store.rs"
+        }
+        "ledger_entries" | "pr_owners" | "train_queue" | "owner_holds" => {
+            file == "execution/ledger_bus.rs"
+        }
+        "ledger_relay_state" => file == "execution/ledger_relay.rs",
+        "pr_watches" => file == "execution/pr_watch.rs",
+        "staff_copy" => file == "execution/staff_status_store.rs",
+        "owner_summaries" => file == "execution/owner_summary.rs",
+        "ci_budget_readings" | "ci_journey_entries" => file == "execution/ci_journey.rs",
+        "studies" | "study_findings" => file == "execution/studies.rs",
+        _ => false,
+    }
+}
 
 fn permitted_execution(file: &str, table: &str, stmt: &Statement) -> bool {
     match stmt {
@@ -200,7 +355,12 @@ fn permitted_execution_crud(file: &str, table: &str) -> bool {
     }
 }
 
-fn permitted(file: &str, table: &str, stmt: &Statement) -> bool {
+fn permitted_with_tracking(
+    file: &str,
+    table: &str,
+    stmt: &Statement,
+    observed_cross_reads: Option<&mut BTreeSet<(String, String)>>,
+) -> bool {
     if file == "execution/legacy_import.rs"
         && matches!(stmt, Statement::Query(_))
         && LEGACY_EXTERNAL_TABLES.contains(&table)
@@ -214,7 +374,15 @@ fn permitted(file: &str, table: &str, stmt: &Statement) -> bool {
         return false;
     }
     match stmt {
-        Statement::Query(_) => true,
+        Statement::Query(_) => {
+            if *owner == "execution" && !is_execution_sub_owner(file, table) {
+                if let Some(seen) = observed_cross_reads {
+                    seen.insert((file.to_owned(), table.to_owned()));
+                }
+                return EXECUTION_CROSS_READ_BASELINE.contains(&(file, table));
+            }
+            true
+        }
         _ if table == "project_binding" => {
             matches!(stmt, Statement::Insert(_)) && file == "project/mod.rs"
         }
@@ -257,6 +425,17 @@ fn permitted(file: &str, table: &str, stmt: &Statement) -> bool {
 }
 
 fn check_sql(file: &str, sql: &str) -> Result<(), String> {
+    check_sql_with_tracking(file, sql, None)
+}
+
+fn check_sql_with_tracking(
+    file: &str,
+    sql: &str,
+    mut observed_cross_reads: Option<&mut BTreeSet<(String, String)>>,
+) -> Result<(), String> {
+    if file == "execution/backup.rs" && sql.trim() == "VACUUM INTO ?" {
+        return Ok(());
+    }
     let statements =
         Parser::parse_sql(&SQLiteDialect {}, sql).map_err(|e| format!("{file} {e} in {sql}"))?;
     for statement in &statements {
@@ -265,7 +444,8 @@ fn check_sql(file: &str, sql: &str) -> Result<(), String> {
             if name == "json_each" {
                 return ControlFlow::Continue(());
             }
-            if permitted(file, &name, statement) {
+            if permitted_with_tracking(file, &name, statement, observed_cross_reads.as_deref_mut())
+            {
                 ControlFlow::Continue(())
             } else {
                 ControlFlow::Break(format!("{file} has no authority for {name} in {sql}"))
@@ -278,47 +458,275 @@ fn check_sql(file: &str, sql: &str) -> Result<(), String> {
     Ok(())
 }
 
-struct Queries<'a>(&'a str);
-impl<'ast> Visit<'ast> for Queries<'_> {
-    fn visit_expr_call(&mut self, call: &'ast ExprCall) {
-        if let Expr::Path(path) = call.func.as_ref()
-            && let Some(method) = path.path.segments.last()
-            && matches!(
-                method.ident.to_string().as_str(),
-                "query" | "query_as" | "query_scalar" | "raw_sql"
-            )
-        {
-            let Some(Expr::Lit(literal)) = call.args.first() else {
-                panic!("{} requires static SQL", self.0);
-            };
-            let Lit::Str(sql) = &literal.lit else {
-                panic!("{} needs a query literal", self.0);
-            };
-            check_sql(self.0, &sql.value()).unwrap_or_else(|e| panic!("{e}"));
+fn drain_tokens(input: ParseStream<'_>) -> syn::Result<()> {
+    input.step(|cursor| {
+        let mut c = *cursor;
+        while let Some((_, next)) = c.token_tree() {
+            c = next;
         }
-        visit::visit_expr_call(self, call);
+        Ok(((), c))
+    })
+}
+
+struct MacroSqlFirst(LitStr);
+impl Parse for MacroSqlFirst {
+    fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
+        let sql: LitStr = input.parse()?;
+        drain_tokens(input)?;
+        Ok(Self(sql))
     }
 }
 
-fn inspect(dir: &Path, root: &Path) {
-    for entry in fs::read_dir(dir).expect("walk intake sources") {
-        let file = entry.expect("read entry").path();
+struct MacroSqlAfterType(LitStr);
+impl Parse for MacroSqlAfterType {
+    fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
+        let _ty: Type = input.parse()?;
+        let _comma: Token![,] = input.parse()?;
+        let sql: LitStr = input.parse()?;
+        drain_tokens(input)?;
+        Ok(Self(sql))
+    }
+}
+
+fn is_query_builder_new(call: &ExprCall) -> bool {
+    let Expr::Path(path) = call.func.as_ref() else {
+        return false;
+    };
+    let segs: Vec<String> = path
+        .path
+        .segments
+        .iter()
+        .map(|s| s.ident.to_string())
+        .collect();
+    matches!(segs.as_slice(), [.., prev, last] if prev == "QueryBuilder" && last == "new")
+}
+
+fn extract_str_literal<'a>(expr: &'a Expr, file: &str, context: &str) -> &'a LitStr {
+    let Expr::Lit(literal) = expr else {
+        panic!("{file} requires static SQL in {context}");
+    };
+    let Lit::Str(sql) = &literal.lit else {
+        panic!("{file} needs a query literal in {context}");
+    };
+    sql
+}
+
+struct Queries<'a> {
+    file: &'a str,
+    observed_cross_reads: &'a mut BTreeSet<(String, String)>,
+    violations: Vec<String>,
+    qb_buffers: BTreeMap<String, String>,
+    in_cfg_test: bool,
+}
+
+impl<'a> Queries<'a> {
+    fn new(file: &'a str, observed_cross_reads: &'a mut BTreeSet<(String, String)>) -> Self {
+        Self {
+            file,
+            observed_cross_reads,
+            violations: Vec::new(),
+            qb_buffers: BTreeMap::new(),
+            in_cfg_test: false,
+        }
+    }
+
+    fn verify_sql(&mut self, sql: &str) {
+        let tracker = (!self.in_cfg_test).then_some(&mut *self.observed_cross_reads);
+        if let Err(err) = check_sql_with_tracking(self.file, sql, tracker) {
+            self.violations.push(err);
+        }
+    }
+
+    fn flush_query_builders(&mut self) {
+        let buffers = std::mem::take(&mut self.qb_buffers);
+        for (_, sql) in buffers {
+            self.verify_sql(&sql);
+        }
+    }
+}
+
+fn has_cfg_test_attr(attrs: &[syn::Attribute]) -> bool {
+    attrs.iter().any(|attr| {
+        if !attr.path().is_ident("cfg") {
+            return false;
+        }
+        let mut is_test = false;
+        let _ = attr.parse_nested_meta(|meta| {
+            if meta.path.is_ident("test") {
+                is_test = true;
+            }
+            Ok(())
+        });
+        is_test
+    })
+}
+
+impl<'ast> Visit<'ast> for Queries<'_> {
+    fn visit_item_mod(&mut self, item: &'ast syn::ItemMod) {
+        let prev = self.in_cfg_test;
+        if has_cfg_test_attr(&item.attrs) {
+            self.in_cfg_test = true;
+        }
+        visit::visit_item_mod(self, item);
+        self.in_cfg_test = prev;
+    }
+
+    fn visit_item_fn(&mut self, item: &'ast syn::ItemFn) {
+        let prev_test = self.in_cfg_test;
+        if has_cfg_test_attr(&item.attrs) {
+            self.in_cfg_test = true;
+        }
+        let prev_qbs = std::mem::take(&mut self.qb_buffers);
+        visit::visit_item_fn(self, item);
+        self.flush_query_builders();
+        self.qb_buffers = prev_qbs;
+        self.in_cfg_test = prev_test;
+    }
+
+    fn visit_local(&mut self, local: &'ast syn::Local) {
+        if let Some(init) = &local.init
+            && let Expr::Call(call) = init.expr.as_ref()
+            && is_query_builder_new(call)
+        {
+            let sql = extract_str_literal(
+                call.args.first().expect("QueryBuilder::new takes SQL arg"),
+                self.file,
+                "QueryBuilder::new",
+            );
+            let ident = match &local.pat {
+                Pat::Ident(pat_ident) => Some(pat_ident.ident.to_string()),
+                Pat::Type(pat_type) => match pat_type.pat.as_ref() {
+                    Pat::Ident(pat_ident) => Some(pat_ident.ident.to_string()),
+                    _ => None,
+                },
+                _ => None,
+            };
+            if let Some(name) = ident {
+                self.qb_buffers.insert(name, sql.value());
+                return;
+            }
+        }
+        visit::visit_local(self, local);
+    }
+
+    fn visit_expr_call(&mut self, call: &'ast ExprCall) {
+        if is_query_builder_new(call) {
+            let Some(first) = call.args.first() else {
+                panic!("{} requires static SQL in QueryBuilder::new", self.file);
+            };
+            let sql = extract_str_literal(first, self.file, "QueryBuilder::new");
+            self.verify_sql(&sql.value());
+        } else if let Expr::Path(path) = call.func.as_ref()
+            && let Some(method) = path.path.segments.last()
+            && matches!(
+                method.ident.to_string().as_str(),
+                "query"
+                    | "query_as"
+                    | "query_scalar"
+                    | "query_with"
+                    | "query_as_with"
+                    | "query_scalar_with"
+                    | "raw_sql"
+            )
+        {
+            let Some(first) = call.args.first() else {
+                panic!("{} requires static SQL", self.file);
+            };
+            let sql = extract_str_literal(first, self.file, &method.ident.to_string());
+            self.verify_sql(&sql.value());
+        }
+        visit::visit_expr_call(self, call);
+    }
+
+    fn visit_expr_method_call(&mut self, call: &'ast ExprMethodCall) {
+        let method = call.method.to_string();
+        if let Expr::Path(recv) = call.receiver.as_ref()
+            && let Some(ident) = recv.path.get_ident()
+            && let Some(buf) = self.qb_buffers.get_mut(&ident.to_string())
+        {
+            if method == "push" {
+                let Some(first) = call.args.first() else {
+                    panic!("{} requires static SQL in QueryBuilder::push", self.file);
+                };
+                let sql = extract_str_literal(first, self.file, "QueryBuilder::push");
+                buf.push_str(&sql.value());
+            } else if method == "push_bind" {
+                buf.push('?');
+            }
+        } else if method == "push"
+            && let Expr::Call(inner) = call.receiver.as_ref()
+            && is_query_builder_new(inner)
+        {
+            let Some(first_new) = inner.args.first() else {
+                panic!("{} requires static SQL in QueryBuilder::new", self.file);
+            };
+            let Some(first_push) = call.args.first() else {
+                panic!("{} requires static SQL in QueryBuilder::push", self.file);
+            };
+            let base = extract_str_literal(first_new, self.file, "QueryBuilder::new");
+            let ext = extract_str_literal(first_push, self.file, "QueryBuilder::push");
+            self.verify_sql(&format!("{}{}", base.value(), ext.value()));
+            return;
+        }
+        visit::visit_expr_method_call(self, call);
+    }
+
+    fn visit_expr_macro(&mut self, expr_mac: &'ast ExprMacro) {
+        if let Some(last) = expr_mac.mac.path.segments.last() {
+            match last.ident.to_string().as_str() {
+                "query" | "query_scalar" | "query_unchecked" | "query_scalar_unchecked" => {
+                    let parsed: MacroSqlFirst = syn::parse2(expr_mac.mac.tokens.clone())
+                        .unwrap_or_else(|e| {
+                            panic!("{} requires static SQL in {}!: {e}", self.file, last.ident)
+                        });
+                    self.verify_sql(&parsed.0.value());
+                }
+                "query_as" | "query_as_unchecked" => {
+                    let parsed: MacroSqlAfterType = syn::parse2(expr_mac.mac.tokens.clone())
+                        .unwrap_or_else(|e| {
+                            panic!("{} requires static SQL in {}!: {e}", self.file, last.ident)
+                        });
+                    self.verify_sql(&parsed.0.value());
+                }
+                _ => {}
+            }
+        }
+        visit::visit_expr_macro(self, expr_mac);
+    }
+}
+
+fn inspect(
+    dir: &Path,
+    root: &Path,
+    observed_cross_reads: &mut BTreeSet<(String, String)>,
+    violations: &mut Vec<String>,
+) {
+    let mut entries: Vec<_> = fs::read_dir(dir)
+        .expect("walk intake sources")
+        .map(|e| e.expect("read entry").path())
+        .collect();
+    entries.sort();
+    for file in entries {
         if file.is_dir() {
-            inspect(&file, root);
+            inspect(&file, root, observed_cross_reads, violations);
         } else if file.extension().is_some_and(|ext| ext == "rs") {
             let syntax = syn::parse_file(&fs::read_to_string(&file).expect("read Rust source"))
                 .expect("parse Rust source");
             let relative = file
                 .strip_prefix(root)
                 .expect("inspected file is under src")
-                .to_string_lossy();
+                .to_string_lossy()
+                .replace('\\', "/");
             if relative == "requests.rs" {
                 assert!(
                     interface_only(&syntax),
                     "keep decisions in the owning feature, not requests.rs"
                 );
             }
-            Queries(&relative).visit_file(&syntax);
+            let mut visitor = Queries::new(&relative, observed_cross_reads);
+            visitor.visit_file(&syntax);
+            visitor.flush_query_builders();
+            violations.extend(visitor.violations);
         }
     }
 }
@@ -326,7 +734,50 @@ fn inspect(dir: &Path, root: &Path) {
 #[test]
 fn queries_stay_with_their_owner() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    inspect(&root, &root);
+    let mut observed_cross_reads = BTreeSet::new();
+    let mut violations = Vec::new();
+    inspect(&root, &root, &mut observed_cross_reads, &mut violations);
+    assert!(
+        violations.is_empty(),
+        "ownership violations ({}):\n{}",
+        violations.len(),
+        violations.join("\n")
+    );
+
+    let baseline: BTreeSet<(String, String)> = EXECUTION_CROSS_READ_BASELINE
+        .iter()
+        .map(|(f, t)| ((*f).to_owned(), (*t).to_owned()))
+        .collect();
+    let stale: Vec<String> = baseline
+        .difference(&observed_cross_reads)
+        .map(|(f, t)| format!("(\"{f}\", \"{t}\")"))
+        .collect();
+    assert!(
+        stale.is_empty(),
+        "stale EXECUTION_CROSS_READ_BASELINE entries (remove them to shrink the baseline):\n{}",
+        stale.join("\n")
+    );
+}
+
+#[test]
+fn no_new_tables_in_legacy_execution_bucket() {
+    let actual: BTreeSet<&str> = OWNERS
+        .iter()
+        .filter(|(_, owner)| *owner == "execution")
+        .map(|(table, _)| *table)
+        .collect();
+    let allowed: BTreeSet<&str> = LEGACY_EXECUTION_BUCKET_TABLES.iter().copied().collect();
+
+    let added: Vec<&&str> = actual.difference(&allowed).collect();
+    assert!(
+        added.is_empty(),
+        "new SQLite table(s) added to legacy \"execution\" mega-bucket: {added:?}. Give every new table its own dedicated owner module."
+    );
+    let stale: Vec<&&str> = allowed.difference(&actual).collect();
+    assert!(
+        stale.is_empty(),
+        "stale LEGACY_EXECUTION_BUCKET_TABLES entries (remove them to shrink the allowlist): {stale:?}"
+    );
 }
 
 #[test]
@@ -716,6 +1167,86 @@ fn only_pr_watch_writes_pr_watches() {
         assert!(
             check_sql(file, sql).unwrap_err().contains("no authority"),
             "expected ownership failure for {sql}"
+        );
+    }
+}
+
+#[test]
+fn scanner_catches_query_with_query_builder_and_sqlx_macros() {
+    let cases = [
+        (
+            "execution/tracker.rs",
+            r#"fn f() { let _ = sqlx::query_with("SELECT * FROM pr_watches", args); }"#,
+            "pr_watches",
+        ),
+        (
+            "execution/tracker.rs",
+            r#"fn f() {
+                let mut qb = sqlx::QueryBuilder::new("SELECT * FROM studies WHERE id = ");
+                qb.push_bind(id);
+                qb.push(" AND status = 'open'");
+            }"#,
+            "studies",
+        ),
+        (
+            "execution/tracker.rs",
+            r#"fn f() { let _ = sqlx::query!("SELECT * FROM owner_summaries"); }"#,
+            "owner_summaries",
+        ),
+        (
+            "execution/tracker.rs",
+            r#"fn f() { let _ = sqlx::query_as!(Row, "SELECT * FROM ledger_relay_state"); }"#,
+            "ledger_relay_state",
+        ),
+        (
+            "execution/tracker.rs",
+            r#"fn f() { let _ = sqlx::query_scalar!("SELECT COUNT(*) FROM pr_watches"); }"#,
+            "pr_watches",
+        ),
+    ];
+
+    for (file, code, expected_table) in cases {
+        let syntax = syn::parse_file(code).expect("parse synthetic Rust");
+        let mut observed = BTreeSet::new();
+        let mut visitor = Queries::new(file, &mut observed);
+        visitor.visit_file(&syntax);
+        visitor.flush_query_builders();
+        assert!(
+            visitor
+                .violations
+                .iter()
+                .any(|v| v.contains("no authority") && v.contains(expected_table)),
+            "expected scanner to reject {expected_table} in {code}, got {:?}",
+            visitor.violations
+        );
+    }
+}
+
+#[test]
+fn backup_vacuum_allowlist_and_new_execution_cross_reads_are_enforced() {
+    assert!(
+        check_sql("execution/backup.rs", "VACUUM INTO ?").is_ok(),
+        "execution/backup.rs is allowlisted for VACUUM INTO ?"
+    );
+    assert!(
+        check_sql("execution/tracker.rs", "VACUUM INTO ?").is_err(),
+        "only execution/backup.rs may run VACUUM INTO ?"
+    );
+    assert!(
+        check_sql("execution/backup.rs", "SELECT * FROM work_items")
+            .unwrap_err()
+            .contains("no authority"),
+        "execution/backup.rs must still reject unauthorized table reads"
+    );
+    for (file, sql) in [
+        ("execution/tracker.rs", "SELECT * FROM pr_watches"),
+        ("execution/digest_store.rs", "SELECT * FROM studies"),
+        ("execution/owner_summary.rs", "SELECT * FROM tracker_tasks"),
+        ("execution/pr_watch.rs", "SELECT * FROM ledger_entries"),
+    ] {
+        assert!(
+            check_sql(file, sql).unwrap_err().contains("no authority"),
+            "new execution cross-owner SELECT must fail for ({file}, {sql})"
         );
     }
 }
