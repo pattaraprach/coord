@@ -147,6 +147,38 @@ if latest_rows or missing_slots:
         summary_parts.append("missing today: " + ", ".join(missing_slots))
     lines.append("Summary: " + "; ".join(summary_parts))
 
+# 5. Studies ready for review & unstaffed accepted P0/P1 findings (fail-open on pre-v24 DBs)
+study_parts: list[str] = []
+if query_all("PRAGMA table_info(studies)"):
+    ready_studies = query_all(
+        "SELECT id FROM studies "
+        "WHERE status = 'ready_for_review' "
+        "ORDER BY updated_at DESC, id ASC"
+    )
+    if ready_studies:
+        n_ready = len(ready_studies)
+        ids = ", ".join(r[0] for r in ready_studies[:4])
+        suffix = ", ..." if n_ready > 4 else ""
+        word = "study" if n_ready == 1 else "studies"
+        study_parts.append(f"{n_ready} {word} ready ({ids}{suffix})")
+
+if query_all("PRAGMA table_info(study_findings)"):
+    unstaffed_findings = query_all(
+        "SELECT study_id, code FROM study_findings "
+        "WHERE status = 'accepted' AND severity IN ('critical', 'high') "
+        "AND trim(linked_task_id) = '' "
+        "ORDER BY CASE severity WHEN 'critical' THEN 0 ELSE 1 END, study_id ASC, code ASC"
+    )
+    if unstaffed_findings:
+        n_unf = len(unstaffed_findings)
+        refs = ", ".join(f"{sid}/{code}" for sid, code in unstaffed_findings[:4])
+        suffix = ", ..." if n_unf > 4 else ""
+        word = "finding" if n_unf == 1 else "findings"
+        study_parts.append(f"{n_unf} unstaffed P0/P1 {word} ({refs}{suffix})")
+
+if study_parts:
+    lines.append("Studies: " + "; ".join(study_parts))
+
 conn.close()
 
 lines.append("Coord skill: skills/coord/SKILL.md (+ vps.md).")

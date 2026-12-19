@@ -60,6 +60,17 @@ if [[ "$p" =~ $re_ready ]]; then
 - Ask owner once as the last step.")
 fi
 
+# g) Commissioned audit, architecture plan, or research study (case-insensitive)
+shopt -s nocasematch
+re_study='(^|[^a-z0-9_])(run|do|assign|start|write|design|commission|need|create)[[:space:]]+[^.!?]{0,30}(audit|architecture plan|arch plan|research study|system design)($|[^a-z0-9_])|(^|[^a-z0-9_])(CI|architecture|tooling|database|db|security|performance|ux)[[:space:]]+audit($|[^a-z0-9_])'
+if [[ "$p" =~ $re_study ]]; then
+  parts+=("Study protocol (skills/coord/audits.md):
+- 1. Register first: coord study create <audit|plan|research> --domain <d> --title \"...\" --ask \"...\" --who <worker>
+- 2. Require visual.json (coord.study_visual.v1, 2..=12 blocks) + findings.json (summary <=280, rec <=220).
+- 3. Verify evidence and publish ready_for_review.")
+fi
+shopt -u nocasematch
+
 [ "${#parts[@]}" -eq 0 ] && exit 0
 
 c=""

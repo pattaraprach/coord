@@ -13,6 +13,8 @@ With `coord_read` and `coord_write`, send `{"workflow":"name","input":{...}}`. O
 
 On transfer or stand-down, read [what crosses the handoff](../../docs/handoff.md#what-crosses-the-handoff). For `coord_read` and `coord_write`, use [native startup](#native-startup). For an existing Paseo session without those tools, use `~/Applications/coord-feedback` below.
 
+For owner-commissioned **audits** (CI, architecture, tooling, DB, security, performance, UX), **architecture plans**, or **research studies**, read [the study protocol](audits.md) before dispatching a worker; record CI journey milestones with `coord ci-journey note add` (see [the VPS command reference](vps.md)).
+
 ### Mac startup
 
 1. On startup or compaction run `resume`. If refused, run `handoff` and wait for trusted selection. Leave the session identity unchanged.

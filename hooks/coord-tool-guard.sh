@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # PreToolUse hook (matcher: Bash|mcp__coord__coord_write)
-# Enforces 4 zero-false-positive blocks:
+# Enforces 5 zero-false-positive blocks:
 #   a) Obsolete Mac oq flags (--tradeoff, oq question <REF>)
 #   b) Raw worker mockup paths in oq add/update without --mockup
 #   c) Control-plane VPS local heavy-build & worktree-add guard
 #   d) Long oq add/update --body (>350 chars) without --explainer-json or --mockup
+#   e) Study digestibility & artifact path guard (coord study / MCP workflow: "study")
 set -uo pipefail
 
 command -v python3 >/dev/null 2>&1 || exit 0
@@ -58,6 +59,29 @@ CONTROL_PLANE_MSG = (
 )
 
 MAX_UNSTRUCTURED_BODY_CHARS = 350
+MAX_STUDY_SUMMARY_CHARS = 280
+MAX_STUDY_RECOMMENDATION_CHARS = 220
+MAX_STUDY_NARRATIVE_CHARS = 420
+RAW_WORKER_ARTIFACT_RE = re.compile(
+    r"(?:^|:)(?:/home/(?:pat|limitrack)/|/Users/|/Volumes/)"
+)
+STUDY_VALUE_FLAGS = {
+    "--status",
+    "--summary",
+    "--executive-summary",
+    "--recommendation",
+    "--visual-json",
+    "--artifact",
+    "--artifact-path",
+    "--who",
+    "--reviewer",
+    "--domain",
+    "--title",
+    "--ask",
+    "--task",
+    "--issue",
+    "--project",
+}
 
 
 def build_raw_mockup_re() -> re.Pattern[str]:
@@ -168,6 +192,202 @@ def check_oq_args(
                 )
 
 
+def parse_visual_payload(val: object) -> tuple[bool, object]:
+    """Return (has_visual, parsed_obj_or_none) for --visual-json or MCP input.visual."""
+    if isinstance(val, dict):
+        if not val:
+            return False, None
+        blocks = val.get("blocks")
+        if isinstance(blocks, list) and len(blocks) == 0:
+            return False, val
+        return True, val
+    if isinstance(val, str):
+        s = val.strip()
+        if not s:
+            return False, None
+        if s.startswith("@"):
+            path = os.path.expanduser(s[1:].strip())
+            if not path:
+                return False, None
+            if os.path.isfile(path):
+                try:
+                    if os.path.getsize(path) <= 262144:
+                        with open(path, "r", encoding="utf-8") as fh:
+                            obj = json.load(fh)
+                        return parse_visual_payload(obj)
+                except Exception:
+                    return True, None
+            return True, None
+        try:
+            obj = json.loads(s)
+            return parse_visual_payload(obj)
+        except Exception:
+            return True, None
+    return False, None
+
+
+def find_long_narrative(obj: object, limit: int) -> int | None:
+    """Recursively find any string field exceeding limit chars."""
+    if isinstance(obj, str):
+        s = obj.strip()
+        if s.startswith("data:"):
+            return None
+        if len(s) > limit:
+            return len(s)
+        return None
+    if isinstance(obj, list):
+        for item in obj:
+            found = find_long_narrative(item, limit)
+            if found is not None:
+                return found
+        return None
+    if isinstance(obj, dict):
+        for v in obj.values():
+            found = find_long_narrative(v, limit)
+            if found is not None:
+                return found
+        return None
+    return None
+
+
+def check_visual_narrative(visual_obj: object) -> None:
+    if not isinstance(visual_obj, dict):
+        return
+    blocks = visual_obj.get("blocks")
+    if not isinstance(blocks, list):
+        return
+    for idx, block in enumerate(blocks, start=1):
+        if isinstance(block, dict) and block.get("type") == "EvidenceDrawer":
+            continue
+        over = find_long_narrative(block, MAX_STUDY_NARRATIVE_CHARS)
+        if over is not None:
+            btype = block.get("type", "block") if isinstance(block, dict) else "block"
+            deny(
+                f"Visual block #{idx} ({btype}) text is {over} chars (max {MAX_STUDY_NARRATIVE_CHARS}). "
+                "Move long logs, SQL, diffs, or prose into a collapsed EvidenceDrawer."
+            )
+
+
+def check_study_args(
+    args: list[str],
+    mcp_input: dict | None = None,
+) -> None:
+    status: str | None = None
+    summary: str | None = None
+    recommendation: str | None = None
+    artifact: str | None = None
+    visual_raw: object = None
+
+    i = 1 if args else 0
+    n = len(args)
+    while i < n:
+        t = args[i]
+        if t == "--status" and i + 1 < n:
+            status = args[i + 1]
+            i += 2
+            continue
+        if t.startswith("--status="):
+            status = t.split("=", 1)[1]
+            i += 1
+            continue
+        if t in ("--summary", "--executive-summary") and i + 1 < n:
+            summary = args[i + 1]
+            i += 2
+            continue
+        if t.startswith("--summary=") or t.startswith("--executive-summary="):
+            summary = t.split("=", 1)[1]
+            i += 1
+            continue
+        if t == "--recommendation" and i + 1 < n:
+            recommendation = args[i + 1]
+            i += 2
+            continue
+        if t.startswith("--recommendation="):
+            recommendation = t.split("=", 1)[1]
+            i += 1
+            continue
+        if t == "--visual-json" and i + 1 < n:
+            visual_raw = args[i + 1]
+            i += 2
+            continue
+        if t.startswith("--visual-json="):
+            visual_raw = t.split("=", 1)[1]
+            i += 1
+            continue
+        if t in ("--artifact", "--artifact-path") and i + 1 < n:
+            artifact = args[i + 1]
+            i += 2
+            continue
+        if t.startswith("--artifact=") or t.startswith("--artifact-path="):
+            artifact = t.split("=", 1)[1]
+            i += 1
+            continue
+        if t in STUDY_VALUE_FLAGS and i + 1 < n:
+            i += 2
+            continue
+        i += 1
+
+    if isinstance(mcp_input, dict):
+        if status is None and isinstance(mcp_input.get("status"), str):
+            status = mcp_input["status"]
+        if summary is None:
+            if isinstance(mcp_input.get("executive_summary"), str):
+                summary = mcp_input["executive_summary"]
+            elif isinstance(mcp_input.get("summary"), str):
+                summary = mcp_input["summary"]
+        if recommendation is None and isinstance(mcp_input.get("recommendation"), str):
+            recommendation = mcp_input["recommendation"]
+        if artifact is None:
+            if isinstance(mcp_input.get("artifact_path"), str):
+                artifact = mcp_input["artifact_path"]
+            elif isinstance(mcp_input.get("artifact"), str):
+                artifact = mcp_input["artifact"]
+        if visual_raw is None:
+            if mcp_input.get("visual") is not None:
+                visual_raw = mcp_input["visual"]
+            elif mcp_input.get("visual_json") is not None:
+                visual_raw = mcp_input["visual_json"]
+
+    # Rule (e.1): summary <= 280 chars
+    if summary is not None:
+        s_len = len(summary.strip())
+        if s_len > MAX_STUDY_SUMMARY_CHARS:
+            deny(
+                f"--summary is {s_len} chars (max {MAX_STUDY_SUMMARY_CHARS}). "
+                "Keep summary to 1-2 sentences and place detail in --visual-json blocks "
+                "(MetricStrip, ArchitectureDiagram, BenchmarkCompare, EvidenceDrawer)."
+            )
+
+    # Rule (e.2): recommendation <= 220 chars
+    if recommendation is not None:
+        r_len = len(recommendation.strip())
+        if r_len > MAX_STUDY_RECOMMENDATION_CHARS:
+            deny(
+                f"--recommendation is {r_len} chars (max {MAX_STUDY_RECOMMENDATION_CHARS}). "
+                "Keep recommendation to 1 concrete decision line and place supporting detail in --visual-json blocks."
+            )
+
+    # Rule (e.3): raw worker host paths on --artifact / artifact_path
+    if artifact is not None and RAW_WORKER_ARTIFACT_RE.search(artifact.strip()):
+        deny(
+            f"--artifact cannot use raw worker host path ({artifact.strip()}). "
+            "Sync the file and pass a repo/coord path under reports/studies/<ID>/ or docs/."
+        )
+
+    has_visual, visual_obj = parse_visual_payload(visual_raw)
+
+    # Rule (e.4): inline narrative fields outside EvidenceDrawer <= 420 chars
+    if visual_obj is not None:
+        check_visual_narrative(visual_obj)
+
+    # Rule (e.5): ready_for_review requires --visual-json / input.visual
+    if status is not None and status.strip() == "ready_for_review" and not has_visual:
+        deny(
+            "Studies ready_for_review require --visual-json (coord.study_visual.v1, 2..=12 GenUI blocks) "
+            "so the Owner Board renders a digestible standalone page instead of raw prose."
+        )
+
+
 # Handle MCP coord_write
 if tool_name == "mcp__coord__coord_write":
     workflow = tool_input.get("workflow")
@@ -197,6 +417,18 @@ if tool_name == "mcp__coord__coord_write":
             has_mcp_mockup=has_mockup,
             has_mcp_explainer=has_explainer,
         )
+    elif workflow == "study" and isinstance(inp, dict):
+        raw_args = inp.get("args")
+        if isinstance(raw_args, list):
+            args = [str(a) for a in raw_args]
+        elif isinstance(raw_args, str):
+            try:
+                args = shlex.split(raw_args)
+            except ValueError:
+                args = raw_args.split()
+        else:
+            args = []
+        check_study_args(args, mcp_input=inp)
     sys.exit(0)
 
 if tool_name != "Bash":
@@ -368,7 +600,7 @@ def is_control_plane_guard_active() -> bool:
 guard_active = is_control_plane_guard_active()
 segments = split_segments(cmd)
 
-# First pass: check oq rules (a & b) on any coord/oq invocation
+# First pass: check oq (a, b, d) and study (e) rules on any coord/oq invocation
 for seg in segments:
     unwrapped = unwrap_command(seg)
     if not unwrapped:
@@ -378,8 +610,11 @@ for seg in segments:
         continue
     if base == "oq":
         check_oq_args(unwrapped[1:])
-    elif base == "coord" and len(unwrapped) >= 2 and unwrapped[1] == "oq":
-        check_oq_args(unwrapped[2:])
+    elif base == "coord" and len(unwrapped) >= 2:
+        if unwrapped[1] == "oq":
+            check_oq_args(unwrapped[2:])
+        elif unwrapped[1] == "study":
+            check_study_args(unwrapped[2:])
 
 if not guard_active:
     sys.exit(0)

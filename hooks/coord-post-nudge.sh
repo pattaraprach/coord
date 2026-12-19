@@ -181,6 +181,33 @@ def nudge_live_answers(task_id: str | None) -> str:
     return f"Close live answers:\n{cmds}"
 
 
+def nudge_live_study_findings(task_id: str) -> str:
+    conn = open_db_ro()
+    if conn is None:
+        return ""
+    try:
+        if not conn.execute("PRAGMA table_info(study_findings)").fetchall():
+            return ""
+        rows = conn.execute(
+            "SELECT study_id, code FROM study_findings "
+            "WHERE linked_task_id = ? AND status IN ('open', 'accepted', 'tasked') "
+            "ORDER BY id ASC LIMIT 3",
+            (task_id,),
+        ).fetchall()
+    except sqlite3.Error:
+        rows = []
+    finally:
+        conn.close()
+
+    if not rows:
+        return ""
+    if len(rows) == 1:
+        sid, code = rows[0]
+        return f"{task_id} is live — mark finding fixed: coord study finding set {sid} {code} --status fixed"
+    cmds = "; ".join(f"coord study finding set {sid} {code} --status fixed" for sid, code in rows)
+    return f"{task_id} is live — mark findings fixed: {cmds}"
+
+
 def nudge_building_who(task_id: str) -> str:
     conn = open_db_ro()
     if conn is not None:
@@ -198,15 +225,101 @@ def nudge_building_who(task_id: str) -> str:
     return f"Set --who <worker> on {task_id} so dropped-work checks know it is staffed."
 
 
-def handle_work(args: list[str]) -> str:
+def handle_work(args: list[str]) -> list[str]:
     task_id, state, has_who = parse_work_set(args)
     if not task_id or not state:
-        return ""
+        return []
+    out: list[str] = []
     if state == "live":
-        return nudge_live_answers(task_id)
+        ans_msg = nudge_live_answers(task_id)
+        if ans_msg:
+            out.append(ans_msg)
+        study_msg = nudge_live_study_findings(task_id)
+        if study_msg:
+            out.append(study_msg)
+        return out
     if state == "building" and not has_who:
-        return nudge_building_who(task_id)
-    return ""
+        who_msg = nudge_building_who(task_id)
+        if who_msg:
+            out.append(who_msg)
+        return out
+    return []
+
+
+def parse_study_update(args: list[str], mcp_input: dict | None = None) -> tuple[str | None, str | None]:
+    """Parse `update <ID> ... --status <S>` or MCP study input -> (study_id, status)."""
+    study_id: str | None = None
+    status: str | None = None
+    if args and args[0] == "update":
+        flags_with_val = {
+            "--status",
+            "--summary",
+            "--executive-summary",
+            "--recommendation",
+            "--visual-json",
+            "--artifact",
+            "--artifact-path",
+            "--who",
+            "--reviewer",
+            "--project",
+        }
+        i = 1
+        n = len(args)
+        while i < n:
+            t = args[i]
+            if t == "--status" and i + 1 < n:
+                status = args[i + 1]
+                i += 2
+                continue
+            if t.startswith("--status="):
+                status = t.split("=", 1)[1]
+                i += 1
+                continue
+            if t in flags_with_val and i + 1 < n:
+                i += 2
+                continue
+            if t.startswith("-"):
+                i += 1
+                continue
+            if study_id is None:
+                study_id = t
+            i += 1
+    if isinstance(mcp_input, dict):
+        action = mcp_input.get("action")
+        if action in (None, "update"):
+            if study_id is None and isinstance(mcp_input.get("id"), str):
+                study_id = mcp_input["id"]
+            if status is None and isinstance(mcp_input.get("status"), str):
+                status = mcp_input["status"]
+    return study_id, status
+
+
+def handle_study(args: list[str], mcp_input: dict | None = None) -> str:
+    study_id, status = parse_study_update(args, mcp_input)
+    if not study_id or status != "ready_for_review":
+        return ""
+    conn = open_db_ro()
+    if conn is not None:
+        try:
+            has_studies = bool(conn.execute("PRAGMA table_info(studies)").fetchall())
+            has_findings = bool(conn.execute("PRAGMA table_info(study_findings)").fetchall())
+            if has_studies and has_findings:
+                row = conn.execute(
+                    "SELECT kind FROM studies WHERE id = ? LIMIT 1",
+                    (study_id,),
+                ).fetchone()
+                if row and row[0] == "audit":
+                    cnt_row = conn.execute(
+                        "SELECT COUNT(*) FROM study_findings WHERE study_id = ?",
+                        (study_id,),
+                    ).fetchone()
+                    if cnt_row and cnt_row[0] == 0:
+                        return f"Ingest findings: coord study finding add {study_id} --from-json <path>"
+        except sqlite3.Error:
+            pass
+        finally:
+            conn.close()
+    return f"Ready on Studies page ({study_id}). Link coord oq add --study {study_id} if owner decision needed."
 
 
 def handle_ack(args: list[str]) -> str:
@@ -237,7 +350,9 @@ if tool_name == "mcp__coord__coord_write":
         if msg:
             nudges.append(msg)
     elif workflow == "work":
-        msg = handle_work(args)
+        nudges.extend(handle_work(args))
+    elif workflow == "study":
+        msg = handle_study(args, mcp_input=inp)
         if msg:
             nudges.append(msg)
     elif workflow == "gh_deployed":
@@ -260,7 +375,9 @@ elif tool_name == "Bash":
             elif base == "coord" and len(seg) >= 2:
                 sub = seg[1]
                 if sub == "work":
-                    msg = handle_work(seg[2:])
+                    nudges.extend(handle_work(seg[2:]))
+                elif sub == "study":
+                    msg = handle_study(seg[2:])
                     if msg:
                         nudges.append(msg)
                 elif sub in ("gh-deployed", "gh_deployed"):

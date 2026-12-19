@@ -431,6 +431,34 @@ assert_json_ctx "trigger e) case-insensitive /verify + screenshots" "UserPromptS
 run_hook "$CHECKLIST" '{"prompt":"Worker posted READY and VERDICT APPROVE"}'
 assert_json_ctx "trigger f) READY/VERDICT" "UserPromptSubmit" "THREADS 0" "" 80
 
+# Trigger g) Study protocol (commissioned audits, architecture plans, research studies)
+run_hook "$CHECKLIST" '{"prompt":"Please run a CI audit on our backend workflows"}'
+assert_json_ctx "trigger g) CI audit" "UserPromptSubmit" "coord study create" "" 60
+
+run_hook "$CHECKLIST" '{"prompt":"Commission an architecture audit of crates/intake"}'
+assert_json_ctx "trigger g) architecture audit" "UserPromptSubmit" "skills/coord/audits.md" "" 60
+
+run_hook "$CHECKLIST" '{"prompt":"We need a tooling audit for build speed"}'
+assert_json_ctx "trigger g) tooling audit" "UserPromptSubmit" "visual.json" "" 60
+
+run_hook "$CHECKLIST" '{"prompt":"Assign W2 to run a security audit on auth endpoints"}'
+assert_json_ctx "trigger g) assign ... audit" "UserPromptSubmit" "ready_for_review" "" 60
+
+run_hook "$CHECKLIST" '{"prompt":"Write an architecture plan for the Studies Hub"}'
+assert_json_ctx "trigger g) architecture plan" "UserPromptSubmit" "coord study create" "" 60
+
+run_hook "$CHECKLIST" '{"prompt":"Start a research study on SQLite WAL contention"}'
+assert_json_ctx "trigger g) research study" "UserPromptSubmit" "coord.study_visual.v1" "" 60
+
+run_hook "$CHECKLIST" '{"prompt":"Todo: inspect the audit log for W101"}'
+assert_silent_pass "trigger g) silent on casual mention of todo/audit log"
+
+run_hook "$CHECKLIST" '{"prompt":"Run tests now. Inspect the audit table later."}'
+assert_silent_pass "trigger g) does not cross sentence boundary to false-trigger"
+
+run_hook "$CHECKLIST" '{"prompt":"Review PR #812 and post the summary"}'
+assert_silent_pass "trigger g) silent on normal PR review prompt"
+
 # ---------------------------------------------------------------------------
 # 3. coord-reground.sh
 # ---------------------------------------------------------------------------
@@ -458,6 +486,71 @@ assert_json_ctx "before 06:00 BKK has no missing slots" "SessionStart" "latest 2
 # Quiet DB omits empty sections
 COORD_DB="$QUIET_DB" COORD_NOW_UTC="2026-04-14T22:00:00Z" run_hook "$REGROUND" '{"hook_event_name":"Compact"}'
 assert_json_ctx "quiet DB stays minimal and echoes event name" "Compact" "Coord skill: skills/coord/SKILL.md (+ vps.md)." "Pending answers" 20
+
+# Pre-v24 DB (no studies/study_findings tables) fails open cleanly with no Studies line
+COORD_DB="$DB" COORD_NOW_UTC="2026-04-15T06:00:00Z" run_hook "$REGROUND" '{"hook_event_name":"SessionStart"}'
+assert_json_ctx "pre-v24 DB omits Studies line cleanly" "SessionStart" "Coord skill: skills/coord/SKILL.md (+ vps.md)." "Studies:" 80
+
+# Create v24 DB with studies and study_findings tables
+V24_DB="$TMPDIR_TEST/coord-v24.sqlite"
+V24_EMPTY_DB="$TMPDIR_TEST/coord-v24-empty.sqlite"
+init_schema "$V24_DB"
+init_schema "$V24_EMPTY_DB"
+
+init_studies_schema() {
+  sqlite3 "$1" <<'SQL'
+CREATE TABLE studies (
+    id TEXT PRIMARY KEY,
+    project TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    domain TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'queued',
+    title TEXT NOT NULL,
+    executive_summary TEXT NOT NULL DEFAULT '',
+    recommendation TEXT NOT NULL DEFAULT '',
+    updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE study_findings (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    study_id TEXT NOT NULL,
+    code TEXT NOT NULL,
+    severity TEXT NOT NULL,
+    title TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'open',
+    linked_task_id TEXT NOT NULL DEFAULT '',
+    UNIQUE (study_id, code)
+);
+SQL
+}
+
+init_studies_schema "$V24_DB"
+init_studies_schema "$V24_EMPTY_DB"
+
+sqlite3 "$V24_DB" <<'SQL'
+INSERT INTO studies VALUES ('PLN-018', 'rsh-erp', 'plan', 'product', 'ready_for_review', 'Studies Hub', 'Summary', 'Rec', 1776216000);
+INSERT INTO studies VALUES ('AUD-042', 'rsh-erp', 'audit', 'ci', 'ready_for_review', 'CI Audit', 'Summary', 'Rec', 1776215000);
+INSERT INTO studies VALUES ('AUD-043', 'rsh-erp', 'audit', 'ci', 'ready_for_review', 'Empty Audit', 'Summary', 'Rec', 1776214000);
+INSERT INTO studies VALUES ('AUD-041', 'rsh-erp', 'audit', 'database', 'accepted', 'DB Audit', 'Summary', 'Rec', 1776213000);
+INSERT INTO studies VALUES ('RES-011', 'rsh-erp', 'research', 'performance', 'in_progress', 'Cache Research', '', '', 1776212000);
+
+INSERT INTO study_findings (study_id, code, severity, title, status, linked_task_id) VALUES
+  ('AUD-041', 'C1', 'critical', 'Missing index', 'accepted', ''),
+  ('AUD-042', 'C1', 'high', 'Uncached NuGet', 'accepted', ''),
+  ('AUD-042', 'C2', 'high', 'Template DB', 'tasked', 'W300'),
+  ('AUD-042', 'C3', 'medium', 'Open linked finding', 'open', 'W301'),
+  ('AUD-042', 'C4', 'low', 'Already fixed finding', 'fixed', 'W302'),
+  ('AUD-042', 'C5', 'medium', 'Accepted medium unstaffed', 'accepted', ''),
+  ('AUD-041', 'C2', 'critical', 'Open unaccepted critical', 'open', '');
+SQL
+
+COORD_DB="$V24_DB" COORD_NOW_UTC="2026-04-14T22:00:00Z" run_hook "$REGROUND" '{"hook_event_name":"SessionStart"}'
+assert_json_ctx "v24 DB reports ready studies count" "SessionStart" "3 studies ready (PLN-018, AUD-042, AUD-043)" "" 80
+assert_json_ctx "v24 DB reports unstaffed accepted P0/P1 findings only" "SessionStart" "2 unstaffed P0/P1 findings (AUD-041/C1, AUD-042/C1)" "C5" 80
+
+# v24 DB with zero actionable studies/findings omits Studies line
+COORD_DB="$V24_EMPTY_DB" COORD_NOW_UTC="2026-04-14T22:00:00Z" run_hook "$REGROUND" '{"hook_event_name":"SessionStart"}'
+assert_json_ctx "v24 DB with 0 actionable studies omits Studies line" "SessionStart" "Coord skill: skills/coord/SKILL.md (+ vps.md)." "Studies:" 20
 
 # ---------------------------------------------------------------------------
 # 4. coord-tool-guard.sh
@@ -613,6 +706,117 @@ assert_blocked "Rule c) COORD_CONTROL_PLANE_HOST matching current host blocks lo
 COORD_CONTROL_PLANE_GUARD="" COORD_CONTROL_PLANE_HOST="nonmatching-control-host-xyz" run_hook "$TOOL_GUARD" "$(bash_payload 'bun test')"
 assert_silent_pass "Rule c) COORD_CONTROL_PLANE_HOST non-matching host allows local build"
 
+# Rule (e): Study digestibility & artifact path guard (Bash + MCP coord_write)
+SUM_280="$(python3 -c 'print("s" * 280)')"
+SUM_281="$(python3 -c 'print("s" * 281)')"
+REC_220="$(python3 -c 'print("r" * 220)')"
+REC_221="$(python3 -c 'print("r" * 221)')"
+NAR_420="$(python3 -c 'print("n" * 420)')"
+NAR_421="$(python3 -c 'print("n" * 421)')"
+NAR_1000="$(python3 -c 'print("e" * 1000)')"
+
+# e.1) ready_for_review without --visual-json / input.visual
+run_hook "$TOOL_GUARD" "$(bash_payload 'coord study update AUD-042 --status ready_for_review --summary "Short" --recommendation "Approve"')"
+assert_blocked "Rule e) Bash ready_for_review without --visual-json blocked" "--visual-json"
+
+run_hook "$TOOL_GUARD" "$(bash_payload 'coord study update AUD-042 --status=ready_for_review --visual-json=""')"
+assert_blocked "Rule e) Bash ready_for_review with empty --visual-json blocked" "--visual-json"
+
+run_hook "$TOOL_GUARD" '{"tool_name":"mcp__coord__coord_write","tool_input":{"workflow":"study","input":{"action":"update","id":"AUD-042","status":"ready_for_review","executive_summary":"Short","recommendation":"Approve"}}}'
+assert_blocked "Rule e) MCP ready_for_review without input.visual blocked" "--visual-json"
+
+run_hook "$TOOL_GUARD" '{"tool_name":"mcp__coord__coord_write","tool_input":{"workflow":"study","input":{"action":"update","id":"AUD-042","status":"ready_for_review","visual":{"schema":"coord.study_visual.v1","blocks":[]}}}}'
+assert_blocked "Rule e) MCP ready_for_review with empty blocks blocked" "--visual-json"
+
+run_hook "$TOOL_GUARD" "$(bash_payload 'coord study update AUD-042 --status in_progress --summary "In flight"')"
+assert_silent_pass "Rule e) Bash non-ready_for_review without --visual-json allowed"
+
+run_hook "$TOOL_GUARD" "$(bash_payload 'coord study update AUD-042 --status ready_for_review --summary "Short" --recommendation "Approve" --visual-json @/tmp/nonexistent-visual.json')"
+assert_silent_pass "Rule e) Bash ready_for_review with --visual-json @file allowed"
+
+# e.2) summary boundary (<= 280 vs > 280)
+run_hook "$TOOL_GUARD" "$(bash_payload "coord study update AUD-042 --summary \"$SUM_280\"")"
+assert_silent_pass "Rule e) Bash --summary 280 chars allowed"
+
+run_hook "$TOOL_GUARD" "$(bash_payload "coord study update AUD-042 --summary \"$SUM_281\"")"
+assert_blocked "Rule e) Bash --summary 281 chars blocked" "max 280"
+
+run_hook "$TOOL_GUARD" "$(bash_payload "coord study update AUD-042 --summary=\"$SUM_281\"")"
+assert_blocked "Rule e) Bash --summary= 281 chars blocked" "max 280"
+
+MCP_SUM_280="$(jq -n --arg s "$SUM_280" '{tool_name:"mcp__coord__coord_write",tool_input:{workflow:"study",input:{action:"update",id:"AUD-042",executive_summary:$s}}}')"
+run_hook "$TOOL_GUARD" "$MCP_SUM_280"
+assert_silent_pass "Rule e) MCP executive_summary 280 chars allowed"
+
+MCP_SUM_281="$(jq -n --arg s "$SUM_281" '{tool_name:"mcp__coord__coord_write",tool_input:{workflow:"study",input:{action:"update",id:"AUD-042",executive_summary:$s}}}')"
+run_hook "$TOOL_GUARD" "$MCP_SUM_281"
+assert_blocked "Rule e) MCP executive_summary 281 chars blocked" "max 280"
+
+# e.3) recommendation boundary (<= 220 vs > 220)
+run_hook "$TOOL_GUARD" "$(bash_payload "coord study update AUD-042 --recommendation \"$REC_220\"")"
+assert_silent_pass "Rule e) Bash --recommendation 220 chars allowed"
+
+run_hook "$TOOL_GUARD" "$(bash_payload "coord study update AUD-042 --recommendation \"$REC_221\"")"
+assert_blocked "Rule e) Bash --recommendation 221 chars blocked" "max 220"
+
+MCP_REC_220="$(jq -n --arg r "$REC_220" '{tool_name:"mcp__coord__coord_write",tool_input:{workflow:"study",input:{action:"update",id:"AUD-042",recommendation:$r}}}')"
+run_hook "$TOOL_GUARD" "$MCP_REC_220"
+assert_silent_pass "Rule e) MCP recommendation 220 chars allowed"
+
+MCP_REC_221="$(jq -n --arg r "$REC_221" '{tool_name:"mcp__coord__coord_write",tool_input:{workflow:"study",input:{action:"update",id:"AUD-042",recommendation:$r}}}')"
+run_hook "$TOOL_GUARD" "$MCP_REC_221"
+assert_blocked "Rule e) MCP recommendation 221 chars blocked" "max 220"
+
+# e.4) visual narrative <= 420 outside EvidenceDrawer vs > 420 inside EvidenceDrawer
+VIS_OK_JSON="$(jq -nc --arg n "$NAR_420" --arg e "$NAR_1000" '{schema:"coord.study_visual.v1",blocks:[{type:"SummaryCallout",text:$n},{type:"EvidenceDrawer",title:"Logs",defaultOpen:false,items:[{kind:"code",content:$e}]}]}')"
+VIS_BAD_JSON="$(jq -nc --arg n "$NAR_421" '{schema:"coord.study_visual.v1",blocks:[{type:"SummaryCallout",text:$n}]}')"
+VIS_OK_FILE="$TMPDIR_TEST/vis-ok.json"
+VIS_BAD_FILE="$TMPDIR_TEST/vis-bad.json"
+printf '%s' "$VIS_OK_JSON" > "$VIS_OK_FILE"
+printf '%s' "$VIS_BAD_JSON" > "$VIS_BAD_FILE"
+
+run_hook "$TOOL_GUARD" "$(bash_payload "coord study update AUD-042 --status ready_for_review --visual-json '$VIS_OK_JSON'")"
+assert_silent_pass "Rule e) Bash inline visual 420 chars + 1000 chars in EvidenceDrawer allowed"
+
+run_hook "$TOOL_GUARD" "$(bash_payload "coord study update AUD-042 --status ready_for_review --visual-json '$VIS_BAD_JSON'")"
+assert_blocked "Rule e) Bash inline visual narrative 421 chars blocked" "max 420"
+
+run_hook "$TOOL_GUARD" "$(bash_payload "coord study update AUD-042 --status ready_for_review --visual-json @$VIS_OK_FILE")"
+assert_silent_pass "Rule e) Bash @file visual 420 chars + EvidenceDrawer allowed"
+
+run_hook "$TOOL_GUARD" "$(bash_payload "coord study update AUD-042 --status ready_for_review --visual-json @$VIS_BAD_FILE")"
+assert_blocked "Rule e) Bash @file visual narrative 421 chars blocked" "max 420"
+
+MCP_VIS_OK="$(jq -n --argjson v "$VIS_OK_JSON" '{tool_name:"mcp__coord__coord_write",tool_input:{workflow:"study",input:{action:"update",id:"AUD-042",status:"ready_for_review",executive_summary:"Short",recommendation:"Approve",visual:$v}}}')"
+run_hook "$TOOL_GUARD" "$MCP_VIS_OK"
+assert_silent_pass "Rule e) MCP visual 420 chars + 1000 chars in EvidenceDrawer allowed"
+
+MCP_VIS_BAD="$(jq -n --argjson v "$VIS_BAD_JSON" '{tool_name:"mcp__coord__coord_write",tool_input:{workflow:"study",input:{action:"update",id:"AUD-042",status:"ready_for_review",executive_summary:"Short",recommendation:"Approve",visual:$v}}}')"
+run_hook "$TOOL_GUARD" "$MCP_VIS_BAD"
+assert_blocked "Rule e) MCP visual narrative 421 chars outside EvidenceDrawer blocked" "EvidenceDrawer"
+
+# e.5) raw worker host paths on --artifact / artifact_path
+run_hook "$TOOL_GUARD" "$(bash_payload 'coord study update AUD-042 --artifact /home/pat/reports/aud.md')"
+assert_blocked "Rule e) Bash --artifact /home/pat/ blocked" "raw worker host path"
+
+run_hook "$TOOL_GUARD" "$(bash_payload 'coord study update AUD-042 --artifact /home/limitrack/reports/aud.md')"
+assert_blocked "Rule e) Bash --artifact /home/limitrack/ blocked" "raw worker host path"
+
+run_hook "$TOOL_GUARD" "$(bash_payload 'coord study update AUD-042 --artifact /Users/boon/aud.md')"
+assert_blocked "Rule e) Bash --artifact /Users/ blocked" "raw worker host path"
+
+run_hook "$TOOL_GUARD" "$(bash_payload 'coord study update AUD-042 --artifact /Volumes/pat-dev-disk/aud.md')"
+assert_blocked "Rule e) Bash --artifact /Volumes/ blocked" "raw worker host path"
+
+run_hook "$TOOL_GUARD" '{"tool_name":"mcp__coord__coord_write","tool_input":{"workflow":"study","input":{"action":"update","id":"AUD-042","artifact_path":"/Users/boon/aud.md"}}}'
+assert_blocked "Rule e) MCP artifact_path /Users/ blocked" "raw worker host path"
+
+run_hook "$TOOL_GUARD" "$(bash_payload 'coord study update AUD-042 --artifact reports/studies/AUD-042/ARCHITECTURE.md')"
+assert_silent_pass "Rule e) Bash --artifact reports/studies/... allowed"
+
+run_hook "$TOOL_GUARD" '{"tool_name":"mcp__coord__coord_write","tool_input":{"workflow":"study","input":{"action":"update","id":"AUD-042","artifact_path":"docs/plans/0001.md"}}}'
+assert_silent_pass "Rule e) MCP artifact_path docs/... allowed"
+
 # ---------------------------------------------------------------------------
 # 5. coord-post-nudge.sh
 # ---------------------------------------------------------------------------
@@ -669,29 +873,64 @@ assert_silent_pass "PostToolUse ignores failed tool call (is_error=true)"
 COORD_DB="$DB" run_hook "$POST_NUDGE" 'not-valid-json'
 assert_silent_pass "PostToolUse fails open silently on invalid JSON"
 
+# Trigger d): Study finding nudge when linked task goes live (fail-open on pre-v24 DB)
+COORD_DB="$DB" run_hook "$POST_NUDGE" "$(bash_post_payload 'coord work set W300 --state live')"
+assert_silent_pass "Trigger d) pre-v24 DB fails open silently on live task"
+
+COORD_DB="$V24_DB" run_hook "$POST_NUDGE" "$(bash_post_payload 'coord work set W300 --state live')"
+assert_json_ctx "Trigger d) Bash work set W300 --state live nudges tasked study finding" "PostToolUse" "coord study finding set AUD-042 C2 --status fixed" "" 40
+
+COORD_DB="$V24_DB" run_hook "$POST_NUDGE" '{"tool_name":"mcp__coord__coord_write","tool_input":{"workflow":"work","input":{"args":["set","W300","--state","live"]}}}'
+assert_json_ctx "Trigger d) MCP work set W300 --state live nudges tasked study finding" "PostToolUse" "coord study finding set AUD-042 C2 --status fixed" "" 40
+
+COORD_DB="$V24_DB" run_hook "$POST_NUDGE" "$(bash_post_payload 'coord work set W301 --state live')"
+assert_json_ctx "Trigger d) Bash work set W301 --state live nudges open study finding" "PostToolUse" "coord study finding set AUD-042 C3 --status fixed" "" 40
+
+COORD_DB="$V24_DB" run_hook "$POST_NUDGE" "$(bash_post_payload 'coord work set W302 --state live')"
+assert_silent_pass "Trigger d) silent when linked study finding is already fixed"
+
+# Trigger e): Study ready_for_review post-nudge
+COORD_DB="$V24_DB" run_hook "$POST_NUDGE" "$(bash_post_payload 'coord study update AUD-043 --status ready_for_review')"
+assert_json_ctx "Trigger e) Bash audit ready_for_review with 0 findings nudges ingest" "PostToolUse" "coord study finding add AUD-043 --from-json" "" 40
+
+COORD_DB="$V24_DB" run_hook "$POST_NUDGE" "$(bash_post_payload 'coord study update PLN-018 --status ready_for_review')"
+assert_json_ctx "Trigger e) Bash plan ready_for_review nudges Studies page & oq link" "PostToolUse" "Ready on Studies page (PLN-018)" "" 40
+
+COORD_DB="$V24_DB" run_hook "$POST_NUDGE" '{"tool_name":"mcp__coord__coord_write","tool_input":{"workflow":"study","input":{"action":"update","id":"PLN-018","status":"ready_for_review"}}}'
+assert_json_ctx "Trigger e) MCP study ready_for_review nudges Studies page & oq link" "PostToolUse" "coord oq add --study PLN-018" "" 40
+
 # ---------------------------------------------------------------------------
 # 6. Timing check (single warm invocation per hook)
 # ---------------------------------------------------------------------------
 printf '\n=== 6. Timing summary ===\n'
 
 measure_hook() {
-  local label="$1" script="$2" input="$3"
+  local label="$1" script="$2" input="$3" max_ms="${4:-0}"
   local dt
   dt="$(python3 -c '
 import subprocess, sys, time
 script, payload = sys.argv[1], sys.argv[2]
+# Single warm measurement (run once to warm OS page cache, then measure)
+subprocess.run([script], input=payload.encode(), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 t0 = time.perf_counter()
 subprocess.run([script], input=payload.encode(), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 print(int((time.perf_counter() - t0) * 1000))
 ' "$script" "$input")"
   printf '  %-28s %3d ms\n' "$label" "$dt"
+  if [ "$max_ms" -gt 0 ]; then
+    if [ "$dt" -le "$max_ms" ]; then
+      pass "$label latency ${dt}ms <= ${max_ms}ms"
+    else
+      fail "$label latency ${dt}ms > ${max_ms}ms"
+    fi
+  fi
 }
 
-measure_hook "coord-ci-guard.sh" "$CI_GUARD" "$(bash_payload 'git status')"
-measure_hook "coord-event-checklist.sh" "$CHECKLIST" '{"prompt":"[owner-answers batch=B42]"}'
-COORD_DB="$DB" COORD_NOW_UTC="2026-04-15T06:00:00Z" measure_hook "coord-reground.sh" "$REGROUND" '{"hook_event_name":"SessionStart"}'
-COORD_CONTROL_PLANE_GUARD=1 measure_hook "coord-tool-guard.sh" "$TOOL_GUARD" "$(bash_payload "ssh pat-dev3 'bun test'")"
-COORD_DB="$DB" measure_hook "coord-post-nudge.sh" "$POST_NUDGE" "$(bash_post_payload 'coord work set W101 --state live')"
+measure_hook "coord-ci-guard.sh" "$CI_GUARD" "$(bash_payload 'git status')" 60
+measure_hook "coord-event-checklist.sh" "$CHECKLIST" '{"prompt":"Please run a CI audit"}' 60
+COORD_DB="$V24_DB" COORD_NOW_UTC="2026-04-15T06:00:00Z" measure_hook "coord-reground.sh" "$REGROUND" '{"hook_event_name":"SessionStart"}' 60
+COORD_CONTROL_PLANE_GUARD=1 measure_hook "coord-tool-guard.sh" "$TOOL_GUARD" "$MCP_VIS_OK" 60
+COORD_DB="$V24_DB" measure_hook "coord-post-nudge.sh" "$POST_NUDGE" "$(bash_post_payload 'coord work set W300 --state live')" 60
 
 printf '\n=== Result: %d passed, %d failed ===\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

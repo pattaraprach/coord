@@ -28,6 +28,17 @@ Run any command without arguments to print its usage: `coord oq`, `coord work`, 
 
 Publish each edition with `coord briefing publish --slot 06:00|12:00|21:00 --date YYYY-MM-DD --file PATH` (Bangkok slots).
 
+## Studies (`coord study`)
+
+- Register every owner-commissioned audit, architecture plan, or research study with `coord study create` before launching the worker; follow [the study protocol](audits.md).
+- Every `ready_for_review` study must ship a validated `coord.study_visual.v1` payload (`--visual-json`), concise summary (`<= 280` chars), and recommendation (`<= 220` chars). Place raw logs, SQL, and diffs inside collapsed `EvidenceDrawer` blocks and pass synced `--artifact` paths under `reports/studies/<ID>/` or `docs/`.
+- Keep finding statuses (`open -> accepted -> tasked -> fixed|wontfix`) synced when a linked `W####` starts or ships live; setting `tasked` requires `--task W####`.
+
+## CI Journey (`coord ci-journey`)
+
+- Log CI records, benchmarks, changes, decisions, and incidents with `coord ci-journey note add` and budget snapshots with `coord ci-journey reading add` so the Owner Board CI Journey view stays current from SQLite.
+- `coord ci-journey import` (`--journal`, `--budget-tsv`, `--from-ledger`) is idempotent for backfills; use direct `note add` and `reading add` for live updates.
+
 ## Ledger (VPS)
 
 - Append one line: `cd ~/coord && bin/lock bash -c "printf '%s\n' \"\$1\" >> waiting.tsv" _ "$L"`, then `bin/sync`.
