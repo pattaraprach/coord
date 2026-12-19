@@ -2004,3 +2004,377 @@ fn studies_owner_api_lifecycle_actions_and_csp_standalone_document() {
     verify_study_document_endpoint(port, &key, &expected_digest);
     verify_study_owner_actions(&db, port, &key);
 }
+
+fn seed_active_coordinator(db: &Path, session: &str) {
+    let db_str = db.to_str().expect("db path");
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("tokio rt");
+    rt.block_on(async {
+        let nom = coord_intake::administer(
+            db_str,
+            &json!({
+                "kind": "nominate",
+                "session": session,
+                "expected": 0,
+                "rotate_after": 28800,
+                "expires_after": 86400
+            })
+            .to_string(),
+        )
+        .await;
+        assert!(nom.succeeded(), "nominate failed: {}", nom.json());
+        let binding = coord_intake::Coordinator::bind(session.to_owned(), 1);
+        let resumed = binding.resume(db_str, None, 0).await;
+        assert!(resumed.succeeded(), "resume failed: {}", resumed.json());
+        let resumed_val: Value = serde_json::from_str(resumed.json()).expect("resume json");
+        let checkpoint = resumed_val["checkpoint"].as_str().expect("checkpoint");
+        let activated = binding.ready(db_str, checkpoint).await;
+        assert!(activated.succeeded(), "ready failed: {}", activated.json());
+    });
+}
+
+fn verify_rotate_set_auto(port: u16, key: &str, policy: &str) {
+    assert_eq!(
+        post_json(
+            port,
+            "/api/rotate",
+            key,
+            &json!({ "action": "set_auto", "generation": 99, "automatic": false })
+        )
+        .0,
+        409
+    );
+    assert_eq!(
+        post_json(
+            port,
+            "/api/rotate",
+            key,
+            &json!({
+                "action": "set_auto",
+                "generation": 1,
+                "policy": "ring:v1:00000000",
+                "automatic": false
+            })
+        )
+        .0,
+        409
+    );
+    assert_eq!(
+        post_json(
+            port,
+            "/api/rotate",
+            key,
+            &json!({
+                "action": "set_auto",
+                "generation": 1,
+                "automatic": true,
+                "hygieneIntervalSecs": 60
+            })
+        )
+        .0,
+        400
+    );
+
+    let (st, auto_val) = post_json(
+        port,
+        "/api/rotate",
+        key,
+        &json!({
+            "action": "set_auto",
+            "generation": 1,
+            "policy": policy,
+            "automatic": false,
+            "hygieneIntervalSecs": 14400
+        }),
+    );
+    assert_eq!(st, 200, "{auto_val}");
+    assert_eq!(auto_val["ok"], true);
+    assert_eq!(auto_val["continuity"]["automatic"], false);
+    assert_eq!(auto_val["continuity"]["minutes"], 240);
+    assert_eq!(auto_val["continuity"]["hygieneIntervalSecs"], 14400);
+}
+
+fn verify_rotate_clear_cooldown(db: &Path, port: u16, key: &str) {
+    let far_future = (SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("clock")
+        .as_secs()
+        + 3600)
+        .to_string();
+    let cd_out = Command::new(env!("CARGO_BIN_EXE_coord"))
+        .args([
+            db.to_str().expect("db"),
+            "handoff",
+            "profile",
+            "cooldown",
+            "claude-m",
+            "--until",
+            &far_future,
+            "--error",
+            "429 usage limit reached",
+        ])
+        .env("COORD_REPO", "acme/board")
+        .output()
+        .expect("cooldown cli");
+    assert!(
+        cd_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cd_out.stderr)
+    );
+
+    let (_, board_cd) = get_json(port, "/api/board", key);
+    let profiles = board_cd["operations"]["continuity"]["profiles"]
+        .as_array()
+        .expect("profiles");
+    let claude_m = profiles.iter().find(|p| p["id"] == "claude-m").unwrap();
+    assert_eq!(claude_m["status"], "cooldown");
+
+    assert_eq!(
+        post_json(
+            port,
+            "/api/rotate",
+            key,
+            &json!({ "action": "clear_cooldown", "profile": "no-such-profile" })
+        )
+        .0,
+        400
+    );
+
+    let (clear_st, clear_val) = post_json(
+        port,
+        "/api/rotate",
+        key,
+        &json!({ "action": "clear_cooldown", "profile": "claude-m" }),
+    );
+    assert_eq!(clear_st, 200, "{clear_val}");
+    assert_eq!(clear_val["ok"], true);
+    let cleared_profiles = clear_val["continuity"]["profiles"].as_array().unwrap();
+    let cleared_m = cleared_profiles
+        .iter()
+        .find(|p| p["id"] == "claude-m")
+        .unwrap();
+    assert_ne!(cleared_m["status"], "cooldown");
+}
+
+#[test]
+fn board_continuity_and_unified_rotate_endpoint_support_all_actions_and_errors() {
+    let dir = tempdir().expect("tempdir");
+    let db = dir.path().join("coord.sqlite");
+    seed_active_coordinator(&db, "paseo/srv_vps/81a6317a");
+
+    let (port, key, _guard) = spawn_server(
+        dir.path(),
+        &SpawnOptions {
+            envs: &[("COORD_REPO", "acme/board")],
+            unset_envs: &["COORD_TRACKER_REPO"],
+            board_html: None,
+        },
+    );
+
+    let (board_st, board) = get_json(port, "/api/board", &key);
+    assert_eq!(board_st, 200);
+    let continuity = &board["operations"]["continuity"];
+    assert_eq!(continuity["phase"], "active");
+    assert_eq!(continuity["generation"], 1);
+    assert_eq!(continuity["automatic"], true);
+    let policy = continuity["policy"].as_str().expect("policy").to_owned();
+    assert!(policy.starts_with("ring:v1:"), "{policy}");
+    assert_eq!(continuity["profiles"].as_array().unwrap().len(), 3);
+
+    verify_rotate_set_auto(port, &key, &policy);
+    verify_rotate_clear_cooldown(&db, port, &key);
+
+    let (_, board_after) = get_json(port, "/api/board", &key);
+    let updated_policy = board_after["operations"]["continuity"]["policy"]
+        .as_str()
+        .expect("updated policy")
+        .to_owned();
+
+    assert_eq!(
+        post_json(
+            port,
+            "/api/rotate",
+            &key,
+            &json!({ "action": "rotate", "generation": 1, "profile": "bogus-profile" })
+        )
+        .0,
+        400
+    );
+    assert_eq!(
+        post_json(
+            port,
+            "/api/rotate",
+            &key,
+            &json!({ "action": "rotate", "generation": 99 })
+        )
+        .0,
+        409
+    );
+    assert_eq!(
+        post_json(port, "/api/rotate", &key, &json!({ "action": "explode" })).0,
+        400
+    );
+
+    let (rot_st, rot_val) = post_json(
+        port,
+        "/api/rotate",
+        &key,
+        &json!({
+            "action": "rotate",
+            "generation": 1,
+            "policy": updated_policy,
+            "profile": "claude-p",
+            "force": true
+        }),
+    );
+    assert_eq!(rot_st, 200, "{rot_val}");
+    assert_eq!(rot_val["ok"], true);
+    assert_eq!(rot_val["continuity"]["phase"], "queued");
+    assert_eq!(rot_val["continuity"]["targetProfile"], "claude-p");
+
+    assert_eq!(
+        post_json(
+            port,
+            "/api/rotate",
+            &key,
+            &json!({ "action": "rotate", "generation": 1 })
+        )
+        .0,
+        409
+    );
+}
+
+struct IdleTestRuntime;
+
+impl coord_intake::CoordinatorRuntime for IdleTestRuntime {
+    fn spawn_coordinator<'a>(
+        &'a self,
+        _: &'a coord_intake::SpawnCoordinatorRequest,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<Output = Result<coord_intake::SpawnedCoordinator, String>>
+                + Send
+                + 'a,
+        >,
+    > {
+        Box::pin(async { Err("should not spawn".to_owned()) })
+    }
+    fn find_by_operation<'a>(
+        &'a self,
+        _: &'a str,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<
+                    Output = Result<Option<coord_intake::SpawnedCoordinator>, String>,
+                > + Send
+                + 'a,
+        >,
+    > {
+        Box::pin(async { Ok(None) })
+    }
+    fn check_health<'a>(
+        &'a self,
+        _: &'a str,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<Output = Result<coord_intake::SessionHealth, String>>
+                + Send
+                + 'a,
+        >,
+    > {
+        Box::pin(async { Ok(coord_intake::SessionHealth::Idle) })
+    }
+    fn send_boot_prompt<'a>(
+        &'a self,
+        _: &'a str,
+        _: &'a str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>> {
+        Box::pin(async { Ok(()) })
+    }
+    fn archive_session<'a>(
+        &'a self,
+        _: &'a str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>> {
+        Box::pin(async { Ok(()) })
+    }
+}
+
+#[test]
+fn legacy_rotate_payload_and_failed_handoff_alert_surface_on_board() {
+    let dir = tempdir().expect("tempdir");
+    let db = dir.path().join("coord.sqlite");
+    seed_active_coordinator(&db, "paseo/srv_vps/legacy01");
+
+    let (port, key, _guard) = spawn_server(
+        dir.path(),
+        &SpawnOptions {
+            envs: &[("COORD_REPO", "acme/board")],
+            unset_envs: &["COORD_TRACKER_REPO"],
+            board_html: None,
+        },
+    );
+
+    let now_secs = i64::try_from(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_secs(),
+    )
+    .expect("i64 secs");
+    let until = (now_secs + 3600).to_string();
+    for prof in ["claude-m", "claude-p", "claude"] {
+        let out = Command::new(env!("CARGO_BIN_EXE_coord"))
+            .args([
+                db.to_str().expect("db"),
+                "handoff",
+                "profile",
+                "cooldown",
+                prof,
+                "--until",
+                &until,
+                "--error",
+                "429 quota",
+            ])
+            .env("COORD_REPO", "acme/board")
+            .output()
+            .expect("cooldown cli");
+        assert!(out.status.success());
+    }
+
+    let (legacy_st, legacy_val) = post_json(port, "/api/rotate", &key, &json!({ "generation": 1 }));
+    assert_eq!(legacy_st, 200, "{legacy_val}");
+    assert_eq!(legacy_val["ok"], true);
+    assert_eq!(legacy_val["continuity"]["phase"], "queued");
+
+    let pointer = dir.path().join("coord-id");
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("tokio rt");
+    let outcome = rt
+        .block_on(async {
+            coord_intake::HandoffSupervisor::with_project(Some("acme/board"))
+                .step_once(
+                    db.to_str().expect("db"),
+                    &IdleTestRuntime,
+                    &pointer,
+                    now_secs + 1,
+                )
+                .await
+        })
+        .expect("step_once");
+    assert_eq!(outcome.phase, coord_intake::HandoffPhase::Failed);
+
+    let (board_st, board) = get_json(port, "/api/board", &key);
+    assert_eq!(board_st, 200);
+    assert_eq!(board["operations"]["continuity"]["phase"], "failed");
+    let alerts = board["operations"]["alerts"].as_array().expect("alerts");
+    assert!(
+        alerts
+            .iter()
+            .any(|a| a["kind"] == "handoff halted" && a["id"] == "coordinator/handoff"),
+        "expected urgent handoff halted alert in {alerts:?}"
+    );
+}

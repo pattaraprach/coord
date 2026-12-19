@@ -16,12 +16,13 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async_with_conf
 use uuid::Uuid;
 
 use super::protocol::{
-    AgentSnapshot, FetchAgentRequest, FetchAgentResponse, FetchTimelineRequest, HelloMessage,
-    HostDirectory, HostsListRequest, HostsListResponse, HostsRouteCloseRequest,
-    HostsRouteClosedPayload, HostsRouteFramePayload, HostsRouteFrameRequest, HostsRouteOpenRequest,
-    HostsRouteOpenResponse, RawTimelinePage, RpcErrorPayload, SendAgentMessageParams,
-    SendAgentMessageRequest, SendAgentMessageResponse, ServerInfo, SessionInboundEnvelope,
-    TimelineCursor, WsOutboundEnvelope,
+    AgentDetail, AgentSnapshot, ArchiveAgentParams, ArchiveAgentRequest, ArchiveAgentResponse,
+    CreateAgentParams, CreateAgentRequest, CreateAgentResponse, FetchAgentRequest,
+    FetchAgentResponse, FetchTimelineRequest, HelloMessage, HostDirectory, HostsListRequest,
+    HostsListResponse, HostsRouteCloseRequest, HostsRouteClosedPayload, HostsRouteFramePayload,
+    HostsRouteFrameRequest, HostsRouteOpenRequest, HostsRouteOpenResponse, RawTimelinePage,
+    RpcErrorPayload, SendAgentMessageParams, SendAgentMessageRequest, SendAgentMessageResponse,
+    ServerInfo, SessionInboundEnvelope, TimelineCursor, WsOutboundEnvelope,
 };
 
 /// Maximum duration allowed for WebSocket connect and `hello`/`server_info` handshake.
@@ -355,7 +356,19 @@ impl PaseoClient {
         &mut self,
         agent_id: &str,
     ) -> Result<Option<AgentSnapshot>, PaseoClientError> {
-        fetch_agent_over(&mut self.stream, agent_id).await
+        Ok(self.fetch_agent_detail(agent_id).await?.map(Into::into))
+    }
+
+    /// Fetch the extended metadata snapshot for an agent (`fetch_agent_request`), including
+    /// active-turn, error, and label fields.
+    ///
+    /// # Errors
+    /// Returns [`PaseoClientError`] on timeout, transport failure, or daemon error.
+    pub async fn fetch_agent_detail(
+        &mut self,
+        agent_id: &str,
+    ) -> Result<Option<AgentDetail>, PaseoClientError> {
+        fetch_agent_detail_over(&mut self.stream, agent_id).await
     }
 
     /// Fetch an incremental `after` timeline page for an agent (`fetch_agent_timeline_request`).
@@ -368,7 +381,41 @@ impl PaseoClient {
         after_cursor: Option<&TimelineCursor>,
         limit: u32,
     ) -> Result<RawTimelinePage, PaseoClientError> {
-        fetch_timeline_over(&mut self.stream, agent_id, after_cursor, limit).await
+        fetch_timeline_over(&mut self.stream, agent_id, "after", after_cursor, limit).await
+    }
+
+    /// Fetch the newest `before` timeline entries for an agent (`fetch_agent_timeline_request`).
+    ///
+    /// # Errors
+    /// Returns [`PaseoClientError`] on timeout, transport failure, or daemon RPC error.
+    pub async fn fetch_timeline_tail(
+        &mut self,
+        agent_id: &str,
+        limit: u32,
+    ) -> Result<RawTimelinePage, PaseoClientError> {
+        fetch_timeline_over(&mut self.stream, agent_id, "before", None, limit).await
+    }
+
+    /// Create a new agent session (`create_agent_request`) with optional idempotency key.
+    ///
+    /// # Errors
+    /// Returns [`PaseoClientError`] if the RPC fails, times out, or the daemon returns an error.
+    pub async fn create_agent(
+        &mut self,
+        params: &CreateAgentParams,
+    ) -> Result<CreateAgentResponse, PaseoClientError> {
+        create_agent_over(&mut self.stream, params).await
+    }
+
+    /// Archive an agent session (`archive_agent_request`).
+    ///
+    /// # Errors
+    /// Returns [`PaseoClientError`] if the RPC fails, times out, or the daemon returns an error.
+    pub async fn archive_agent(
+        &mut self,
+        params: &ArchiveAgentParams,
+    ) -> Result<ArchiveAgentResponse, PaseoClientError> {
+        archive_agent_over(&mut self.stream, params).await
     }
 
     /// Send a user or agent message to an agent (`send_agent_message_request`).
@@ -411,11 +458,22 @@ impl PaseoRoute<'_> {
         &mut self,
         agent_id: &str,
     ) -> Result<Option<AgentSnapshot>, PaseoClientError> {
+        Ok(self.fetch_agent_detail(agent_id).await?.map(Into::into))
+    }
+
+    /// Fetch an extended agent snapshot on the tunneled remote host.
+    ///
+    /// # Errors
+    /// Returns [`PaseoClientError`] on timeout, route closure, or daemon error.
+    pub async fn fetch_agent_detail(
+        &mut self,
+        agent_id: &str,
+    ) -> Result<Option<AgentDetail>, PaseoClientError> {
         let mut transport = RouteTransport {
             stream: &mut self.client.stream,
             route_id: &self.route_id,
         };
-        fetch_agent_over(&mut transport, agent_id).await
+        fetch_agent_detail_over(&mut transport, agent_id).await
     }
 
     /// Fetch an incremental `after` timeline page on the tunneled remote host.
@@ -432,7 +490,53 @@ impl PaseoRoute<'_> {
             stream: &mut self.client.stream,
             route_id: &self.route_id,
         };
-        fetch_timeline_over(&mut transport, agent_id, after_cursor, limit).await
+        fetch_timeline_over(&mut transport, agent_id, "after", after_cursor, limit).await
+    }
+
+    /// Fetch the newest `before` timeline entries on the tunneled remote host.
+    ///
+    /// # Errors
+    /// Returns [`PaseoClientError`] on timeout, route closure, or daemon error.
+    pub async fn fetch_timeline_tail(
+        &mut self,
+        agent_id: &str,
+        limit: u32,
+    ) -> Result<RawTimelinePage, PaseoClientError> {
+        let mut transport = RouteTransport {
+            stream: &mut self.client.stream,
+            route_id: &self.route_id,
+        };
+        fetch_timeline_over(&mut transport, agent_id, "before", None, limit).await
+    }
+
+    /// Create an agent session on the tunneled remote host.
+    ///
+    /// # Errors
+    /// Returns [`PaseoClientError`] on timeout, route closure, or daemon error.
+    pub async fn create_agent(
+        &mut self,
+        params: &CreateAgentParams,
+    ) -> Result<CreateAgentResponse, PaseoClientError> {
+        let mut transport = RouteTransport {
+            stream: &mut self.client.stream,
+            route_id: &self.route_id,
+        };
+        create_agent_over(&mut transport, params).await
+    }
+
+    /// Archive an agent session on the tunneled remote host.
+    ///
+    /// # Errors
+    /// Returns [`PaseoClientError`] on timeout, route closure, or daemon error.
+    pub async fn archive_agent(
+        &mut self,
+        params: &ArchiveAgentParams,
+    ) -> Result<ArchiveAgentResponse, PaseoClientError> {
+        let mut transport = RouteTransport {
+            stream: &mut self.client.stream,
+            route_id: &self.route_id,
+        };
+        archive_agent_over(&mut transport, params).await
     }
 
     /// Send a message to an agent on the tunneled remote host.
@@ -546,10 +650,10 @@ where
         .map_err(|_| PaseoClientError::Timeout("rpc"))?
 }
 
-async fn fetch_agent_over<T: FrameTransport>(
+async fn fetch_agent_detail_over<T: FrameTransport>(
     transport: &mut T,
     agent_id: &str,
-) -> Result<Option<AgentSnapshot>, PaseoClientError> {
+) -> Result<Option<AgentDetail>, PaseoClientError> {
     let request_id = Uuid::new_v4().to_string();
     let request = FetchAgentRequest {
         msg_type: "fetch_agent_request",
@@ -572,10 +676,77 @@ async fn fetch_agent_over<T: FrameTransport>(
     Ok(response.agent)
 }
 
+async fn create_agent_over<T: FrameTransport>(
+    transport: &mut T,
+    params: &CreateAgentParams,
+) -> Result<CreateAgentResponse, PaseoClientError> {
+    let request_id = Uuid::new_v4().to_string();
+    let request = CreateAgentRequest {
+        msg_type: "create_agent_request",
+        request_id: request_id.clone(),
+        agent_id: params.agent_id.as_deref(),
+        idempotency_key: params.idempotency_key.as_deref(),
+        workspace_id: params.workspace_id.as_deref(),
+        config: &params.config,
+        labels: &params.labels,
+        initial_prompt: params.initial_prompt.as_deref(),
+    };
+    let response: CreateAgentResponse =
+        correlated_rpc(transport, &request_id, &request, "create_agent_response").await?;
+    if response.request_id != request_id {
+        return Err(PaseoClientError::Protocol(
+            "mismatched create_agent_response requestId".to_owned(),
+        ));
+    }
+    if let Some(error) = response
+        .error
+        .as_deref()
+        .filter(|msg| !msg.trim().is_empty())
+    {
+        return Err(PaseoClientError::Rpc {
+            message: error.to_owned(),
+            code: None,
+        });
+    }
+    Ok(response)
+}
+
+async fn archive_agent_over<T: FrameTransport>(
+    transport: &mut T,
+    params: &ArchiveAgentParams,
+) -> Result<ArchiveAgentResponse, PaseoClientError> {
+    let request_id = Uuid::new_v4().to_string();
+    let request = ArchiveAgentRequest {
+        msg_type: "archive_agent_request",
+        request_id: request_id.clone(),
+        agent_id: &params.agent_id,
+        force: params.force,
+    };
+    let response: ArchiveAgentResponse =
+        correlated_rpc(transport, &request_id, &request, "archive_agent_response").await?;
+    if response.request_id != request_id {
+        return Err(PaseoClientError::Protocol(
+            "mismatched archive_agent_response requestId".to_owned(),
+        ));
+    }
+    if let Some(error) = response
+        .error
+        .as_deref()
+        .filter(|msg| !msg.trim().is_empty())
+    {
+        return Err(PaseoClientError::Rpc {
+            message: error.to_owned(),
+            code: None,
+        });
+    }
+    Ok(response)
+}
+
 async fn fetch_timeline_over<T: FrameTransport>(
     transport: &mut T,
     agent_id: &str,
-    after_cursor: Option<&TimelineCursor>,
+    direction: &'static str,
+    cursor: Option<&TimelineCursor>,
     limit: u32,
 ) -> Result<RawTimelinePage, PaseoClientError> {
     let request_id = Uuid::new_v4().to_string();
@@ -583,8 +754,8 @@ async fn fetch_timeline_over<T: FrameTransport>(
         msg_type: "fetch_agent_timeline_request",
         request_id: request_id.clone(),
         agent_id,
-        direction: "after",
-        cursor: after_cursor,
+        direction,
+        cursor,
         limit,
     };
     let page: RawTimelinePage = correlated_rpc(

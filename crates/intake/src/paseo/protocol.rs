@@ -1,5 +1,7 @@
 //! Paseo WebSocket protocol v1 wire types and envelopes.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -257,6 +259,89 @@ pub struct AgentSnapshot {
     pub archived_at: Option<String>,
 }
 
+/// Detailed agent snapshot decoded from `fetch_agent_response` or `create_agent_response`.
+///
+/// Extends [`AgentSnapshot`] with active-turn, error, and label metadata needed by
+/// [`super::PaseoCoordinatorRuntime`] without altering existing callers of [`AgentSnapshot`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentDetail {
+    /// Stable agent identifier.
+    pub id: String,
+    /// Current runtime status (`idle`, `running`, `error`, `stopped`, ...).
+    pub status: String,
+    /// Pending permission prompts blocking the agent.
+    #[serde(default)]
+    pub pending_permissions: Vec<Value>,
+    /// Optional provider name.
+    #[serde(default)]
+    pub provider: Option<String>,
+    /// Optional model identifier.
+    #[serde(default)]
+    pub model: Option<String>,
+    /// Optional working directory path.
+    #[serde(default)]
+    pub cwd: Option<String>,
+    /// Optional workspace identifier.
+    #[serde(default)]
+    pub workspace_id: Option<String>,
+    /// Optional active permission mode identifier.
+    #[serde(default)]
+    pub current_mode_id: Option<String>,
+    /// Optional active turn payload while a turn is running.
+    #[serde(default)]
+    pub active_turn: Option<Value>,
+    /// Optional last error text reported by the daemon.
+    #[serde(default)]
+    pub last_error: Option<String>,
+    /// Optional error text field reported by some daemon versions.
+    #[serde(default)]
+    pub error: Option<String>,
+    /// Optional error message field reported by some daemon versions.
+    #[serde(default)]
+    pub error_message: Option<String>,
+    /// Optional archive timestamp when archived.
+    #[serde(default)]
+    pub archived_at: Option<String>,
+    /// Key-value labels attached to the agent (for example `coordTransfer`).
+    #[serde(default)]
+    pub labels: BTreeMap<String, String>,
+}
+
+impl AgentDetail {
+    /// First non-empty error string reported on this agent snapshot, if any.
+    pub fn error_text(&self) -> Option<&str> {
+        [
+            self.last_error.as_deref(),
+            self.error.as_deref(),
+            self.error_message.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        .map(str::trim)
+        .find(|s| !s.is_empty())
+    }
+
+    /// Whether the daemon has marked this agent as archived.
+    pub fn is_archived(&self) -> bool {
+        self.archived_at
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+    }
+}
+
+impl From<AgentDetail> for AgentSnapshot {
+    fn from(detail: AgentDetail) -> Self {
+        Self {
+            id: detail.id,
+            status: detail.status,
+            pending_permissions: detail.pending_permissions,
+            provider: detail.provider,
+            archived_at: detail.archived_at,
+        }
+    }
+}
+
 /// Request payload for `fetch_agent_request`.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -273,9 +358,140 @@ pub(crate) struct FetchAgentRequest<'a> {
 pub(crate) struct FetchAgentResponse {
     pub(crate) request_id: String,
     #[serde(default)]
-    pub(crate) agent: Option<AgentSnapshot>,
+    pub(crate) agent: Option<AgentDetail>,
     #[serde(default)]
     pub(crate) error: Option<String>,
+}
+
+/// Agent creation configuration block sent inside `create_agent_request`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateAgentConfig {
+    /// Provider name (for example `"claude"`).
+    pub provider: String,
+    /// Working directory path for the new agent.
+    pub cwd: String,
+    /// Optional model identifier.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// Optional thinking option identifier (`thinkingOptionId`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thinking_option_id: Option<String>,
+    /// Optional permission mode identifier (`modeId`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode_id: Option<String>,
+    /// Optional human-readable session title.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+}
+
+/// Parameters for `create_agent_request`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CreateAgentParams {
+    /// Optional deterministic agent identifier paired with `idempotency_key`.
+    pub agent_id: Option<String>,
+    /// Optional idempotency key for daemon-side spawn deduplication.
+    pub idempotency_key: Option<String>,
+    /// Optional Paseo workspace identifier.
+    pub workspace_id: Option<String>,
+    /// Provider, working directory, model, thinking, mode, and title settings.
+    pub config: CreateAgentConfig,
+    /// Optional key-value labels attached to the agent.
+    pub labels: BTreeMap<String, String>,
+    /// Optional initial prompt delivered immediately upon agent creation.
+    pub initial_prompt: Option<String>,
+}
+
+/// Wire request for `create_agent_request`.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct CreateAgentRequest<'a> {
+    #[serde(rename = "type")]
+    pub(crate) msg_type: &'static str,
+    pub(crate) request_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) agent_id: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) idempotency_key: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) workspace_id: Option<&'a str>,
+    pub(crate) config: &'a CreateAgentConfig,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) labels: &'a BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) initial_prompt: Option<&'a str>,
+}
+
+/// Response payload for `create_agent_response`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateAgentResponse {
+    /// Correlated request identifier.
+    #[serde(default)]
+    pub request_id: String,
+    /// Created agent snapshot when included by the daemon.
+    #[serde(default)]
+    pub agent: Option<AgentDetail>,
+    /// Optional top-level `agentId` returned by the daemon.
+    #[serde(default)]
+    pub agent_id: Option<String>,
+    /// Optional top-level `id` returned by the daemon.
+    #[serde(default)]
+    pub id: Option<String>,
+    /// Optional daemon error string.
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+impl CreateAgentResponse {
+    /// Resolve the created agent identifier from `agent.id`, `agent_id`, or `id`.
+    pub fn resolved_agent_id(&self) -> Option<&str> {
+        self.agent
+            .as_ref()
+            .map(|a| a.id.as_str())
+            .or(self.agent_id.as_deref())
+            .or(self.id.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    }
+}
+
+/// Parameters for `archive_agent_request`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArchiveAgentParams {
+    /// Target agent identifier to archive.
+    pub agent_id: String,
+    /// Whether to force archival even while a turn is active.
+    pub force: bool,
+}
+
+/// Wire request for `archive_agent_request`.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ArchiveAgentRequest<'a> {
+    #[serde(rename = "type")]
+    pub(crate) msg_type: &'static str,
+    pub(crate) request_id: String,
+    pub(crate) agent_id: &'a str,
+    pub(crate) force: bool,
+}
+
+/// Response payload for `archive_agent_response`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArchiveAgentResponse {
+    /// Correlated request identifier.
+    #[serde(default)]
+    pub request_id: String,
+    /// Archived agent identifier when returned.
+    #[serde(default)]
+    pub agent_id: Option<String>,
+    /// Optional confirmation flag returned by the daemon.
+    #[serde(default)]
+    pub archived: Option<bool>,
+    /// Optional daemon error string.
+    #[serde(default)]
+    pub error: Option<String>,
 }
 
 /// Cursor addressing a specific epoch and sequence number in an agent timeline.

@@ -5,6 +5,7 @@ mod live_presence;
 mod page;
 mod protocol;
 mod replay;
+mod runtime;
 mod sessions;
 
 use std::path::Path;
@@ -24,11 +25,13 @@ pub use page::{
     normalize_page,
 };
 pub use protocol::{
-    ActiveTurnBehavior, AgentSnapshot, HostDirectory, HostSelf, HostSummary, RawTimelineEntry,
-    RawTimelineItem, RawTimelinePage, SendAgentMessageParams, SendAgentMessageResponse, ServerInfo,
-    TimelineCursor, TimelineDiscontinuityFlags,
+    ActiveTurnBehavior, AgentDetail, AgentSnapshot, ArchiveAgentParams, ArchiveAgentResponse,
+    CreateAgentConfig, CreateAgentParams, CreateAgentResponse, HostDirectory, HostSelf,
+    HostSummary, RawTimelineEntry, RawTimelineItem, RawTimelinePage, SendAgentMessageParams,
+    SendAgentMessageResponse, ServerInfo, TimelineCursor, TimelineDiscontinuityFlags,
 };
 pub use replay::{MAX_REPLAY_PAGES, ReadPageError, TIMELINE_PAGE_LIMIT, TimelineReader, read_page};
+pub use runtime::{PaseoCoordinatorRuntime, PaseoRuntimeConfig};
 pub use sessions::{
     PaseoSessionTarget, PaseoSessionsConfig, ResolvedSessions, SessionConfigError, resolve_sessions,
 };

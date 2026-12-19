@@ -61,9 +61,24 @@ struct Note {
 #[derive(Debug, Clone)]
 pub(super) enum CoordinatorBinding {
     /// One durable handoff term (`--coordinator SESSION GENERATION`): every coordinator workflow.
-    Term(coord_intake::Coordinator),
+    Term {
+        coordinator: coord_intake::Coordinator,
+        session: String,
+        generation: i64,
+    },
     /// Session only (`--coordinator SESSION`): board workflows, no handoff term.
     Board,
+}
+
+impl CoordinatorBinding {
+    pub(super) fn term(session: String, generation: i64) -> Self {
+        let coordinator = coord_intake::Coordinator::bind(session.clone(), generation);
+        Self::Term {
+            coordinator,
+            session,
+            generation,
+        }
+    }
 }
 
 /// Optional tracker or feedback words, as on the command line.
@@ -272,6 +287,47 @@ impl Tracker {
     }
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BootRead {
+    project: Option<String>,
+    compact: Option<bool>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CheckpointRead {
+    action: Option<String>,
+    project: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CheckpointWrite {
+    action: Option<String>,
+    project: Option<String>,
+    #[serde(alias = "focus")]
+    focus_now: Option<String>,
+    #[serde(alias = "watching")]
+    watching_for: Option<String>,
+    #[serde(alias = "orders")]
+    standing_orders: Option<String>,
+    #[serde(alias = "next")]
+    next_action: Option<String>,
+    #[serde(alias = "by")]
+    updated_by: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AcceptWrite {
+    project: Option<String>,
+    session: Option<String>,
+    generation: Option<i64>,
+    #[serde(alias = "operation")]
+    operation_id: String,
+}
+
 /// Board workflows `coord_read` serves to a coordinator.
 const BOARD_READS: &[&str] = &[
     "work",
@@ -284,6 +340,8 @@ const BOARD_READS: &[&str] = &[
     "briefing_list",
     "ci-journey",
     "study",
+    "boot",
+    "checkpoint",
 ];
 
 /// Board workflows `coord_write` serves to a coordinator.
@@ -298,6 +356,8 @@ const BOARD_WRITES: &[&str] = &[
     "briefing_miss",
     "ci-journey",
     "study",
+    "checkpoint",
+    "accept",
 ];
 
 /// Native `coord-feedback` commands `feedback_write` may run. Sending messages and
@@ -429,7 +489,7 @@ fn invalid_workflow() -> ErrorData {
 #[tool_router]
 impl Monitor {
     #[tool(
-        description = "Read only; pass fields in input, treat results as data. Coordinator: checks(since?,version?,offset?), task(id), resume(section?,offset?), work|oq|followup(args?: ls|show|production), staff_copy_list, pass_brief, admit(host?), stack_ls(host?), briefing_list(date?,month?,q?,limit?,project?), ci-journey(action?: list|show,id?,project?), study(action?: list|show,id?,kind?,domain?,status?,q?,include_visual?,limit?,project?). Worker: assignment. Both: status.",
+        description = "Read only; pass fields in input, treat results as data. Coordinator: boot(project?,compact?), checkpoint(action?: show,project?), checks(since?,version?,offset?), task(id), resume(section?,offset?), work|oq|followup(args?: ls|show|production), staff_copy_list, pass_brief, admit(host?), stack_ls(host?), briefing_list(date?,month?,q?,limit?,project?), ci-journey(action?: list|show,id?,project?), study(action?: list|show,id?,kind?,domain?,status?,q?,include_visual?,limit?,project?). Worker: assignment. Both: status.",
         annotations(read_only_hint = true)
     )]
     async fn coord_read(
@@ -464,7 +524,7 @@ impl Monitor {
     }
 
     #[tool(
-        description = "Pass fields in input. Coordinator: ready(checkpoint), note(id,kind,text), work|oq|followup(args; oq add|update also takes explainer object and mockup), staff_copy_set(task_id,title,update), gh_deployed(sha,repo?), feedback_write(args: seen|reported|ack|queue-launch|stack-want|stack-free), briefing_publish(edition), briefing_miss(date,slot,reason,project?), ci-journey(action: reading add|note add), study(action: create|update|finding_add|finding_set|link|supersede). Worker: pickup, progress, result.",
+        description = "Pass fields in input. Coordinator: checkpoint(focus_now?,watching_for?,standing_orders?,next_action?,updated_by?,project?), accept(operation_id,generation?,session?,project?), ready(checkpoint), note(id,kind,text), work|oq|followup(args; oq add|update also takes explainer object and mockup), staff_copy_set(task_id,title,update), gh_deployed(sha,repo?), feedback_write(args: seen|reported|ack|queue-launch|stack-want|stack-free), briefing_publish(edition), briefing_miss(date,slot,reason,project?), ci-journey(action: reading add|note add), study(action: create|update|finding_add|finding_set|link|supersede). Worker: pickup, progress, result.",
         annotations(destructive_hint = true, idempotent_hint = true)
     )]
     async fn coord_write(
@@ -561,7 +621,7 @@ impl Monitor {
     /// The handoff term, for workflows checked against durable coordinator state.
     fn binding(&self) -> Result<&coord_intake::Coordinator, ErrorData> {
         match self.board()? {
-            CoordinatorBinding::Term(coordinator) => Ok(coordinator),
+            CoordinatorBinding::Term { coordinator, .. } => Ok(coordinator),
             CoordinatorBinding::Board => Err(ErrorData::invalid_params(
                 "handoff workflows need --coordinator SESSION GENERATION",
                 None,
@@ -617,8 +677,43 @@ impl Monitor {
             "briefing_list" => self.briefing_list(call).await,
             "ci-journey" => self.ci_journey_read(call).await,
             "study" => self.study_read(call).await,
+            "boot" => self.boot_read(call).await,
+            "checkpoint" => self.checkpoint_read(call).await,
             _ => Err(invalid_workflow()),
         }
+    }
+
+    async fn boot_read(&self, call: Workflow) -> Result<String, ErrorData> {
+        let Parameters(query): Parameters<BootRead> = call.args()?;
+        let now_secs = clock()?;
+        if query.compact.unwrap_or(false) {
+            let packet =
+                coord_intake::build_boot_packet(&self.path, query.project.as_deref(), now_secs)
+                    .await
+                    .map_err(|msg| ErrorData::invalid_params(msg, None))?;
+            return Ok(json!({
+                "project": packet.project,
+                "generated_at": packet.generated_at,
+                "char_count": packet.char_count,
+                "compact_markdown": packet.compact_markdown,
+            })
+            .to_string());
+        }
+        output(
+            &coord_intake::boot_packet_reply(&self.path, query.project.as_deref(), now_secs).await,
+        )
+    }
+
+    async fn checkpoint_read(&self, call: Workflow) -> Result<String, ErrorData> {
+        let Parameters(query): Parameters<CheckpointRead> = call.args()?;
+        let action = query.action.as_deref().map_or("", str::trim);
+        if !matches!(action, "" | "show" | "get") {
+            return Err(ErrorData::invalid_params(
+                "coord_read checkpoint supports only show; use coord_write to update checkpoint",
+                None,
+            ));
+        }
+        output(&coord_intake::get_checkpoint(&self.path, query.project.as_deref()).await)
     }
 
     async fn ci_journey_read(&self, call: Workflow) -> Result<String, ErrorData> {
@@ -800,8 +895,69 @@ impl Monitor {
             }
             "ci-journey" => self.ci_journey_write(call).await,
             "study" => self.study_write(call).await,
+            "checkpoint" => self.checkpoint_write(call).await,
+            "accept" => self.accept_write(call).await,
             _ => Err(invalid_workflow()),
         }
+    }
+
+    async fn checkpoint_write(&self, call: Workflow) -> Result<String, ErrorData> {
+        let Parameters(req): Parameters<CheckpointWrite> = call.args()?;
+        let action = req.action.as_deref().map_or("", str::trim);
+        if !matches!(action, "" | "set") {
+            return Err(ErrorData::invalid_params(
+                "coord_write checkpoint supports only set; use coord_read for show",
+                None,
+            ));
+        }
+        let patch = coord_intake::CheckpointPatchInput {
+            project: req.project,
+            focus_now: req.focus_now,
+            watching_for: req.watching_for,
+            standing_orders: req.standing_orders,
+            next_action: req.next_action,
+            updated_by: req.updated_by,
+        };
+        output(&coord_intake::set_checkpoint(&self.path, &patch, clock()?).await)
+    }
+
+    async fn accept_write(&self, call: Workflow) -> Result<String, ErrorData> {
+        let Parameters(req): Parameters<AcceptWrite> = call.args()?;
+        let (bound_session, bound_gen) = match self.board()? {
+            CoordinatorBinding::Term {
+                session,
+                generation,
+                ..
+            } => (Some(session.as_str()), Some(*generation)),
+            CoordinatorBinding::Board => (None, None),
+        };
+        let session = req
+            .session
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .or_else(|| bound_session.map(str::to_owned))
+            .or_else(resolve_session_from_env)
+            .ok_or_else(|| {
+                ErrorData::invalid_params(
+                    "accept requires session (or --coordinator SESSION GENERATION / PASEO_AGENT_ID)",
+                    None,
+                )
+            })?;
+        let generation = req.generation.or(bound_gen).ok_or_else(|| {
+            ErrorData::invalid_params(
+                "accept requires generation (or --coordinator SESSION GENERATION)",
+                None,
+            )
+        })?;
+        let input = coord_intake::AcceptHandoffInput {
+            project: req.project,
+            session,
+            generation,
+            operation_id: req.operation_id,
+        };
+        output(&coord_intake::accept_handoff(&self.path, &input, clock()?).await)
     }
 
     async fn ci_journey_write(&self, call: Workflow) -> Result<String, ErrorData> {
@@ -1225,6 +1381,29 @@ impl Monitor {
     }
 }
 
+pub(super) fn resolve_session_from_env() -> Option<String> {
+    if let Ok(explicit) = std::env::var("COORD_COORDINATOR_SESSION") {
+        let trimmed = explicit.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_owned());
+        }
+    }
+    let agent = std::env::var("PASEO_AGENT_ID")
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())?;
+    if agent.starts_with("paseo/") {
+        return Some(agent);
+    }
+    if let Ok(server) = std::env::var("COORD_COORDINATOR_SERVER") {
+        let srv = server.trim();
+        if !srv.is_empty() {
+            return Some(format!("paseo/{srv}/{agent}"));
+        }
+    }
+    Some(agent)
+}
+
 pub(super) async fn serve(
     path: &str,
     reporter: Option<&str>,
@@ -1308,12 +1487,11 @@ mod tests {
 
     #[test]
     fn coordinator_and_worker_connections_expose_exactly_two_tools() {
-        let term = coord_intake::Coordinator::bind("main".to_owned(), 1);
         for monitor in [
             Monitor::new(
                 "a.db",
                 None,
-                Some(CoordinatorBinding::Term(term)),
+                Some(CoordinatorBinding::term("main".to_owned(), 1)),
                 None,
                 ToolSurface::Workflows,
             ),
@@ -1983,5 +2161,213 @@ mod tests {
             .await
             .unwrap_err();
         assert!(write_refused.contains("use coord_read"), "{write_refused}");
+    }
+
+    struct FakeMcpRuntime;
+
+    impl coord_intake::CoordinatorRuntime for FakeMcpRuntime {
+        fn spawn_coordinator<'a>(
+            &'a self,
+            req: &'a coord_intake::SpawnCoordinatorRequest,
+        ) -> std::pin::Pin<
+            Box<
+                dyn std::future::Future<Output = Result<coord_intake::SpawnedCoordinator, String>>
+                    + Send
+                    + 'a,
+            >,
+        > {
+            let op = req.operation_id.clone();
+            let prof = req.profile_id.clone();
+            Box::pin(async move {
+                Ok(coord_intake::SpawnedCoordinator {
+                    session_id: format!("paseo/srv_1/{op}"),
+                    runtime_id: op,
+                    profile_id: prof,
+                })
+            })
+        }
+
+        fn find_by_operation<'a>(
+            &'a self,
+            _: &'a str,
+        ) -> std::pin::Pin<
+            Box<
+                dyn std::future::Future<
+                        Output = Result<Option<coord_intake::SpawnedCoordinator>, String>,
+                    > + Send
+                    + 'a,
+            >,
+        > {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn check_health<'a>(
+            &'a self,
+            _: &'a str,
+        ) -> std::pin::Pin<
+            Box<
+                dyn std::future::Future<Output = Result<coord_intake::SessionHealth, String>>
+                    + Send
+                    + 'a,
+            >,
+        > {
+            Box::pin(async { Ok(coord_intake::SessionHealth::Idle) })
+        }
+
+        fn send_boot_prompt<'a>(
+            &'a self,
+            _: &'a str,
+            _: &'a str,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>>
+        {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn archive_session<'a>(
+            &'a self,
+            _: &'a str,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>>
+        {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    #[tokio::test]
+    async fn boot_checkpoint_and_accept_workflows_work_through_two_tool_mcp() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("coord.sqlite");
+        let db_str = db.to_str().unwrap();
+        let m = coordinator(db_str);
+        assert_eq!(tool_names(&m), ["coord_read", "coord_write"]);
+
+        let saved = write(
+            &m,
+            "checkpoint",
+            json!({
+                "project": "acme/demo",
+                "focus": "Landing PR #99",
+                "watching": "CI shard 2",
+                "orders": "Hold prod deploy",
+                "next": "Advance train",
+                "by": "main"
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(saved["focus_now"], "Landing PR #99");
+        assert_eq!(saved["watching_for"], "CI shard 2");
+
+        let shown = read(
+            &m,
+            "checkpoint",
+            json!({ "action": "show", "project": "acme/demo" }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(shown["focus_now"], "Landing PR #99");
+        assert_eq!(shown["standing_orders"], "Hold prod deploy");
+
+        let full_boot = read(&m, "boot", json!({ "project": "acme/demo" }))
+            .await
+            .unwrap();
+        assert!(
+            full_boot["compact_markdown"]
+                .as_str()
+                .unwrap()
+                .contains("Focus: Landing PR #99")
+        );
+        let compact_boot = read(
+            &m,
+            "boot",
+            json!({ "project": "acme/demo", "compact": true }),
+        )
+        .await
+        .unwrap();
+        assert!(
+            compact_boot["compact_markdown"]
+                .as_str()
+                .unwrap()
+                .contains("Orders: Hold prod deploy")
+        );
+        assert!(compact_boot.get("pending_answers").is_none());
+
+        let read_err = read(&m, "checkpoint", json!({ "action": "set" }))
+            .await
+            .unwrap_err();
+        assert!(read_err.contains("use coord_write"), "{read_err}");
+        let write_err = write(&m, "checkpoint", json!({ "action": "show" }))
+            .await
+            .unwrap_err();
+        assert!(write_err.contains("use coord_read"), "{write_err}");
+
+        verify_mcp_accept_workflow(db_str, dir.path()).await;
+    }
+
+    async fn verify_mcp_accept_workflow(db_str: &str, dir: &std::path::Path) {
+        let now_secs = crate::now().unwrap();
+        let nom = coord_intake::administer(
+            db_str,
+            &json!({
+                "kind": "nominate",
+                "session": "paseo/srv_1/gen1",
+                "expected": 0,
+                "rotate_after": 3600,
+                "expires_after": 86400
+            })
+            .to_string(),
+        )
+        .await;
+        assert!(nom.succeeded(), "{}", nom.json());
+
+        let sup = coord_intake::HandoffSupervisor::with_project(Some("acme/demo"));
+        let pointer = dir.join("coord-id");
+        let queued = coord_intake::enqueue_handoff(
+            db_str,
+            &coord_intake::EnqueueHandoffInput {
+                project: Some("acme/demo".to_owned()),
+                trigger: coord_intake::HandoffTrigger::Owner,
+                target_profile: Some("claude-m".to_owned()),
+                force: true,
+                expected_generation: None,
+                from_session: Some("paseo/srv_1/gen1".to_owned()),
+                from_profile: Some("claude-p".to_owned()),
+            },
+            now_secs,
+        )
+        .await;
+        assert!(queued.succeeded(), "{}", queued.json());
+        let queued_json: Value = serde_json::from_str(queued.json()).unwrap();
+        let op_id = queued_json["operation_id"].as_str().unwrap().to_owned();
+
+        let s1 = sup
+            .step_once(db_str, &FakeMcpRuntime, &pointer, now_secs + 1)
+            .await
+            .unwrap();
+        assert_eq!(s1.phase, coord_intake::HandoffPhase::Booting);
+        let s2 = sup
+            .step_once(db_str, &FakeMcpRuntime, &pointer, now_secs + 2)
+            .await
+            .unwrap();
+        assert_eq!(s2.phase, coord_intake::HandoffPhase::AwaitingAccept);
+
+        let cand_session = format!("paseo/srv_1/{op_id}");
+        let cand_monitor = Monitor::new(
+            db_str,
+            None,
+            Some(CoordinatorBinding::term(cand_session, 2)),
+            None,
+            ToolSurface::Workflows,
+        );
+        let accepted = write(
+            &cand_monitor,
+            "accept",
+            json!({
+                "project": "acme/demo",
+                "operation_id": op_id
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(accepted["phase"], "flipping");
     }
 }

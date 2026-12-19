@@ -13,7 +13,9 @@ mod decisions;
 mod error;
 mod evidence;
 mod execution;
-pub use coord_domain::StudyHtmlTheme;
+pub use coord_domain::{
+    HandoffPhase, HandoffTrigger, ProfileStatus, SessionHealth, StudyHtmlTheme,
+};
 pub use execution::boot_packet;
 pub use execution::ci_journey;
 pub use execution::handoff_store;
@@ -68,10 +70,12 @@ mod fault;
 mod messaging;
 mod paseo;
 pub use paseo::{
-    ActiveTurnBehavior, AgentSnapshot, COMPLETED_HOLD_SECS, HANDSHAKE_TIMEOUT, HostDirectory,
-    HostSelf, HostSummary, LiveAgentPresence, LivePresenceSnapshot, LivePresenceStore,
-    MAX_LIVE_PRESENCE_AGENTS, MAX_REPLAY_PAGES, NormalizedMessage, PageNormalizeError, PaseoClient,
-    PaseoClientError, PaseoRoute, PaseoSessionTarget, PaseoSessionsConfig, PaseoSyncConfig,
+    ActiveTurnBehavior, AgentDetail, AgentSnapshot, ArchiveAgentParams, ArchiveAgentResponse,
+    COMPLETED_HOLD_SECS, CreateAgentConfig, CreateAgentParams, CreateAgentResponse,
+    HANDSHAKE_TIMEOUT, HostDirectory, HostSelf, HostSummary, LiveAgentPresence,
+    LivePresenceSnapshot, LivePresenceStore, MAX_LIVE_PRESENCE_AGENTS, MAX_REPLAY_PAGES,
+    NormalizedMessage, PageNormalizeError, PaseoClient, PaseoClientError, PaseoCoordinatorRuntime,
+    PaseoRoute, PaseoRuntimeConfig, PaseoSessionTarget, PaseoSessionsConfig, PaseoSyncConfig,
     PriorCheckpoint, RPC_TIMEOUT, RawTimelineEntry, RawTimelineItem, RawTimelinePage,
     ReadPageError, ReplayProof, ResolvedSessions, STALE_PRESENCE_SECS, SendAgentMessageParams,
     SendAgentMessageResponse, ServerInfo, SessionConfigError, SyncPagePayload, TIMELINE_PAGE_LIMIT,

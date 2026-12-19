@@ -9,15 +9,16 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use coord_domain::{
-    DEFAULT_OPEN_PR_LIMIT, MAX_WATCH_INTERVAL_SECS, MIN_WATCH_INTERVAL_SECS, PlaybookRunSnapshot,
-    check_playbook_runs, validate_github_repo,
+    DEFAULT_OPEN_PR_LIMIT, HandoffPhase, MAX_WATCH_INTERVAL_SECS, MIN_WATCH_INTERVAL_SECS,
+    PlaybookRunSnapshot, check_playbook_runs, validate_github_repo,
 };
 use serde_json::{Value, json};
 use sqlx::{Connection as _, sqlite::SqliteConnectOptions};
 
 use crate::paseo::{
-    LivePresenceStore, PaseoSessionsConfig, PaseoSyncConfig, SyncPagePayload, resolve_sessions,
-    run_live_presence_subscriber, sync_paseo_session,
+    LivePresenceStore, PaseoCoordinatorRuntime, PaseoRuntimeConfig, PaseoSessionsConfig,
+    PaseoSyncConfig, SyncPagePayload, resolve_sessions, run_live_presence_subscriber,
+    sync_paseo_session,
 };
 use crate::{Reply, db, error::AppError, error::CommandReply};
 
@@ -26,6 +27,9 @@ use super::{
     digest_store::{self, PublishDigestInput},
     feedback::dropped_work_check,
     github_transport::{GhCliClient, GitHubClient, sync_github_workboard_inner},
+    handoff_store::{self, MIN_HANDOFF_SCHEMA_VERSION},
+    handoff_supervisor::{CoordinatorRuntime, HandoffSupervisor},
+    handoffs,
     host_observer::{FleetObserverConfig, parse_observed_playbooks, run_observe_fleet},
     ledger_bus,
     legacy_import::{self, LegacySyncMode, LiveFleetAgents},
@@ -129,6 +133,197 @@ impl WatchConfig {
         }
         Ok(repo)
     }
+
+    /// Run the background coordinator handoff supervisor loop for `coord run`.
+    ///
+    /// Polls every 10 seconds and wakes immediately when `wakeup` is notified (for example by
+    /// `POST /api/rotate`). Invokes `on_change` whenever a handoff transitions phases so callers
+    /// can invalidate board caches and broadcast SSE updates.
+    ///
+    /// If `COORD_COORDINATOR_FILE` is not configured in `self.paseo_sessions`, idles cleanly
+    /// without probing or spawning any coordinator sessions.
+    pub async fn run_handoff_supervisor<OnChange>(
+        &self,
+        live_presence: Option<Arc<LivePresenceStore>>,
+        wakeup: Arc<tokio::sync::Notify>,
+        mut on_change: OnChange,
+    ) where
+        OnChange: FnMut(),
+    {
+        let Some(pointer_path) = self
+            .paseo_sessions
+            .as_ref()
+            .and_then(|sessions| sessions.coordinator_file.as_deref())
+        else {
+            std::future::pending::<()>().await;
+            return;
+        };
+        if self.paseo_port == 0 {
+            std::future::pending::<()>().await;
+            return;
+        }
+        let server_id = self
+            .paseo_sessions
+            .as_ref()
+            .and_then(|sessions| sessions.coordinator_server.clone());
+        let runtime = PaseoCoordinatorRuntime::with_live_presence(
+            PaseoRuntimeConfig::from_env(self.paseo_port, server_id),
+            live_presence,
+        );
+        let project = super::worker_roster::resolve_project(None);
+        let supervisor = HandoffSupervisor::with_project(Some(&project));
+        run_handoff_supervisor_loop(
+            &self.db_path,
+            &project,
+            &supervisor,
+            &runtime,
+            pointer_path,
+            Duration::from_secs(HANDOFF_SUPERVISOR_POLL_SECS),
+            wakeup,
+            crate::unix_seconds,
+            &mut on_change,
+        )
+        .await;
+    }
+}
+
+/// Polling interval in seconds for the background coordinator handoff supervisor loop.
+const HANDOFF_SUPERVISOR_POLL_SECS: u64 = 10;
+
+/// Maximum consecutive in-flight phase transitions executed per wakeup before yielding.
+const MAX_CONSECUTIVE_HANDOFF_STEPS: usize = 4;
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal loop driver keeps injectable runtime, clock, interval, and hook explicit for unit testing"
+)]
+async fn run_handoff_supervisor_loop<Clock, OnChange>(
+    db_path: &str,
+    project: &str,
+    supervisor: &HandoffSupervisor,
+    runtime: &dyn CoordinatorRuntime,
+    pointer_path: &Path,
+    interval: Duration,
+    wakeup: Arc<tokio::sync::Notify>,
+    mut now_clock: Clock,
+    on_change: &mut OnChange,
+) where
+    Clock: FnMut() -> Result<i64, AppError>,
+    OnChange: FnMut(),
+{
+    let mut ticker = tokio::time::interval_at(tokio::time::Instant::now() + interval, interval);
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+
+    loop {
+        tokio::select! {
+            _ = ticker.tick() => {}
+            () = wakeup.notified() => {}
+        }
+        if let Ok(now_secs) = now_clock() {
+            let _ = step_handoff_guarded(
+                db_path,
+                project,
+                supervisor,
+                runtime,
+                pointer_path,
+                now_secs,
+                on_change,
+            )
+            .await;
+        }
+    }
+}
+
+/// Execute one deploy-safe handoff supervisor pass.
+///
+/// Only invokes [`HandoffSupervisor::step_once`] when either:
+/// (a) an explicit in-flight `coordinator_handoffs` row exists, or
+/// (b) `auto_enabled == true` AND the active coordinator is unhealthy
+///     (`QuotaExhausted`/`Errored`/`Missing`) or `coordinator_terms.rotate_at` has passed.
+/// Never triggers rotation when the runtime health probe fails (e.g. Paseo restarting).
+async fn step_handoff_guarded<OnChange>(
+    db_path: &str,
+    project: &str,
+    supervisor: &HandoffSupervisor,
+    runtime: &dyn CoordinatorRuntime,
+    pointer_path: &Path,
+    now_secs: i64,
+    on_change: &mut OnChange,
+) -> bool
+where
+    OnChange: FnMut(),
+{
+    if !Path::new(db_path).try_exists().unwrap_or(false) {
+        return false;
+    }
+    let Ok(mut conn) = db::open_reader(db_path).await else {
+        return false;
+    };
+    let Ok(version) = db::version(&mut conn).await else {
+        return false;
+    };
+    if version < MIN_HANDOFF_SCHEMA_VERSION {
+        return false;
+    }
+    let Ok(latest) = handoff_store::latest_handoff_on_conn(&mut conn, project).await else {
+        return false;
+    };
+    let Ok((active_term, _)) = handoffs::load_active_and_candidate(&mut conn).await else {
+        return false;
+    };
+    drop(conn);
+
+    let should_step = match latest.as_ref() {
+        Some(row) if row.phase.is_in_flight() => true,
+        Some(row) if row.phase == HandoffPhase::Failed => false,
+        steady => {
+            let auto_enabled = steady.is_none_or(|row| row.auto_enabled);
+            if !auto_enabled {
+                false
+            } else if let Some(term) = active_term {
+                match runtime.check_health(&term.session).await {
+                    Ok(health) if health.requires_immediate_failover() => true,
+                    Ok(_) => {
+                        let rotate_at = term
+                            .activated
+                            .unwrap_or(term.nominated)
+                            .saturating_add(term.rotate_after);
+                        now_secs >= rotate_at
+                    }
+                    Err(_) => false,
+                }
+            } else {
+                false
+            }
+        }
+    };
+    if !should_step {
+        return false;
+    }
+
+    let mut any_changed = false;
+    for _ in 0..MAX_CONSECUTIVE_HANDOFF_STEPS {
+        match supervisor
+            .step_once(db_path, runtime, pointer_path, now_secs)
+            .await
+        {
+            Ok(outcome) if outcome.changed => {
+                any_changed = true;
+                on_change();
+                if !matches!(
+                    outcome.phase,
+                    HandoffPhase::Queued
+                        | HandoffPhase::Spawning
+                        | HandoffPhase::Booting
+                        | HandoffPhase::Flipping
+                ) {
+                    break;
+                }
+            }
+            Ok(_) | Err(_) => break,
+        }
+    }
+    any_changed
 }
 
 fn read_non_empty_env<F>(get_env: &F, key: &str) -> Option<String>
@@ -2020,5 +2215,222 @@ mod tests {
             () = driver => {}
             () = refresh_fut => unreachable!("refresh loop never exits on its own"),
         }
+    }
+
+    struct StubHandoffRuntime {
+        health: std::sync::Mutex<Result<coord_domain::SessionHealth, String>>,
+        spawns: std::sync::Mutex<Vec<String>>,
+        prompts: std::sync::Mutex<Vec<String>>,
+    }
+
+    impl StubHandoffRuntime {
+        fn new(health: Result<coord_domain::SessionHealth, String>) -> Self {
+            Self {
+                health: std::sync::Mutex::new(health),
+                spawns: std::sync::Mutex::new(Vec::new()),
+                prompts: std::sync::Mutex::new(Vec::new()),
+            }
+        }
+    }
+
+    impl CoordinatorRuntime for StubHandoffRuntime {
+        fn spawn_coordinator<'a>(
+            &'a self,
+            req: &'a super::super::handoff_supervisor::SpawnCoordinatorRequest,
+        ) -> std::pin::Pin<
+            Box<
+                dyn std::future::Future<
+                        Output = Result<
+                            super::super::handoff_supervisor::SpawnedCoordinator,
+                            String,
+                        >,
+                    > + Send
+                    + 'a,
+            >,
+        > {
+            let op = req.operation_id.clone();
+            let profile_id = req.profile_id.clone();
+            self.spawns.lock().unwrap().push(op.clone());
+            Box::pin(async move {
+                Ok(super::super::handoff_supervisor::SpawnedCoordinator {
+                    session_id: format!("paseo/srv_test/{op}"),
+                    runtime_id: op,
+                    profile_id,
+                })
+            })
+        }
+
+        fn find_by_operation<'a>(
+            &'a self,
+            _operation_id: &'a str,
+        ) -> std::pin::Pin<
+            Box<
+                dyn std::future::Future<
+                        Output = Result<
+                            Option<super::super::handoff_supervisor::SpawnedCoordinator>,
+                            String,
+                        >,
+                    > + Send
+                    + 'a,
+            >,
+        > {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn check_health<'a>(
+            &'a self,
+            _session_id: &'a str,
+        ) -> std::pin::Pin<
+            Box<
+                dyn std::future::Future<Output = Result<coord_domain::SessionHealth, String>>
+                    + Send
+                    + 'a,
+            >,
+        > {
+            let res = self.health.lock().unwrap().clone();
+            Box::pin(async move { res })
+        }
+
+        fn send_boot_prompt<'a>(
+            &'a self,
+            _session_id: &'a str,
+            prompt: &'a str,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>>
+        {
+            self.prompts.lock().unwrap().push(prompt.to_owned());
+            Box::pin(async { Ok(()) })
+        }
+
+        fn archive_session<'a>(
+            &'a self,
+            _session_id: &'a str,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>>
+        {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    async fn seed_active_term_for_guard(db_str: &str, now: i64) {
+        let mut conn = db::open_writer(db_str).await.expect("open db");
+        db::begin_immediate(&mut conn).await.expect("begin");
+        handoffs::nominate_candidate_on_conn(
+            &mut conn,
+            "paseo/srv_test/81a6317a",
+            0,
+            now,
+            100_000,
+            200_000,
+        )
+        .await
+        .expect("nominate");
+        let binding = super::super::Coordinator::bind("paseo/srv_test/81a6317a".to_owned(), 1);
+        handoffs::activate_candidate_on_conn(&mut conn, &binding, now)
+            .await
+            .expect("activate");
+        db::commit(&mut conn).await.expect("commit");
+    }
+
+    #[tokio::test]
+    async fn handoff_supervisor_guard_protects_healthy_active_coordinator_and_runs_on_wakeup() {
+        use super::super::handoff_store::{AutoPolicyInput, EnqueueHandoffInput};
+        use coord_domain::{HandoffTrigger, SessionHealth};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db_path = dir.path().join("coord.sqlite");
+        let db_str = db_path.to_str().expect("db utf8");
+        let pointer = dir.path().join("coord-id");
+        let project = "org/repo";
+        let now = 1_797_600_000_i64;
+        seed_active_term_for_guard(db_str, now).await;
+
+        let supervisor = HandoffSupervisor::with_project(Some(project));
+        let mut notifications = 0_usize;
+
+        let healthy = StubHandoffRuntime::new(Ok(SessionHealth::Idle));
+        let r1 = step_handoff_guarded(
+            db_str,
+            project,
+            &supervisor,
+            &healthy,
+            &pointer,
+            now + 90_000,
+            &mut || notifications += 1,
+        )
+        .await;
+        assert!(!r1, "healthy coordinator before rotate_at must not rotate");
+        assert_eq!(notifications, 0);
+        assert!(healthy.spawns.lock().unwrap().is_empty());
+
+        let unreachable = StubHandoffRuntime::new(Err("connection refused".to_owned()));
+        let r2 = step_handoff_guarded(
+            db_str,
+            project,
+            &supervisor,
+            &unreachable,
+            &pointer,
+            now + 120_000,
+            &mut || notifications += 1,
+        )
+        .await;
+        assert!(!r2, "unreachable runtime must not trigger failover");
+
+        let set_off = handoff_store::set_auto_policy(
+            db_str,
+            &AutoPolicyInput {
+                project: Some(project.to_owned()),
+                automatic: false,
+                hygiene_interval_secs: None,
+            },
+            now + 10,
+        )
+        .await;
+        assert!(set_off.succeeded(), "{}", set_off.json());
+        let quota_dead =
+            StubHandoffRuntime::new(Ok(SessionHealth::QuotaExhausted("429 usage limit".into())));
+        let r3 = step_handoff_guarded(
+            db_str,
+            project,
+            &supervisor,
+            &quota_dead,
+            &pointer,
+            now + 20,
+            &mut || notifications += 1,
+        )
+        .await;
+        assert!(!r3, "auto_enabled=false must block automatic failover");
+
+        let queued = handoff_store::enqueue_handoff(
+            db_str,
+            &EnqueueHandoffInput {
+                project: Some(project.to_owned()),
+                trigger: HandoffTrigger::Owner,
+                target_profile: Some("claude-p".to_owned()),
+                force: true,
+                expected_generation: Some(1),
+                from_session: None,
+                from_profile: None,
+            },
+            now + 30,
+        )
+        .await;
+        assert!(queued.succeeded(), "{}", queued.json());
+
+        let r4 = step_handoff_guarded(
+            db_str,
+            project,
+            &supervisor,
+            &healthy,
+            &pointer,
+            now + 31,
+            &mut || notifications += 1,
+        )
+        .await;
+        assert!(r4, "explicit queued handoff must advance immediately");
+        assert!(
+            notifications >= 2,
+            "expected >=2 transitions, got {notifications}"
+        );
+        assert_eq!(healthy.spawns.lock().unwrap().len(), 1);
+        assert_eq!(healthy.prompts.lock().unwrap().len(), 1);
     }
 }
