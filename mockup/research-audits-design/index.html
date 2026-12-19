@@ -1,0 +1,2554 @@
+<!doctype html>
+<html lang="en" data-theme="studio">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Studies · RSH ERP · Coord</title>
+  <style>
+    /* =====================================================================
+       Exact Coord Studio Light & Midnight Dark Tokens
+       (mirrors mockup/src/index.css + mockup/src/appearance/skins.css)
+       ===================================================================== */
+    :root {
+      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+      --mono: "SFMono-Regular", Menlo, Consolas, monospace;
+      --radius: 8px;
+      --corner: 15px;
+      --ease-out-quint: cubic-bezier(0.22, 1, 0.36, 1);
+
+      /* Signal hues — Studio Light */
+      --attention: #c47a13;
+      --attention-soft: #fdf4e4;
+      --attention-ink: #8a5108;
+      --blocked: #6a52c8;
+      --blocked-soft: #f2eefc;
+      --blocked-ink: #4e37a8;
+      --exception: #cf3d2e;
+      --exception-soft: #fdeeed;
+      --exception-ink: #9d2419;
+      --progress: #1b8c6b;
+      --progress-soft: #e7f6f1;
+      --progress-ink: #11664d;
+    }
+
+    [data-theme="studio"] {
+      color-scheme: light;
+      --canvas: #eff1f5;
+      --background: #ffffff;
+      --foreground: #191e2b;
+      --muted-foreground: #586276;
+      --brand: #384dba;
+      --on-brand: #ffffff;
+      --sidebar: #ffffff;
+      --gradient: linear-gradient(168deg, #ffffff 15%, #f7f9ff 68%, #e9edfb);
+      --lift: 0 2px 4px rgba(25, 36, 63, 0.04);
+      --lift-lg: 0 18px 48px rgba(17, 24, 48, 0.16);
+      --border: color-mix(in srgb, var(--foreground) 13%, var(--background));
+      --border-strong: color-mix(in srgb, var(--foreground) 22%, var(--background));
+      --muted: color-mix(in srgb, var(--foreground) 5%, var(--background));
+      --accent: color-mix(in srgb, var(--brand) 11%, var(--background));
+      --tint: color-mix(in srgb, var(--brand) 85%, var(--foreground));
+      --surface-elevated: #ffffff;
+      --code-bg: #f4f6fa;
+      --scrim: rgba(16, 22, 38, 0.34);
+    }
+
+    [data-theme="midnight"] {
+      color-scheme: dark;
+      --canvas: #0e1018;
+      --background: #1b1e2c;
+      --foreground: #f0f2fe;
+      --muted-foreground: #b0b6cb;
+      --brand: #b2a0ff;
+      --on-brand: #1f1541;
+      --sidebar: #151726;
+      --corner: 12px;
+      --gradient: linear-gradient(162deg, #24213b, #141524 62%);
+      --lift: 0 6px 12px rgba(8, 9, 18, 0.28);
+      --lift-lg: 0 20px 56px rgba(4, 5, 12, 0.65);
+      --border: color-mix(in srgb, var(--foreground) 14%, var(--background));
+      --border-strong: color-mix(in srgb, var(--foreground) 24%, var(--background));
+      --muted: color-mix(in srgb, var(--foreground) 6%, var(--background));
+      --accent: color-mix(in srgb, var(--brand) 14%, var(--background));
+      --tint: color-mix(in srgb, var(--brand) 90%, var(--foreground));
+      --surface-elevated: #212536;
+      --code-bg: #131623;
+      --scrim: rgba(5, 6, 12, 0.65);
+
+      --attention: #ffbc60;
+      --attention-ink: #ffce86;
+      --attention-soft: color-mix(in srgb, var(--attention) 13%, var(--background));
+      --blocked: #c5a9ff;
+      --blocked-ink: #dac6ff;
+      --blocked-soft: color-mix(in srgb, var(--blocked) 13%, var(--background));
+      --exception: #ff787f;
+      --exception-ink: #ffaba5;
+      --exception-soft: color-mix(in srgb, var(--exception) 13%, var(--background));
+      --progress: #4ddbb3;
+      --progress-ink: #78edc5;
+      --progress-soft: color-mix(in srgb, var(--progress) 13%, var(--background));
+    }
+
+    *, *::before, *::after { box-sizing: border-box; }
+    html {
+      -webkit-font-smoothing: antialiased;
+      -moz-osx-font-smoothing: grayscale;
+      text-rendering: optimizeLegibility;
+    }
+    body {
+      margin: 0;
+      font-family: var(--sans);
+      font-size: 14px;
+      line-height: 1.45;
+      font-feature-settings: "ss01", "cv11";
+      background: var(--canvas);
+      color: var(--foreground);
+      overflow-x: hidden;
+    }
+    .tabular { font-variant-numeric: tabular-nums; }
+    .mono { font-family: var(--mono); }
+    .inline-code {
+      font-family: var(--mono);
+      font-size: 0.9em;
+      padding: 1px 4px;
+      border-radius: 4px;
+      background: var(--code-bg);
+      border: 1px solid var(--border);
+      color: var(--foreground);
+    }
+    button, input, select, textarea { font: inherit; color: inherit; }
+    button { cursor: pointer; }
+    button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible {
+      outline: 2px solid var(--brand);
+      outline-offset: 2px;
+    }
+
+    /* =====================================================================
+       Coord Shell: 200px Sidebar + Main Workspace
+       ===================================================================== */
+    .coord-shell {
+      min-height: 100dvh;
+      display: grid;
+      grid-template-columns: 200px minmax(0, 1fr);
+      background: var(--canvas);
+    }
+
+    .coord-sidebar {
+      position: sticky;
+      top: 0;
+      height: 100dvh;
+      display: flex;
+      flex-direction: column;
+      background: var(--gradient);
+      border-right: 1px solid var(--border);
+      overflow-y: auto;
+      z-index: 20;
+    }
+
+    .sidebar-brand {
+      height: 60px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 18px;
+      flex-shrink: 0;
+    }
+    .wordmark {
+      display: inline-flex;
+      align-items: center;
+      gap: 9px;
+      font-size: 17px;
+      font-weight: 650;
+      letter-spacing: -0.02em;
+    }
+
+    .project-pill {
+      margin: 0 12px 10px;
+      padding: 7px 10px;
+      border-radius: var(--radius);
+      border: 1px solid var(--border);
+      background: var(--background);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 12.5px;
+      font-weight: 600;
+    }
+    .project-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 99px;
+      background: var(--progress);
+      flex-shrink: 0;
+    }
+
+    .coord-nav {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      padding: 4px 10px 10px;
+    }
+    .nav-item {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 7px 10px;
+      border: 0;
+      border-radius: var(--radius);
+      background: transparent;
+      color: var(--muted-foreground);
+      font-size: 13px;
+      font-weight: 500;
+      text-align: left;
+      transition: background 120ms ease, color 120ms ease;
+    }
+    .nav-item:hover { background: var(--muted); color: var(--foreground); }
+    .nav-item[aria-current="page"] {
+      background: var(--accent);
+      color: var(--tint);
+      font-weight: 600;
+    }
+    .nav-item svg { width: 16px; height: 16px; flex-shrink: 0; }
+    .nav-count {
+      margin-left: auto;
+      font-size: 11.5px;
+      font-variant-numeric: tabular-nums;
+      color: var(--muted-foreground);
+    }
+    .nav-item[aria-current="page"] .nav-count {
+      background: var(--brand);
+      color: var(--on-brand);
+      border-radius: 99px;
+      padding: 1px 6px;
+      font-size: 11px;
+      font-weight: 600;
+    }
+
+    .sidebar-footer {
+      margin-top: auto;
+      padding: 12px 14px 16px;
+      border-top: 1px solid var(--border);
+      font-size: 12px;
+      color: var(--muted-foreground);
+    }
+    .coord-live {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 8px;
+    }
+    .pulse-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 99px;
+      background: var(--progress);
+      box-shadow: 0 0 0 3px var(--progress-soft);
+      flex-shrink: 0;
+    }
+    .coord-live strong { display: block; color: var(--foreground); font-size: 12px; font-weight: 600; }
+
+    /* =====================================================================
+       Main Column + Header
+       ===================================================================== */
+    .coord-main {
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+    }
+
+    .coord-top {
+      position: sticky;
+      top: 0;
+      z-index: 15;
+      min-height: 56px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 8px 24px;
+      background: var(--background);
+      border-bottom: 1px solid var(--border);
+    }
+    .top-left {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+    .top-title { font-size: 14px; font-weight: 650; }
+    .top-crumb {
+      font-size: 12px;
+      color: var(--muted-foreground);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .top-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+    .checked-time {
+      font-size: 12px;
+      color: var(--muted-foreground);
+      margin-right: 4px;
+    }
+
+    /* Buttons */
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      height: 32px;
+      padding: 0 12px;
+      border-radius: var(--radius);
+      border: 1px solid var(--border);
+      background: var(--background);
+      color: var(--foreground);
+      font-size: 12.5px;
+      font-weight: 550;
+      white-space: nowrap;
+      transition: background 120ms ease, border-color 120ms ease, transform 80ms ease;
+    }
+    .btn:hover { background: var(--muted); border-color: var(--border-strong); }
+    .btn:active { transform: translateY(0.5px); }
+    .btn svg { width: 14px; height: 14px; flex-shrink: 0; }
+    .btn-primary {
+      background: var(--brand);
+      border-color: var(--brand);
+      color: var(--on-brand);
+    }
+    .btn-primary:hover {
+      background: color-mix(in srgb, var(--brand) 90%, var(--on-brand));
+      border-color: var(--brand);
+    }
+    .btn-progress {
+      background: var(--progress-soft);
+      border-color: color-mix(in srgb, var(--progress) 38%, transparent);
+      color: var(--progress-ink);
+    }
+    .btn-progress:hover { background: color-mix(in srgb, var(--progress) 20%, var(--background)); }
+    .btn-attention {
+      background: var(--attention-soft);
+      border-color: color-mix(in srgb, var(--attention) 38%, transparent);
+      color: var(--attention-ink);
+    }
+    .btn-ghost {
+      background: transparent;
+      border-color: transparent;
+      color: var(--muted-foreground);
+    }
+    .btn-ghost:hover { background: var(--muted); color: var(--foreground); border-color: transparent; }
+    .btn-sm { height: 27px; padding: 0 9px; font-size: 11.5px; border-radius: 6px; }
+    .btn-icon { width: 32px; padding: 0; }
+
+    /* =====================================================================
+       Page Body & Workspace Split
+       ===================================================================== */
+    .workspace-wrap {
+      display: flex;
+      min-width: 0;
+      flex: 1;
+      position: relative;
+    }
+
+    .coord-page {
+      flex: 1;
+      min-width: 0;
+      max-width: 1360px;
+      margin: 0 auto;
+      padding: 20px 24px 36px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    .page-head {
+      display: flex;
+      align-items: flex-end;
+      justify-content: space-between;
+      gap: 16px;
+      flex-wrap: wrap;
+    }
+    .page-head h1 {
+      margin: 0;
+      font-size: 22px;
+      font-weight: 650;
+      letter-spacing: -0.025em;
+      line-height: 1.2;
+    }
+    .page-head p {
+      margin: 4px 0 0;
+      font-size: 13px;
+      color: var(--muted-foreground);
+    }
+
+    /* Executive KPI Strip */
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 12px;
+    }
+    .kpi-card {
+      background: var(--background);
+      border: 1px solid var(--border);
+      border-radius: var(--corner);
+      box-shadow: var(--lift);
+      padding: 14px 16px;
+      text-align: left;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      transition: border-color 140ms ease, box-shadow 140ms ease, transform 120ms ease;
+    }
+    .kpi-card:hover { border-color: var(--border-strong); transform: translateY(-1px); }
+    .kpi-card[aria-pressed="true"] {
+      border-color: var(--brand);
+      box-shadow: 0 0 0 2px color-mix(in srgb, var(--brand) 24%, transparent);
+    }
+    .kpi-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 12px;
+      font-weight: 550;
+      color: var(--muted-foreground);
+    }
+    .kpi-dot { width: 8px; height: 8px; border-radius: 99px; flex-shrink: 0; }
+    .kpi-val {
+      font-size: 26px;
+      font-weight: 650;
+      letter-spacing: -0.03em;
+      line-height: 1.1;
+      font-variant-numeric: tabular-nums;
+    }
+    .kpi-sub { font-size: 11.5px; color: var(--muted-foreground); }
+
+    /* Main Surface Panel */
+    .panel {
+      background: var(--background);
+      border: 1px solid var(--border);
+      border-radius: var(--corner);
+      box-shadow: var(--lift);
+      overflow: hidden;
+    }
+
+    /* Tabs + Filter Toolbar */
+    .toolbar {
+      padding: 14px 16px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .toolbar-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .kind-tabs {
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      padding: 3px;
+      border-radius: 10px;
+      background: var(--muted);
+      max-width: 100%;
+      overflow-x: auto;
+    }
+    .kind-tab {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 11px;
+      border: 0;
+      border-radius: 7px;
+      background: transparent;
+      color: var(--muted-foreground);
+      font-size: 12.5px;
+      font-weight: 550;
+      white-space: nowrap;
+      transition: background 120ms ease, color 120ms ease;
+    }
+    .kind-tab:hover { color: var(--foreground); }
+    .kind-tab[aria-selected="true"] {
+      background: var(--background);
+      color: var(--foreground);
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+    }
+    .kind-tab .count {
+      font-size: 11px;
+      color: var(--muted-foreground);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .search-group {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex: 1;
+      min-width: 220px;
+      max-width: 440px;
+    }
+    .search-box {
+      position: relative;
+      flex: 1;
+      min-width: 0;
+    }
+    .search-box svg {
+      position: absolute;
+      left: 10px;
+      top: 50%;
+      transform: translateY(-50%);
+      width: 14px;
+      height: 14px;
+      color: var(--muted-foreground);
+      pointer-events: none;
+    }
+    .input, .select {
+      width: 100%;
+      height: 32px;
+      padding: 0 10px;
+      border-radius: var(--radius);
+      border: 1px solid var(--border);
+      background: var(--background);
+      font-size: 12.5px;
+    }
+    .search-box .input { padding-left: 31px; }
+    .select { width: auto; min-width: 128px; padding-right: 24px; }
+
+    .domain-chips {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 4px 9px;
+      border-radius: 99px;
+      border: 1px solid var(--border);
+      background: transparent;
+      color: var(--muted-foreground);
+      font-size: 11.5px;
+      font-weight: 500;
+      transition: all 120ms ease;
+    }
+    .chip:hover { background: var(--muted); color: var(--foreground); }
+    .chip[aria-pressed="true"] {
+      background: var(--foreground);
+      border-color: var(--foreground);
+      color: var(--background);
+    }
+
+    /* Badges */
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 7px;
+      border-radius: 5px;
+      border: 1px solid transparent;
+      font-size: 11px;
+      font-weight: 600;
+      line-height: 1.35;
+      white-space: nowrap;
+    }
+    .b-neutral { background: var(--muted); border-color: var(--border); color: var(--muted-foreground); }
+    .b-brand { background: var(--accent); border-color: color-mix(in srgb, var(--brand) 28%, transparent); color: var(--tint); }
+    .b-attention { background: var(--attention-soft); border-color: color-mix(in srgb, var(--attention) 34%, transparent); color: var(--attention-ink); }
+    .b-blocked { background: var(--blocked-soft); border-color: color-mix(in srgb, var(--blocked) 34%, transparent); color: var(--blocked-ink); }
+    .b-exception { background: var(--exception-soft); border-color: color-mix(in srgb, var(--exception) 34%, transparent); color: var(--exception-ink); }
+    .b-progress { background: var(--progress-soft); border-color: color-mix(in srgb, var(--progress) 34%, transparent); color: var(--progress-ink); }
+
+    /* Study List Rows */
+    .study-list {
+      display: flex;
+      flex-direction: column;
+    }
+    .study-row {
+      width: 100%;
+      border: 0;
+      border-bottom: 1px solid var(--border);
+      background: transparent;
+      padding: 15px 18px;
+      text-align: left;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      transition: background 120ms ease;
+      position: relative;
+    }
+    .study-row:last-child { border-bottom: 0; }
+    .study-row:hover { background: var(--muted); }
+    .study-row.is-selected {
+      background: var(--accent);
+    }
+    .study-row.is-selected::before {
+      content: "";
+      position: absolute;
+      left: 0;
+      top: 0;
+      bottom: 0;
+      width: 3px;
+      background: var(--brand);
+    }
+
+    .row-top {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      flex-wrap: wrap;
+    }
+    .study-id {
+      font-family: var(--mono);
+      font-size: 11.5px;
+      font-weight: 650;
+      padding: 2px 6px;
+      border-radius: 5px;
+      background: var(--muted);
+      border: 1px solid var(--border);
+      color: var(--foreground);
+      letter-spacing: 0.01em;
+    }
+    .row-time {
+      margin-left: auto;
+      font-size: 11.5px;
+      color: var(--muted-foreground);
+      font-variant-numeric: tabular-nums;
+    }
+    .row-title {
+      margin: 0;
+      font-size: 14.5px;
+      font-weight: 650;
+      letter-spacing: -0.01em;
+      color: var(--foreground);
+    }
+    .row-summary {
+      margin: 0;
+      font-size: 13px;
+      color: var(--muted-foreground);
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+    }
+    .row-foot {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      padding-top: 2px;
+    }
+    .progress-cluster {
+      display: inline-flex;
+      align-items: center;
+      gap: 9px;
+      min-width: 0;
+      flex-wrap: wrap;
+    }
+    .meter-track {
+      width: 84px;
+      height: 6px;
+      border-radius: 99px;
+      background: var(--muted);
+      border: 1px solid var(--border);
+      overflow: hidden;
+      flex-shrink: 0;
+    }
+    .meter-fill {
+      height: 100%;
+      border-radius: 99px;
+      background: var(--progress);
+      transition: width 220ms var(--ease-out-quint);
+    }
+    .meter-fill.has-crit { background: var(--attention); }
+    .meter-text {
+      font-size: 11.5px;
+      font-weight: 550;
+      color: var(--muted-foreground);
+      font-variant-numeric: tabular-nums;
+    }
+    .ref-cluster {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      flex-wrap: wrap;
+    }
+    .ref-pill {
+      font-family: var(--mono);
+      font-size: 11px;
+      padding: 1px 6px;
+      border-radius: 4px;
+      background: var(--muted);
+      border: 1px solid var(--border);
+      color: var(--muted-foreground);
+    }
+    .worker-pill {
+      font-size: 11.5px;
+      color: var(--muted-foreground);
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+    }
+
+    .empty-state {
+      padding: 40px 20px;
+      text-align: center;
+      color: var(--muted-foreground);
+      font-size: 13px;
+    }
+
+    /* =====================================================================
+       Reader Drawer (Split Slide-Over on Desktop, Full Sheet on Mobile)
+       ===================================================================== */
+    .drawer-scrim {
+      position: fixed;
+      inset: 0;
+      background: var(--scrim);
+      z-index: 40;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 180ms ease;
+    }
+    .drawer-scrim.open { opacity: 1; pointer-events: auto; }
+
+    .reader-drawer {
+      position: fixed;
+      top: 0;
+      right: 0;
+      bottom: 0;
+      width: min(760px, 94vw);
+      background: var(--background);
+      border-left: 1px solid var(--border);
+      box-shadow: var(--lift-lg);
+      z-index: 50;
+      display: flex;
+      flex-direction: column;
+      transform: translateX(102%);
+      transition: transform 240ms var(--ease-out-quint);
+    }
+    .reader-drawer.open { transform: translateX(0); }
+
+    .drawer-head {
+      padding: 16px 20px 14px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      background: var(--surface-elevated);
+      flex-shrink: 0;
+    }
+    .drawer-head-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .drawer-title {
+      margin: 0;
+      font-size: 18px;
+      font-weight: 650;
+      letter-spacing: -0.02em;
+      line-height: 1.25;
+    }
+
+    .drawer-body {
+      flex: 1;
+      overflow-y: auto;
+      padding: 18px 20px 28px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    .callout-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+    }
+    .callout {
+      padding: 12px 14px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--muted);
+    }
+    .callout.is-rec {
+      background: var(--accent);
+      border-color: color-mix(in srgb, var(--brand) 30%, transparent);
+    }
+    .callout-label {
+      font-size: 10.5px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--muted-foreground);
+      margin-bottom: 5px;
+    }
+    .callout.is-rec .callout-label { color: var(--tint); }
+    .callout p { margin: 0; font-size: 12.5px; line-height: 1.5; }
+
+    .meta-ribbon {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px 16px;
+      padding: 11px 14px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--background);
+      font-size: 12px;
+    }
+    .meta-item { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+    .meta-item.span-2 { grid-column: 1 / -1; }
+    .meta-k { font-size: 10.5px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted-foreground); }
+    .meta-v { color: var(--foreground); overflow-wrap: anywhere; }
+
+    .reader-tabs {
+      display: flex;
+      align-items: center;
+      gap: 18px;
+      border-bottom: 1px solid var(--border);
+    }
+    .reader-tab {
+      padding: 8px 2px 9px;
+      border: 0;
+      border-bottom: 2px solid transparent;
+      background: transparent;
+      color: var(--muted-foreground);
+      font-size: 13px;
+      font-weight: 600;
+      margin-bottom: -1px;
+    }
+    .reader-tab[aria-selected="true"] {
+      color: var(--tint);
+      border-bottom-color: var(--brand);
+    }
+
+    /* Findings inside Reader */
+    .findings-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .finding-card {
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px 14px;
+      background: var(--background);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .finding-head {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      flex-wrap: wrap;
+    }
+    .finding-title { font-size: 13.5px; font-weight: 600; margin: 0; }
+    .finding-detail {
+      display: grid;
+      grid-template-columns: 74px minmax(0, 1fr);
+      gap: 4px 10px;
+      font-size: 12px;
+    }
+    .finding-detail dt { color: var(--muted-foreground); font-weight: 600; }
+    .finding-detail dd { margin: 0; color: var(--foreground); overflow-wrap: anywhere; }
+    .finding-actions {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+      padding-top: 6px;
+      border-top: 1px solid var(--border);
+    }
+
+    /* Report Prose, SVG Diagram & Table */
+    .report-doc {
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+    .diagram-box {
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 14px;
+      background: var(--code-bg);
+      overflow-x: auto;
+    }
+    .diagram-caption {
+      font-size: 11px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--muted-foreground);
+      margin-bottom: 10px;
+    }
+    .bench-table-wrap {
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      overflow-x: auto;
+    }
+    .bench-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 12.5px;
+    }
+    .bench-table th, .bench-table td {
+      padding: 8px 12px;
+      text-align: left;
+      border-bottom: 1px solid var(--border);
+    }
+    .bench-table tr:last-child td { border-bottom: 0; }
+    .bench-table th {
+      font-size: 11px;
+      font-weight: 650;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--muted-foreground);
+      background: var(--muted);
+    }
+    .raw-md {
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      overflow: hidden;
+    }
+    .raw-md summary {
+      padding: 9px 12px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      background: var(--muted);
+      color: var(--muted-foreground);
+    }
+    .raw-md pre {
+      margin: 0;
+      padding: 12px 14px;
+      background: var(--code-bg);
+      font-family: var(--mono);
+      font-size: 11.5px;
+      line-height: 1.55;
+      overflow-x: auto;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+
+    /* Sticky Owner Decision Bar */
+    .decision-bar {
+      padding: 12px 20px;
+      border-top: 1px solid var(--border);
+      background: var(--surface-elevated);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      flex-shrink: 0;
+    }
+    .decision-label { font-size: 12px; color: var(--muted-foreground); }
+    .decision-btns { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+
+    /* =====================================================================
+       Commission Study Modal
+       ===================================================================== */
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: var(--scrim);
+      z-index: 60;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+    }
+    .modal-backdrop.open { display: flex; }
+    .modal {
+      width: min(560px, 100%);
+      max-height: 90dvh;
+      overflow-y: auto;
+      background: var(--background);
+      border: 1px solid var(--border);
+      border-radius: var(--corner);
+      box-shadow: var(--lift-lg);
+      display: flex;
+      flex-direction: column;
+    }
+    .modal-head {
+      padding: 16px 20px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .modal-head h2 { margin: 0; font-size: 16px; font-weight: 650; }
+    .modal-body {
+      padding: 16px 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .field { display: flex; flex-direction: column; gap: 5px; }
+    .field label { font-size: 12px; font-weight: 600; color: var(--foreground); }
+    .field textarea {
+      width: 100%;
+      min-height: 76px;
+      padding: 8px 10px;
+      border-radius: var(--radius);
+      border: 1px solid var(--border);
+      background: var(--background);
+      font-size: 12.5px;
+      resize: vertical;
+    }
+    .preset-row { display: flex; gap: 6px; flex-wrap: wrap; }
+    .cli-preview {
+      padding: 10px 12px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--code-bg);
+      font-family: var(--mono);
+      font-size: 11px;
+      line-height: 1.5;
+      color: var(--muted-foreground);
+      overflow-x: auto;
+      word-break: break-all;
+    }
+    .modal-foot {
+      padding: 12px 20px;
+      border-top: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 8px;
+    }
+
+    /* Toast */
+    .toast {
+      position: fixed;
+      bottom: 20px;
+      left: 50%;
+      transform: translateX(-50%) translateY(16px);
+      background: var(--foreground);
+      color: var(--background);
+      padding: 9px 15px;
+      border-radius: 99px;
+      font-size: 12.5px;
+      font-weight: 550;
+      box-shadow: var(--lift-lg);
+      z-index: 80;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 180ms ease, transform 180ms var(--ease-out-quint);
+      max-width: 92vw;
+      text-align: center;
+    }
+    .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+
+    /* Mobile Bottom Bar */
+    .mobile-nav { display: none; }
+
+    /* =====================================================================
+       Responsive Rules (Zero horizontal overflow at 390x844)
+       ===================================================================== */
+    @media (max-width: 960px) {
+      .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .callout-grid { grid-template-columns: 1fr; }
+    }
+
+    @media (max-width: 767px) {
+      .coord-shell { display: block; }
+      .coord-sidebar { display: none; }
+      .coord-top { padding: 8px 14px; }
+      .top-crumb, .checked-time { display: none; }
+      .coord-page { padding: 14px 14px 86px; gap: 12px; }
+      .page-head h1 { font-size: 19px; }
+      .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+      .kpi-card { padding: 11px 12px; }
+      .kpi-val { font-size: 22px; }
+      .toolbar { padding: 12px; }
+      .kind-tabs { width: 100%; justify-content: space-between; }
+      .kind-tab { padding: 5px 7px; font-size: 11.5px; gap: 4px; flex: 1; justify-content: center; }
+      .hide-xs { display: none; }
+      .search-group { min-width: 100%; max-width: 100%; }
+      .study-row { padding: 13px 14px; }
+      .reader-drawer { width: 100vw; border-left: 0; }
+      .drawer-head, .drawer-body, .decision-bar { padding-left: 14px; padding-right: 14px; }
+      .meta-ribbon { grid-template-columns: 1fr; }
+      .finding-detail { grid-template-columns: 1fr; gap: 2px; }
+      .mobile-nav {
+        position: fixed;
+        inset: auto 0 0 0;
+        z-index: 30;
+        display: flex;
+        background: var(--background);
+        border-top: 1px solid var(--border);
+        padding: 4px 6px max(6px, env(safe-area-inset-bottom));
+      }
+      .mobile-nav button {
+        flex: 1;
+        min-height: 46px;
+        border: 0;
+        background: transparent;
+        color: var(--muted-foreground);
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 3px;
+        font-size: 10.5px;
+        font-weight: 550;
+        border-radius: 8px;
+      }
+      .mobile-nav button[aria-current="page"] {
+        background: var(--accent);
+        color: var(--tint);
+      }
+      .mobile-nav svg { width: 17px; height: 17px; }
+      .toast { bottom: 72px; }
+    }
+  </style>
+</head>
+<body>
+  <div class="coord-shell">
+    <!-- ==================== LEFT SIDEBAR ==================== -->
+    <aside class="coord-sidebar" aria-label="Workspace sidebar">
+      <div class="sidebar-brand">
+        <div class="wordmark">
+          <svg width="26" height="22" viewBox="0 0 28 24" fill="none" stroke-width="2.4" aria-hidden="true">
+            <circle cx="10" cy="12" r="8" stroke="currentColor"></circle>
+            <circle cx="18" cy="12" r="8" stroke="var(--brand)"></circle>
+          </svg>
+          <span>Coord</span>
+        </div>
+        <button class="btn btn-icon" id="quickCommissionBtn" title="Commission new study" aria-label="Commission new study">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14"/></svg>
+        </button>
+      </div>
+
+      <div class="project-pill" title="Active project workspace">
+        <span style="display:inline-flex;align-items:center;gap:7px;">
+          <span class="project-dot"></span>RSH ERP
+        </span>
+        <span class="mono" style="font-size:10.5px;color:var(--muted-foreground);">main</span>
+      </div>
+
+      <nav class="coord-nav" aria-label="Workspace">
+        <button class="nav-item" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/></svg>Overview</button>
+        <button class="nav-item" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M4 22h16a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2H8a2 2 0 0 0-2 2v16a2 2 0 0 1-2 2Zm0 0a2 2 0 0 1-2-2v-9c0-1.1.9-2 2-2h2"/><path d="M18 14h-8M15 18h-5M10 6h8v4h-8z"/></svg>Summary<span class="nav-count">1</span></button>
+        <button class="nav-item" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><path d="M12 17h.01"/></svg>Questions<span class="nav-count">3</span></button>
+        <button class="nav-item" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="m3 17 2 2 4-4M3 7l2 2 4-4M13 6h8M13 12h8M13 18h8"/></svg>Work<span class="nav-count">11</span></button>
+        <button class="nav-item" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M13 6h3a2 2 0 0 1 2 2v7M6 9v12"/></svg>Releases<span class="nav-count">4</span></button>
+        <button class="nav-item" type="button" aria-current="page"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M12 21V7"/><path d="M16 12h2"/><path d="M16 8h2"/><path d="M3 18a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h5a4 4 0 0 1 4 4 4 4 0 0 1 4-4h5a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1h-6a3 3 0 0 0-3 3 3 3 0 0 0-3-3z"/><path d="M6 12h2"/><path d="M6 8h2"/></svg>Studies<span class="nav-count" id="sidebarReadyBadge">2</span></button>
+        <button class="nav-item" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/></svg>Files</button>
+        <button class="nav-item" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/></svg>Requests<span class="nav-count">2</span></button>
+        <button class="nav-item" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>Messages</button>
+        <button class="nav-item" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2"/></svg>Operations</button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="coord-live">
+          <span class="pulse-dot"></span>
+          <div>
+            <strong>Coordinator</strong>
+            <span>Watching · 3 workers</span>
+          </div>
+        </div>
+        <div>Private workspace</div>
+      </div>
+    </aside>
+
+    <!-- ==================== MAIN WORKSPACE ==================== -->
+    <main class="coord-main">
+      <header class="coord-top">
+        <div class="top-left">
+          <span class="top-title">Studies</span>
+          <span class="top-crumb">Curated Audits · Architecture Plans · Research</span>
+        </div>
+        <div class="top-actions">
+          <span class="checked-time tabular">Checked 14:22 BKK</span>
+          <button class="btn" id="themeToggleBtn" type="button" aria-label="Toggle theme">
+            <svg id="themeIcon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
+            <span id="themeLabel">Midnight</span>
+          </button>
+          <button class="btn btn-primary" id="openCommissionBtn" type="button">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14"/></svg>
+            <span>Commission study</span>
+          </button>
+        </div>
+      </header>
+
+      <div class="workspace-wrap">
+        <div class="coord-page">
+          <div class="page-head">
+            <div>
+              <h1>Research, Audits &amp; Architecture Plans</h1>
+              <p>Owner-commissioned investigations with structured findings, execution rollups, and verified report artifacts — zero scratch-file noise.</p>
+            </div>
+          </div>
+
+          <!-- Executive 1ms-Glance KPI Strip -->
+          <section class="kpi-grid" aria-label="Study summary metrics">
+            <button class="kpi-card" type="button" data-kpi="ready" aria-pressed="false">
+              <div class="kpi-top">
+                <span>Ready for your review</span>
+                <span class="kpi-dot" style="background:var(--attention)"></span>
+              </div>
+              <div class="kpi-val" id="kpiReady">2</div>
+              <div class="kpi-sub">Awaiting accept or revision</div>
+            </button>
+            <button class="kpi-card" type="button" data-kpi="active" aria-pressed="false">
+              <div class="kpi-top">
+                <span>In progress</span>
+                <span class="kpi-dot" style="background:var(--blocked)"></span>
+              </div>
+              <div class="kpi-val" id="kpiActive">1</div>
+              <div class="kpi-sub">Queued or worker investigating</div>
+            </button>
+            <button class="kpi-card" type="button" data-kpi="findings" aria-pressed="false">
+              <div class="kpi-top">
+                <span>Open critical / high</span>
+                <span class="kpi-dot" style="background:var(--exception)"></span>
+              </div>
+              <div class="kpi-val" id="kpiOpenCritHigh">5</div>
+              <div class="kpi-sub">Unresolved P0/P1 findings</div>
+            </button>
+            <button class="kpi-card" type="button" data-kpi="inflight" aria-pressed="false">
+              <div class="kpi-top">
+                <span>Accepted plans in flight</span>
+                <span class="kpi-dot" style="background:var(--progress)"></span>
+              </div>
+              <div class="kpi-val" id="kpiInFlight">2</div>
+              <div class="kpi-sub">Converting into W#### &amp; PRs</div>
+            </button>
+          </section>
+
+          <!-- Main Curated Library Panel -->
+          <section class="panel" aria-label="Curated studies">
+            <div class="toolbar">
+              <div class="toolbar-row">
+                <div class="kind-tabs" role="tablist" aria-label="Study categories">
+                  <button class="kind-tab" role="tab" data-kind="all" aria-selected="true" type="button">All <span class="count" id="cntAll">6</span></button>
+                  <button class="kind-tab" role="tab" data-kind="audit" aria-selected="false" type="button">Audits <span class="count" id="cntAudit">3</span></button>
+                  <button class="kind-tab" role="tab" data-kind="plan" aria-selected="false" type="button"><span class="hide-xs">Architecture </span>Plans <span class="count" id="cntPlan">2</span></button>
+                  <button class="kind-tab" role="tab" data-kind="research" aria-selected="false" type="button">Research <span class="count" id="cntResearch">1</span></button>
+                </div>
+
+                <div class="search-group">
+                  <div class="search-box">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+                    <input class="input" id="searchInput" type="search" placeholder="Search AUD-042, W1642, #3050, CI, findings…" aria-label="Search studies" />
+                  </div>
+                  <select class="select" id="statusFilter" aria-label="Filter by status">
+                    <option value="all">All statuses</option>
+                    <option value="ready_for_review">Ready for review</option>
+                    <option value="in_progress">In progress</option>
+                    <option value="queued">Queued</option>
+                    <option value="accepted">Accepted</option>
+                    <option value="in_execution">In execution</option>
+                    <option value="completed">Completed</option>
+                    <option value="archived">Archived</option>
+                  </select>
+                </div>
+              </div>
+
+              <div class="domain-chips" id="domainChips" aria-label="Filter by domain"></div>
+            </div>
+
+            <div class="study-list" id="studyList"></div>
+          </section>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <!-- Mobile Bottom Navigation -->
+  <nav class="mobile-nav" aria-label="Mobile workspace navigation">
+    <button type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/></svg>Overview</button>
+    <button type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 22h16a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2H8a2 2 0 0 0-2 2v16a2 2 0 0 1-2 2Z"/></svg>Summary</button>
+    <button type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><path d="M12 17h.01"/></svg>Questions</button>
+    <button type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="m3 17 2 2 4-4M13 6h8M13 12h8M13 18h8"/></svg>Work</button>
+    <button type="button" aria-current="page"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 21V7"/><path d="M3 18a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h5a4 4 0 0 1 4 4 4 4 0 0 1 4-4h5a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1h-6a3 3 0 0 0-3 3 3 3 0 0 0-3-3z"/></svg>Studies</button>
+  </nav>
+
+  <!-- ==================== READER DRAWER ==================== -->
+  <div class="drawer-scrim" id="drawerScrim"></div>
+  <aside class="reader-drawer" id="readerDrawer" aria-label="Study reader" aria-hidden="true">
+    <div class="drawer-head">
+      <div class="drawer-head-top">
+        <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;" id="drawerBadges"></div>
+        <div style="display:flex;align-items:center;gap:6px;">
+          <button class="btn btn-sm" id="copyIdBtn" type="button">Copy ID</button>
+          <button class="btn btn-icon btn-sm" id="closeDrawerBtn" type="button" aria-label="Close reader">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6 6 18M6 6l12 12"/></svg>
+          </button>
+        </div>
+      </div>
+      <h2 class="drawer-title" id="drawerTitle"></h2>
+    </div>
+
+    <div class="drawer-body" id="drawerBody"></div>
+
+    <div class="decision-bar" id="decisionBar"></div>
+  </aside>
+
+  <!-- ==================== COMMISSION MODAL ==================== -->
+  <div class="modal-backdrop" id="commissionModal" role="dialog" aria-modal="true" aria-labelledby="commissionTitle">
+    <div class="modal">
+      <div class="modal-head">
+        <h2 id="commissionTitle">Commission New Audit, Plan or Research</h2>
+        <button class="btn btn-icon btn-sm" id="closeModalBtn" type="button" aria-label="Close modal">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6 6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+      <form id="commissionForm" class="modal-body">
+        <div class="field">
+          <label>Quick templates (2-click assign to Main Coordinator)</label>
+          <div class="preset-row">
+            <button class="chip" type="button" data-preset="ci">CI Budget &amp; Cache Audit</button>
+            <button class="chip" type="button" data-preset="arch">Architecture Boundary Audit</button>
+            <button class="chip" type="button" data-preset="tooling">Tooling &amp; Lint Speed Audit</button>
+            <button class="chip" type="button" data-preset="db">DB Slow Query &amp; Index Audit</button>
+          </div>
+        </div>
+
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+          <div class="field">
+            <label for="fKind">Kind</label>
+            <select class="input" id="fKind" required>
+              <option value="audit">Audit (AUD-###)</option>
+              <option value="plan">Architecture Plan (PLN-###)</option>
+              <option value="research">Research Study (RES-###)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="fDomain">Domain</label>
+            <select class="input" id="fDomain" required>
+              <option value="ci">CI</option>
+              <option value="architecture">Architecture</option>
+              <option value="tooling">Tooling</option>
+              <option value="database">Database</option>
+              <option value="security">Security</option>
+              <option value="performance">Performance</option>
+              <option value="product">Product</option>
+              <option value="ux">UX</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="fTitle">Study title</label>
+          <input class="input" id="fTitle" required placeholder="e.g. GitHub Actions Runner Cost & Test Shard Audit" />
+        </div>
+
+        <div class="field">
+          <label for="fAsk">Owner ask &amp; scope</label>
+          <textarea id="fAsk" required placeholder="What should Main Coordinator investigate, what questions must it answer, and what constraints apply?"></textarea>
+        </div>
+
+        <div class="field">
+          <label>Coordinator dispatch preview</label>
+          <div class="cli-preview" id="cliPreview"></div>
+        </div>
+
+        <div class="modal-foot" style="padding:12px 0 0;border-top:1px solid var(--border);">
+          <button class="btn" type="button" id="cancelModalBtn">Cancel</button>
+          <button class="btn btn-primary" type="submit">Queue &amp; Assign to Main</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <script>
+    // =========================================================================
+    // Realistic RSH ERP & Coord Sample Dataset
+    // =========================================================================
+    const DOMAINS = [
+      { id: "all", label: "All domains" },
+      { id: "ci", label: "CI" },
+      { id: "architecture", label: "Architecture" },
+      { id: "tooling", label: "Tooling" },
+      { id: "database", label: "Database" },
+      { id: "security", label: "Security" },
+      { id: "performance", label: "Performance" },
+      { id: "product", label: "Product" },
+      { id: "ux", label: "UX" },
+    ];
+
+    const STATUS_META = {
+      queued:           { label: "Queued",           tone: "b-neutral" },
+      in_progress:      { label: "In progress",      tone: "b-blocked" },
+      ready_for_review: { label: "Ready for review", tone: "b-attention" },
+      accepted:         { label: "Accepted",         tone: "b-brand" },
+      in_execution:     { label: "In execution",     tone: "b-progress" },
+      completed:        { label: "Completed",        tone: "b-progress" },
+      superseded:       { label: "Superseded",       tone: "b-neutral" },
+      archived:         { label: "Archived",         tone: "b-neutral" },
+    };
+
+    const KIND_META = {
+      audit:    { label: "Audit",             prefix: "AUD" },
+      plan:     { label: "Architecture Plan", prefix: "PLN" },
+      research: { label: "Research",          prefix: "RES" },
+    };
+
+    const SEV_META = {
+      critical: { label: "Critical", tone: "b-exception", rank: 0 },
+      high:     { label: "High",     tone: "b-attention", rank: 1 },
+      medium:   { label: "Medium",   tone: "b-blocked",   rank: 2 },
+      low:      { label: "Low",      tone: "b-neutral",   rank: 3 },
+      info:     { label: "Info",     tone: "b-brand",     rank: 4 },
+    };
+
+    const FSTATUS_META = {
+      open:     { label: "Open",      tone: "b-attention" },
+      accepted: { label: "Accepted",  tone: "b-brand" },
+      tasked:   { label: "Tasked",    tone: "b-blocked" },
+      fixed:    { label: "Fixed",     tone: "b-progress" },
+      wontfix:  { label: "Won't fix", tone: "b-neutral" },
+    };
+
+    const studies = [
+      {
+        id: "AUD-042",
+        kind: "audit",
+        domain: "ci",
+        status: "ready_for_review",
+        title: "CI Footprint, Runner Budget & DB Cache Miss Audit",
+        executive_summary: "Backend CI spends 61% of runner minutes on cold EF Core migration runs and uncached NuGet restores across 6 matrix shards. Implementing a shared Postgres template image and path-gated shards cuts p95 PR latency from 18m 40s to 7m 15s.",
+        recommendation: "Approve C1 (Postgres template DB) + C2 (NuGet key normalization) for immediate rollout on W1642; keep full nightly matrix untouched.",
+        owner_request: "Audit why GitHub Actions CI is slow and burning runner minutes on backend PRs; verify cache hit ratios before proposing any job removals.",
+        assigned_worker: "WCI9 · pat-dev2",
+        reviewer: "main",
+        artifact_path: "reports/studies/AUD-042/ci-footprint-audit.md",
+        artifact_sha: "e84b92c1…7d04",
+        updated_label: "24m ago",
+        linked_tasks: ["W1642", "W1648"],
+        linked_prs: [3050],
+        linked_issues: ["ERP-912"],
+        linked_adrs: ["ADR-0152"],
+        linked_questions: ["T1219M.4"],
+        findings: [
+          {
+            code: "C1",
+            severity: "critical",
+            title: "Cold EF Core migrations execute 6x per PR across backend test shards",
+            evidence: ".github/workflows/backend-ci.yml:114-142 runs `dotnet ef database update` independently on every shard (+4m10s × 6).",
+            proposed_fix: "Build one schema template DB per migration-hash artifact and clone via `CREATE DATABASE ... TEMPLATE` in <1.4s.",
+            status: "open",
+            linked_task_id: "",
+            linked_pr: null,
+            linked_question_ref: "T1219M.4",
+          },
+          {
+            code: "C2",
+            severity: "critical",
+            title: "NuGet cache key hashes transient lock timestamps (14% hit rate)",
+            evidence: "actions/cache key in backend-ci.yml:62 includes `obj/project.assets.json` instead of `packages.lock.json`.",
+            proposed_fix: "Hash `**/packages.lock.json` + `Directory.Packages.props` and enable NuGet global-packages restore.",
+            status: "tasked",
+            linked_task_id: "W1642",
+            linked_pr: 3050,
+            linked_question_ref: "",
+          },
+          {
+            code: "H1",
+            severity: "high",
+            title: "Frontend Playwright smoke suite runs on docs-only and SQL-migration PRs",
+            evidence: "web-e2e.yml triggers on `pull_request` without `paths-ignore` for `docs/**` and `reports/**` (19% wasted runs).",
+            proposed_fix: "Add path-filter gate keeping required check green via lightweight skip-pass sentinel job.",
+            status: "open",
+            linked_task_id: "",
+            linked_pr: null,
+            linked_question_ref: "",
+          },
+          {
+            code: "H2",
+            severity: "high",
+            title: "Unbounded artifact retention uploads 1.8 GB trace zips on passing runs",
+            evidence: "Playwright `trace: 'on'` uploads 420 MB per shard even when 0 specs fail.",
+            proposed_fix: "Switch to `trace: 'retain-on-failure'` and cap retention to 7 days.",
+            status: "accepted",
+            linked_task_id: "",
+            linked_pr: null,
+            linked_question_ref: "",
+          },
+          {
+            code: "M1",
+            severity: "medium",
+            title: "Duplicate `dotnet build` step before `dotnet test` without `--no-build`",
+            evidence: "backend-ci.yml:158 recompiles 14 projects twice (+1m25s per shard).",
+            proposed_fix: "Pass `--no-build --no-restore` to `dotnet test` after the build step.",
+            status: "fixed",
+            linked_task_id: "W1642",
+            linked_pr: 3050,
+            linked_question_ref: "",
+          },
+          {
+            code: "L1",
+            severity: "low",
+            title: "Stale runner concurrency group leaves superseded PR runs alive",
+            evidence: "Missing `cancel-in-progress: true` on non-main PR branches.",
+            proposed_fix: "Add branch-scoped concurrency cancellation for PR workflows (never on merge train).",
+            status: "fixed",
+            linked_task_id: "W1648",
+            linked_pr: 3050,
+            linked_question_ref: "",
+          },
+        ],
+        benchmarks: [
+          { metric: "p95 PR wall-clock time", before: "18m 40s", after: "7m 15s", delta: "-61%" },
+          { metric: "Runner minutes / PR", before: "74.2 min", after: "31.0 min", delta: "-58%" },
+          { metric: "NuGet cache hit ratio", before: "14%", after: "93%", delta: "+79 pts" },
+          { metric: "DB bootstrap per shard", before: "4m 10s", after: "1.4s", delta: "-99%" },
+        ],
+        diagramKind: "ci",
+        rawMarkdown: `# AUD-042: CI Footprint, Runner Budget & DB Cache Miss Audit
+
+## Executive Summary
+Analyzed 142 backend & web PR runs over 14 days via \`coord-feedback audit\`.
+- **61% of total runner time** is spent rebuilding identical Postgres schemas and cold NuGet packages.
+- All required test coverage stays intact; zero tests are removed.
+
+## Top Actions
+1. **[C1]** Template Postgres DB image keyed by EF migration hash -> **-24m runner time/PR**.
+2. **[C2]** Fix NuGet cache key to \`packages.lock.json\` -> cache hit rate **14% -> 93%**.
+3. **[H1]** Path-gate Playwright on docs-only PRs while preserving required check status.`,
+      },
+      {
+        id: "PLN-018",
+        kind: "plan",
+        domain: "product",
+        status: "ready_for_review",
+        title: "Research, Audits & Architecture Plans Hub for Coord Owner Board",
+        executive_summary: "Introduces a dedicated top-level `Studies` page backed by SQLite (`0024_studies.sql`, single writer `studies.rs`), structured `study_findings` rollups, `coord study` CLI + 2-tool MCP (`workflow: 'study'`), and safe `O_NOFOLLOW` Markdown reading — isolating curated signal from flat `~/coord/reports/` scratch files.",
+        recommendation: "Approve Option B (top-level `Studies` tab beside `Releases`; keep `Files` for visual mockups/screenshots) and kick off Phase 1 (`0024_studies.sql` + CLI).",
+        owner_request: "Design a clean system and UX for keeping research, audits, and architectural plans in the Owner Board, plus coordinator tools and skills.",
+        assigned_worker: "WARCH1 · pat-dev3",
+        reviewer: "main",
+        artifact_path: "reports/studies/PLN-018/ARCHITECTURE.md",
+        artifact_sha: "41af08e2…9b11",
+        updated_label: "1h ago",
+        linked_tasks: ["W1668"],
+        linked_prs: [],
+        linked_issues: [],
+        linked_adrs: ["ADR-0158"],
+        linked_questions: ["T1220M.1"],
+        findings: [
+          {
+            code: "D1",
+            severity: "high",
+            title: "Dedicated `Studies` nav tab beside `Releases` vs folding into `Files`",
+            evidence: "Coord sidebar uses 1-word nouns (`Overview..Operations`); `Files` is a visual HTML/Image gallery linked via `OwnerContext.files(W####)`.",
+            proposed_fix: "Ship Option B: top-level `Studies` tab with `ready_for_review` badge; keep `Files` strictly for mockups/screenshots.",
+            status: "open",
+            linked_task_id: "",
+            linked_pr: null,
+            linked_question_ref: "T1220M.1",
+          },
+          {
+            code: "D2",
+            severity: "high",
+            title: "SQLite metadata + `study_findings` with on-disk verified Markdown body",
+            evidence: "Migration `0024_studies.sql` leaves `0023` free for parallel CI Journey; ownership ratchet pins writes to `execution/studies.rs`.",
+            proposed_fix: "Keep structured metadata, status, findings, and links in SQLite; read report body via `O_NOFOLLOW` + SHA-256 check.",
+            status: "accepted",
+            linked_task_id: "W1668",
+            linked_pr: null,
+            linked_question_ref: "",
+          },
+          {
+            code: "D3",
+            severity: "medium",
+            title: "Extend existing 2-tool MCP (`coord_read` / `coord_write`) — no 3rd tool",
+            evidence: "Matches `src/mcp.rs` `BOARD_READS`/`BOARD_WRITES` contract with strict `deny_unknown_fields` JSON schema.",
+            proposed_fix: "Add `workflow: 'study'` supporting both structured payloads and CLI `args` parity.",
+            status: "accepted",
+            linked_task_id: "W1668",
+            linked_pr: null,
+            linked_question_ref: "",
+          },
+          {
+            code: "D4",
+            severity: "low",
+            title: "Non-disruptive hooks + `skills/coord/audits.md` disclosed reference",
+            evidence: "`writing-for-agents` keeps `SKILL.md` lean with one context pointer and <80-token hook checklists.",
+            proposed_fix: "Wire `coord-event-checklist.sh`, `coord-tool-guard.sh`, `coord-post-nudge.sh`, and `coord-reground.sh`.",
+            status: "open",
+            linked_task_id: "",
+            linked_pr: null,
+            linked_question_ref: "",
+          },
+        ],
+        benchmarks: [
+          { metric: "MCP tool count", before: "2 tools", after: "2 tools (unchanged)", delta: "0 bloat" },
+          { metric: "Scratch files shown in UI", before: "180+ mixed .md", after: "0 (curated only)", delta: "-100% noise" },
+          { metric: "Unstaffed P0/P1 visibility", before: "Manual grep", after: "Auto reground + watchdog", delta: "Real-time" },
+          { metric: "Implementation slices", before: "Monolithic rewrite", after: "5 vertical phases", delta: "Low risk" },
+        ],
+        diagramKind: "hub",
+        rawMarkdown: `# PLN-018: Research, Audits & Architecture Plans Hub
+
+## Decision Summary
+- **Nav Placement:** Option B — top-level \`Studies\` tab beside \`Releases\`; \`Files\` stays visual mockups/screenshots.
+- **Storage:** \`0024_studies.sql\` (\`studies\` + \`study_findings\`), single writer \`crates/intake/src/execution/studies.rs\`.
+- **MCP:** Extend \`coord_read\` / \`coord_write\` with \`workflow: "study"\`. Zero new tools.`,
+      },
+      {
+        id: "AUD-041",
+        kind: "audit",
+        domain: "architecture",
+        status: "in_execution",
+        title: "Modular Monolith Split-Truth Architecture Audit",
+        executive_summary: "Identified 4 business-rule duplications where invoice totals and supplier settlement statuses diverge between HTTP API controllers and nightly reconciliation workers. 3 of 5 findings have landed; C2 remains accepted and awaiting task staffing.",
+        recommendation: "Consolidate all money rounding and tax allocation into `Billing.Domain` and add a Roslyn/arch-test ratchet blocking controller-side arithmetic.",
+        owner_request: "Audit our modular monolith boundaries for split-truth bugs across Billing, Inventory, and Supplier Fleet.",
+        assigned_worker: "WARCH2 · pat-dev3",
+        reviewer: "main",
+        artifact_path: "reports/studies/AUD-041/split-truth-audit.md",
+        artifact_sha: "c091a77f…3e18",
+        updated_label: "4h ago",
+        linked_tasks: ["W1655", "W1660"],
+        linked_prs: [3062, 3069],
+        linked_issues: ["ERP-889"],
+        linked_adrs: ["ADR-0154"],
+        linked_questions: [],
+        findings: [
+          {
+            code: "C1",
+            severity: "critical",
+            title: "Invoice VAT rounding mode diverges between API and nightly settlement",
+            evidence: "BillingController.cs:218 uses `MidpointRounding.AwayFromZero`; SettlementJob.cs:94 uses `ToEven`.",
+            proposed_fix: "Route both callers through `MoneyRounding.Standard()` in `Billing.Domain` with CsCheck property tests.",
+            status: "fixed",
+            linked_task_id: "W1655",
+            linked_pr: 3062,
+            linked_question_ref: "",
+          },
+          {
+            code: "C2",
+            severity: "critical",
+            title: "Supplier credit hold check bypassed in bulk CSV import handler",
+            evidence: "SupplierImportEndpoint.cs:141 writes directly to DbContext skipping `SupplierPolicy.CanDispatch()`.",
+            proposed_fix: "Route bulk import through `SupplierApplicationService` command handler.",
+            status: "accepted",
+            linked_task_id: "",
+            linked_pr: null,
+            linked_question_ref: "",
+          },
+          {
+            code: "H1",
+            severity: "high",
+            title: "Inventory reservation expiry threshold hardcoded in 3 services",
+            evidence: "15m in Checkout, 30m in WarehouseWorker, 20m in API timeout config.",
+            proposed_fix: "Centralize in `InventoryReservationPolicy` domain constant.",
+            status: "tasked",
+            linked_task_id: "W1660",
+            linked_pr: 3069,
+            linked_question_ref: "",
+          },
+          {
+            code: "M1",
+            severity: "medium",
+            title: "Direct cross-module EF Core join from Reporting into Orders internal table",
+            evidence: "SalesSummaryQuery.cs:67 joins `orders_internal_drafts` instead of published read view.",
+            proposed_fix: "Switch to `v_orders_confirmed` read projection.",
+            status: "fixed",
+            linked_task_id: "W1655",
+            linked_pr: 3062,
+            linked_question_ref: "",
+          },
+          {
+            code: "M2",
+            severity: "medium",
+            title: "Duplicate currency formatting helper in 2 frontend packages",
+            evidence: "Both `packages/billing-ui` and `apps/portal` define separate THB formatters.",
+            proposed_fix: "Export single `formatMoney` from `@rsh/money`.",
+            status: "fixed",
+            linked_task_id: "W1655",
+            linked_pr: 3062,
+            linked_question_ref: "",
+          },
+        ],
+        benchmarks: [
+          { metric: "Cross-module internal joins", before: "11 violations", after: "1 remaining", delta: "-91%" },
+          { metric: "Rounding discrepancy incidents", before: "3 / month", after: "0", delta: "Eliminated" },
+          { metric: "Arch ratchet test coverage", before: "42%", after: "94%", delta: "+52 pts" },
+        ],
+        diagramKind: "arch",
+        rawMarkdown: `# AUD-041: Modular Monolith Split-Truth Architecture Audit
+
+## Summary
+Audited 18 domain boundaries across RSH ERP backend & portal.
+- Fixed rounding divergence (C1, PR #3062).
+- **Action needed:** C2 (Supplier bulk import bypass) is accepted and needs a \`W####\` owner.`,
+      },
+      {
+        id: "AUD-039",
+        kind: "audit",
+        domain: "tooling",
+        status: "completed",
+        title: "TypeScript, OxLint & Frontend Build Speed Audit",
+        executive_summary: "Migrated 4 frontend workspaces from ESLint to OxLint + project references, cutting local lint from 34s to 2.1s and full production Vite build from 48s to 11.4s. All 5 findings shipped live.",
+        recommendation: "Keep OxLint anti-slop rules enforced in pre-push and CI; revisit Vite 6 Rolldown bundler in Q2.",
+        owner_request: "Audit our frontend tooling, linter rules, and TypeScript build speed — workers wait too long on lint/typecheck.",
+        assigned_worker: "WTOOL4 · pat-dev",
+        reviewer: "main",
+        artifact_path: "reports/studies/AUD-039/tooling-speed-audit.md",
+        artifact_sha: "7f42bc01…11a0",
+        updated_label: "2d ago",
+        linked_tasks: ["W1618", "W1624"],
+        linked_prs: [2998, 3012],
+        linked_issues: ["ERP-860"],
+        linked_adrs: ["ADR-0148"],
+        linked_questions: [],
+        findings: [
+          { code: "H1", severity: "high", title: "ESLint typed-linting re-parsed full TS program per package", evidence: "34.2s median wall time across 4 packages.", proposed_fix: "Replace structural rules with OxLint; keep minimal type-checked rules in `tsc --noEmit`.", status: "fixed", linked_task_id: "W1618", linked_pr: 2998, linked_question_ref: "" },
+          { code: "H2", severity: "high", title: "Missing `incremental: true` and `tsBuildInfoFile` across monorepo", evidence: "Every CI and worker check ran cold `tsc`.", proposed_fix: "Enable composite project references + cached `.tsbuildinfo`.", status: "fixed", linked_task_id: "W1618", linked_pr: 2998, linked_question_ref: "" },
+          { code: "M1", severity: "medium", title: "Barrel `index.ts` re-exports defeated tree-shaking on icon bundle", evidence: "Bundle analyzer showed 640 KB unused icons in dashboard chunk.", proposed_fix: "Switch to direct icon imports + add lint ban on barrel re-exports.", status: "fixed", linked_task_id: "W1624", linked_pr: 3012, linked_question_ref: "" },
+          { code: "M2", severity: "medium", title: "Duplicate Playwright browser downloads in worktrees", evidence: "Each worktree pulled 480 MB Chromium cache.", proposed_fix: "Pin shared `PLAYWRIGHT_BROWSERS_PATH` on worker hosts.", status: "fixed", linked_task_id: "W1624", linked_pr: 3012, linked_question_ref: "" },
+          { code: "L1", severity: "low", title: "Dead Babel polyfill plugin left in legacy Vite config", evidence: "Added 9s transform overhead on every build.", proposed_fix: "Remove unused legacy plugin.", status: "fixed", linked_task_id: "W1624", linked_pr: 3012, linked_question_ref: "" },
+        ],
+        benchmarks: [
+          { metric: "Workspace lint time", before: "34.2s", after: "2.1s", delta: "-94%" },
+          { metric: "Full Vite build", before: "48.0s", after: "11.4s", delta: "-76%" },
+          { metric: "Main JS bundle (gzip)", before: "412 KB", after: "238 KB", delta: "-42%" },
+        ],
+        diagramKind: "ci",
+        rawMarkdown: `# AUD-039: TypeScript, OxLint & Build Speed Audit\n\nAll 5 findings resolved via PR #2998 and PR #3012.`,
+      },
+      {
+        id: "PLN-015",
+        kind: "plan",
+        domain: "database",
+        status: "in_execution",
+        title: "Accounting Package Invoicing & Immutable Tax Ledger Plan",
+        executive_summary: "Replaces mutable invoice-line totals with an append-only journal ledger, composite partial indexes for monthly VAT close, and zero-downtime dual-write migration.",
+        recommendation: "Complete final read-cutover PR #3021 after 48h parity check shows 0.00 THB drift.",
+        owner_request: "Design the database and invoicing plan for the new accounting package so monthly VAT close runs under 2 seconds.",
+        assigned_worker: "WSQL9 · pat-dev2",
+        reviewer: "main",
+        artifact_path: "reports/studies/PLN-015/accounting-invoicing-plan.md",
+        artifact_sha: "9a301e55…cc21",
+        updated_label: "1d ago",
+        linked_tasks: ["W1590", "W1604"],
+        linked_prs: [3021],
+        linked_issues: ["ERP-842"],
+        linked_adrs: ["ADR-0149"],
+        linked_questions: [],
+        findings: [
+          { code: "P1", severity: "critical", title: "Append-only `tax_ledger_entries` with hash-chain sequence", evidence: "Audit compliance requires immutable reversals instead of UPDATE on posted invoices.", proposed_fix: "Add trigger rejecting UPDATE/DELETE on posted rows; reversals emit offsetting entries.", status: "fixed", linked_task_id: "W1590", linked_pr: 3021, linked_question_ref: "" },
+          { code: "P2", severity: "high", title: "Covering index on `(org_id, tax_period, posted_at)` for VAT close", evidence: "Sequential scan on 2.4M invoice lines took 14.8s.", proposed_fix: "Create concurrent partial index covering `net_satang` and `vat_satang`.", status: "fixed", linked_task_id: "W1590", linked_pr: 3021, linked_question_ref: "" },
+          { code: "P3", severity: "high", title: "Shadow parity verifier comparing legacy vs ledger totals nightly", evidence: "Prevents silent rounding drift during dual-write cutover.", proposed_fix: "Run nightly SQL diff job and alert if drift != 0.", status: "fixed", linked_task_id: "W1604", linked_pr: 3021, linked_question_ref: "" },
+          { code: "P4", severity: "medium", title: "Cut over PDF invoice export query to read directly from ledger view", evidence: "Final step after 48h zero-drift window completes.", proposed_fix: "Flip feature flag `accounting_ledger_read_v2` on production.", status: "tasked", linked_task_id: "W1604", linked_pr: 3021, linked_question_ref: "" },
+        ],
+        benchmarks: [
+          { metric: "Monthly VAT close query", before: "14.8s", after: "0.42s", delta: "-97%" },
+          { metric: "Invoice line write p99", before: "68ms", after: "19ms", delta: "-72%" },
+        ],
+        diagramKind: "arch",
+        rawMarkdown: `# PLN-015: Accounting Package Invoicing & Tax Ledger Plan\n\nDual-write active on staging and prod; P4 read cutover pending 48h zero-drift verification.`,
+      },
+      {
+        id: "RES-011",
+        kind: "research",
+        domain: "performance",
+        status: "in_progress",
+        title: "Live Paseo WebSocket Presence & SSE Coalescing Benchmarks",
+        executive_summary: "Benchmarking multi-host Paseo WebSocket bursts into `LivePresenceStore` and measuring browser repaint cost under 1-second SSE debounce windows.",
+        recommendation: "Preliminary data favors 1,000ms trailing debounce with `If-None-Match` board shell caching (final numbers pending load test).",
+        owner_request: "Research how live Paseo worker status updates scale when 8+ workers stream events simultaneously to the Owner Board.",
+        assigned_worker: "WLIVE2 · pat-dev",
+        reviewer: "",
+        artifact_path: "reports/studies/RES-011/live-presence-research.md",
+        artifact_sha: "pending",
+        updated_label: "12m ago",
+        linked_tasks: ["W1671"],
+        linked_prs: [3074],
+        linked_issues: [],
+        linked_adrs: [],
+        linked_questions: [],
+        findings: [
+          { code: "R1", severity: "medium", title: "Unbounded SSE broadcast bursts cause 12 redundant `/api/board` fetches/sec", evidence: "Observed during parallel 6-worker build run on pat-dev2.", proposed_fix: "Coalesce bursts via `BOARD_LIVE_PRESENCE_DEBOUNCE = 1s`.", status: "fixed", linked_task_id: "W1671", linked_pr: 3074, linked_question_ref: "" },
+          { code: "R2", severity: "info", title: "Measure Tailscale proxy idle SSE keepalive timeout (30s vs 45s)", evidence: "In progress — running 2h soak test on rsh-coord-vps.", proposed_fix: "Confirm keepalive interval prevents false reconnect storms on iOS Safari.", status: "open", linked_task_id: "W1671", linked_pr: null, linked_question_ref: "" },
+        ],
+        benchmarks: [
+          { metric: "Board fetches / min (burst)", before: "148 req/m", after: "14 req/m", delta: "-91%" },
+          { metric: "VPS RSS overhead", before: "n/a", after: "+4.2 MB", delta: "Negligible" },
+        ],
+        diagramKind: "hub",
+        rawMarkdown: `# RES-011: Live Paseo WebSocket Presence & SSE Coalescing\n\nSoak test currently running on \`pat-dev\`.`,
+      },
+    ];
+
+    // =========================================================================
+    // Application State
+    // =========================================================================
+    const state = {
+      kind: "all",
+      domain: "all",
+      status: "all",
+      kpi: null, // 'ready' | 'active' | 'findings' | 'inflight' | null
+      search: "",
+      selectedId: null,
+      readerTab: "findings", // 'findings' | 'report'
+      findingSevFilter: "all",
+      nextTaskNum: 1672,
+      nextQNum: 5,
+    };
+
+    // =========================================================================
+    // Helpers
+    // =========================================================================
+    function esc(s) {
+      return String(s ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    }
+
+    function fmtCode(s) {
+      return esc(s).replace(/`([^`]+)`/g, '<code class="inline-code">$1</code>');
+    }
+
+    function rollup(study) {
+      const total = study.findings.length;
+      const fixed = study.findings.filter(f => f.status === "fixed").length;
+      const wontfix = study.findings.filter(f => f.status === "wontfix").length;
+      const tasked = study.findings.filter(f => f.status === "tasked").length;
+      const resolved = fixed + wontfix;
+      const openCrit = study.findings.filter(f => f.severity === "critical" && (f.status === "open" || f.status === "accepted")).length;
+      const openHigh = study.findings.filter(f => f.severity === "high" && (f.status === "open" || f.status === "accepted")).length;
+      const unstaffedAccepted = study.findings.filter(
+        f => (f.severity === "critical" || f.severity === "high") && f.status === "accepted" && !f.linked_task_id
+      ).length;
+      const pct = total ? Math.round((resolved / total) * 100) : 0;
+      return { total, fixed, wontfix, tasked, resolved, openCrit, openHigh, unstaffedAccepted, pct };
+    }
+
+    let toastTimer = null;
+    function showToast(msg) {
+      const el = document.getElementById("toast");
+      el.textContent = msg;
+      el.classList.add("show");
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => el.classList.remove("show"), 3200);
+    }
+
+    function setTheme(theme) {
+      document.documentElement.dataset.theme = theme;
+      const isDark = theme === "midnight";
+      document.getElementById("themeLabel").textContent = isDark ? "Studio Light" : "Midnight";
+      document.getElementById("themeIcon").innerHTML = isDark
+        ? '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2m-7.07-17.07 1.41 1.41m11.32 11.32 1.41 1.41M2 12h2M20 12h2m-15.66 5.66-1.41 1.41m12.73-12.73-1.41 1.41"/>'
+        : '<path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>';
+    }
+
+    // =========================================================================
+    // Rendering: KPIs, Chips, Study List
+    // =========================================================================
+    function renderKPIs() {
+      const ready = studies.filter(s => s.status === "ready_for_review").length;
+      const active = studies.filter(s => s.status === "queued" || s.status === "in_progress").length;
+      const openCritHigh = studies
+        .filter(s => s.status !== "archived" && s.status !== "superseded")
+        .reduce((acc, s) => {
+          const r = rollup(s);
+          return acc + r.openCrit + r.openHigh;
+        }, 0);
+      const inFlight = studies.filter(s => s.status === "accepted" || s.status === "in_execution").length;
+
+      document.getElementById("kpiReady").textContent = ready;
+      document.getElementById("kpiActive").textContent = active;
+      document.getElementById("kpiOpenCritHigh").textContent = openCritHigh;
+      document.getElementById("kpiInFlight").textContent = inFlight;
+
+      const sb = document.getElementById("sidebarReadyBadge");
+      sb.textContent = ready;
+      sb.style.display = ready > 0 ? "" : "none";
+
+      document.getElementById("cntAll").textContent = studies.length;
+      document.getElementById("cntAudit").textContent = studies.filter(s => s.kind === "audit").length;
+      document.getElementById("cntPlan").textContent = studies.filter(s => s.kind === "plan").length;
+      document.getElementById("cntResearch").textContent = studies.filter(s => s.kind === "research").length;
+
+      document.querySelectorAll(".kpi-card").forEach(btn => {
+        btn.setAttribute("aria-pressed", String(state.kpi === btn.dataset.kpi));
+      });
+    }
+
+    function renderDomainChips() {
+      const el = document.getElementById("domainChips");
+      el.innerHTML = DOMAINS.map(d => {
+        const count = d.id === "all"
+          ? studies.length
+          : studies.filter(s => s.domain === d.id).length;
+        return `<button class="chip" type="button" data-domain="${d.id}" aria-pressed="${state.domain === d.id}">${esc(d.label)}${d.id !== "all" && count ? ` <span class="tabular" style="opacity:.7">${count}</span>` : ""}</button>`;
+      }).join("");
+    }
+
+    function filteredStudies() {
+      const q = state.search.trim().toLowerCase();
+      return studies.filter(s => {
+        if (state.kind !== "all" && s.kind !== state.kind) return false;
+        if (state.domain !== "all" && s.domain !== state.domain) return false;
+        if (state.status !== "all" && s.status !== state.status) return false;
+        if (state.kpi === "ready" && s.status !== "ready_for_review") return false;
+        if (state.kpi === "active" && s.status !== "queued" && s.status !== "in_progress") return false;
+        if (state.kpi === "inflight" && s.status !== "accepted" && s.status !== "in_execution") return false;
+        if (state.kpi === "findings") {
+          const r = rollup(s);
+          if (r.openCrit + r.openHigh === 0) return false;
+        }
+        if (q) {
+          const haystack = [
+            s.id, s.title, s.executive_summary, s.domain, s.assigned_worker,
+            ...s.linked_tasks, ...s.linked_prs.map(p => "#" + p), ...s.linked_adrs, ...s.linked_issues,
+            ...s.findings.map(f => `${f.code} ${f.title} ${f.evidence}`)
+          ].join(" ").toLowerCase();
+          if (!haystack.includes(q)) return false;
+        }
+        return true;
+      });
+    }
+
+    function renderList() {
+      const list = filteredStudies();
+      const container = document.getElementById("studyList");
+      if (!list.length) {
+        container.innerHTML = `<div class="empty-state">No studies match these filters. <button class="btn btn-sm" type="button" id="resetFiltersBtn" style="margin-left:8px;">Clear filters</button></div>`;
+        document.getElementById("resetFiltersBtn")?.addEventListener("click", resetFilters);
+        return;
+      }
+
+      container.innerHTML = list.map(s => {
+        const st = STATUS_META[s.status] || STATUS_META.queued;
+        const km = KIND_META[s.kind];
+        const r = rollup(s);
+        const domainLabel = DOMAINS.find(d => d.id === s.domain)?.label || s.domain;
+        const selected = state.selectedId === s.id;
+
+        const critHighBits = [];
+        if (r.openCrit) critHighBits.push(`<span class="badge b-exception">${r.openCrit} critical open</span>`);
+        if (r.openHigh) critHighBits.push(`<span class="badge b-attention">${r.openHigh} high open</span>`);
+        if (r.unstaffedAccepted && s.status === "in_execution") {
+          critHighBits.push(`<span class="badge b-exception">${r.unstaffedAccepted} unstaffed P0/P1</span>`);
+        }
+
+        const refs = [
+          ...s.linked_tasks.slice(0, 2),
+          ...s.linked_prs.slice(0, 2).map(p => "#" + p),
+          ...s.linked_adrs.slice(0, 1),
+          ...s.linked_questions.slice(0, 1),
+        ];
+
+        return `
+          <button class="study-row ${selected ? "is-selected" : ""}" type="button" data-open-study="${esc(s.id)}">
+            <div class="row-top">
+              <span class="study-id">${esc(s.id)}</span>
+              <span class="badge b-neutral">${esc(km.label)}</span>
+              <span class="badge b-brand">${esc(domainLabel)}</span>
+              <span class="badge ${st.tone}">${esc(st.label)}</span>
+              <span class="row-time">${esc(s.updated_label)}</span>
+            </div>
+            <h3 class="row-title">${esc(s.title)}</h3>
+            <p class="row-summary">${fmtCode(s.executive_summary)}</p>
+            <div class="row-foot">
+              <div class="progress-cluster">
+                <div class="meter-track" role="progressbar" aria-valuenow="${r.pct}" aria-valuemin="0" aria-valuemax="100">
+                  <div class="meter-fill ${r.openCrit ? "has-crit" : ""}" style="width:${r.pct}%"></div>
+                </div>
+                <span class="meter-text">${r.total ? `${r.resolved}/${r.total} resolved` : "No findings yet"}</span>
+                ${critHighBits.join("")}
+              </div>
+              <div class="ref-cluster">
+                ${s.assigned_worker ? `<span class="worker-pill">${esc(s.assigned_worker)}</span>` : ""}
+                ${refs.map(ref => `<span class="ref-pill">${esc(ref)}</span>`).join("")}
+              </div>
+            </div>
+          </button>
+        `;
+      }).join("");
+    }
+
+    // =========================================================================
+    // Rendering: Reader Drawer
+    // =========================================================================
+    function renderDiagramSVG(kind) {
+      if (kind === "ci") {
+        return `
+          <svg viewBox="0 0 660 156" width="100%" style="max-width:660px;height:auto;display:block;" role="img" aria-label="CI Template DB architecture diagram">
+            <defs>
+              <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--muted-foreground)"/>
+              </marker>
+            </defs>
+            <rect x="8" y="42" width="128" height="68" rx="10" fill="var(--background)" stroke="var(--brand)" stroke-width="1.6"/>
+            <text x="72" y="69" text-anchor="middle" fill="var(--foreground)" font-size="12" font-weight="650">PR Push</text>
+            <text x="72" y="88" text-anchor="middle" fill="var(--muted-foreground)" font-size="10.5">migration hash</text>
+
+            <line x1="136" y1="76" x2="178" y2="76" stroke="var(--muted-foreground)" stroke-width="1.5" marker-end="url(#arr)"/>
+
+            <rect x="182" y="34" width="166" height="84" rx="10" fill="var(--accent)" stroke="var(--brand)" stroke-width="1.6"/>
+            <text x="265" y="61" text-anchor="middle" fill="var(--tint)" font-size="12" font-weight="700">Template DB Cache</text>
+            <text x="265" y="80" text-anchor="middle" fill="var(--foreground)" font-size="10.5">1x EF Core migrate</text>
+            <text x="265" y="98" text-anchor="middle" fill="var(--progress-ink)" font-size="10.5" font-weight="600">93% hit · 1.4s clone</text>
+
+            <line x1="348" y1="54" x2="404" y2="30" stroke="var(--muted-foreground)" stroke-width="1.4" marker-end="url(#arr)"/>
+            <line x1="348" y1="76" x2="404" y2="76" stroke="var(--muted-foreground)" stroke-width="1.4" marker-end="url(#arr)"/>
+            <line x1="348" y1="98" x2="404" y2="122" stroke="var(--muted-foreground)" stroke-width="1.4" marker-end="url(#arr)"/>
+
+            <rect x="408" y="10" width="114" height="38" rx="8" fill="var(--background)" stroke="var(--border)" stroke-width="1.4"/>
+            <text x="465" y="33" text-anchor="middle" fill="var(--foreground)" font-size="11.5" font-weight="600">Shard 1..2</text>
+
+            <rect x="408" y="57" width="114" height="38" rx="8" fill="var(--background)" stroke="var(--border)" stroke-width="1.4"/>
+            <text x="465" y="80" text-anchor="middle" fill="var(--foreground)" font-size="11.5" font-weight="600">Shard 3..4</text>
+
+            <rect x="408" y="104" width="114" height="38" rx="8" fill="var(--background)" stroke="var(--border)" stroke-width="1.4"/>
+            <text x="465" y="127" text-anchor="middle" fill="var(--foreground)" font-size="11.5" font-weight="600">Shard 5..6</text>
+
+            <line x1="522" y1="76" x2="556" y2="76" stroke="var(--progress)" stroke-width="1.6" marker-end="url(#arr)"/>
+
+            <rect x="560" y="42" width="92" height="68" rx="10" fill="var(--progress-soft)" stroke="var(--progress)" stroke-width="1.5"/>
+            <text x="606" y="70" text-anchor="middle" fill="var(--progress-ink)" font-size="12" font-weight="700">7m 15s</text>
+            <text x="606" y="88" text-anchor="middle" fill="var(--progress-ink)" font-size="10.5">p95 green</text>
+          </svg>
+        `;
+      }
+      if (kind === "hub") {
+        return `
+          <svg viewBox="0 0 660 156" width="100%" style="max-width:660px;height:auto;display:block;" role="img" aria-label="Coord Studies Hub architecture diagram">
+            <defs>
+              <marker id="arr2" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--muted-foreground)"/>
+              </marker>
+            </defs>
+            <rect x="8" y="20" width="142" height="50" rx="9" fill="var(--background)" stroke="var(--brand)" stroke-width="1.5"/>
+            <text x="79" y="42" text-anchor="middle" fill="var(--foreground)" font-size="11.5" font-weight="650">Owner Board UI</text>
+            <text x="79" y="58" text-anchor="middle" fill="var(--muted-foreground)" font-size="10">Studies + Reader</text>
+
+            <rect x="8" y="88" width="142" height="50" rx="9" fill="var(--background)" stroke="var(--blocked)" stroke-width="1.5"/>
+            <text x="79" y="110" text-anchor="middle" fill="var(--foreground)" font-size="11.5" font-weight="650">Main Coordinator</text>
+            <text x="79" y="126" text-anchor="middle" fill="var(--muted-foreground)" font-size="10">2-tool MCP + CLI</text>
+
+            <line x1="150" y1="45" x2="210" y2="66" stroke="var(--muted-foreground)" stroke-width="1.4" marker-end="url(#arr2)"/>
+            <line x1="150" y1="113" x2="210" y2="90" stroke="var(--muted-foreground)" stroke-width="1.4" marker-end="url(#arr2)"/>
+
+            <rect x="214" y="34" width="186" height="88" rx="10" fill="var(--accent)" stroke="var(--brand)" stroke-width="1.6"/>
+            <text x="307" y="60" text-anchor="middle" fill="var(--tint)" font-size="12" font-weight="700">execution/studies.rs</text>
+            <text x="307" y="79" text-anchor="middle" fill="var(--foreground)" font-size="10.5">Single-writer store</text>
+            <text x="307" y="97" text-anchor="middle" fill="var(--muted-foreground)" font-size="10">ownership.rs ratchet</text>
+
+            <line x1="400" y1="58" x2="454" y2="42" stroke="var(--muted-foreground)" stroke-width="1.4" marker-end="url(#arr2)"/>
+            <line x1="400" y1="98" x2="454" y2="114" stroke="var(--muted-foreground)" stroke-width="1.4" marker-end="url(#arr2)"/>
+
+            <rect x="458" y="16" width="192" height="52" rx="9" fill="var(--progress-soft)" stroke="var(--progress)" stroke-width="1.5"/>
+            <text x="554" y="39" text-anchor="middle" fill="var(--progress-ink)" font-size="11.5" font-weight="700">coord.sqlite (0024)</text>
+            <text x="554" y="55" text-anchor="middle" fill="var(--progress-ink)" font-size="10">studies + study_findings</text>
+
+            <rect x="458" y="88" width="192" height="52" rx="9" fill="var(--background)" stroke="var(--border)" stroke-width="1.5"/>
+            <text x="554" y="111" text-anchor="middle" fill="var(--foreground)" font-size="11.5" font-weight="650">Verified Artifact Body</text>
+            <text x="554" y="127" text-anchor="middle" fill="var(--muted-foreground)" font-size="10">O_NOFOLLOW + SHA-256</text>
+          </svg>
+        `;
+      }
+      return `
+        <svg viewBox="0 0 660 144" width="100%" style="max-width:660px;height:auto;display:block;" role="img" aria-label="Single-source domain boundary diagram">
+          <rect x="12" y="38" width="160" height="68" rx="10" fill="var(--background)" stroke="var(--border)" stroke-width="1.5"/>
+          <text x="92" y="66" text-anchor="middle" fill="var(--foreground)" font-size="12" font-weight="650">API &amp; Workers</text>
+          <text x="92" y="84" text-anchor="middle" fill="var(--muted-foreground)" font-size="10.5">Thin adapters only</text>
+
+          <line x1="172" y1="72" x2="236" y2="72" stroke="var(--brand)" stroke-width="1.6"/>
+          <rect x="238" y="28" width="190" height="88" rx="10" fill="var(--accent)" stroke="var(--brand)" stroke-width="1.6"/>
+          <text x="333" y="58" text-anchor="middle" fill="var(--tint)" font-size="12" font-weight="700">Canonical Domain</text>
+          <text x="333" y="77" text-anchor="middle" fill="var(--foreground)" font-size="10.5">Rounding · Tax · Policy</text>
+          <text x="333" y="95" text-anchor="middle" fill="var(--progress-ink)" font-size="10.5" font-weight="600">CsCheck + Ratchet Tests</text>
+
+          <line x1="428" y1="72" x2="482" y2="72" stroke="var(--progress)" stroke-width="1.6"/>
+          <rect x="484" y="38" width="164" height="68" rx="10" fill="var(--progress-soft)" stroke="var(--progress)" stroke-width="1.5"/>
+          <text x="566" y="66" text-anchor="middle" fill="var(--progress-ink)" font-size="12" font-weight="700">Immutable Ledger</text>
+          <text x="566" y="84" text-anchor="middle" fill="var(--progress-ink)" font-size="10.5">0.00 THB parity drift</text>
+        </svg>
+      `;
+    }
+
+    function renderDrawer() {
+      const drawer = document.getElementById("readerDrawer");
+      const scrim = document.getElementById("drawerScrim");
+      const study = studies.find(s => s.id === state.selectedId);
+      if (!study) {
+        drawer.classList.remove("open");
+        drawer.setAttribute("aria-hidden", "true");
+        scrim.classList.remove("open");
+        return;
+      }
+
+      drawer.classList.add("open");
+      drawer.setAttribute("aria-hidden", "false");
+      scrim.classList.add("open");
+
+      const st = STATUS_META[study.status] || STATUS_META.queued;
+      const km = KIND_META[study.kind];
+      const domainLabel = DOMAINS.find(d => d.id === study.domain)?.label || study.domain;
+      const r = rollup(study);
+
+      document.getElementById("drawerBadges").innerHTML = `
+        <span class="study-id">${esc(study.id)}</span>
+        <span class="badge b-neutral">${esc(km.label)}</span>
+        <span class="badge b-brand">${esc(domainLabel)}</span>
+        <span class="badge ${st.tone}">${esc(st.label)}</span>
+      `;
+      document.getElementById("drawerTitle").textContent = study.title;
+
+      const allLinks = [
+        ...study.linked_tasks.map(t => `<span class="ref-pill">${esc(t)}</span>`),
+        ...study.linked_prs.map(p => `<span class="ref-pill">#${esc(p)}</span>`),
+        ...study.linked_issues.map(i => `<span class="ref-pill">${esc(i)}</span>`),
+        ...study.linked_adrs.map(a => `<span class="ref-pill">${esc(a)}</span>`),
+        ...study.linked_questions.map(q => `<span class="badge b-attention">${esc(q)}</span>`),
+      ];
+
+      const findingsFiltered = [...study.findings]
+        .sort((a, b) => (SEV_META[a.severity]?.rank ?? 9) - (SEV_META[b.severity]?.rank ?? 9))
+        .filter(f => state.findingSevFilter === "all" || f.severity === state.findingSevFilter);
+
+      let tabBody = "";
+      if (state.readerTab === "findings") {
+        tabBody = `
+          <div class="findings-bar">
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+              ${["all", "critical", "high", "medium", "low"].map(sv => `
+                <button class="chip" type="button" data-fsev="${sv}" aria-pressed="${state.findingSevFilter === sv}">
+                  ${sv === "all" ? `All (${study.findings.length})` : `${SEV_META[sv].label} (${study.findings.filter(f => f.severity === sv).length})`}
+                </button>
+              `).join("")}
+            </div>
+            <div class="progress-cluster">
+              <div class="meter-track"><div class="meter-fill ${r.openCrit ? "has-crit" : ""}" style="width:${r.pct}%"></div></div>
+              <span class="meter-text">${r.resolved}/${r.total} resolved (${r.pct}%)</span>
+            </div>
+          </div>
+
+          <div style="display:flex;flex-direction:column;gap:10px;">
+            ${findingsFiltered.length ? findingsFiltered.map(f => {
+              const sm = SEV_META[f.severity] || SEV_META.info;
+              const fm = FSTATUS_META[f.status] || FSTATUS_META.open;
+              const isDone = f.status === "fixed" || f.status === "wontfix";
+              return `
+                <article class="finding-card">
+                  <div class="finding-head">
+                    <span class="study-id">${esc(f.code)}</span>
+                    <span class="badge ${sm.tone}">${esc(sm.label)}</span>
+                    <span class="badge ${fm.tone}">${esc(fm.label)}</span>
+                    ${f.linked_task_id ? `<span class="ref-pill">${esc(f.linked_task_id)}</span>` : ""}
+                    ${f.linked_pr ? `<span class="ref-pill">#${esc(f.linked_pr)}</span>` : ""}
+                    ${f.linked_question_ref ? `<span class="badge b-attention">OQ ${esc(f.linked_question_ref)}</span>` : ""}
+                  </div>
+                  <h4 class="finding-title">${fmtCode(f.title)}</h4>
+                  <dl class="finding-detail">
+                    <dt>Evidence</dt><dd>${fmtCode(f.evidence)}</dd>
+                    <dt>Fix</dt><dd>${fmtCode(f.proposed_fix)}</dd>
+                  </dl>
+                  <div class="finding-actions">
+                    <span style="font-size:11.5px;color:var(--muted-foreground);">
+                      ${isDone ? "No further owner action needed." : "Owner triage actions:"}
+                    </span>
+                    <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                      ${!isDone && !f.linked_task_id ? `<button class="btn btn-sm btn-progress" type="button" data-faction="task" data-fcode="${esc(f.code)}">Accept &amp; Create Task</button>` : ""}
+                      ${!isDone && f.linked_task_id ? `<button class="btn btn-sm btn-progress" type="button" data-faction="fix" data-fcode="${esc(f.code)}">Mark Fixed</button>` : ""}
+                      ${!isDone ? `<button class="btn btn-sm" type="button" data-faction="question" data-fcode="${esc(f.code)}">Ask Question</button>` : ""}
+                      ${!isDone ? `<button class="btn btn-sm btn-ghost" type="button" data-faction="wontfix" data-fcode="${esc(f.code)}">Won't Fix</button>` : ""}
+                    </div>
+                  </div>
+                </article>
+              `;
+            }).join("") : `<div class="empty-state" style="padding:20px;">No findings at this severity.</div>`}
+          </div>
+        `;
+      } else {
+        tabBody = `
+          <div class="report-doc">
+            <div class="diagram-box">
+              <div class="diagram-caption">Architecture &amp; Flow Preview</div>
+              ${renderDiagramSVG(study.diagramKind)}
+            </div>
+
+            ${study.benchmarks.length ? `
+              <div class="bench-table-wrap">
+                <table class="bench-table">
+                  <thead>
+                    <tr><th>Metric</th><th>Before</th><th>After</th><th>Impact</th></tr>
+                  </thead>
+                  <tbody>
+                    ${study.benchmarks.map(b => `
+                      <tr>
+                        <td style="font-weight:550;">${esc(b.metric)}</td>
+                        <td class="tabular" style="color:var(--muted-foreground);">${esc(b.before)}</td>
+                        <td class="tabular" style="font-weight:600;">${esc(b.after)}</td>
+                        <td><span class="badge b-progress tabular">${esc(b.delta)}</span></td>
+                      </tr>
+                    `).join("")}
+                  </tbody>
+                </table>
+              </div>
+            ` : ""}
+
+            <details class="raw-md">
+              <summary>View raw Markdown source (${esc(study.artifact_path)})</summary>
+              <pre>${esc(study.rawMarkdown)}</pre>
+            </details>
+          </div>
+        `;
+      }
+
+      document.getElementById("drawerBody").innerHTML = `
+        <div class="callout-grid">
+          <div class="callout">
+            <div class="callout-label">Executive Summary</div>
+            <p>${fmtCode(study.executive_summary)}</p>
+          </div>
+          <div class="callout is-rec">
+            <div class="callout-label">Recommendation</div>
+            <p>${fmtCode(study.recommendation)}</p>
+          </div>
+        </div>
+
+        <div class="meta-ribbon">
+          <div class="meta-item span-2">
+            <span class="meta-k">Owner Request</span>
+            <span class="meta-v">${esc(study.owner_request)}</span>
+          </div>
+          <div class="meta-item">
+            <span class="meta-k">Assigned Worker / Reviewer</span>
+            <span class="meta-v">${esc(study.assigned_worker || "Unassigned")} ${study.reviewer ? `· reviewed by ${esc(study.reviewer)}` : ""}</span>
+          </div>
+          <div class="meta-item">
+            <span class="meta-k">Verified Artifact</span>
+            <span class="meta-v" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+              <span class="mono" style="font-size:11.5px;">${esc(study.artifact_path)}</span>
+              <span class="badge b-progress">SHA ${esc(study.artifact_sha)}</span>
+            </span>
+          </div>
+          <div class="meta-item span-2">
+            <span class="meta-k">Execution Graph (Tasks · PRs · Issues · ADRs · Questions)</span>
+            <div style="display:flex;gap:5px;flex-wrap:wrap;margin-top:3px;">
+              ${allLinks.length ? allLinks.join("") : `<span style="color:var(--muted-foreground);">No linked execution items yet</span>`}
+            </div>
+          </div>
+        </div>
+
+        <div class="reader-tabs" role="tablist">
+          <button class="reader-tab" role="tab" type="button" data-rtab="findings" aria-selected="${state.readerTab === "findings"}">Findings (${study.findings.length})</button>
+          <button class="reader-tab" role="tab" type="button" data-rtab="report" aria-selected="${state.readerTab === "report"}">Full Report &amp; Diagrams</button>
+        </div>
+
+        ${tabBody}
+      `;
+
+      const acceptLabel = study.kind === "plan" ? "Accept Plan" : "Accept Study";
+      document.getElementById("decisionBar").innerHTML = `
+        <span class="decision-label">Owner Decision · <strong>${esc(study.id)}</strong></span>
+        <div class="decision-btns">
+          ${study.status !== "accepted" && study.status !== "in_execution" && study.status !== "completed"
+            ? `<button class="btn btn-primary" type="button" data-decision="accept">${acceptLabel}</button>`
+            : `<button class="btn btn-progress" type="button" data-decision="complete">Mark Completed</button>`}
+          <button class="btn btn-attention" type="button" data-decision="revision">Request Revision</button>
+          <button class="btn" type="button" data-decision="archive">Archive / Supersede</button>
+        </div>
+      `;
+    }
+
+    function renderAll() {
+      renderKPIs();
+      renderDomainChips();
+      renderList();
+      renderDrawer();
+    }
+
+    function resetFilters() {
+      state.kind = "all";
+      state.domain = "all";
+      state.status = "all";
+      state.kpi = null;
+      state.search = "";
+      document.getElementById("searchInput").value = "";
+      document.getElementById("statusFilter").value = "all";
+      document.querySelectorAll(".kind-tab").forEach(b => b.setAttribute("aria-selected", String(b.dataset.kind === "all")));
+      renderAll();
+    }
+
+    // =========================================================================
+    // Event Wiring
+    // =========================================================================
+    document.getElementById("themeToggleBtn").addEventListener("click", () => {
+      const next = document.documentElement.dataset.theme === "midnight" ? "studio" : "midnight";
+      setTheme(next);
+    });
+
+    document.querySelectorAll(".kpi-card").forEach(btn => {
+      btn.addEventListener("click", () => {
+        state.kpi = state.kpi === btn.dataset.kpi ? null : btn.dataset.kpi;
+        renderAll();
+      });
+    });
+
+    document.querySelectorAll(".kind-tab").forEach(btn => {
+      btn.addEventListener("click", () => {
+        state.kind = btn.dataset.kind;
+        document.querySelectorAll(".kind-tab").forEach(b => b.setAttribute("aria-selected", String(b === btn)));
+        renderAll();
+      });
+    });
+
+    document.getElementById("domainChips").addEventListener("click", e => {
+      const btn = e.target.closest("[data-domain]");
+      if (!btn) return;
+      state.domain = btn.dataset.domain;
+      renderAll();
+    });
+
+    document.getElementById("searchInput").addEventListener("input", e => {
+      state.search = e.target.value;
+      renderList();
+    });
+
+    document.getElementById("statusFilter").addEventListener("change", e => {
+      state.status = e.target.value;
+      renderAll();
+    });
+
+    document.getElementById("studyList").addEventListener("click", e => {
+      const row = e.target.closest("[data-open-study]");
+      if (!row) return;
+      state.selectedId = row.dataset.openStudy;
+      state.readerTab = "findings";
+      state.findingSevFilter = "all";
+      renderAll();
+    });
+
+    function closeDrawer() {
+      state.selectedId = null;
+      renderAll();
+    }
+    document.getElementById("closeDrawerBtn").addEventListener("click", closeDrawer);
+    document.getElementById("drawerScrim").addEventListener("click", closeDrawer);
+    document.getElementById("copyIdBtn").addEventListener("click", () => {
+      if (!state.selectedId) return;
+      navigator.clipboard?.writeText(state.selectedId).catch(() => {});
+      showToast(`Copied ${state.selectedId}`);
+    });
+
+    document.getElementById("drawerBody").addEventListener("click", e => {
+      const tab = e.target.closest("[data-rtab]");
+      if (tab) {
+        state.readerTab = tab.dataset.rtab;
+        renderDrawer();
+        return;
+      }
+      const fsev = e.target.closest("[data-fsev]");
+      if (fsev) {
+        state.findingSevFilter = fsev.dataset.fsev;
+        renderDrawer();
+        return;
+      }
+      const act = e.target.closest("[data-faction]");
+      if (act) {
+        const study = studies.find(s => s.id === state.selectedId);
+        const f = study?.findings.find(x => x.code === act.dataset.fcode);
+        if (!study || !f) return;
+        const kind = act.dataset.faction;
+        if (kind === "task") {
+          const wid = "W" + state.nextTaskNum++;
+          f.status = "tasked";
+          f.linked_task_id = wid;
+          if (!study.linked_tasks.includes(wid)) study.linked_tasks.push(wid);
+          if (study.status === "ready_for_review" || study.status === "accepted") study.status = "in_execution";
+          showToast(`Created ${wid} and linked to ${study.id}/${f.code}`);
+        } else if (kind === "fix") {
+          f.status = "fixed";
+          showToast(`Marked ${study.id}/${f.code} fixed`);
+        } else if (kind === "question") {
+          const qref = `T1221M.${state.nextQNum++}`;
+          f.linked_question_ref = qref;
+          if (!study.linked_questions.includes(qref)) study.linked_questions.push(qref);
+          showToast(`Linked decision question ${qref} to ${study.id}/${f.code}`);
+        } else if (kind === "wontfix") {
+          f.status = "wontfix";
+          showToast(`Marked ${study.id}/${f.code} won't fix`);
+        }
+        renderAll();
+      }
+    });
+
+    document.getElementById("decisionBar").addEventListener("click", e => {
+      const btn = e.target.closest("[data-decision]");
+      if (!btn) return;
+      const study = studies.find(s => s.id === state.selectedId);
+      if (!study) return;
+      const d = btn.dataset.decision;
+      if (d === "accept") {
+        study.status = "accepted";
+        study.updated_label = "just now";
+        showToast(`${study.id} accepted — Main notified to staff P0/P1 findings`);
+      } else if (d === "complete") {
+        study.status = "completed";
+        study.updated_label = "just now";
+        showToast(`${study.id} marked completed`);
+      } else if (d === "revision") {
+        study.status = "in_progress";
+        study.updated_label = "just now";
+        showToast(`Revision requested on ${study.id} — returned to ${study.assigned_worker || "Main"}`);
+      } else if (d === "archive") {
+        study.status = "archived";
+        study.updated_label = "just now";
+        showToast(`${study.id} archived`);
+      }
+      renderAll();
+    });
+
+    // =========================================================================
+    // Commission Modal
+    // =========================================================================
+    const PRESETS = {
+      ci: {
+        kind: "audit", domain: "ci",
+        title: "CI Runner Cost & Test Flake Audit",
+        ask: "Measure runner minutes per workflow over the last 14 days, identify cache misses and flaky shards, and propose fixes without reducing required coverage."
+      },
+      arch: {
+        kind: "audit", domain: "architecture",
+        title: "Module Ownership & Split-Truth Audit",
+        ask: "Check where domain policies or SQL writes bypass single-owner boundaries across backend services and propose ratchet tests."
+      },
+      tooling: {
+        kind: "audit", domain: "tooling",
+        title: "Developer Tooling, Lint & Build Speed Audit",
+        ask: "Profile local typecheck, lint, and test loops on worker hosts and recommend concrete speedups."
+      },
+      db: {
+        kind: "audit", domain: "database",
+        title: "Slow Queries, Missing Indexes & Migration Safety Audit",
+        ask: "Inspect pg_stat_statements top queries and recent migrations for lock risk or N+1 query regressions."
+      }
+    };
+
+    const modal = document.getElementById("commissionModal");
+    function updateCliPreview() {
+      const k = document.getElementById("fKind").value;
+      const d = document.getElementById("fDomain").value;
+      const t = document.getElementById("fTitle").value.trim() || "<title>";
+      const a = document.getElementById("fAsk").value.trim() || "<owner ask>";
+      document.getElementById("cliPreview").textContent =
+        `coord study create ${k} --domain ${d} --title ${JSON.stringify(t)} --ask ${JSON.stringify(a)}`;
+    }
+    function openModal() {
+      modal.classList.add("open");
+      updateCliPreview();
+      document.getElementById("fTitle").focus();
+    }
+    function closeModal() { modal.classList.remove("open"); }
+
+    document.getElementById("openCommissionBtn").addEventListener("click", openModal);
+    document.getElementById("quickCommissionBtn").addEventListener("click", openModal);
+    document.getElementById("closeModalBtn").addEventListener("click", closeModal);
+    document.getElementById("cancelModalBtn").addEventListener("click", closeModal);
+    modal.addEventListener("click", e => { if (e.target === modal) closeModal(); });
+
+    ["fKind", "fDomain", "fTitle", "fAsk"].forEach(id => {
+      document.getElementById(id).addEventListener("input", updateCliPreview);
+      document.getElementById(id).addEventListener("change", updateCliPreview);
+    });
+
+    document.querySelectorAll("[data-preset]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const p = PRESETS[btn.dataset.preset];
+        if (!p) return;
+        document.getElementById("fKind").value = p.kind;
+        document.getElementById("fDomain").value = p.domain;
+        document.getElementById("fTitle").value = p.title;
+        document.getElementById("fAsk").value = p.ask;
+        updateCliPreview();
+      });
+    });
+
+    document.getElementById("commissionForm").addEventListener("submit", e => {
+      e.preventDefault();
+      const kind = document.getElementById("fKind").value;
+      const domain = document.getElementById("fDomain").value;
+      const title = document.getElementById("fTitle").value.trim();
+      const ask = document.getElementById("fAsk").value.trim();
+      if (!title || !ask) return;
+
+      const prefix = KIND_META[kind].prefix;
+      const maxNum = studies
+        .filter(s => s.id.startsWith(prefix + "-"))
+        .reduce((m, s) => Math.max(m, parseInt(s.id.split("-")[1], 10) || 0), 0);
+      const id = `${prefix}-${String(maxNum + 1).padStart(3, "0")}`;
+
+      studies.unshift({
+        id,
+        kind,
+        domain,
+        status: "queued",
+        title,
+        executive_summary: "Queued for Main Coordinator dispatch. Structured summary and findings will populate once the assigned worker delivers report.md + findings.json.",
+        recommendation: "Pending worker investigation.",
+        owner_request: ask,
+        assigned_worker: "Main · queuing",
+        reviewer: "",
+        artifact_path: `reports/studies/${id}/report.md`,
+        artifact_sha: "pending",
+        updated_label: "just now",
+        linked_tasks: [],
+        linked_prs: [],
+        linked_issues: [],
+        linked_adrs: [],
+        linked_questions: [],
+        findings: [],
+        benchmarks: [],
+        diagramKind: domain === "ci" || domain === "tooling" ? "ci" : "hub",
+        rawMarkdown: `# ${id}: ${title}\n\nOwner ask: ${ask}\n\nStatus: queued for worker assignment.`,
+      });
+
+      e.target.reset();
+      closeModal();
+      state.selectedId = id;
+      renderAll();
+      showToast(`Commissioned ${id} — queued for Main Coordinator`);
+    });
+
+    document.addEventListener("keydown", e => {
+      if (e.key === "Escape") {
+        if (modal.classList.contains("open")) closeModal();
+        else if (state.selectedId) closeDrawer();
+      }
+    });
+
+    // =========================================================================
+    // Initial Boot (supports ?theme=midnight&open=AUD-042 for QA / deep links)
+    // =========================================================================
+    const params = new URLSearchParams(location.search);
+    if (params.get("theme") === "midnight") setTheme("midnight");
+    else setTheme("studio");
+    if (params.get("open") && studies.some(s => s.id === params.get("open"))) {
+      state.selectedId = params.get("open");
+    }
+    renderAll();
+  </script>
+</body>
+</html>
