@@ -66,6 +66,16 @@ pub use staff_status_store::{
     publish_staff_snapshot, staff_copy_list, staff_copy_set, staff_status,
     staff_status_with_presence,
 };
+pub mod studies;
+pub mod studies_html;
+pub use studies::{
+    AddFindingInput, CreateStudyInput, OpenOnlyFilter, OwnerDecisionInput, OwnerFindingActionInput,
+    SetFindingInput, StudyDocumentError, StudyLinksInput, StudyListFilter, UpdateStudyInput,
+    VisualMode, add_study_findings, apply_owner_finding_action, apply_owner_study_decision,
+    create_study, get_study, link_study, list_studies, render_study_document_html,
+    set_study_finding, study_cli, supersede_study, update_study,
+};
+pub use studies_html::RenderedStudyDocument;
 mod tracker;
 mod tracker_cli;
 pub use tracker_cli::{followup_cli, oq_cli, work_cli};

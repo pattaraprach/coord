@@ -29,6 +29,7 @@ use crate::host_allowlist::{
 use crate::owner::artifacts::{ARTIFACT_CSP, ArtifactStore, CacheMode};
 use crate::owner::questions;
 use crate::owner::sse::QuestionEventBus;
+use crate::owner::studies;
 use crate::owner::summaries;
 use crate::owner::train::TrainReader;
 use crate::owner::view;
@@ -402,6 +403,17 @@ fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/briefings/calendar", get(handle_briefings_calendar))
         .route("/api/briefings/search", get(handle_briefings_search))
         .route("/api/briefings/read", post(handle_briefings_read))
+        .route(
+            "/api/studies",
+            get(handle_studies_list).post(handle_studies_create),
+        )
+        .route("/api/studies/{id}", get(handle_studies_show))
+        .route("/api/studies/{id}/decision", post(handle_studies_decision))
+        .route(
+            "/api/studies/{id}/findings/{code}",
+            post(handle_studies_finding_action),
+        )
+        .route("/api/studies/{id}/document", get(handle_studies_document))
         .route("/api/{*endpoint}", get(handle_get).post(handle_post))
         .fallback(|| std::future::ready(json_response(StatusCode::NOT_FOUND, json!({}))))
         .method_not_allowed_fallback(|| {
@@ -579,10 +591,12 @@ fn with_security_headers(mut res: Response) -> Response {
     }
     for (name, val) in [
         (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
-        (header::X_FRAME_OPTIONS, "DENY"),
         (header::REFERRER_POLICY, "no-referrer"),
     ] {
         headers.insert(name, HeaderValue::from_static(val));
+    }
+    if !headers.contains_key(header::X_FRAME_OPTIONS) {
+        headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
     }
     if !headers.contains_key(header::CONTENT_SECURITY_POLICY) {
         headers.insert(
@@ -742,6 +756,69 @@ async fn handle_briefings_read(
         state.question_events.notify_board();
     }
     res
+}
+
+async fn handle_studies_list(
+    State(state): State<Arc<AppState>>,
+    Query(query): Query<studies::StudiesListQuery>,
+) -> Response {
+    studies::handle_list(&state.db_path, query).await
+}
+
+async fn handle_studies_create(
+    State(state): State<Arc<AppState>>,
+    JsonBody(data): JsonBody,
+) -> Response {
+    let res = studies::handle_create(&state.db_path, &data, now_unix_secs()).await;
+    if res.status().is_success() {
+        state.board_cache.invalidate();
+        state.question_events.notify_board();
+    }
+    res
+}
+
+async fn handle_studies_show(
+    State(state): State<Arc<AppState>>,
+    RoutePath(id): RoutePath<String>,
+) -> Response {
+    studies::handle_show(&state.db_path, &id).await
+}
+
+async fn handle_studies_decision(
+    State(state): State<Arc<AppState>>,
+    RoutePath(id): RoutePath<String>,
+    JsonBody(data): JsonBody,
+) -> Response {
+    let res = studies::handle_decision(&state.db_path, &id, &data, now_unix_secs()).await;
+    if res.status().is_success() {
+        state.board_cache.invalidate();
+        state.question_events.notify_board();
+    }
+    res
+}
+
+async fn handle_studies_finding_action(
+    State(state): State<Arc<AppState>>,
+    RoutePath((id, code)): RoutePath<(String, String)>,
+    JsonBody(data): JsonBody,
+) -> Response {
+    let res =
+        studies::handle_finding_action(&state.db_path, &id, &code, &data, now_unix_secs()).await;
+    if res.status().is_success() {
+        state.board_cache.invalidate();
+        state.question_events.notify_board();
+        state.question_events.notify_refresh();
+    }
+    res
+}
+
+async fn handle_studies_document(
+    State(state): State<Arc<AppState>>,
+    RoutePath(id): RoutePath<String>,
+    Query(query): Query<studies::StudyDocumentQuery>,
+    headers: HeaderMap,
+) -> Response {
+    studies::handle_document(&state.db_path, &id, query, &headers).await
 }
 
 #[derive(Debug, Default, serde::Deserialize)]

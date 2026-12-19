@@ -14,6 +14,7 @@ mod owner_work;
 mod passages;
 mod placement;
 mod staff_status;
+mod studies;
 mod workflow_automation;
 pub use answers::{
     AnswerFlag, AnswerRuleError, AnswerStage, MAX_ANSWER_NOTE_CHARS, MAX_ANSWERS_PER_BATCH,
@@ -51,8 +52,13 @@ pub use constants::{
     BRIEFING_SLOTS, BRIEFING_TZ_OFFSET_SECS, BriefingSlotSpec, EXPLAINER_BLOCK_TYPES,
     EXPLAINER_MAX_BLOCKS, EXPLAINER_MAX_BYTES, EXPLAINER_MAX_DEPTH, EXPLAINER_MAX_NODES,
     EXPLAINER_MIN_BLOCKS, EXPLAINER_SCHEMA_VERSION, FAILED_CI_CONCLUSIONS,
-    MAX_UNSTRUCTURED_BODY_CHARS, TERMINAL_TASK_STATES, WorkKind, classify_work_kind,
-    find_briefing_slot, is_ci_failed, is_terminal_task_state, normalize_task_state,
+    MAX_UNSTRUCTURED_BODY_CHARS, STUDY_FINDING_EVIDENCE_MAX_CHARS, STUDY_FINDING_FIX_MAX_CHARS,
+    STUDY_FINDING_TITLE_MAX_CHARS, STUDY_NARRATIVE_MAX_CHARS, STUDY_RECOMMENDATION_MAX_CHARS,
+    STUDY_SUMMARY_MAX_CHARS, STUDY_TITLE_MAX_CHARS, STUDY_VISUAL_BLOCK_TYPES,
+    STUDY_VISUAL_MAX_BLOCKS, STUDY_VISUAL_MAX_BYTES, STUDY_VISUAL_MAX_DEPTH,
+    STUDY_VISUAL_MAX_NODES, STUDY_VISUAL_MIN_BLOCKS, STUDY_VISUAL_SCHEMA_VERSION,
+    TERMINAL_TASK_STATES, WorkKind, classify_work_kind, find_briefing_slot, is_ci_failed,
+    is_terminal_task_state, normalize_task_state,
 };
 pub use coordinator_checks::{
     ActiveCiRun, BriefHandoffDecision, CiRunStatus, CoordinatorFinding, FIRST_TOOL_CALL_SLA_SECS,
@@ -104,6 +110,12 @@ pub use staff_status::{
     StaffTimeline, StaffWorkKind, StaffWorkerBadge, WorkerAssignment, build_staff_status,
     infer_staff_area, parse_touched_secs, sanitize_staff_cached_title, sanitize_staff_update,
     simplify_staff_title,
+};
+pub use studies::{
+    StudyDomain, StudyFindingSeverity, StudyFindingStatus, StudyHtmlTheme, StudyKind, StudyStatus,
+    count_study_logical_nodes, validate_artifact_path, validate_finding_texts, validate_study_id,
+    validate_study_recommendation, validate_study_summary, validate_study_title,
+    validate_study_visual,
 };
 pub use workflow_automation::{
     ALLOWED_PLAYBOOK_PROVIDERS, EnqueueDecision, EnqueueGateInput, GateCheck, LedgerTriageClass,

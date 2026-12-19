@@ -66,6 +66,7 @@ const PASSTHROUGH_COMMANDS: &[(&str, &str)] = &[
     ("work", "Manage workboard items"),
     ("oq", "Manage open owner questions"),
     ("followup", "Manage follow-up links"),
+    ("study", "Manage research, audits, and architecture plans"),
 ];
 
 /// Database the VPS service uses. A shell that never sourced `/etc/coord.env` still finds it.
@@ -684,6 +685,7 @@ async fn dispatch_command(
         "work" => coord_intake::work_cli(path, &var_args(m), now()?).await,
         "oq" => coord_intake::oq_cli(path, &var_args(m), now()?).await,
         "followup" => coord_intake::followup_cli(path, &var_args(m), now()?).await,
+        "study" => coord_intake::study_cli(path, &var_args(m), now()?).await,
         "staff-copy" => run_staff_copy(path, m).await?,
         "briefing" => run_briefing(path, m).await?,
         "ci-journey" => run_ci_journey(path, m).await?,

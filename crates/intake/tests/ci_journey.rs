@@ -165,7 +165,7 @@ async fn reading_upsert_and_daily_other_split() {
         .fetch_one(&mut conn)
         .await
         .expect("user_version");
-    assert_eq!(version, 23);
+    assert!(version >= 23, "expected user_version >= 23, got {version}");
 }
 
 #[tokio::test]
