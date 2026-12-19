@@ -277,7 +277,7 @@ where
         Some(row) if row.phase.is_in_flight() => true,
         Some(row) if row.phase == HandoffPhase::Failed => false,
         steady => {
-            let auto_enabled = steady.is_none_or(|row| row.auto_enabled);
+            let auto_enabled = steady.is_some_and(|row| row.auto_enabled);
             if !auto_enabled {
                 false
             } else if let Some(term) = active_term {

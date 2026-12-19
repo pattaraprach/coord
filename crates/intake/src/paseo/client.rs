@@ -20,9 +20,10 @@ use super::protocol::{
     CreateAgentParams, CreateAgentRequest, CreateAgentResponse, FetchAgentRequest,
     FetchAgentResponse, FetchTimelineRequest, HelloMessage, HostDirectory, HostsListRequest,
     HostsListResponse, HostsRouteCloseRequest, HostsRouteClosedPayload, HostsRouteFramePayload,
-    HostsRouteFrameRequest, HostsRouteOpenRequest, HostsRouteOpenResponse, RawTimelinePage,
-    RpcErrorPayload, SendAgentMessageParams, SendAgentMessageRequest, SendAgentMessageResponse,
-    ServerInfo, SessionInboundEnvelope, TimelineCursor, WsOutboundEnvelope,
+    HostsRouteFrameRequest, HostsRouteOpenRequest, HostsRouteOpenResponse, ListAgentsRequest,
+    ListAgentsResponse, RawTimelinePage, RpcErrorPayload, SendAgentMessageParams,
+    SendAgentMessageRequest, SendAgentMessageResponse, ServerInfo, SessionInboundEnvelope,
+    TimelineCursor, WsOutboundEnvelope,
 };
 
 /// Maximum duration allowed for WebSocket connect and `hello`/`server_info` handshake.
@@ -371,6 +372,14 @@ impl PaseoClient {
         fetch_agent_detail_over(&mut self.stream, agent_id).await
     }
 
+    /// List visible agents on the connected daemon (`fetch_agents_request`).
+    ///
+    /// # Errors
+    /// Returns [`PaseoClientError`] on timeout, transport failure, or daemon error.
+    pub async fn list_agents_detail(&mut self) -> Result<Vec<AgentDetail>, PaseoClientError> {
+        list_agents_detail_over(&mut self.stream).await
+    }
+
     /// Fetch an incremental `after` timeline page for an agent (`fetch_agent_timeline_request`).
     ///
     /// # Errors
@@ -474,6 +483,18 @@ impl PaseoRoute<'_> {
             route_id: &self.route_id,
         };
         fetch_agent_detail_over(&mut transport, agent_id).await
+    }
+
+    /// List visible agents on the tunneled remote host (`fetch_agents_request`).
+    ///
+    /// # Errors
+    /// Returns [`PaseoClientError`] on timeout, route closure, or daemon error.
+    pub async fn list_agents_detail(&mut self) -> Result<Vec<AgentDetail>, PaseoClientError> {
+        let mut transport = RouteTransport {
+            stream: &mut self.client.stream,
+            route_id: &self.route_id,
+        };
+        list_agents_detail_over(&mut transport).await
     }
 
     /// Fetch an incremental `after` timeline page on the tunneled remote host.
@@ -615,6 +636,24 @@ where
     Req: Serialize,
     Resp: DeserializeOwned,
 {
+    correlated_rpc_matching(transport, request_id, request, |msg_type, _| {
+        msg_type == expected_type
+    })
+    .await
+}
+
+async fn correlated_rpc_matching<T, Req, Resp, Match>(
+    transport: &mut T,
+    request_id: &str,
+    request: &Req,
+    mut matches: Match,
+) -> Result<Resp, PaseoClientError>
+where
+    T: FrameTransport,
+    Req: Serialize,
+    Resp: DeserializeOwned,
+    Match: FnMut(&str, &Value) -> bool,
+{
     let encoded = serde_json::to_string(&SessionInboundEnvelope::wrap(request))?;
     let call = async {
         transport.send_text(encoded).await?;
@@ -633,7 +672,7 @@ where
                                 code: err.code,
                             });
                         }
-                    } else if message.msg_type == expected_type
+                    } else if matches(&message.msg_type, &message.payload)
                         && message.payload.get("requestId").and_then(Value::as_str)
                             == Some(request_id)
                     {
@@ -648,6 +687,24 @@ where
     tokio::time::timeout(RPC_TIMEOUT, call)
         .await
         .map_err(|_| PaseoClientError::Timeout("rpc"))?
+}
+
+async fn list_agents_detail_over<T: FrameTransport>(
+    transport: &mut T,
+) -> Result<Vec<AgentDetail>, PaseoClientError> {
+    let request_id = Uuid::new_v4().to_string();
+    let request = ListAgentsRequest {
+        msg_type: "fetch_agents_request",
+        request_id: request_id.clone(),
+    };
+    let response: ListAgentsResponse =
+        correlated_rpc(transport, &request_id, &request, "fetch_agents_response").await?;
+    if response.request_id != request_id {
+        return Err(PaseoClientError::Protocol(
+            "mismatched fetch_agents_response requestId".to_owned(),
+        ));
+    }
+    Ok(response.entries.into_iter().map(|e| e.agent).collect())
 }
 
 async fn fetch_agent_detail_over<T: FrameTransport>(
@@ -692,7 +749,15 @@ async fn create_agent_over<T: FrameTransport>(
         initial_prompt: params.initial_prompt.as_deref(),
     };
     let response: CreateAgentResponse =
-        correlated_rpc(transport, &request_id, &request, "create_agent_response").await?;
+        correlated_rpc_matching(transport, &request_id, &request, |msg_type, payload| {
+            msg_type == "create_agent_response"
+                || (msg_type == "status"
+                    && matches!(
+                        payload.get("status").and_then(Value::as_str),
+                        Some("agent_created" | "agent_create_failed")
+                    ))
+        })
+        .await?;
     if response.request_id != request_id {
         return Err(PaseoClientError::Protocol(
             "mismatched create_agent_response requestId".to_owned(),
@@ -705,7 +770,13 @@ async fn create_agent_over<T: FrameTransport>(
     {
         return Err(PaseoClientError::Rpc {
             message: error.to_owned(),
-            code: None,
+            code: response.error_code.clone(),
+        });
+    }
+    if response.status.as_deref() == Some("agent_create_failed") {
+        return Err(PaseoClientError::Rpc {
+            message: "agent creation failed".to_owned(),
+            code: response.error_code,
         });
     }
     Ok(response)
@@ -723,7 +794,10 @@ async fn archive_agent_over<T: FrameTransport>(
         force: params.force,
     };
     let response: ArchiveAgentResponse =
-        correlated_rpc(transport, &request_id, &request, "archive_agent_response").await?;
+        correlated_rpc_matching(transport, &request_id, &request, |msg_type, _| {
+            msg_type == "archive_agent_response" || msg_type == "agent_archived"
+        })
+        .await?;
     if response.request_id != request_id {
         return Err(PaseoClientError::Protocol(
             "mismatched archive_agent_response requestId".to_owned(),

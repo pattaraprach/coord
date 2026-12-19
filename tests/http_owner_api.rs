@@ -2178,7 +2178,7 @@ fn board_continuity_and_unified_rotate_endpoint_support_all_actions_and_errors()
     let continuity = &board["operations"]["continuity"];
     assert_eq!(continuity["phase"], "active");
     assert_eq!(continuity["generation"], 1);
-    assert_eq!(continuity["automatic"], true);
+    assert_eq!(continuity["automatic"], false);
     let policy = continuity["policy"].as_str().expect("policy").to_owned();
     assert!(policy.starts_with("ring:v1:"), "{policy}");
     assert_eq!(continuity["profiles"].as_array().unwrap().len(), 3);

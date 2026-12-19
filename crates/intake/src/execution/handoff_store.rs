@@ -876,7 +876,7 @@ pub(super) async fn enqueue_handoff_on_conn(
         })
         .or_else(|| profiles.first().map(|p| p.id.clone()))
         .unwrap_or_default();
-    let auto_enabled = latest.as_ref().map_or(1_i64, |h| i64::from(h.auto_enabled));
+    let auto_enabled = latest.as_ref().map_or(0_i64, |h| i64::from(h.auto_enabled));
     let hygiene_interval_secs = latest
         .as_ref()
         .map_or(DEFAULT_HYGIENE_INTERVAL_SECS, |h| h.hygiene_interval_secs);
@@ -1064,7 +1064,7 @@ pub(super) async fn build_continuity_view_on_conn(
     let (active_term, _) = handoffs::load_active_and_candidate(conn).await?;
 
     let phase = latest.as_ref().map_or(HandoffPhase::Active, |h| h.phase);
-    let automatic = latest.as_ref().is_none_or(|h| h.auto_enabled);
+    let automatic = latest.as_ref().is_some_and(|h| h.auto_enabled);
     let hygiene_interval_secs = latest
         .as_ref()
         .map_or(DEFAULT_HYGIENE_INTERVAL_SECS, |h| h.hygiene_interval_secs);

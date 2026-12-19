@@ -10,9 +10,10 @@ pub(crate) const PROTOCOL_VERSION: u32 = 1;
 
 /// Client capabilities advertised during the Paseo `hello` handshake.
 #[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "snake_case")]
 pub(crate) struct HelloCapabilities {
     pub(crate) binary_chunking_v1: bool,
+    pub(crate) all_providers: bool,
 }
 
 /// Outbound `hello` frame initiating a Paseo WebSocket session.
@@ -37,6 +38,7 @@ impl HelloMessage {
             protocol_version: PROTOCOL_VERSION,
             capabilities: HelloCapabilities {
                 binary_chunking_v1: false,
+                all_providers: true,
             },
         }
     }
@@ -363,6 +365,31 @@ pub(crate) struct FetchAgentResponse {
     pub(crate) error: Option<String>,
 }
 
+/// One-shot (non-subscribing) request payload for `fetch_agents_request`.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ListAgentsRequest {
+    #[serde(rename = "type")]
+    pub(crate) msg_type: &'static str,
+    pub(crate) request_id: String,
+}
+
+/// Single agent entry returned in `fetch_agents_response.entries`.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ListAgentEntry {
+    pub(crate) agent: AgentDetail,
+}
+
+/// One-shot response payload for `fetch_agents_response`.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ListAgentsResponse {
+    pub(crate) request_id: String,
+    #[serde(default)]
+    pub(crate) entries: Vec<ListAgentEntry>,
+}
+
 /// Agent creation configuration block sent inside `create_agent_request`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -422,13 +449,16 @@ pub(crate) struct CreateAgentRequest<'a> {
     pub(crate) initial_prompt: Option<&'a str>,
 }
 
-/// Response payload for `create_agent_response`.
+/// Response payload for `create_agent_response` or Paseo `status` (`agent_created` / `agent_create_failed`).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateAgentResponse {
     /// Correlated request identifier.
     #[serde(default)]
     pub request_id: String,
+    /// Optional status tag (`agent_created` or `agent_create_failed`).
+    #[serde(default)]
+    pub status: Option<String>,
     /// Created agent snapshot when included by the daemon.
     #[serde(default)]
     pub agent: Option<AgentDetail>,
@@ -441,6 +471,9 @@ pub struct CreateAgentResponse {
     /// Optional daemon error string.
     #[serde(default)]
     pub error: Option<String>,
+    /// Optional daemon error code.
+    #[serde(default)]
+    pub error_code: Option<String>,
 }
 
 impl CreateAgentResponse {
@@ -476,7 +509,7 @@ pub(crate) struct ArchiveAgentRequest<'a> {
     pub(crate) force: bool,
 }
 
-/// Response payload for `archive_agent_response`.
+/// Response payload for `archive_agent_response` or Paseo `agent_archived`.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ArchiveAgentResponse {
@@ -489,6 +522,9 @@ pub struct ArchiveAgentResponse {
     /// Optional confirmation flag returned by the daemon.
     #[serde(default)]
     pub archived: Option<bool>,
+    /// Optional archive timestamp returned by Paseo `agent_archived`.
+    #[serde(default)]
+    pub archived_at: Option<String>,
     /// Optional daemon error string.
     #[serde(default)]
     pub error: Option<String>,

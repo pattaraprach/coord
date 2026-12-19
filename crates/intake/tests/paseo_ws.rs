@@ -158,7 +158,8 @@ async fn local_handshake_and_timeline_capture_persists_receipts_and_checkpoint()
             );
             assert_eq!(frame["clientType"], "cli");
             assert_eq!(frame["protocolVersion"], 1);
-            assert_eq!(frame["capabilities"]["binaryChunkingV1"], false);
+            assert_eq!(frame["capabilities"]["binary_chunking_v1"], false);
+            assert_eq!(frame["capabilities"]["all_providers"], true);
             return vec![server_info_frame("srv_local")];
         }
         let msg = &frame["message"];
@@ -879,6 +880,17 @@ impl MockRuntimeDaemon {
                     &json!({ "requestId": req_id, "agent": found, "error": null }),
                 )]
             }
+            Some("fetch_agents_request") => {
+                let entries: Vec<Value> = self
+                    .agents
+                    .values()
+                    .map(|agent| json!({ "agent": agent }))
+                    .collect();
+                vec![session_frame(
+                    "fetch_agents_response",
+                    &json!({ "requestId": req_id, "entries": entries }),
+                )]
+            }
             Some("fetch_agent_timeline_request") => {
                 let aid = msg["agentId"].as_str().unwrap_or_default();
                 let entries = if aid == "agent-timeline-quota" {
@@ -1113,6 +1125,125 @@ async fn paseo_coordinator_runtime_end_to_end_lifecycle_and_health_classificatio
     runtime.archive_session(&first.session_id).await.unwrap();
     assert_eq!(
         runtime.check_health(&first.session_id).await.unwrap(),
+        SessionHealth::Missing
+    );
+}
+
+fn handle_paseo_021_frame(created: &Arc<Mutex<Option<Value>>>, frame: &Value) -> Vec<Value> {
+    if frame["type"] == "hello" {
+        assert_eq!(
+            frame["capabilities"]["all_providers"], true,
+            "hello must advertise all_providers for extended Paseo profiles"
+        );
+        return vec![server_info_frame("srv_vps")];
+    }
+    let msg = &frame["message"];
+    let req_id = msg["requestId"].as_str().unwrap_or_default();
+    match msg["type"].as_str() {
+        Some("fetch_agent_request") => {
+            let aid = msg["agentId"].as_str().unwrap_or_default();
+            let found = created
+                .lock()
+                .expect("lock created")
+                .clone()
+                .filter(|a| a["id"].as_str() == Some(aid));
+            vec![session_frame(
+                "fetch_agent_response",
+                &json!({ "requestId": req_id, "agent": found, "error": null }),
+            )]
+        }
+        Some("fetch_agents_request") => {
+            let entries: Vec<Value> = created
+                .lock()
+                .expect("lock created")
+                .clone()
+                .into_iter()
+                .map(|agent| json!({ "agent": agent }))
+                .collect();
+            vec![session_frame(
+                "fetch_agents_response",
+                &json!({ "requestId": req_id, "entries": entries }),
+            )]
+        }
+        Some("create_agent_request") => {
+            let agent = json!({
+                "id": "daemon-generated-uuid-999",
+                "status": "idle",
+                "provider": msg["config"]["provider"],
+                "labels": msg["labels"],
+                "pendingPermissions": []
+            });
+            *created.lock().expect("lock created") = Some(agent.clone());
+            vec![session_frame(
+                "status",
+                &json!({
+                    "status": "agent_created",
+                    "requestId": req_id,
+                    "agentId": "daemon-generated-uuid-999",
+                    "agent": agent
+                }),
+            )]
+        }
+        Some("archive_agent_request") => {
+            *created.lock().expect("lock created") = None;
+            vec![session_frame(
+                "agent_archived",
+                &json!({
+                    "requestId": req_id,
+                    "agentId": msg["agentId"],
+                    "archivedAt": "2026-12-19T06:30:00Z"
+                }),
+            )]
+        }
+        other => panic!("unexpected RPC: {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn paseo_021_status_agent_created_label_discovery_and_agent_archived() {
+    let created = Arc::new(Mutex::new(Option::<Value>::None));
+    let created_cb = Arc::clone(&created);
+    let server = MockServer::start(Arc::new(move |frame| {
+        handle_paseo_021_frame(&created_cb, frame)
+    }))
+    .await;
+
+    let runtime = PaseoCoordinatorRuntime::new(
+        PaseoRuntimeConfig::for_port(server.port, "/home/coord/src/rsh-erp".into())
+            .with_server_id("srv_vps"),
+    );
+    let req = SpawnCoordinatorRequest {
+        operation_id: "op-paseo021-uuid".to_owned(),
+        project: "royalsilkholidays/rsh-erp".to_owned(),
+        generation: 5,
+        profile_id: "claude-p".to_owned(),
+        provider: "claude-p".to_owned(),
+        model: String::new(),
+        thinking: "high".to_owned(),
+        mode_id: "bypassPermissions".to_owned(),
+        title: "Coord #5 (claude-p)".to_owned(),
+    };
+    let spawned = runtime.spawn_coordinator(&req).await.unwrap();
+    assert_eq!(spawned.runtime_id, "daemon-generated-uuid-999");
+    assert_eq!(
+        spawned.session_id,
+        "paseo/srv_vps/daemon-generated-uuid-999"
+    );
+
+    // Crash recovery: daemon UUID != operation_id, must be found via fetch_agents_request coordTransfer label.
+    let adopted = runtime
+        .find_by_operation("op-paseo021-uuid")
+        .await
+        .unwrap()
+        .expect("must adopt by coordTransfer label");
+    assert_eq!(adopted, spawned);
+
+    let retry = runtime.spawn_coordinator(&req).await.unwrap();
+    assert_eq!(retry, spawned);
+
+    runtime.archive_session(&spawned.session_id).await.unwrap();
+    assert_eq!(
+        runtime.check_health(&spawned.session_id).await.unwrap(),
         SessionHealth::Missing
     );
 }

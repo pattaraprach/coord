@@ -157,11 +157,11 @@ impl PaseoCoordinatorRuntime {
                 .await
                 .map_err(|e| e.to_string())?;
             let server_id = route.server_id().to_owned();
-            let outcome = match route.fetch_agent_detail(&req.operation_id).await {
-                Ok(Some(existing)) if is_adoptable_operation(&existing, &req.operation_id) => {
+            let outcome = match find_adoptable_on_route(&mut route, &req.operation_id).await {
+                Ok(Some(existing)) => {
                     Ok(spawned_from_detail(&server_id, existing, &req.profile_id))
                 }
-                Ok(_) => {
+                Ok(None) => {
                     let params = build_create_params(&self.config, req);
                     route
                         .create_agent(&params)
@@ -189,11 +189,11 @@ impl PaseoCoordinatorRuntime {
                 .server_id
                 .clone()
                 .unwrap_or_else(|| client.server_id().to_owned());
-            match client.fetch_agent_detail(&req.operation_id).await {
-                Ok(Some(existing)) if is_adoptable_operation(&existing, &req.operation_id) => {
+            match find_adoptable_on_client(&mut client, &req.operation_id).await {
+                Ok(Some(existing)) => {
                     Ok(spawned_from_detail(&server_id, existing, &req.profile_id))
                 }
-                Ok(_) => {
+                Ok(None) => {
                     let params = build_create_params(&self.config, req);
                     client
                         .create_agent(&params)
@@ -242,13 +242,9 @@ impl PaseoCoordinatorRuntime {
                 .await
                 .map_err(|e| e.to_string())?;
             let server_id = route.server_id().to_owned();
-            let outcome = route
-                .fetch_agent_detail(op)
+            let outcome = find_adoptable_on_route(&mut route, op)
                 .await
-                .map(|opt| {
-                    opt.filter(|detail| is_adoptable_operation(detail, op))
-                        .map(|detail| spawned_from_detail(&server_id, detail, ""))
-                })
+                .map(|opt| opt.map(|detail| spawned_from_detail(&server_id, detail, "")))
                 .map_err(|e| e.to_string());
             let _ = route.close().await;
             outcome
@@ -258,13 +254,9 @@ impl PaseoCoordinatorRuntime {
                 .server_id
                 .clone()
                 .unwrap_or_else(|| client.server_id().to_owned());
-            client
-                .fetch_agent_detail(op)
+            find_adoptable_on_client(&mut client, op)
                 .await
-                .map(|opt| {
-                    opt.filter(|detail| is_adoptable_operation(detail, op))
-                        .map(|detail| spawned_from_detail(&server_id, detail, ""))
-                })
+                .map(|opt| opt.map(|detail| spawned_from_detail(&server_id, detail, "")))
                 .map_err(|e| e.to_string())
         };
 
@@ -492,6 +484,40 @@ fn build_create_params(
         labels,
         initial_prompt: None,
     }
+}
+
+async fn find_adoptable_on_client(
+    client: &mut PaseoClient,
+    operation_id: &str,
+) -> Result<Option<AgentDetail>, PaseoClientError> {
+    if let Some(direct) = client.fetch_agent_detail(operation_id).await?
+        && is_adoptable_operation(&direct, operation_id)
+    {
+        return Ok(Some(direct));
+    }
+    if let Ok(agents) = client.list_agents_detail().await {
+        return Ok(agents
+            .into_iter()
+            .find(|detail| is_adoptable_operation(detail, operation_id)));
+    }
+    Ok(None)
+}
+
+async fn find_adoptable_on_route(
+    route: &mut super::client::PaseoRoute<'_>,
+    operation_id: &str,
+) -> Result<Option<AgentDetail>, PaseoClientError> {
+    if let Some(direct) = route.fetch_agent_detail(operation_id).await?
+        && is_adoptable_operation(&direct, operation_id)
+    {
+        return Ok(Some(direct));
+    }
+    if let Ok(agents) = route.list_agents_detail().await {
+        return Ok(agents
+            .into_iter()
+            .find(|detail| is_adoptable_operation(detail, operation_id)));
+    }
+    Ok(None)
 }
 
 fn is_adoptable_operation(detail: &AgentDetail, operation_id: &str) -> bool {

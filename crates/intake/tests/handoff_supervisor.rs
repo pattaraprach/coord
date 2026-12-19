@@ -501,6 +501,29 @@ async fn quota_429_rotates_ring_and_halts_circuit_breaker_when_exhausted() {
         SessionHealth::QuotaExhausted("HTTP 429 usage limit reached".into()),
     );
 
+    // Fail-closed: before owner enables automatic failover, supervisor must stay idle.
+    let paused = sup
+        .step_once(db_str, &runtime, &pointer, 9_995)
+        .await
+        .expect("paused check");
+    assert_eq!(paused.phase, HandoffPhase::Active);
+    assert!(!paused.changed);
+
+    // Owner enables automatic failover.
+    assert!(
+        coord_intake::set_auto_policy(
+            db_str,
+            &coord_intake::AutoPolicyInput {
+                project: Some("rsh".to_owned()),
+                automatic: true,
+                hygiene_interval_secs: None,
+            },
+            9_996,
+        )
+        .await
+        .succeeded()
+    );
+
     // Tick 1: Auto-detects quota exhaustion on claude-m -> cooldown + enqueue.
     let t1 = sup
         .step_once(db_str, &runtime, &pointer, 10_000)

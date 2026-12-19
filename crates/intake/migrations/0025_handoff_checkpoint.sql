@@ -35,7 +35,7 @@ CREATE TABLE coordinator_handoffs (
             'failed'
         )
     ),
-    auto_enabled          INTEGER NOT NULL DEFAULT 1 CHECK (auto_enabled IN (0, 1)),
+    auto_enabled          INTEGER NOT NULL DEFAULT 0 CHECK (auto_enabled IN (0, 1)),
     hygiene_interval_secs INTEGER NOT NULL DEFAULT 86400 CHECK (
         hygiene_interval_secs >= 1800 AND hygiene_interval_secs <= 86400
     ),
@@ -80,8 +80,8 @@ CREATE INDEX idx_coordinator_profiles_ring
 INSERT OR IGNORE INTO coordinator_profiles
     (id, label, provider, model, thinking, mode_id, priority, enabled, cooldown_until, last_error, updated_at)
 VALUES
-    ('claude-m', 'Claude Max (M)', 'claude', 'claude-opus-4-6', 'high', 'bypassPermissions', 1, 1, 0, '', 0),
-    ('claude-p', 'Claude Pro (P)', 'claude', 'claude-opus-4-6', 'high', 'bypassPermissions', 2, 1, 0, '', 0),
-    ('claude',   'Claude Fallback', 'claude', 'claude-opus-4-6', 'high', 'bypassPermissions', 3, 1, 0, '', 0);
+    ('claude-m', 'Claude Max (M)', 'claude-m', '', 'high', 'bypassPermissions', 1, 1, 0, '', 0),
+    ('claude-p', 'Claude Pro (P)', 'claude-p', '', 'high', 'bypassPermissions', 2, 1, 0, '', 0),
+    ('claude',   'Claude Fallback', 'claude',  '', 'high', 'bypassPermissions', 3, 1, 0, '', 0);
 
 PRAGMA user_version = 25;

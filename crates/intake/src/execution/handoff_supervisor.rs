@@ -248,7 +248,7 @@ impl HandoffSupervisor {
         runtime: &dyn CoordinatorRuntime,
         now_secs: i64,
     ) -> Result<StepOutcome, AppError> {
-        let auto_enabled = latest.as_ref().is_none_or(|h| h.auto_enabled);
+        let auto_enabled = latest.as_ref().is_some_and(|h| h.auto_enabled);
         let hygiene_secs = latest
             .as_ref()
             .map_or(coord_domain::DEFAULT_HYGIENE_INTERVAL_SECS, |h| {
