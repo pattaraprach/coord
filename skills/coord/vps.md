@@ -1,6 +1,6 @@
 # Coord on the VPS: what you can and must do
 
-Run any command without arguments to print its usage: `coord oq`, `coord work`, `coord checkpoint`, `coord boot-packet`, `coord accept`, `coord ledger-relay status`, `coord briefing publish --help`, `coord-feedback <command>`. The usage is the source of truth for flags; this page holds what the usage does not say.
+Run any command without arguments to print its usage: `coord oq`, `coord work`, `coord checkpoint`, `coord boot-packet`, `coord accept`, `coord pr-watch`, `coord ledger-relay status`, `coord briefing publish --help`, `coord-feedback <command>`. The usage is the source of truth for flags; this page holds what the usage does not say.
 
 ## Zero-prose handoff
 
@@ -59,3 +59,10 @@ Publish each edition with `coord briefing publish --slot 06:00|12:00|21:00 --dat
 - `bash ~/coord/coordw/train-queue-write.sh enqueue PR SHA40` admits a PR only when it is open, non-draft and CLEAN at that head and every gate passes: the newest reviewer `VERDICT APPROVE` at that head (or an older head with the same patch), Tear and `/verify PASS` receipts for stateful or UI files, CsCheck for money and state C# files, and the owner's GitHub approval for code-owned files.
 - A draft runs no CI. Mark it ready only after its implementer posts READY.
 - An approved ratchet exception goes in `~/coord-run/ratchet-waivers.tsv` (`PR<TAB>sha40<TAB>path<TAB>reason`). Owner rule W1534: a route's round trips never grow; a first-measured route is not a raise.
+
+## PR watches (`coord pr-watch`)
+
+- Main must **NEVER** spawn background `gh pr view` polling loops or `sleep ...; bash /tmp/enq*.sh` scripts. Use native `coord pr-watch` instead: `coord.service` evaluates active `pr_watches` rows right after each `github_sync` against SQLite `tracker_prs` (zero extra GitHub API calls, survives restarts and coordinator handoffs, auto-expires after 24h) and delivers outcomes to Main via Paseo `queue` mode.
+- `coord pr-watch add <PR> [--sha <SHA>] [--on-green notify|enqueue] [--require-clean] [--note <TEXT>] [--project <PROJECT>]` — registers a watch (or atomically re-arms an active watch for the same PR). Omitting `--sha` snapshots `tracker_prs.head_sha` when available; `--on-green enqueue` auto-enqueues through `ledger_bus::train_enqueue` (honoring `owner_holds`), and `--require-clean` waits for `checks=success`, `merge_state=CLEAN`, and `draft=0`.
+- `coord pr-watch list [--all] [--project <PROJECT>]` — lists active watches (`--all` includes completed and cancelled rows).
+- `coord pr-watch cancel <PR> [--project <PROJECT>]` — cancels an active watch without notifying Main.

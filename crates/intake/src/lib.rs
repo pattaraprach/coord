@@ -26,6 +26,7 @@ pub use execution::ledger_relay;
 pub use execution::mockup_sync;
 pub use execution::oq_rich;
 pub use execution::pr_owners_sync;
+pub use execution::pr_watch;
 pub use execution::studies;
 pub use execution::studies_html;
 pub use execution::worker_roster::{self, LEGACY_IMPORT_ENV, resolve_project};
@@ -45,6 +46,13 @@ pub use execution::{
     UpdateStudyInput, VisualMode, add_study_findings, apply_owner_finding_action,
     apply_owner_study_decision, create_study, get_study, link_study, list_studies,
     render_study_document_html, set_study_finding, study_cli, supersede_study, update_study,
+};
+pub use execution::{
+    AddPrWatchInput, MAX_PR_WATCH_NOTE_CHARS, MAX_PR_WATCH_OUTCOME_CHARS,
+    MIN_PR_WATCH_SCHEMA_VERSION, PR_WATCH_EXPIRY_SECS, ParsePrWatchActionError, PrWatchAction,
+    PrWatchConfig, PrWatchEvalSummary, PrWatchListScope, PrWatchRecord, add_pr_watch,
+    cancel_pr_watch, evaluate_pr_watches, evaluate_pr_watches_with, list_pr_watches,
+    pr_watch_message_id,
 };
 pub use execution::{
     AnswerDeliveryConfig, AnswerMessage, AnswerTransport, DEFAULT_ANSWER_RETRY_COOLDOWN_SECS,
