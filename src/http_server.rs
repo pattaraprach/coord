@@ -216,6 +216,7 @@ pub(crate) struct ServerSharedHandles {
     pub(crate) board_cache: Arc<BoardCache>,
     pub(crate) live_presence: Option<Arc<coord_intake::LivePresenceStore>>,
     pub(crate) handoff_wakeup: Option<Arc<tokio::sync::Notify>>,
+    pub(crate) ledger_wakeup: Option<Arc<tokio::sync::Notify>>,
 }
 
 pub(crate) async fn serve_with_listener<F>(
@@ -231,6 +232,7 @@ where
         board_cache: Arc::new(BoardCache::default()),
         live_presence: None,
         handoff_wakeup: None,
+        ledger_wakeup: None,
     };
     serve_with_listener_and_bus(listener, config, shared, shutdown).await
 }
@@ -249,6 +251,7 @@ where
         board_cache,
         live_presence,
         handoff_wakeup,
+        ledger_wakeup,
     } = shared;
     let board_html = config
         .board_html_path
@@ -299,7 +302,7 @@ where
         live_presence,
         handoff_wakeup,
     });
-    let bus =
+    let mut bus =
         crate::bus_api::BusState::from_env(state.db_path.clone(), Some(state.owner_key.clone()))
             .with_artifact_invalidator({
                 let s = Arc::clone(&state);
@@ -317,6 +320,9 @@ where
                     s.question_events.notify_board();
                 }
             });
+    if let Some(wakeup) = ledger_wakeup {
+        bus = bus.with_ledger_wakeup(wakeup);
+    }
     let serve_result = axum::serve(
         listener,
         build_router(state).merge(crate::bus_api::bus_router(bus)),

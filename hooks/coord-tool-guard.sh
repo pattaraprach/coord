@@ -371,7 +371,7 @@ def check_study_args(
     if artifact is not None and RAW_WORKER_ARTIFACT_RE.search(artifact.strip()):
         deny(
             f"--artifact cannot use raw worker host path ({artifact.strip()}). "
-            "Sync the file and pass a repo/coord path under reports/studies/<ID>/ or docs/."
+            "Store study files in $COORD_STUDIES_DIR/<ID>/ and pass a relative path under studies/<ID>/ or docs/."
         )
 
     has_visual, visual_obj = parse_visual_payload(visual_raw)

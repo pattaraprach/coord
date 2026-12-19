@@ -16,7 +16,7 @@ Use one of the canonical domains (`ci`, `architecture`, `tooling`, `database`, `
 
 ## 2. Brief the worker with the GenUI study contract
 
-Pass `<STUDY_ID>` and require two files under `~/coord/reports/studies/<STUDY_ID>/`:
+Pass `<STUDY_ID>` and store all study source files in `$COORD_STUDIES_DIR/<STUDY_ID>/` (default `/var/lib/coord/studies/<STUDY_ID>/`, referenced as `studies/<STUDY_ID>/...`) — **NEVER** inside git-tracked `~/coord/reports/` (which breaks `bin/sync`). Require two files under `$COORD_STUDIES_DIR/<STUDY_ID>/`:
 
 1. `visual.json` — valid `coord.study_visual.v1` JSON (`2..=12` blocks, `<= 48 KiB`, depth `<= 5`, `<= 80` logical nodes).
 2. `findings.json` — severity-ranked `[{code, severity, title, evidence, proposed_fix}]` (`title <= 140`, `evidence <= 320`, `fix <= 320` chars, citing exact `file:line` or measured output).
@@ -27,9 +27,9 @@ Enforce digestibility and visual block selection in the brief:
   - **Architecture Plan:** `MetricStrip`, clickable `ArchitectureDiagram`, `OptionMatrix`, `PhaseRoadmap`, and collapsed `EvidenceDrawer`.
   - **Audit:** `MetricStrip`, `BenchmarkCompare`, `FindingCards`, `RiskList`, and collapsed `EvidenceDrawer`.
   - **Research:** `SummaryCallout`, `MetricStrip`, `BeforeAfter` or `FlowDiagram`, and collapsed `EvidenceDrawer`.
-- Place raw logs, SQL, diffs, and deep prose inside collapsed `EvidenceDrawer` items (`defaultOpen: false`), with any synced appendix under `reports/studies/<STUDY_ID>/` or `docs/`.
+- Place raw logs, SQL, diffs, and deep prose inside collapsed `EvidenceDrawer` items (`defaultOpen: false`), with any synced appendix under `$COORD_STUDIES_DIR/<STUDY_ID>/` (referenced as `studies/<STUDY_ID>/...`) or `docs/`, never inside git-tracked `~/coord/reports/`.
 
-**Done when:** The worker brief names `<STUDY_ID>`, both output paths, the `coord.study_visual.v1` limits, and the kind-appropriate blocks.
+**Done when:** The worker brief names `<STUDY_ID>`, both output paths under `$COORD_STUDIES_DIR/<STUDY_ID>/`, the `coord.study_visual.v1` limits, and the kind-appropriate blocks.
 
 ## 3. Verify evidence and publish `ready_for_review`
 
@@ -38,11 +38,12 @@ Inspect `visual.json` and `findings.json` yourself before publishing:
 - Ingest findings and publish `ready_for_review` (or send the equivalent MCP `coord_write` with `workflow: "study"`):
 
 ```bash
-coord study finding add <STUDY_ID> --from-json ~/coord/reports/studies/<STUDY_ID>/findings.json
+STUDIES_DIR="${COORD_STUDIES_DIR:-/var/lib/coord/studies}"
+coord study finding add <STUDY_ID> --from-json "$STUDIES_DIR/<STUDY_ID>/findings.json"
 coord study update <STUDY_ID> --status ready_for_review \
   --summary "<<=280 chars>" --recommendation "<<=220 chars>" \
-  --visual-json @~/coord/reports/studies/<STUDY_ID>/visual.json \
-  --artifact reports/studies/<STUDY_ID>/report.md --reviewer main
+  --visual-json "@$STUDIES_DIR/<STUDY_ID>/visual.json" \
+  --artifact studies/<STUDY_ID>/report.md --reviewer main
 ```
 
 **Done when:** `coord study show <STUDY_ID>` returns `status: ready_for_review`, a populated `html_digest`, and all verified findings.

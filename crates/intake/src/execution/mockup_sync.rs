@@ -30,6 +30,10 @@ use tokio::time::timeout;
 pub const REPORTS_DIR_ENV: &str = "COORD_REPORTS";
 /// Fallback environment variable name if `COORD_REPORTS` is unset.
 pub const REPORTS_DIR_FALLBACK_ENV: &str = "COORD_REPORTS_DIR";
+/// Environment variable pointing to the study source artifacts root outside git-tracked `~/coord`.
+pub const STUDIES_DIR_ENV: &str = "COORD_STUDIES_DIR";
+/// Default VPS directory for study source artifacts when `COORD_STUDIES_DIR` is unset and it exists.
+pub const DEFAULT_STUDIES_DIR: &str = "/var/lib/coord/studies";
 /// Comma-separated SSH hostnames synced during watch cycles and on-demand `oq` resolution.
 pub const MOCKUP_SYNC_HOSTS_ENV: &str = "COORD_MOCKUP_SYNC_HOSTS";
 /// Remote worker mockup root directory (defaults to [`DEFAULT_REMOTE_DIR`]).
@@ -118,6 +122,36 @@ impl MockupSyncConfig {
 /// `COORD_REPORTS_DIR`, then `$HOME/coord/reports` when that directory exists).
 pub fn reports_root_from_env() -> Option<PathBuf> {
     reports_root_from_lookup(&|key| std::env::var(key).ok())
+}
+
+/// Read the study source artifacts root directory from `COORD_STUDIES_DIR` (if non-empty and
+/// absolute), falling back to `/var/lib/coord/studies` only when it exists as a directory.
+pub fn studies_root_from_env() -> Option<PathBuf> {
+    studies_root_from_lookup(&|key| std::env::var(key).ok())
+}
+
+/// Resolve the study source artifacts root using an injected environment lookup closure.
+///
+/// Checks `COORD_STUDIES_DIR` first (accepting non-empty absolute paths and rejecting relative
+/// paths), falling back to [`DEFAULT_STUDIES_DIR`] only when that path exists as a directory.
+pub fn studies_root_from_lookup<F>(lookup: &F) -> Option<PathBuf>
+where
+    F: Fn(&str) -> Option<String>,
+{
+    studies_root_from_lookup_with(lookup, Path::is_dir)
+}
+
+fn studies_root_from_lookup_with<F, D>(lookup: &F, is_dir: D) -> Option<PathBuf>
+where
+    F: Fn(&str) -> Option<String>,
+    D: Fn(&Path) -> bool,
+{
+    if let Some(explicit) = non_empty_lookup(lookup, STUDIES_DIR_ENV) {
+        let path = PathBuf::from(explicit);
+        return path.is_absolute().then_some(path);
+    }
+    let fallback = PathBuf::from(DEFAULT_STUDIES_DIR);
+    is_dir(&fallback).then_some(fallback)
 }
 
 fn non_empty_lookup<F>(lookup: &F, key: &str) -> Option<String>
@@ -326,14 +360,23 @@ fn is_image_filename(name: &str) -> bool {
 /// `reports_root`, or files over 12 MiB, and hashes
 /// `[canonical_root, "reports/<rel_path>", ino, size, updated_ms, null]` with SHA-256.
 pub fn compute_report_file_id(reports_root: &Path, rel_path: &str) -> Option<String> {
-    if !reports_root.is_absolute() || !is_allowed_report_rel_path(rel_path) {
+    compute_catalog_file_id(reports_root, "reports", rel_path)
+}
+
+/// Compute the exact 64-character `ArtifactStore` `fileId` for `studies/<rel_path>`.
+pub fn compute_study_file_id(studies_root: &Path, rel_path: &str) -> Option<String> {
+    compute_catalog_file_id(studies_root, "studies", rel_path)
+}
+
+fn compute_catalog_file_id(root: &Path, prefix: &str, rel_path: &str) -> Option<String> {
+    if !root.is_absolute() || !is_allowed_report_rel_path(rel_path) {
         return None;
     }
-    let root_meta = fs::symlink_metadata(reports_root).ok()?;
+    let root_meta = fs::symlink_metadata(root).ok()?;
     if !root_meta.file_type().is_dir() {
         return None;
     }
-    let canonical_root = fs::canonicalize(reports_root).ok()?;
+    let canonical_root = fs::canonicalize(root).ok()?;
     let full = canonical_root.join(rel_path);
     let meta = fs::symlink_metadata(&full).ok()?;
     if !meta.file_type().is_file() || meta.len() > MAX_ARTIFACT_BYTES {
@@ -363,7 +406,7 @@ pub fn compute_report_file_id(reports_root: &Path, rel_path: &str) -> Option<Str
     let ino = 0_u64;
     let payload = json!([
         canonical_root.to_string_lossy(),
-        format!("reports/{rel_path}"),
+        format!("{prefix}/{rel_path}"),
         ino,
         meta.len(),
         updated_ms,
@@ -1810,5 +1853,47 @@ mod tests {
             _ => None,
         });
         assert!(relative_home.reports_root.is_none());
+    }
+
+    #[test]
+    fn studies_root_from_lookup_respects_env_and_default_dir_existence() {
+        let env_set = studies_root_from_lookup_with(
+            &|k| (k == STUDIES_DIR_ENV).then(|| " /srv/custom/studies ".to_owned()),
+            |_| false,
+        );
+        assert_eq!(env_set, Some(PathBuf::from("/srv/custom/studies")));
+
+        let env_relative = studies_root_from_lookup_with(
+            &|k| (k == STUDIES_DIR_ENV).then(|| "relative/studies".to_owned()),
+            |_| true,
+        );
+        assert_eq!(env_relative, None);
+
+        let fallback_missing = studies_root_from_lookup_with(&|_| None, |_| false);
+        assert_eq!(fallback_missing, None);
+
+        let fallback_exists =
+            studies_root_from_lookup_with(&|_| None, |p| p == Path::new(DEFAULT_STUDIES_DIR));
+        assert_eq!(fallback_exists, Some(PathBuf::from(DEFAULT_STUDIES_DIR)));
+
+        // Public wrapper honors explicit absolute COORD_STUDIES_DIR.
+        let direct = studies_root_from_lookup(&|k| {
+            (k == STUDIES_DIR_ENV).then(|| "/var/lib/coord/custom-studies".to_owned())
+        });
+        assert_eq!(direct, Some(PathBuf::from("/var/lib/coord/custom-studies")));
+    }
+
+    #[test]
+    fn compute_study_file_id_is_stable_and_rejects_escapes() {
+        let dir = tempdir().unwrap();
+        let studies = dir.path().join("studies");
+        fs::create_dir_all(studies.join("PLN-001")).unwrap();
+        fs::write(studies.join("PLN-001/ARCHITECTURE.md"), b"# PLN-001\n").unwrap();
+
+        let id1 = compute_study_file_id(&studies, "PLN-001/ARCHITECTURE.md").expect("file id");
+        let id2 = compute_study_file_id(&studies, "PLN-001/ARCHITECTURE.md").expect("file id");
+        assert_eq!(id1, id2);
+        assert_eq!(id1.len(), 64);
+        assert!(compute_study_file_id(&studies, "../escape.md").is_none());
     }
 }

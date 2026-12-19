@@ -1,6 +1,6 @@
 # Coord on the VPS: what you can and must do
 
-Run any command without arguments to print its usage: `coord oq`, `coord work`, `coord checkpoint`, `coord boot-packet`, `coord accept`, `coord briefing publish --help`, `coord-feedback <command>`. The usage is the source of truth for flags; this page holds what the usage does not say.
+Run any command without arguments to print its usage: `coord oq`, `coord work`, `coord checkpoint`, `coord boot-packet`, `coord accept`, `coord ledger-relay status`, `coord briefing publish --help`, `coord-feedback <command>`. The usage is the source of truth for flags; this page holds what the usage does not say.
 
 ## Zero-prose handoff
 
@@ -37,7 +37,7 @@ Publish each edition with `coord briefing publish --slot 06:00|12:00|21:00 --dat
 ## Studies (`coord study`)
 
 - Register every owner-commissioned audit, architecture plan, or research study with `coord study create` before launching the worker; follow [the study protocol](audits.md).
-- Every `ready_for_review` study must ship a validated `coord.study_visual.v1` payload (`--visual-json`), concise summary (`<= 280` chars), and recommendation (`<= 220` chars). Place raw logs, SQL, and diffs inside collapsed `EvidenceDrawer` blocks and pass synced `--artifact` paths under `reports/studies/<ID>/` or `docs/`.
+- Every `ready_for_review` study must ship a validated `coord.study_visual.v1` payload (`--visual-json`), concise summary (`<= 280` chars), and recommendation (`<= 220` chars). Place raw logs, SQL, and diffs inside collapsed `EvidenceDrawer` blocks and store study source files in `$COORD_STUDIES_DIR/<ID>/` (default `/var/lib/coord/studies/<ID>/`, passed as `--artifact studies/<ID>/...`), never inside git-tracked `~/coord/reports/`.
 - Keep finding statuses (`open -> accepted -> tasked -> fixed|wontfix`) synced when a linked `W####` starts or ships live; setting `tasked` requires `--task W####`.
 
 ## CI Journey (`coord ci-journey`)
@@ -47,6 +47,7 @@ Publish each edition with `coord briefing publish --slot 06:00|12:00|21:00 --dat
 
 ## Ledger (VPS)
 
+- **Native push relay**: `coord.service` pushes actionable `ledger_entries` directly to Main via Paseo `queue` mode, cursor-tracked per project in SQLite `ledger_relay_state` (instant wakeup on `POST /api/bus/ledger`, <=5s check for `waiting.tsv` imports). Main must **NOT** run a polling `Monitor` task or `coordw/ledger-watch.sh`. Inspect cursor, `sent_count`, and `last_error` with `coord ledger-relay status`.
 - Append one line: `cd ~/coord && bin/lock bash -c "printf '%s\n' \"\$1\" >> waiting.tsv" _ "$L"`, then `bin/sync`.
 - Line format: `UTC<TAB>FROM->TO<TAB>STATUS<TAB>text<TAB>ref`.
 - `PR-OWNER` text is `#N agent <first 8 hex of the real Paseo id> note ...`. Take the id from `paseo inspect`; a wrong id makes the stall watcher and the train gates lose the owner.

@@ -140,6 +140,7 @@ fn arg_subcommands() -> Vec<ClapCommand> {
         briefing_subcommand(),
         ci_journey_subcommand(),
         ledger_subcommand(),
+        ledger_relay_subcommand(),
         pr_owner_subcommand(),
         train_subcommand(),
         boot_packet_subcommand(),
@@ -485,6 +486,17 @@ fn ledger_subcommand() -> ClapCommand {
         )
 }
 
+fn ledger_relay_subcommand() -> ClapCommand {
+    ClapCommand::new("ledger-relay")
+        .about("Inspect the native SQLite ledger_entries -> Main push relay state")
+        .subcommand_required(true)
+        .subcommand(
+            ClapCommand::new("status")
+                .about("Show cursor, sent_count, consecutive_fails, and last_error")
+                .arg(opt_str_flag("project", "PROJECT")),
+        )
+}
+
 fn pr_owner_subcommand() -> ClapCommand {
     ClapCommand::new("pr-owner")
         .about("Record, query, and export PR ownership in the SQLite ledger bus")
@@ -825,6 +837,7 @@ async fn dispatch_command(
         "briefing" => run_briefing(path, m).await?,
         "ci-journey" => run_ci_journey(path, m).await?,
         "ledger" => run_ledger(path, m).await?,
+        "ledger-relay" => run_ledger_relay(path, m).await?,
         "pr-owner" => run_pr_owner(path, m).await?,
         "train" => run_train(path, m).await?,
         "checkpoint" => run_checkpoint(path, m).await?,
@@ -1018,12 +1031,14 @@ async fn run_unified_with_watch(
     let live_presence = Arc::new(coord_intake::LivePresenceStore::new());
     let board_cache = Arc::new(http_server::BoardCache::default());
     let handoff_wakeup = Arc::new(tokio::sync::Notify::new());
+    let ledger_wakeup = Arc::new(tokio::sync::Notify::new());
 
     let shared_handles = http_server::ServerSharedHandles {
         question_events: question_events.clone(),
         board_cache: Arc::clone(&board_cache),
         live_presence: Some(Arc::clone(&live_presence)),
         handoff_wakeup: Some(Arc::clone(&handoff_wakeup)),
+        ledger_wakeup: Some(Arc::clone(&ledger_wakeup)),
     };
     let watch_bus = question_events.clone();
     let watch_presence = Arc::clone(&live_presence);
@@ -1031,6 +1046,7 @@ async fn run_unified_with_watch(
     let handoff_cache = Arc::clone(&board_cache);
     let handoff_presence = Arc::clone(&live_presence);
     let handoff_config = watch_config.clone();
+    let relay_config = watch_config.clone();
 
     let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
     let mut server_task = tokio::spawn(async move {
@@ -1062,10 +1078,12 @@ async fn run_unified_with_watch(
                 handoff_bus.notify_board();
             },
         ));
+        let ledger_relay_fut = Box::pin(relay_config.run_ledger_relay_loop(ledger_wakeup));
         tokio::select! {
             () = http_server::shutdown_signal() => UnifiedStop::Signal,
             reply = watch_fut => UnifiedStop::WatchExited(reply),
             () = handoff_fut => UnifiedStop::Signal,
+            () = ledger_relay_fut => UnifiedStop::Signal,
             res = &mut server_task => UnifiedStop::ServerExited(res),
         }
     };
@@ -1568,6 +1586,21 @@ fn attach_export_reply(
     };
     combined["export"] = export_json;
     coord_intake::Reply::from_preformatted_ok(combined.to_string())
+}
+
+async fn run_ledger_relay(db_path: &str, m: &ArgMatches) -> io::Result<coord_intake::Reply> {
+    let (sub_name, sub_m) = m
+        .subcommand()
+        .ok_or_else(|| io::Error::other("missing ledger-relay subcommand"))?;
+    match sub_name {
+        "status" => {
+            let project = sub_m.get_one::<String>("project").map(String::as_str);
+            Ok(coord_intake::read_ledger_relay_status(db_path, project).await)
+        }
+        other => Err(io::Error::other(format!(
+            "unknown ledger-relay subcommand: {other}"
+        ))),
+    }
 }
 
 async fn run_ledger(db_path: &str, m: &ArgMatches) -> io::Result<coord_intake::Reply> {

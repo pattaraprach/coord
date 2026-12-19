@@ -870,6 +870,12 @@ assert_blocked "Rule e) MCP artifact_path /Users/ blocked" "raw worker host path
 run_hook "$TOOL_GUARD" "$(bash_payload 'coord study update AUD-042 --artifact reports/studies/AUD-042/ARCHITECTURE.md')"
 assert_silent_pass "Rule e) Bash --artifact reports/studies/... allowed"
 
+run_hook "$TOOL_GUARD" "$(bash_payload 'coord study update PLN-001 --artifact studies/PLN-001/ARCHITECTURE.md')"
+assert_silent_pass "Rule e) Bash --artifact studies/... allowed"
+
+run_hook "$TOOL_GUARD" '{"tool_name":"mcp__coord__coord_write","tool_input":{"workflow":"study","input":{"action":"update","id":"PLN-001","artifact_path":"studies/PLN-001/ARCHITECTURE.md"}}}'
+assert_silent_pass "Rule e) MCP artifact_path studies/... allowed"
+
 run_hook "$TOOL_GUARD" '{"tool_name":"mcp__coord__coord_write","tool_input":{"workflow":"study","input":{"action":"update","id":"AUD-042","artifact_path":"docs/plans/0001.md"}}}'
 assert_silent_pass "Rule e) MCP artifact_path docs/... allowed"
 

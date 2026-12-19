@@ -25,6 +25,7 @@ pub use ci_journey::{
     record_budget_reading,
 };
 mod digest_store;
+pub use digest_store::delivery::{DigestTransport, PaseoDigestTransport};
 pub use digest_store::{
     ReleaseHistoryEntry, list_recent_briefings, list_release_history, save_briefing_snapshot,
     upsert_release_history_batch,
@@ -53,6 +54,13 @@ mod handoffs;
 mod host_observer;
 pub use host_observer::{FleetObserverConfig, observe_fleet};
 pub mod ledger_bus;
+pub mod ledger_relay;
+pub use ledger_relay::{
+    LedgerRelayConfig, LedgerRelayOutcome, MAX_BATCH_BYTES, MAX_BATCH_LINES,
+    MIN_LEDGER_RELAY_SCHEMA_VERSION, compute_backoff_secs, deliver_pending_ledger,
+    deliver_pending_ledger_with, is_actionable_for_main, read_ledger_relay_status,
+    relay_message_id,
+};
 mod legacy_import;
 pub use legacy_import::{
     DEFAULT_PROJECT, LegacyDbPaths, LegacySyncMode, SQLITE_ONLY_ENV, migrate_legacy_dbs,

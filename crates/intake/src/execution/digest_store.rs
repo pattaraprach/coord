@@ -1483,20 +1483,37 @@ pub(crate) mod delivery {
     }
 
     /// Sends one notice to a coordinator agent. Tests inject a fake; production uses Paseo.
-    pub(crate) trait DigestTransport {
+    pub trait DigestTransport: Sync {
         /// Deliver `text` to `target`, deduplicated by `message_id`.
-        async fn send(
+        fn send(
             &self,
             target: &PaseoSessionTarget,
             text: &str,
             message_id: &str,
-        ) -> Result<(), String>;
+        ) -> impl std::future::Future<Output = Result<(), String>> + Send;
     }
 
     /// Production transport: the native Paseo WebSocket client, routed to remote hosts when needed.
     #[derive(Debug, Clone, Copy)]
-    pub(crate) struct PaseoDigestTransport {
+    pub struct PaseoDigestTransport {
         port: u16,
+    }
+
+    impl PaseoDigestTransport {
+        /// Send through the local Paseo daemon listening on `port`.
+        pub const fn new(port: u16) -> Self {
+            Self { port }
+        }
+
+        /// Build the [`SendAgentMessageParams`] sent by this transport (always
+        /// [`ActiveTurnBehavior::Queue`]).
+        pub fn build_message_params(
+            target: &PaseoSessionTarget,
+            text: &str,
+            message_id: &str,
+        ) -> SendAgentMessageParams {
+            build_digest_message_params(target, text, message_id)
+        }
     }
 
     fn build_digest_message_params(
@@ -1552,9 +1569,7 @@ pub(crate) mod delivery {
         config: &DigestDeliveryConfig,
         now_secs: i64,
     ) -> Result<DigestDeliveryOutcome, AppError> {
-        let transport = PaseoDigestTransport {
-            port: config.paseo_port,
-        };
+        let transport = PaseoDigestTransport::new(config.paseo_port);
         deliver_pending_digest_with(db_path, config, now_secs, &transport).await
     }
 
@@ -1568,7 +1583,7 @@ pub(crate) mod delivery {
         now_secs: i64,
         transport: &T,
     ) -> Result<DigestDeliveryOutcome, AppError> {
-        let Some(target) = resolve_coordinator(config) else {
+        let Some(target) = resolve_coordinator(config.sessions.as_ref()) else {
             return Ok(DigestDeliveryOutcome::NoCoordinator);
         };
         let now_ms = now_secs.saturating_mul(1_000);
@@ -1617,10 +1632,45 @@ pub(crate) mod delivery {
         Send { version: String, message: String },
     }
 
-    fn resolve_coordinator(config: &DigestDeliveryConfig) -> Option<PaseoSessionTarget> {
-        let resolved = resolve_sessions(config.sessions.as_ref()?);
-        resolved.coordinator.as_ref()?;
-        resolved.targets.into_iter().next()
+    /// Resolve the active coordinator from `COORD_COORDINATOR_FILE` (via `sessions`) with
+    /// fallback to `COORD_PASEO_AGENT` + `COORD_PASEO_SERVER`/`COORD_COORDINATOR_SERVER`.
+    pub(crate) fn resolve_coordinator(
+        sessions: Option<&PaseoSessionsConfig>,
+    ) -> Option<PaseoSessionTarget> {
+        resolve_coordinator_with_env(sessions, |key| std::env::var(key).ok())
+    }
+
+    pub(crate) fn resolve_coordinator_with_env<F>(
+        sessions: Option<&PaseoSessionsConfig>,
+        get_env: F,
+    ) -> Option<PaseoSessionTarget>
+    where
+        F: Fn(&str) -> Option<String>,
+    {
+        if let Some(cfg) = sessions {
+            let resolved = resolve_sessions(cfg);
+            if resolved.coordinator.is_some()
+                && let Some(target) = resolved.targets.into_iter().next()
+            {
+                return Some(target);
+            }
+        }
+        let agent = get_env("COORD_PASEO_AGENT")
+            .map(|raw| raw.trim().to_owned())
+            .filter(|raw| coord_domain::is_valid_uuid(raw))?;
+        let server = sessions
+            .and_then(|cfg| cfg.coordinator_server.clone())
+            .or_else(|| {
+                get_env("COORD_PASEO_SERVER")
+                    .map(|raw| raw.trim().to_owned())
+                    .filter(|raw| !raw.is_empty())
+            })
+            .or_else(|| {
+                get_env("COORD_COORDINATOR_SERVER")
+                    .map(|raw| raw.trim().to_owned())
+                    .filter(|raw| !raw.is_empty())
+            })?;
+        PaseoSessionTarget::new(&server, &agent).ok()
     }
 
     /// Check every delivery rule and mark the digest `uncertain` + `attempted` before sending.
@@ -1831,7 +1881,7 @@ pub(crate) mod delivery {
                 target: &PaseoSessionTarget,
                 text: &str,
                 message_id: &str,
-            ) -> impl Future<Output = Result<(), String>> {
+            ) -> impl std::future::Future<Output = Result<(), String>> + Send {
                 self.sent.lock().expect("lock").push((
                     target.source.clone(),
                     text.to_owned(),

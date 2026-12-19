@@ -54,6 +54,7 @@ const OWNERS: &[(&str, &str)] = &[
     ("studies", "execution"),
     ("study_findings", "execution"),
     ("ledger_entries", "execution"),
+    ("ledger_relay_state", "execution"),
     ("pr_owners", "execution"),
     ("train_queue", "execution"),
     ("owner_holds", "execution"),
@@ -185,6 +186,7 @@ fn permitted_execution_crud(file: &str, table: &str) -> bool {
         "ledger_entries" | "pr_owners" | "train_queue" | "owner_holds" => {
             file == "execution/ledger_bus.rs"
         }
+        "ledger_relay_state" => file == "execution/ledger_relay.rs",
         "staff_copy" => file == "execution/staff_status_store.rs",
         "owner_summaries" => file == "execution/owner_summary.rs",
         "ci_budget_readings" | "ci_journey_entries" => file == "execution/ci_journey.rs",
@@ -638,6 +640,39 @@ fn only_handoff_store_writes_handoff_tables() {
         ("work/items.rs", "SELECT * FROM coordinator_checkpoint"),
         ("work/items.rs", "SELECT * FROM coordinator_handoffs"),
         ("requests/view.rs", "SELECT * FROM coordinator_profiles"),
+    ] {
+        assert!(
+            check_sql(file, sql).unwrap_err().contains("no authority"),
+            "expected ownership failure for {sql}"
+        );
+    }
+}
+
+#[test]
+fn only_ledger_relay_writes_ledger_relay_state() {
+    for (file, sql) in [
+        (
+            "execution/ledger_bus.rs",
+            "INSERT INTO ledger_relay_state(project, last_ledger_id) VALUES('p', 1)",
+        ),
+        (
+            "execution/digest_store.rs",
+            "UPDATE ledger_relay_state SET last_ledger_id=10 WHERE project='p'",
+        ),
+        (
+            "execution/monitor_loop.rs",
+            "DELETE FROM ledger_relay_state WHERE project='p'",
+        ),
+        (
+            "execution/tracker.rs",
+            "UPDATE ledger_relay_state SET consecutive_fails=0 WHERE project='p'",
+        ),
+        (
+            "execution/ledger_relay.rs",
+            "INSERT INTO ledger_entries(ts, ts_epoch, from_agent, to_agent, route, status, text) VALUES('t', 1, 'a', 'b', 'a->b', 'ACK', '')",
+        ),
+        ("work/items.rs", "SELECT * FROM ledger_relay_state"),
+        ("requests/view.rs", "SELECT * FROM ledger_relay_state"),
     ] {
         assert!(
             check_sql(file, sql).unwrap_err().contains("no authority"),

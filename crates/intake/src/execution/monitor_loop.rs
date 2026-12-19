@@ -31,7 +31,7 @@ use super::{
     handoff_supervisor::{CoordinatorRuntime, HandoffSupervisor},
     handoffs,
     host_observer::{FleetObserverConfig, parse_observed_playbooks, run_observe_fleet},
-    ledger_bus,
+    ledger_bus, ledger_relay,
     legacy_import::{self, LegacySyncMode, LiveFleetAgents},
     mockup_sync::{MockupSyncConfig, sync_all_configured_mockups},
     tracker, workflow_cli, workflow_store,
@@ -184,6 +184,79 @@ impl WatchConfig {
             &mut on_change,
         )
         .await;
+    }
+
+    /// Run the background `ledger_entries` -> Main push relay loop for `coord run`.
+    ///
+    /// Wakes immediately when `wakeup` is notified (for example by `POST /api/bus/ledger`) and
+    /// otherwise performs a lightweight read-only `SQLite` cursor check every 5 seconds with zero
+    /// Paseo connections when caught up.
+    pub async fn run_ledger_relay_loop(&self, wakeup: Arc<tokio::sync::Notify>) {
+        if self.paseo_port == 0 {
+            std::future::pending::<()>().await;
+            return;
+        }
+        let relay_cfg = ledger_relay::LedgerRelayConfig::new(
+            self.paseo_port,
+            self.paseo_sessions.clone(),
+            &self.repo,
+        );
+        run_ledger_relay_driver(
+            &self.db_path,
+            &relay_cfg,
+            Duration::from_secs(LEDGER_RELAY_POLL_SECS),
+            wakeup,
+            crate::unix_seconds,
+        )
+        .await;
+    }
+}
+
+/// Polling interval in seconds for the background ledger push relay loop.
+const LEDGER_RELAY_POLL_SECS: u64 = 5;
+
+/// Maximum consecutive ledger batches drained on one wakeup burst before yielding.
+const MAX_CONSECUTIVE_RELAY_BATCHES: usize = 4;
+
+async fn run_ledger_relay_driver<Clock>(
+    db_path: &str,
+    config: &ledger_relay::LedgerRelayConfig,
+    interval: Duration,
+    wakeup: Arc<tokio::sync::Notify>,
+    mut now_clock: Clock,
+) where
+    Clock: FnMut() -> Result<i64, AppError>,
+{
+    let mut ticker = tokio::time::interval_at(tokio::time::Instant::now() + interval, interval);
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+
+    loop {
+        tokio::select! {
+            _ = ticker.tick() => {}
+            () = wakeup.notified() => {}
+        }
+        drain_pending_ledger_once(db_path, config, &mut now_clock).await;
+    }
+}
+
+async fn drain_pending_ledger_once<Clock>(
+    db_path: &str,
+    config: &ledger_relay::LedgerRelayConfig,
+    now_clock: &mut Clock,
+) where
+    Clock: FnMut() -> Result<i64, AppError>,
+{
+    for _ in 0..MAX_CONSECUTIVE_RELAY_BATCHES {
+        if !ledger_relay::has_pending_or_needs_bootstrap(db_path, &config.project).await {
+            break;
+        }
+        let Ok(now_secs) = now_clock() else {
+            break;
+        };
+        match ledger_relay::deliver_pending_ledger(db_path, config, now_secs).await {
+            Ok(ledger_relay::LedgerRelayOutcome::Sent { .. }) => {}
+            Ok(_) | Err(_) => break,
+        }
     }
 }
 
@@ -620,6 +693,8 @@ async fn run_watch_cycle_inner<C: GitHubClient>(
     )
     .await;
 
+    let ledger_relay = deliver_watch_ledger_relay(config, &repo, now_secs).await;
+
     let digest = publish_watch_digest(
         &config.db_path,
         effective_monitor_path,
@@ -658,6 +733,7 @@ async fn run_watch_cycle_inner<C: GitHubClient>(
         "rust_fleet": rust_fleet,
         "dropped_work": dropped_work,
         "ledger_import": ledger_import,
+        "ledger_relay": ledger_relay,
         "ledger_checks": ledger_checks,
         "digest": digest,
         "digest_delivery": digest_delivery,
@@ -680,6 +756,17 @@ async fn deliver_watch_digest(config: &WatchConfig, now_secs: i64) -> Value {
     digest_store::delivery::deliver_pending_digest(&config.db_path, &delivery_cfg, now_secs)
         .await
         .map_or_else(|e| json!({ "error": e.message() }), |o| o.to_json())
+}
+
+async fn deliver_watch_ledger_relay(config: &WatchConfig, repo: &str, now_secs: i64) -> Value {
+    let relay_cfg = ledger_relay::LedgerRelayConfig::new(
+        config.paseo_port,
+        config.paseo_sessions.clone(),
+        repo,
+    );
+    ledger_relay::deliver_pending_ledger(&config.db_path, &relay_cfg, now_secs)
+        .await
+        .map_or_else(|err| json!({ "error": err }), |outcome| outcome.to_json())
 }
 
 async fn read_watch_freshness(db_path: &str, repo: &str, now_secs: i64) -> Result<Value, AppError> {
