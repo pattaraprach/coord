@@ -16,8 +16,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
-use coord_domain::{LedgerRow, StackPriority, parse_waiting_tsv};
-use serde::Deserialize;
+use coord_domain::{LedgerRow, StackPriority, parse_iso_utc_millis, parse_waiting_tsv};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 use sqlx::sqlite::SqliteRow;
@@ -107,6 +107,38 @@ pub struct LedgerTailQuery {
     pub pr: Option<i64>,
     /// Substring of the message text.
     pub contains: Option<String>,
+}
+
+/// Summary of importing `pr-owners.tsv` text into `pr_owners`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+pub struct PrOwnersImportSummary {
+    /// Number of valid rows parsed from the TSV text.
+    pub parsed: usize,
+    /// Number of rows inserted or updated in `pr_owners`.
+    pub upserted: usize,
+    /// Number of malformed non-empty, non-comment lines skipped.
+    pub skipped: usize,
+}
+
+/// Error returned when importing `pr-owners.tsv` text into `pr_owners`.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum PrOwnersImportError {
+    /// Caller input failed validation.
+    #[error("{0}")]
+    Invalid(String),
+    /// Opening or writing the coordinator database failed.
+    #[error("{0}")]
+    Storage(String),
+}
+
+impl From<AppError> for PrOwnersImportError {
+    fn from(err: AppError) -> Self {
+        match err {
+            AppError::Invalid(msg) => Self::Invalid(msg),
+            other => Self::Storage(other.message()),
+        }
+    }
 }
 
 /// An explicit PR ownership claim, recorded as a `PR-OWNER` ledger row.
@@ -666,6 +698,169 @@ pub async fn export_pr_owners_tsv_atomic(
     }
     .await
     .into()
+}
+
+/// Import `pr-owners.tsv` text (`<pr>\t<session_or_tag>\t<note>[\t<iso_ts>]`) into `pr_owners`.
+///
+/// Runs inside a single `BEGIN IMMEDIATE` transaction and only overwrites an existing row when
+/// `excluded.updated_at > pr_owners.updated_at`, so newer VPS claims are never downgraded.
+///
+/// # Errors
+///
+/// Returns [`PrOwnersImportError`] if opening or writing `db_path` fails.
+pub async fn import_pr_owners_tsv_text(
+    db_path: &str,
+    default_host: &str,
+    tsv_text: &str,
+) -> Result<PrOwnersImportSummary, PrOwnersImportError> {
+    import_pr_owners_tsv_text_inner(db_path, default_host, tsv_text)
+        .await
+        .map_err(PrOwnersImportError::from)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ParsedPrOwnerRow {
+    pr: i64,
+    owner: String,
+    session_id: String,
+    updated_at: i64,
+    note: String,
+}
+
+async fn import_pr_owners_tsv_text_inner(
+    db_path: &str,
+    default_host: &str,
+    tsv_text: &str,
+) -> Result<PrOwnersImportSummary, AppError> {
+    let (rows, skipped) = parse_pr_owners_tsv_lines(tsv_text);
+    let parsed = rows.len();
+    if rows.is_empty() {
+        return Ok(PrOwnersImportSummary {
+            parsed: 0,
+            upserted: 0,
+            skipped,
+        });
+    }
+    let host = fold(default_host);
+    let mut conn = begin_write(db_path).await?;
+    let write_res = upsert_parsed_pr_owners(&mut conn, &host, &rows).await;
+    let upserted = finish(&mut conn, write_res).await?;
+    Ok(PrOwnersImportSummary {
+        parsed,
+        upserted,
+        skipped,
+    })
+}
+
+async fn upsert_parsed_pr_owners(
+    conn: &mut SqliteConnection,
+    host: &str,
+    rows: &[ParsedPrOwnerRow],
+) -> Result<usize, AppError> {
+    let mut upserted = 0_usize;
+    for row in rows {
+        let result = sqlx::query(
+            "INSERT INTO pr_owners (pr, owner, host, session_id, updated_at, note) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6) \
+             ON CONFLICT(pr) DO UPDATE SET \
+               owner = excluded.owner, \
+               host = CASE WHEN excluded.host != '' THEN excluded.host ELSE pr_owners.host END, \
+               session_id = excluded.session_id, \
+               updated_at = excluded.updated_at, \
+               note = excluded.note \
+             WHERE excluded.updated_at > pr_owners.updated_at",
+        )
+        .bind(row.pr)
+        .bind(&row.owner)
+        .bind(host)
+        .bind(&row.session_id)
+        .bind(row.updated_at)
+        .bind(&row.note)
+        .execute(&mut *conn)
+        .await?;
+        if result.rows_affected() > 0 {
+            upserted = upserted.saturating_add(1);
+        }
+    }
+    Ok(upserted)
+}
+
+fn parse_pr_owners_tsv_lines(tsv_text: &str) -> (Vec<ParsedPrOwnerRow>, usize) {
+    let mut rows = Vec::new();
+    let mut skipped = 0_usize;
+    for raw_line in tsv_text.lines() {
+        let line = raw_line.trim_end_matches('\r');
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        match parse_pr_owners_tsv_line(line) {
+            Some(row) => rows.push(row),
+            None => skipped = skipped.saturating_add(1),
+        }
+    }
+    (rows, skipped)
+}
+
+fn parse_pr_owners_tsv_line(line: &str) -> Option<ParsedPrOwnerRow> {
+    let mut cols = line.split('\t');
+    let raw_pr = cols.next()?.trim().trim_start_matches('#');
+    let pr = pr_number(raw_pr)?;
+    let session_or_tag = cols.next()?.trim();
+    if session_or_tag.is_empty()
+        || session_or_tag.chars().count() > MAX_AGENT_CHARS
+        || session_or_tag
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace())
+    {
+        return None;
+    }
+    let note = fold(cols.next().unwrap_or_default());
+    let updated_at = match cols.next().map(str::trim).filter(|ts| !ts.is_empty()) {
+        None => 0_i64,
+        Some(raw_ts) => parse_iso_utc_millis(raw_ts)
+            .map(|ms| ms / 1_000)
+            .filter(|&secs| secs >= 0)?,
+    };
+    let (owner, session_id) = if is_hex_session_id(session_or_tag) {
+        let sid = session_or_tag.to_ascii_lowercase();
+        let owner = extract_note_owner_token(&note).unwrap_or_else(|| sid.clone());
+        (owner, sid)
+    } else {
+        (session_or_tag.to_owned(), String::new())
+    };
+    Some(ParsedPrOwnerRow {
+        pr,
+        owner,
+        session_id,
+        updated_at,
+        note,
+    })
+}
+
+fn is_hex_session_id(raw: &str) -> bool {
+    (7..=8).contains(&raw.len()) && raw.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn extract_note_owner_token(note: &str) -> Option<String> {
+    let first = note
+        .split_whitespace()
+        .next()?
+        .trim_end_matches([':', ',', ';']);
+    if !(2..=32).contains(&first.len()) || is_hex_session_id(first) {
+        return None;
+    }
+    let bytes = first.as_bytes();
+    if !bytes[0].is_ascii_alphabetic()
+        || !bytes
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    {
+        return None;
+    }
+    let is_actor = bytes.iter().any(u8::is_ascii_digit)
+        || matches!(first.to_ascii_lowercase().as_str(), "main" | "pp" | "coord");
+    is_actor.then(|| first.to_owned())
 }
 
 /// Record a PR owner as a `PR-OWNER` ledger row from `owner` to `main`.

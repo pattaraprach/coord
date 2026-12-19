@@ -12,7 +12,72 @@ use serde_json::{Value, json};
 use sqlx::{Row, SqliteConnection};
 
 use super::host_observer::ObservedPlaybookRun;
-use crate::error::AppError;
+use crate::{
+    Reply, db,
+    error::{AppError, CommandReply},
+};
+
+/// Maximum length of a `playbook_runs.run_id` accepted by [`dismiss_playbook_run`].
+const MAX_PLAYBOOK_RUN_ID_LEN: usize = 128;
+
+fn is_valid_playbook_run_id(raw: &str) -> bool {
+    !raw.is_empty()
+        && raw.len() <= MAX_PLAYBOOK_RUN_ID_LEN
+        && !raw.contains("..")
+        && raw
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
+/// Mark a recorded playbook run as `dismissed` without bumping its `updated_at` timestamp.
+///
+/// Keeping `updated_at` untouched ensures subsequent host observations of the same unchanged
+/// failed run JSON do not overwrite the `dismissed` status, while a strictly newer retry
+/// timestamp re-activates the run automatically.
+pub async fn dismiss_playbook_run(db_path: &str, run_id: &str, now_secs: i64) -> Reply {
+    dismiss_playbook_run_inner(db_path, run_id, now_secs)
+        .await
+        .into()
+}
+
+async fn dismiss_playbook_run_inner(
+    db_path: &str,
+    run_id: &str,
+    now_secs: i64,
+) -> Result<CommandReply, AppError> {
+    let trimmed = run_id.trim();
+    if !is_valid_playbook_run_id(trimmed) {
+        return Err(AppError::Invalid(format!(
+            "invalid playbook run_id: must be 1..={MAX_PLAYBOOK_RUN_ID_LEN} safe ASCII characters"
+        )));
+    }
+    let mut conn = db::open_writer(db_path).await?;
+    db::begin_immediate(&mut conn).await?;
+    let update = sqlx::query("UPDATE playbook_runs SET status = 'dismissed' WHERE run_id = ?1")
+        .bind(trimmed)
+        .execute(&mut conn)
+        .await;
+    match update {
+        Ok(res) if res.rows_affected() == 0 => {
+            db::rollback(&mut conn).await?;
+            Err(AppError::NotFound(format!(
+                "playbook run not found: {trimmed}"
+            )))
+        }
+        Ok(_) => {
+            db::commit(&mut conn).await?;
+            CommandReply::ok(&json!({
+                "run_id": trimmed,
+                "status": "dismissed",
+                "dismissed_at": now_secs
+            }))
+        }
+        Err(err) => {
+            db::rollback(&mut conn).await?;
+            Err(AppError::from(err))
+        }
+    }
+}
 
 /// Request a dev-stack slot for `worker` on `host`, granting immediately if free or queueing bug-first FIFO.
 pub(super) async fn request_stack_slot(
@@ -309,10 +374,20 @@ async fn upsert_playbook_batch_exact_ts(
            worker = CASE WHEN excluded.worker != '' THEN excluded.worker ELSE playbook_runs.worker END, \
            task_id = CASE WHEN excluded.task_id != '' THEN excluded.task_id ELSE playbook_runs.task_id END, \
            pr_number = COALESCE(excluded.pr_number, playbook_runs.pr_number), \
-           status = excluded.status, current_step = excluded.current_step, \
+           status = CASE \
+             WHEN playbook_runs.status = 'dismissed' AND excluded.updated_at <= playbook_runs.updated_at \
+             THEN 'dismissed' \
+             ELSE excluded.status \
+           END, \
+           current_step = excluded.current_step, \
            head_sha = excluded.head_sha, provider = excluded.provider, model = excluded.model, \
            waiting_question = excluded.waiting_question, failure_class = excluded.failure_class, \
-           evidence_path = excluded.evidence_path, updated_at = excluded.updated_at",
+           evidence_path = excluded.evidence_path, \
+           updated_at = CASE \
+             WHEN playbook_runs.status = 'dismissed' AND excluded.updated_at <= playbook_runs.updated_at \
+             THEN playbook_runs.updated_at \
+             ELSE excluded.updated_at \
+           END",
     )
     .bind(encoded)
     .execute(conn)
@@ -345,16 +420,30 @@ async fn upsert_playbook_batch_preserve_unchanged_ts(
            worker = CASE WHEN excluded.worker != '' THEN excluded.worker ELSE playbook_runs.worker END, \
            task_id = CASE WHEN excluded.task_id != '' THEN excluded.task_id ELSE playbook_runs.task_id END, \
            pr_number = COALESCE(excluded.pr_number, playbook_runs.pr_number), \
-           status = excluded.status, current_step = excluded.current_step, \
+           status = CASE \
+             WHEN playbook_runs.status = 'dismissed' \
+              AND (excluded.updated_at <= playbook_runs.updated_at \
+                OR (excluded.status = 'failed' \
+                    AND playbook_runs.current_step = excluded.current_step \
+                    AND (playbook_runs.pr_number IS excluded.pr_number OR playbook_runs.pr_number IS NULL) \
+                    AND (playbook_runs.task_id = excluded.task_id OR playbook_runs.task_id = '') \
+                    AND playbook_runs.failure_class = excluded.failure_class)) \
+             THEN 'dismissed' \
+             ELSE excluded.status \
+           END, \
+           current_step = excluded.current_step, \
            head_sha = excluded.head_sha, provider = excluded.provider, model = excluded.model, \
            waiting_question = excluded.waiting_question, failure_class = excluded.failure_class, \
            evidence_path = excluded.evidence_path, \
            updated_at = CASE \
-             WHEN playbook_runs.status = excluded.status \
+             WHEN (playbook_runs.status = excluded.status \
+                   OR (playbook_runs.status = 'dismissed' AND excluded.status = 'failed')) \
               AND playbook_runs.current_step = excluded.current_step \
               AND (playbook_runs.pr_number IS excluded.pr_number OR playbook_runs.pr_number IS NULL) \
               AND (playbook_runs.task_id = excluded.task_id OR playbook_runs.task_id = '') \
               AND playbook_runs.failure_class = excluded.failure_class \
+             THEN playbook_runs.updated_at \
+             WHEN playbook_runs.status = 'dismissed' AND excluded.updated_at <= playbook_runs.updated_at \
              THEN playbook_runs.updated_at \
              ELSE excluded.updated_at \
            END",
@@ -846,5 +935,79 @@ mod tests {
                 .await
                 .expect("select transitioned ts");
         assert_eq!(next_ts, base_ts + 9_000);
+    }
+
+    #[tokio::test]
+    async fn dismiss_playbook_run_survives_same_timestamp_upsert_and_reactivates_on_newer_ts() {
+        let dir = tempdir().expect("tempdir");
+        let db_path = dir.path().join("coord.sqlite");
+        let db_str = db_path.to_str().expect("db utf8");
+
+        let mut conn = db::open_writer(db_str).await.expect("open writer");
+        let failed_at = 1_797_400_000_i64;
+        let run = vec![ObservedPlaybookRun {
+            snapshot: sample_run("run_f32520", "WARCH1d", "failed", "ci"),
+            updated_at: Some(failed_at),
+        }];
+        upsert_playbook_runs(&mut conn, &run, failed_at + 60)
+            .await
+            .expect("initial upsert");
+        drop(conn);
+
+        let reply = dismiss_playbook_run(db_str, "run_f32520", failed_at + 3_600).await;
+        assert!(reply.succeeded(), "{}", reply.json());
+        let parsed: Value = serde_json::from_str(reply.json()).expect("valid json");
+        assert_eq!(parsed["run_id"], "run_f32520");
+        assert_eq!(parsed["status"], "dismissed");
+        assert_eq!(parsed["dismissed_at"], failed_at + 3_600);
+
+        // Re-observing the same unchanged failed JSON (same or older timestamp) keeps 'dismissed'.
+        let mut conn = db::open_writer(db_str).await.expect("open writer");
+        upsert_playbook_runs(&mut conn, &run, failed_at + 7_200)
+            .await
+            .expect("same-ts upsert");
+        let row = sqlx::query("SELECT status, updated_at FROM playbook_runs WHERE run_id = ?")
+            .bind("run_f32520")
+            .fetch_one(&mut conn)
+            .await
+            .expect("select dismissed row");
+        assert_eq!(row.get::<String, _>("status"), "dismissed");
+        assert_eq!(row.get::<i64, _>("updated_at"), failed_at);
+
+        // Re-observing without a real timestamp also preserves 'dismissed' when unchanged.
+        let no_ts_run = vec![ObservedPlaybookRun {
+            snapshot: sample_run("run_f32520", "WARCH1d", "failed", "ci"),
+            updated_at: None,
+        }];
+        upsert_playbook_runs(&mut conn, &no_ts_run, failed_at + 9_000)
+            .await
+            .expect("no-ts unchanged upsert");
+        let row = sqlx::query("SELECT status, updated_at FROM playbook_runs WHERE run_id = ?")
+            .bind("run_f32520")
+            .fetch_one(&mut conn)
+            .await
+            .expect("select dismissed row after no-ts poll");
+        assert_eq!(row.get::<String, _>("status"), "dismissed");
+        assert_eq!(row.get::<i64, _>("updated_at"), failed_at);
+
+        // A strictly newer timestamp from a real retry re-activates the run.
+        let retried_at = failed_at + 10_000;
+        let retried = vec![ObservedPlaybookRun {
+            snapshot: sample_run("run_f32520", "WARCH1d", "failed", "verify"),
+            updated_at: Some(retried_at),
+        }];
+        upsert_playbook_runs(&mut conn, &retried, retried_at + 60)
+            .await
+            .expect("newer-ts upsert");
+        let row = sqlx::query(
+            "SELECT status, current_step, updated_at FROM playbook_runs WHERE run_id = ?",
+        )
+        .bind("run_f32520")
+        .fetch_one(&mut conn)
+        .await
+        .expect("select reactivated row");
+        assert_eq!(row.get::<String, _>("status"), "failed");
+        assert_eq!(row.get::<String, _>("current_step"), "verify");
+        assert_eq!(row.get::<i64, _>("updated_at"), retried_at);
     }
 }

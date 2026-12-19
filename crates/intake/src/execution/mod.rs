@@ -80,6 +80,7 @@ pub use owner_summary::{
 mod owner_work_store;
 mod placement;
 pub use placement::placement;
+pub mod pr_owners_sync;
 mod reference_index;
 pub use reference_index::{
     ReferencePrRow, ReferenceQuestionRow, ReferenceRows, ReferenceTaskRow,
@@ -109,6 +110,7 @@ pub mod worker_roster;
 mod workflow_cli;
 mod workflow_store;
 pub(crate) use tracker::check_count;
+pub use workflow_store::dismiss_playbook_run;
 
 use crate::{
     Reply, db,
