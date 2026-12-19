@@ -1,0 +1,3008 @@
+<!doctype html>
+<html lang="en" data-theme="studio">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Studies · RSH ERP · Coord</title>
+  <style>
+    /* =====================================================================
+       Coord Studio Light & Midnight Dark Tokens
+       (mirrors mockup/src/index.css + mockup/src/appearance/skins.css)
+       ===================================================================== */
+    :root {
+      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+      --mono: "SFMono-Regular", Menlo, Consolas, monospace;
+      --radius: 8px;
+      --corner: 14px;
+      --ease-out-quint: cubic-bezier(0.22, 1, 0.36, 1);
+
+      --attention: #c47a13;
+      --attention-soft: #fdf4e4;
+      --attention-ink: #8a5108;
+      --blocked: #6a52c8;
+      --blocked-soft: #f2eefc;
+      --blocked-ink: #4e37a8;
+      --exception: #cf3d2e;
+      --exception-soft: #fdeeed;
+      --exception-ink: #9d2419;
+      --progress: #1b8c6b;
+      --progress-soft: #e7f6f1;
+      --progress-ink: #11664d;
+    }
+
+    [data-theme="studio"] {
+      color-scheme: light;
+      --canvas: #eff1f5;
+      --background: #ffffff;
+      --foreground: #191e2b;
+      --muted-foreground: #586276;
+      --brand: #384dba;
+      --on-brand: #ffffff;
+      --sidebar: #ffffff;
+      --gradient: linear-gradient(168deg, #ffffff 15%, #f7f9ff 68%, #e9edfb);
+      --lift: 0 2px 4px rgba(25, 36, 63, 0.04);
+      --lift-lg: 0 18px 48px rgba(17, 24, 48, 0.14);
+      --border: color-mix(in srgb, var(--foreground) 13%, var(--background));
+      --border-strong: color-mix(in srgb, var(--foreground) 22%, var(--background));
+      --muted: color-mix(in srgb, var(--foreground) 4.5%, var(--background));
+      --accent: color-mix(in srgb, var(--brand) 10%, var(--background));
+      --tint: color-mix(in srgb, var(--brand) 85%, var(--foreground));
+      --surface-elevated: #ffffff;
+      --code-bg: #f4f6fa;
+      --bar-before: #cbd2e1;
+      --scrim: rgba(16, 22, 38, 0.36);
+    }
+
+    [data-theme="midnight"] {
+      color-scheme: dark;
+      --canvas: #0e1018;
+      --background: #1b1e2c;
+      --foreground: #f0f2fe;
+      --muted-foreground: #b0b6cb;
+      --brand: #b2a0ff;
+      --on-brand: #1f1541;
+      --sidebar: #151726;
+      --corner: 12px;
+      --gradient: linear-gradient(162deg, #24213b, #141524 62%);
+      --lift: 0 6px 12px rgba(8, 9, 18, 0.28);
+      --lift-lg: 0 20px 56px rgba(4, 5, 12, 0.65);
+      --border: color-mix(in srgb, var(--foreground) 14%, var(--background));
+      --border-strong: color-mix(in srgb, var(--foreground) 24%, var(--background));
+      --muted: color-mix(in srgb, var(--foreground) 6%, var(--background));
+      --accent: color-mix(in srgb, var(--brand) 14%, var(--background));
+      --tint: color-mix(in srgb, var(--brand) 90%, var(--foreground));
+      --surface-elevated: #212536;
+      --code-bg: #131623;
+      --bar-before: #3b425c;
+      --scrim: rgba(5, 6, 12, 0.65);
+
+      --attention: #ffbc60;
+      --attention-ink: #ffce86;
+      --attention-soft: color-mix(in srgb, var(--attention) 13%, var(--background));
+      --blocked: #c5a9ff;
+      --blocked-ink: #dac6ff;
+      --blocked-soft: color-mix(in srgb, var(--blocked) 13%, var(--background));
+      --exception: #ff787f;
+      --exception-ink: #ffaba5;
+      --exception-soft: color-mix(in srgb, var(--exception) 13%, var(--background));
+      --progress: #4ddbb3;
+      --progress-ink: #78edc5;
+      --progress-soft: color-mix(in srgb, var(--progress) 13%, var(--background));
+    }
+
+    *, *::before, *::after { box-sizing: border-box; }
+    html {
+      -webkit-font-smoothing: antialiased;
+      -moz-osx-font-smoothing: grayscale;
+      text-rendering: optimizeLegibility;
+      scroll-behavior: smooth;
+    }
+    body {
+      margin: 0;
+      font-family: var(--sans);
+      font-size: 14px;
+      line-height: 1.48;
+      font-feature-settings: "ss01", "cv11";
+      background: var(--canvas);
+      color: var(--foreground);
+      overflow-x: hidden;
+    }
+    .tabular { font-variant-numeric: tabular-nums; }
+    .mono { font-family: var(--mono); }
+    .inline-code {
+      font-family: var(--mono);
+      font-size: 0.88em;
+      padding: 1px 5px;
+      border-radius: 4px;
+      background: var(--code-bg);
+      border: 1px solid var(--border);
+      color: var(--foreground);
+    }
+    button, input, select, textarea { font: inherit; color: inherit; }
+    button { cursor: pointer; }
+    button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible, a:focus-visible {
+      outline: 2px solid var(--brand);
+      outline-offset: 2px;
+    }
+
+    /* =====================================================================
+       Coord Shell + Reader Focus Mode
+       ===================================================================== */
+    .coord-shell {
+      min-height: 100dvh;
+      display: grid;
+      grid-template-columns: 200px minmax(0, 1fr);
+      background: var(--canvas);
+    }
+    body.reader-mode .coord-shell {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    body.reader-mode .coord-sidebar { display: none; }
+
+    .coord-sidebar {
+      position: sticky;
+      top: 0;
+      height: 100dvh;
+      display: flex;
+      flex-direction: column;
+      background: var(--gradient);
+      border-right: 1px solid var(--border);
+      overflow-y: auto;
+      z-index: 20;
+    }
+    .sidebar-brand {
+      height: 60px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 18px;
+      flex-shrink: 0;
+    }
+    .wordmark {
+      display: inline-flex;
+      align-items: center;
+      gap: 9px;
+      font-size: 17px;
+      font-weight: 650;
+      letter-spacing: -0.02em;
+    }
+    .project-pill {
+      margin: 0 12px 10px;
+      padding: 7px 10px;
+      border-radius: var(--radius);
+      border: 1px solid var(--border);
+      background: var(--background);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 12.5px;
+      font-weight: 600;
+    }
+    .project-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 99px;
+      background: var(--progress);
+      flex-shrink: 0;
+    }
+    .coord-nav {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      padding: 4px 10px 10px;
+    }
+    .nav-item {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 7px 10px;
+      border: 0;
+      border-radius: var(--radius);
+      background: transparent;
+      color: var(--muted-foreground);
+      font-size: 13px;
+      font-weight: 500;
+      text-align: left;
+      transition: background 120ms ease, color 120ms ease;
+    }
+    .nav-item:hover { background: var(--muted); color: var(--foreground); }
+    .nav-item[aria-current="page"] {
+      background: var(--accent);
+      color: var(--tint);
+      font-weight: 600;
+    }
+    .nav-item svg { width: 16px; height: 16px; flex-shrink: 0; }
+    .nav-count {
+      margin-left: auto;
+      font-size: 11.5px;
+      font-variant-numeric: tabular-nums;
+      color: var(--muted-foreground);
+    }
+    .nav-item[aria-current="page"] .nav-count {
+      background: var(--brand);
+      color: var(--on-brand);
+      border-radius: 99px;
+      padding: 1px 6px;
+      font-size: 11px;
+      font-weight: 600;
+    }
+    .sidebar-footer {
+      margin-top: auto;
+      padding: 12px 14px 16px;
+      border-top: 1px solid var(--border);
+      font-size: 12px;
+      color: var(--muted-foreground);
+    }
+    .coord-live {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 8px;
+    }
+    .pulse-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 99px;
+      background: var(--progress);
+      box-shadow: 0 0 0 3px var(--progress-soft);
+      flex-shrink: 0;
+    }
+    .coord-live strong { display: block; color: var(--foreground); font-size: 12px; font-weight: 600; }
+
+    /* =====================================================================
+       Main Column + Sticky Header
+       ===================================================================== */
+    .coord-main {
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+    }
+    .coord-top {
+      position: sticky;
+      top: 0;
+      z-index: 25;
+      min-height: 54px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 8px 24px;
+      background: var(--background);
+      border-bottom: 1px solid var(--border);
+    }
+    .top-left {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+    .top-title { font-size: 14px; font-weight: 650; white-space: nowrap; }
+    .top-crumb {
+      font-size: 12px;
+      color: var(--muted-foreground);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .breadcrumb-back {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 4px 8px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--muted);
+      color: var(--foreground);
+      font-size: 12px;
+      font-weight: 600;
+      white-space: nowrap;
+    }
+    .breadcrumb-back:hover { background: var(--accent); color: var(--tint); border-color: color-mix(in srgb, var(--brand) 30%, transparent); }
+    .top-actions {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      flex-shrink: 0;
+    }
+    .checked-time { font-size: 12px; color: var(--muted-foreground); margin-right: 2px; }
+
+    /* Buttons & Badges */
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      height: 31px;
+      padding: 0 11px;
+      border-radius: var(--radius);
+      border: 1px solid var(--border);
+      background: var(--background);
+      color: var(--foreground);
+      font-size: 12px;
+      font-weight: 550;
+      white-space: nowrap;
+      transition: background 120ms ease, border-color 120ms ease, transform 80ms ease;
+    }
+    .btn:hover { background: var(--muted); border-color: var(--border-strong); }
+    .btn:active { transform: translateY(0.5px); }
+    .btn svg { width: 14px; height: 14px; flex-shrink: 0; }
+    .btn-primary {
+      background: var(--brand);
+      border-color: var(--brand);
+      color: var(--on-brand);
+    }
+    .btn-primary:hover { background: color-mix(in srgb, var(--brand) 90%, var(--on-brand)); }
+    .btn-active-toggle {
+      background: var(--accent);
+      border-color: color-mix(in srgb, var(--brand) 38%, transparent);
+      color: var(--tint);
+    }
+    .btn-progress {
+      background: var(--progress-soft);
+      border-color: color-mix(in srgb, var(--progress) 38%, transparent);
+      color: var(--progress-ink);
+    }
+    .btn-progress:hover { background: color-mix(in srgb, var(--progress) 22%, var(--background)); }
+    .btn-attention {
+      background: var(--attention-soft);
+      border-color: color-mix(in srgb, var(--attention) 38%, transparent);
+      color: var(--attention-ink);
+    }
+    .btn-ghost { background: transparent; border-color: transparent; color: var(--muted-foreground); }
+    .btn-ghost:hover { background: var(--muted); color: var(--foreground); border-color: transparent; }
+    .btn-sm { height: 27px; padding: 0 9px; font-size: 11.5px; border-radius: 6px; }
+    .btn-icon { width: 31px; padding: 0; }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 7px;
+      border-radius: 5px;
+      border: 1px solid transparent;
+      font-size: 11px;
+      font-weight: 600;
+      line-height: 1.35;
+      white-space: nowrap;
+    }
+    .b-neutral { background: var(--muted); border-color: var(--border); color: var(--muted-foreground); }
+    .b-brand { background: var(--accent); border-color: color-mix(in srgb, var(--brand) 28%, transparent); color: var(--tint); }
+    .b-attention { background: var(--attention-soft); border-color: color-mix(in srgb, var(--attention) 34%, transparent); color: var(--attention-ink); }
+    .b-blocked { background: var(--blocked-soft); border-color: color-mix(in srgb, var(--blocked) 34%, transparent); color: var(--blocked-ink); }
+    .b-exception { background: var(--exception-soft); border-color: color-mix(in srgb, var(--exception) 34%, transparent); color: var(--exception-ink); }
+    .b-progress { background: var(--progress-soft); border-color: color-mix(in srgb, var(--progress) 34%, transparent); color: var(--progress-ink); }
+
+    .study-id {
+      font-family: var(--mono);
+      font-size: 11.5px;
+      font-weight: 650;
+      padding: 2px 6px;
+      border-radius: 5px;
+      background: var(--muted);
+      border: 1px solid var(--border);
+      color: var(--foreground);
+      letter-spacing: 0.01em;
+      white-space: nowrap;
+    }
+    .ref-pill {
+      font-family: var(--mono);
+      font-size: 11px;
+      padding: 2px 6px;
+      border-radius: 4px;
+      background: var(--muted);
+      border: 1px solid var(--border);
+      color: var(--muted-foreground);
+      white-space: nowrap;
+    }
+
+    /* =====================================================================
+       VIEW 1: STUDIES INDEX PAGE
+       ===================================================================== */
+    .coord-page {
+      width: 100%;
+      max-width: 1320px;
+      margin: 0 auto;
+      padding: 20px 24px 40px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+    .page-head h1 {
+      margin: 0;
+      font-size: 22px;
+      font-weight: 650;
+      letter-spacing: -0.025em;
+      line-height: 1.2;
+    }
+    .page-head p { margin: 4px 0 0; font-size: 13px; color: var(--muted-foreground); }
+
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 12px;
+    }
+    .kpi-card {
+      background: var(--background);
+      border: 1px solid var(--border);
+      border-radius: var(--corner);
+      box-shadow: var(--lift);
+      padding: 14px 16px;
+      text-align: left;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      transition: border-color 140ms ease, transform 120ms ease;
+    }
+    .kpi-card:hover { border-color: var(--border-strong); transform: translateY(-1px); }
+    .kpi-card[aria-pressed="true"] {
+      border-color: var(--brand);
+      box-shadow: 0 0 0 2px color-mix(in srgb, var(--brand) 24%, transparent);
+    }
+    .kpi-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 12px;
+      font-weight: 550;
+      color: var(--muted-foreground);
+    }
+    .kpi-dot { width: 8px; height: 8px; border-radius: 99px; flex-shrink: 0; }
+    .kpi-val { font-size: 26px; font-weight: 650; letter-spacing: -0.03em; line-height: 1.1; font-variant-numeric: tabular-nums; }
+    .kpi-sub { font-size: 11.5px; color: var(--muted-foreground); }
+
+    .panel {
+      background: var(--background);
+      border: 1px solid var(--border);
+      border-radius: var(--corner);
+      box-shadow: var(--lift);
+      overflow: hidden;
+    }
+    .toolbar {
+      padding: 14px 16px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .toolbar-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .kind-tabs {
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      padding: 3px;
+      border-radius: 10px;
+      background: var(--muted);
+    }
+    .kind-tab {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 11px;
+      border: 0;
+      border-radius: 7px;
+      background: transparent;
+      color: var(--muted-foreground);
+      font-size: 12.5px;
+      font-weight: 550;
+      white-space: nowrap;
+    }
+    .kind-tab:hover { color: var(--foreground); }
+    .kind-tab[aria-selected="true"] {
+      background: var(--background);
+      color: var(--foreground);
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+    }
+    .kind-tab .count { font-size: 11px; color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
+
+    .search-group { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 220px; max-width: 440px; }
+    .search-box { position: relative; flex: 1; min-width: 0; }
+    .search-box svg { position: absolute; left: 10px; top: 50%; transform: translateY(-50%); width: 14px; height: 14px; color: var(--muted-foreground); pointer-events: none; }
+    .input, .select {
+      width: 100%;
+      height: 32px;
+      padding: 0 10px;
+      border-radius: var(--radius);
+      border: 1px solid var(--border);
+      background: var(--background);
+      font-size: 12.5px;
+    }
+    .search-box .input { padding-left: 31px; }
+    .select { width: auto; min-width: 128px; padding-right: 22px; }
+
+    .domain-chips { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 4px 9px;
+      border-radius: 99px;
+      border: 1px solid var(--border);
+      background: transparent;
+      color: var(--muted-foreground);
+      font-size: 11.5px;
+      font-weight: 500;
+    }
+    .chip:hover { background: var(--muted); color: var(--foreground); }
+    .chip[aria-pressed="true"] { background: var(--foreground); border-color: var(--foreground); color: var(--background); }
+
+    .study-list { display: flex; flex-direction: column; }
+    .study-row {
+      width: 100%;
+      border: 0;
+      border-bottom: 1px solid var(--border);
+      background: transparent;
+      padding: 16px 18px;
+      text-align: left;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      transition: background 120ms ease;
+    }
+    .study-row:last-child { border-bottom: 0; }
+    .study-row:hover { background: var(--muted); }
+    .row-top { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+    .row-time { margin-left: auto; font-size: 11.5px; color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
+    .row-title { margin: 0; font-size: 15px; font-weight: 650; letter-spacing: -0.01em; color: var(--foreground); }
+    .row-summary { margin: 0; font-size: 13px; color: var(--muted-foreground); }
+    .row-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding-top: 2px; }
+    .progress-cluster { display: inline-flex; align-items: center; gap: 9px; flex-wrap: wrap; }
+    .meter-track { width: 84px; height: 6px; border-radius: 99px; background: var(--muted); border: 1px solid var(--border); overflow: hidden; flex-shrink: 0; }
+    .meter-fill { height: 100%; border-radius: 99px; background: var(--progress); transition: width 220ms var(--ease-out-quint); }
+    .meter-fill.has-crit { background: var(--attention); }
+    .meter-text { font-size: 11.5px; font-weight: 550; color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
+    .ref-cluster { display: inline-flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+    .open-cta {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--tint);
+      margin-left: 6px;
+    }
+
+    /* =====================================================================
+       VIEW 2: DEDICATED FULL-WIDTH STANDALONE STUDY PAGE
+       ===================================================================== */
+    .standalone-shell {
+      width: 100%;
+      max-width: 1220px;
+      margin: 0 auto;
+      padding: 20px 28px 32px;
+      display: grid;
+      grid-template-columns: 224px minmax(0, 1fr);
+      gap: 24px;
+      align-items: start;
+    }
+    body.reader-mode .standalone-shell {
+      max-width: 1160px;
+      padding-top: 26px;
+    }
+
+    /* Left Sticky TOC + Passport */
+    .toc-rail {
+      position: sticky;
+      top: 72px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .toc-card {
+      background: var(--background);
+      border: 1px solid var(--border);
+      border-radius: var(--corner);
+      box-shadow: var(--lift);
+      padding: 13px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .toc-heading {
+      font-size: 10.5px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--muted-foreground);
+      margin: 0 0 6px;
+    }
+    .toc-link {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding: 6px 8px;
+      border-radius: 6px;
+      border: 0;
+      background: transparent;
+      color: var(--muted-foreground);
+      font-size: 12px;
+      font-weight: 500;
+      text-align: left;
+      text-decoration: none;
+      transition: background 110ms ease, color 110ms ease;
+    }
+    .toc-link:hover { background: var(--muted); color: var(--foreground); }
+    .toc-link.is-active {
+      background: var(--accent);
+      color: var(--tint);
+      font-weight: 600;
+    }
+    .toc-num { font-size: 10.5px; opacity: 0.65; font-variant-numeric: tabular-nums; }
+
+    .passport-dl {
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+      margin: 0;
+      font-size: 11.5px;
+    }
+    .passport-dl dt {
+      font-size: 10px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--muted-foreground);
+      margin-bottom: 2px;
+    }
+    .passport-dl dd { margin: 0; color: var(--foreground); overflow-wrap: anywhere; }
+
+    /* Mobile Horizontal TOC */
+    .mobile-toc {
+      display: none;
+      gap: 6px;
+      overflow-x: auto;
+      padding-bottom: 2px;
+      -webkit-overflow-scrolling: touch;
+    }
+    .mobile-toc a {
+      flex-shrink: 0;
+      padding: 5px 10px;
+      border-radius: 99px;
+      border: 1px solid var(--border);
+      background: var(--background);
+      color: var(--muted-foreground);
+      font-size: 11.5px;
+      font-weight: 550;
+      text-decoration: none;
+    }
+
+    /* Main Document Canvas */
+    .doc-canvas {
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+    }
+
+    .doc-hero {
+      background: var(--background);
+      border: 1px solid var(--border);
+      border-radius: var(--corner);
+      box-shadow: var(--lift);
+      padding: 22px 24px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .doc-hero-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .doc-hero h1 {
+      margin: 0;
+      font-size: 24px;
+      font-weight: 680;
+      letter-spacing: -0.025em;
+      line-height: 1.22;
+    }
+    .doc-ask {
+      margin: 0;
+      font-size: 12.5px;
+      color: var(--muted-foreground);
+      padding-left: 11px;
+      border-left: 2.5px solid var(--border-strong);
+    }
+    .doc-ask strong { color: var(--foreground); font-weight: 600; }
+
+    .tldr-grid {
+      display: grid;
+      grid-template-columns: 1.15fr 1fr;
+      gap: 12px;
+    }
+    .tldr-box {
+      padding: 13px 15px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--muted);
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+    .tldr-box.is-rec {
+      background: var(--accent);
+      border-color: color-mix(in srgb, var(--brand) 32%, transparent);
+    }
+    .tldr-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 10.5px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--muted-foreground);
+    }
+    .tldr-box.is-rec .tldr-head { color: var(--tint); }
+    .cap-pill {
+      font-family: var(--mono);
+      font-size: 10px;
+      font-weight: 600;
+      text-transform: none;
+      letter-spacing: 0;
+      color: var(--progress-ink);
+      background: var(--progress-soft);
+      padding: 1px 6px;
+      border-radius: 4px;
+    }
+    .tldr-box p { margin: 0; font-size: 13px; line-height: 1.5; }
+
+    /* =====================================================================
+       GENUI BLOCK PRIMITIVES (coord.study_visual.v1)
+       ===================================================================== */
+    .genui-section {
+      scroll-margin-top: 72px;
+      background: var(--background);
+      border: 1px solid var(--border);
+      border-radius: var(--corner);
+      box-shadow: var(--lift);
+      padding: 18px 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .genui-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .genui-title {
+      margin: 0;
+      font-size: 15px;
+      font-weight: 650;
+      letter-spacing: -0.01em;
+    }
+    .genui-tag {
+      font-family: var(--mono);
+      font-size: 10.5px;
+      font-weight: 600;
+      padding: 2px 7px;
+      border-radius: 5px;
+      background: var(--muted);
+      border: 1px solid var(--border);
+      color: var(--muted-foreground);
+    }
+
+    /* 1. MetricStrip */
+    .ex-metric-strip {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 10px;
+    }
+    .ex-metric-tile {
+      padding: 12px 14px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--muted);
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+    .ex-metric-tile.tone-good { background: var(--progress-soft); border-color: color-mix(in srgb, var(--progress) 32%, transparent); }
+    .ex-metric-tile.tone-warn { background: var(--attention-soft); border-color: color-mix(in srgb, var(--attention) 34%, transparent); }
+    .ex-metric-tile.tone-risk { background: var(--exception-soft); border-color: color-mix(in srgb, var(--exception) 34%, transparent); }
+    .ex-metric-tile.tone-info { background: var(--accent); border-color: color-mix(in srgb, var(--brand) 30%, transparent); }
+    .ex-metric-label { font-size: 11px; font-weight: 600; color: var(--muted-foreground); }
+    .ex-metric-value { font-size: 20px; font-weight: 700; letter-spacing: -0.025em; font-variant-numeric: tabular-nums; line-height: 1.15; }
+    .ex-metric-tile.tone-good .ex-metric-value { color: var(--progress-ink); }
+    .ex-metric-tile.tone-warn .ex-metric-value { color: var(--attention-ink); }
+    .ex-metric-tile.tone-risk .ex-metric-value { color: var(--exception-ink); }
+    .ex-metric-tile.tone-info .ex-metric-value { color: var(--tint); }
+    .ex-metric-note { font-size: 11px; color: var(--muted-foreground); }
+
+    /* 2. ArchitectureDiagram (Interactive SVG + Inspector) */
+    .arch-svg-wrap {
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      background: var(--code-bg);
+      padding: 14px;
+      overflow-x: auto;
+    }
+    .arch-node { cursor: pointer; }
+    .arch-node rect { transition: stroke 120ms ease, stroke-width 120ms ease, filter 120ms ease; }
+    .arch-node:hover rect { filter: brightness(0.98); }
+    .arch-inspector {
+      border: 1px solid color-mix(in srgb, var(--brand) 32%, var(--border));
+      background: var(--accent);
+      border-radius: 10px;
+      padding: 13px 15px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .arch-inspector-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .arch-inspector-title { font-size: 13.5px; font-weight: 650; color: var(--foreground); }
+    .arch-facts {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 8px 14px;
+      font-size: 12px;
+    }
+    .arch-fact-k { font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted-foreground); margin-bottom: 2px; }
+    .arch-fact-v { color: var(--foreground); overflow-wrap: anywhere; }
+
+    /* 3. BenchmarkCompare (Horizontal Visual Before/After Bars) */
+    .bench-list { display: flex; flex-direction: column; gap: 14px; }
+    .bench-item {
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px 14px;
+      background: var(--surface-elevated);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .bench-row-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .bench-name { font-size: 13px; font-weight: 650; }
+    .bench-bars { display: flex; flex-direction: column; gap: 6px; }
+    .bench-bar-row {
+      display: grid;
+      grid-template-columns: 54px minmax(0, 1fr) 82px;
+      align-items: center;
+      gap: 10px;
+      font-size: 11.5px;
+    }
+    .bench-bar-tag { color: var(--muted-foreground); font-weight: 600; font-size: 11px; }
+    .bench-track {
+      height: 11px;
+      border-radius: 99px;
+      background: var(--muted);
+      overflow: hidden;
+    }
+    .bench-fill-before {
+      height: 100%;
+      border-radius: 99px;
+      background: var(--bar-before);
+    }
+    .bench-fill-after {
+      height: 100%;
+      border-radius: 99px;
+      background: var(--progress);
+    }
+    .bench-val { text-align: right; font-variant-numeric: tabular-nums; font-weight: 600; }
+
+    /* 4. OptionMatrix */
+    .option-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 12px;
+    }
+    .opt-card {
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 14px 16px;
+      background: var(--background);
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .opt-card.is-rec {
+      border-color: var(--brand);
+      background: color-mix(in srgb, var(--brand) 4%, var(--background));
+      box-shadow: 0 0 0 1px color-mix(in srgb, var(--brand) 22%, transparent);
+    }
+    .opt-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+    .opt-title { margin: 0; font-size: 14px; font-weight: 650; }
+    .opt-sub { margin: 2px 0 0; font-size: 12px; color: var(--muted-foreground); }
+    .opt-scores { display: flex; flex-direction: column; gap: 6px; padding-top: 6px; border-top: 1px solid var(--border); }
+    .opt-score-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; }
+    .opt-score-k { color: var(--muted-foreground); }
+    .opt-procon { display: flex; flex-direction: column; gap: 4px; padding-top: 6px; border-top: 1px solid var(--border); font-size: 12px; }
+    .opt-pro { color: var(--progress-ink); }
+    .opt-con { color: var(--attention-ink); }
+
+    /* 5. PhaseRoadmap */
+    .roadmap-list { display: flex; flex-direction: column; gap: 10px; }
+    .phase-card {
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 13px 15px;
+      background: var(--surface-elevated);
+      display: grid;
+      grid-template-columns: 36px minmax(0, 1fr);
+      gap: 12px;
+      align-items: start;
+    }
+    .phase-num {
+      width: 34px;
+      height: 34px;
+      border-radius: 9px;
+      background: var(--accent);
+      color: var(--tint);
+      font-weight: 700;
+      font-size: 13px;
+      display: grid;
+      place-items: center;
+      font-variant-numeric: tabular-nums;
+      border: 1px solid color-mix(in srgb, var(--brand) 28%, transparent);
+    }
+    .phase-body { min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+    .phase-head { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+    .phase-title { margin: 0; font-size: 13.5px; font-weight: 650; }
+    .phase-desc { margin: 0; font-size: 12.5px; color: var(--muted-foreground); }
+    .phase-meta { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+
+    /* 6. FindingCards */
+    .findings-toolbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .finding-list { display: flex; flex-direction: column; gap: 10px; }
+    .finding-card {
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 13px 15px;
+      background: var(--surface-elevated);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .finding-head { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+    .finding-title { margin: 0; font-size: 13.5px; font-weight: 650; }
+    .finding-dl {
+      display: grid;
+      grid-template-columns: 72px minmax(0, 1fr);
+      gap: 4px 10px;
+      margin: 0;
+      font-size: 12.5px;
+    }
+    .finding-dl dt { color: var(--muted-foreground); font-weight: 600; }
+    .finding-dl dd { margin: 0; color: var(--foreground); overflow-wrap: anywhere; }
+    .finding-actions {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+      padding-top: 8px;
+      border-top: 1px solid var(--border);
+    }
+
+    /* 7. RiskList */
+    .risk-list { display: flex; flex-direction: column; gap: 8px; }
+    .risk-row {
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      padding: 11px 13px;
+      background: var(--muted);
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+    .risk-top { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+    .risk-title { font-size: 13px; font-weight: 650; }
+    .risk-mit { margin: 0; font-size: 12px; color: var(--muted-foreground); }
+
+    /* 8. EvidenceDrawer (Collapsed by Default) */
+    .evidence-drawer {
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      background: var(--background);
+      overflow: hidden;
+    }
+    .evidence-drawer summary {
+      padding: 12px 15px;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      font-size: 13px;
+      font-weight: 600;
+      background: var(--muted);
+      list-style: none;
+    }
+    .evidence-drawer summary::-webkit-details-marker { display: none; }
+    .evidence-inner {
+      padding: 14px 15px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      border-top: 1px solid var(--border);
+    }
+    .evidence-pre {
+      margin: 0;
+      padding: 11px 13px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--code-bg);
+      font-family: var(--mono);
+      font-size: 11.5px;
+      line-height: 1.5;
+      overflow-x: auto;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+
+    /* Pinned Bottom Owner Decision Bar (Standalone Page — sticky so it pins on scroll AND never covers content in full-page view) */
+    .pinned-decision {
+      position: sticky;
+      bottom: 0;
+      z-index: 30;
+      background: color-mix(in srgb, var(--surface-elevated) 96%, transparent);
+      backdrop-filter: blur(10px);
+      border-top: 1px solid var(--border);
+      padding: 11px 28px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .decision-meta { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12px; color: var(--muted-foreground); }
+    .decision-btns { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+
+    /* =====================================================================
+       Modals (Commission Modal + Standalone HTML Document Preview)
+       ===================================================================== */
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: var(--scrim);
+      z-index: 60;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+    }
+    .modal-backdrop.open { display: flex; }
+    .modal {
+      width: min(560px, 100%);
+      max-height: 90dvh;
+      overflow-y: auto;
+      background: var(--background);
+      border: 1px solid var(--border);
+      border-radius: var(--corner);
+      box-shadow: var(--lift-lg);
+      display: flex;
+      flex-direction: column;
+    }
+    .modal.is-wide { width: min(920px, 96vw); }
+    .modal-head {
+      padding: 14px 18px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .modal-head h2 { margin: 0; font-size: 15.5px; font-weight: 650; }
+    .modal-body { padding: 16px 18px; display: flex; flex-direction: column; gap: 13px; }
+    .field { display: flex; flex-direction: column; gap: 5px; }
+    .field label { font-size: 12px; font-weight: 600; }
+    .field textarea {
+      width: 100%;
+      min-height: 76px;
+      padding: 8px 10px;
+      border-radius: var(--radius);
+      border: 1px solid var(--border);
+      background: var(--background);
+      font-size: 12.5px;
+      resize: vertical;
+    }
+    .cli-preview {
+      padding: 10px 12px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--code-bg);
+      font-family: var(--mono);
+      font-size: 11px;
+      line-height: 1.5;
+      color: var(--muted-foreground);
+      word-break: break-all;
+    }
+
+    .toast {
+      position: fixed;
+      bottom: 72px;
+      left: 50%;
+      transform: translateX(-50%) translateY(14px);
+      background: var(--foreground);
+      color: var(--background);
+      padding: 9px 15px;
+      border-radius: 99px;
+      font-size: 12.5px;
+      font-weight: 550;
+      box-shadow: var(--lift-lg);
+      z-index: 80;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 180ms ease, transform 180ms var(--ease-out-quint);
+      max-width: 92vw;
+      text-align: center;
+    }
+    .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+
+    .mobile-nav { display: none; }
+
+    /* =====================================================================
+       Responsive Rules (Zero Horizontal Overflow at 390x844)
+       ===================================================================== */
+    @media (max-width: 1080px) {
+      .standalone-shell { grid-template-columns: minmax(0, 1fr); padding: 16px 20px 104px; gap: 14px; }
+      .toc-rail { display: none; }
+      .mobile-toc { display: flex; }
+    }
+    @media (max-width: 960px) {
+      .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .tldr-grid, .option-grid { grid-template-columns: 1fr; }
+      .ex-metric-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .arch-facts { grid-template-columns: 1fr; }
+    }
+    @media (max-width: 767px) {
+      .coord-shell { display: block; }
+      .coord-sidebar { display: none; }
+      .coord-top { padding: 8px 12px; gap: 6px; }
+      .top-crumb, .checked-time, .hide-sm, .hide-sm-btn { display: none; }
+      .coord-page { padding: 14px 12px 86px; gap: 12px; }
+      .standalone-shell { padding: 12px 12px 24px; gap: 12px; }
+      .doc-hero { padding: 15px 14px; }
+      .doc-hero h1 { font-size: 19px; }
+      .genui-section { padding: 14px 13px; }
+      .kpi-grid { gap: 8px; }
+      .kpi-card { padding: 11px 12px; }
+      .kpi-val { font-size: 22px; }
+      .toolbar { padding: 12px; }
+      .kind-tabs { width: 100%; justify-content: space-between; }
+      .kind-tab { padding: 5px 6px; font-size: 11.5px; gap: 4px; flex: 1; justify-content: center; }
+      .hide-xs { display: none; }
+      .search-group { min-width: 100%; max-width: 100%; }
+      .finding-dl { grid-template-columns: 1fr; gap: 2px; }
+      .bench-bar-row { grid-template-columns: 46px minmax(0, 1fr) 68px; gap: 7px; }
+      .pinned-decision {
+        position: fixed;
+        left: 0;
+        right: 0;
+        bottom: 56px;
+        padding: 9px 12px;
+        gap: 8px;
+      }
+      .standalone-shell { padding-bottom: 132px; }
+      .decision-meta { display: none; }
+      .decision-btns { width: 100%; justify-content: space-between; }
+      .decision-btns .btn { flex: 1; padding: 0 8px; font-size: 11.5px; }
+      .mobile-nav {
+        position: fixed;
+        inset: auto 0 0 0;
+        z-index: 35;
+        display: flex;
+        background: var(--background);
+        border-top: 1px solid var(--border);
+        padding: 4px 6px max(6px, env(safe-area-inset-bottom));
+      }
+      .mobile-nav button {
+        flex: 1;
+        min-height: 46px;
+        border: 0;
+        background: transparent;
+        color: var(--muted-foreground);
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 3px;
+        font-size: 10.5px;
+        font-weight: 550;
+        border-radius: 8px;
+      }
+      .mobile-nav button[aria-current="page"] { background: var(--accent); color: var(--tint); }
+      .mobile-nav svg { width: 17px; height: 17px; }
+      .toast { bottom: 118px; }
+    }
+
+    @media print {
+      .coord-sidebar, .coord-top, .toc-rail, .mobile-toc, .pinned-decision, .mobile-nav, .finding-actions { display: none !important; }
+      .coord-shell, .standalone-shell { display: block !important; max-width: 100% !important; padding: 0 !important; background: #fff !important; }
+      .doc-hero, .genui-section { box-shadow: none !important; break-inside: avoid; margin-bottom: 14px; }
+    }
+  </style>
+</head>
+<body>
+  <div class="coord-shell">
+    <!-- ==================== LEFT SIDEBAR ==================== -->
+    <aside class="coord-sidebar" aria-label="Workspace sidebar">
+      <div class="sidebar-brand">
+        <div class="wordmark">
+          <svg width="26" height="22" viewBox="0 0 28 24" fill="none" stroke-width="2.4" aria-hidden="true">
+            <circle cx="10" cy="12" r="8" stroke="currentColor"></circle>
+            <circle cx="18" cy="12" r="8" stroke="var(--brand)"></circle>
+          </svg>
+          <span>Coord</span>
+        </div>
+        <button class="btn btn-icon" id="quickCommissionBtn" title="Commission new study" aria-label="Commission new study">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14"/></svg>
+        </button>
+      </div>
+
+      <div class="project-pill">
+        <span style="display:inline-flex;align-items:center;gap:7px;"><span class="project-dot"></span>RSH ERP</span>
+        <span class="mono" style="font-size:10.5px;color:var(--muted-foreground);">main</span>
+      </div>
+
+      <nav class="coord-nav" aria-label="Workspace">
+        <button class="nav-item" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/></svg>Overview</button>
+        <button class="nav-item" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M4 22h16a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2H8a2 2 0 0 0-2 2v16a2 2 0 0 1-2 2Zm0 0a2 2 0 0 1-2-2v-9c0-1.1.9-2 2-2h2"/></svg>Summary<span class="nav-count">1</span></button>
+        <button class="nav-item" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><path d="M12 17h.01"/></svg>Questions<span class="nav-count">3</span></button>
+        <button class="nav-item" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="m3 17 2 2 4-4M3 7l2 2 4-4M13 6h8M13 12h8M13 18h8"/></svg>Work<span class="nav-count">11</span></button>
+        <button class="nav-item" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M13 6h3a2 2 0 0 1 2 2v7M6 9v12"/></svg>Releases<span class="nav-count">4</span></button>
+        <button class="nav-item" id="navStudiesBtn" type="button" aria-current="page"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M12 21V7"/><path d="M3 18a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h5a4 4 0 0 1 4 4 4 4 0 0 1 4-4h5a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1h-6a3 3 0 0 0-3 3 3 3 0 0 0-3-3z"/></svg>Studies<span class="nav-count" id="sidebarReadyBadge">2</span></button>
+        <button class="nav-item" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/></svg>Files</button>
+        <button class="nav-item" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/></svg>Requests<span class="nav-count">2</span></button>
+        <button class="nav-item" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>Messages</button>
+        <button class="nav-item" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2"/></svg>Operations</button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="coord-live">
+          <span class="pulse-dot"></span>
+          <div><strong>Coordinator</strong><span>Watching · 3 workers</span></div>
+        </div>
+        <div>Private workspace</div>
+      </div>
+    </aside>
+
+    <!-- ==================== MAIN WORKSPACE ==================== -->
+    <main class="coord-main">
+      <header class="coord-top" id="topHeader"></header>
+      <div id="viewMount"></div>
+    </main>
+  </div>
+
+  <!-- Mobile Bottom Bar -->
+  <nav class="mobile-nav" aria-label="Mobile workspace navigation">
+    <button type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/></svg>Overview</button>
+    <button type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 22h16a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2H8a2 2 0 0 0-2 2v16a2 2 0 0 1-2 2Z"/></svg>Summary</button>
+    <button type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><path d="M12 17h.01"/></svg>Questions</button>
+    <button type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="m3 17 2 2 4-4M13 6h8M13 12h8M13 18h8"/></svg>Work</button>
+    <button type="button" id="mobileStudiesBtn" aria-current="page"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 21V7"/><path d="M3 18a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h5a4 4 0 0 1 4 4 4 4 0 0 1 4-4h5a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1h-6a3 3 0 0 0-3 3 3 3 0 0 0-3-3z"/></svg>Studies</button>
+  </nav>
+
+  <!-- ==================== COMMISSION MODAL ==================== -->
+  <div class="modal-backdrop" id="commissionModal" role="dialog" aria-modal="true" aria-labelledby="commissionTitle">
+    <div class="modal">
+      <div class="modal-head">
+        <h2 id="commissionTitle">Commission New Audit, Plan or Research</h2>
+        <button class="btn btn-icon btn-sm" id="closeModalBtn" type="button" aria-label="Close modal">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6 6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+      <form id="commissionForm" class="modal-body">
+        <div class="field">
+          <label>Quick templates (2-click assign to Main Coordinator)</label>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <button class="chip" type="button" data-preset="ci">CI Budget &amp; Cache Audit</button>
+            <button class="chip" type="button" data-preset="arch">Architecture Boundary Audit</button>
+            <button class="chip" type="button" data-preset="tooling">Tooling &amp; Lint Speed Audit</button>
+            <button class="chip" type="button" data-preset="db">DB Slow Query &amp; Index Audit</button>
+          </div>
+        </div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+          <div class="field">
+            <label for="fKind">Kind</label>
+            <select class="input" id="fKind" required>
+              <option value="audit">Audit (AUD-###)</option>
+              <option value="plan">Architecture Plan (PLN-###)</option>
+              <option value="research">Research Study (RES-###)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="fDomain">Domain</label>
+            <select class="input" id="fDomain" required>
+              <option value="ci">CI</option>
+              <option value="architecture">Architecture</option>
+              <option value="tooling">Tooling</option>
+              <option value="database">Database</option>
+              <option value="security">Security</option>
+              <option value="performance">Performance</option>
+              <option value="product">Product</option>
+              <option value="ux">UX</option>
+            </select>
+          </div>
+        </div>
+        <div class="field">
+          <label for="fTitle">Study title</label>
+          <input class="input" id="fTitle" required placeholder="e.g. GitHub Actions Runner Cost & Test Shard Audit" />
+        </div>
+        <div class="field">
+          <label for="fAsk">Owner ask &amp; scope</label>
+          <textarea id="fAsk" required placeholder="What should Main Coordinator investigate, and what constraints apply?"></textarea>
+        </div>
+        <div class="field">
+          <label>Coordinator dispatch + GenUI contract</label>
+          <div class="cli-preview" id="cliPreview"></div>
+        </div>
+        <div style="display:flex;justify-content:flex-end;gap:8px;padding-top:10px;border-top:1px solid var(--border);">
+          <button class="btn" type="button" id="cancelModalBtn">Cancel</button>
+          <button class="btn btn-primary" type="submit">Queue &amp; Assign to Main</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ==================== STANDALONE HTML EXPORT PREVIEW MODAL ==================== -->
+  <div class="modal-backdrop" id="htmlDocModal" role="dialog" aria-modal="true" aria-labelledby="htmlDocTitle">
+    <div class="modal is-wide">
+      <div class="modal-head">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <h2 id="htmlDocTitle">Standalone HTML Document</h2>
+          <span class="badge b-progress" id="htmlDocEndpoint">GET /api/studies/PLN-018/document</span>
+        </div>
+        <div style="display:flex;align-items:center;gap:6px;">
+          <button class="btn btn-sm" id="downloadHtmlBtn" type="button">Download .html</button>
+          <button class="btn btn-sm btn-primary" id="printHtmlBtn" type="button">Print / Save PDF</button>
+          <button class="btn btn-icon btn-sm" id="closeHtmlDocBtn" type="button" aria-label="Close">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6 6 18M6 6l12 12"/></svg>
+          </button>
+        </div>
+      </div>
+      <div class="modal-body">
+        <p style="margin:0;font-size:12.5px;color:var(--muted-foreground);">
+          Rendered deterministically by Coord from <code class="inline-code">coord.study_visual.v1</code> with strict CSP (<code class="inline-code">default-src 'none'; style-src 'unsafe-inline'</code>) and SHA-256 <code class="inline-code">ETag</code> — zero raw Markdown text walls.
+        </p>
+        <iframe id="htmlDocFrame" title="Standalone HTML document preview" sandbox="" style="width:100%;height:540px;border:1px solid var(--border);border-radius:10px;background:#fff;"></iframe>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <script>
+    // =========================================================================
+    // Domain Constants & Realistic Coord / RSH ERP Studies (coord.study_visual.v1)
+    // =========================================================================
+    const DOMAINS = [
+      { id: "all", label: "All domains" },
+      { id: "ci", label: "CI" },
+      { id: "architecture", label: "Architecture" },
+      { id: "tooling", label: "Tooling" },
+      { id: "database", label: "Database" },
+      { id: "security", label: "Security" },
+      { id: "performance", label: "Performance" },
+      { id: "product", label: "Product" },
+      { id: "ux", label: "UX" },
+    ];
+    const STATUS_META = {
+      queued:           { label: "Queued",           tone: "b-neutral" },
+      in_progress:      { label: "In progress",      tone: "b-blocked" },
+      ready_for_review: { label: "Ready for review", tone: "b-attention" },
+      accepted:         { label: "Accepted",         tone: "b-brand" },
+      in_execution:     { label: "In execution",     tone: "b-progress" },
+      completed:        { label: "Completed",        tone: "b-progress" },
+      superseded:       { label: "Superseded",       tone: "b-neutral" },
+      archived:         { label: "Archived",         tone: "b-neutral" },
+    };
+    const KIND_META = {
+      audit:    { label: "Audit",             prefix: "AUD" },
+      plan:     { label: "Architecture Plan", prefix: "PLN" },
+      research: { label: "Research",          prefix: "RES" },
+    };
+    const SEV_META = {
+      critical: { label: "Critical", tone: "b-exception", rank: 0 },
+      high:     { label: "High",     tone: "b-attention", rank: 1 },
+      medium:   { label: "Medium",   tone: "b-blocked",   rank: 2 },
+      low:      { label: "Low",      tone: "b-neutral",   rank: 3 },
+      info:     { label: "Info",     tone: "b-brand",     rank: 4 },
+    };
+    const FSTATUS_META = {
+      open:     { label: "Open",      tone: "b-attention" },
+      accepted: { label: "Accepted",  tone: "b-brand" },
+      tasked:   { label: "Tasked",    tone: "b-blocked" },
+      fixed:    { label: "Fixed",     tone: "b-progress" },
+      wontfix:  { label: "Won't fix", tone: "b-neutral" },
+    };
+
+    const studies = [
+      {
+        id: "PLN-018",
+        kind: "plan",
+        domain: "product",
+        status: "ready_for_review",
+        title: "Research, Audits & Architecture Plans Hub for Coord Owner Board",
+        executive_summary: "Introduces dedicated full-width Standalone Study pages powered by Coord's existing `@json-render/react` GenUI catalog (`coord.study_visual.v1`), SQLite single-writer storage (`0024_studies.sql`), and 3-layer anti-text-wall gates.",
+        recommendation: "Approve Option B (top-level `Studies` tab + Standalone Study Pages) and authorize Phase 1 (`0024_studies.sql` + `coord study` CLI).",
+        owner_request: "Design a clean system for keeping research, audits, and architecture plans with standalone readable HTML pages, Generative UI, and coordinator tools & skills.",
+        assigned_worker: "WARCH1 · pat-dev3",
+        reviewer: "main",
+        html_digest: "sha256:9f41e8c2…3b7d",
+        artifact_path: "reports/studies/PLN-018/ARCHITECTURE.md",
+        updated_label: "14m ago",
+        linked_tasks: ["W1668"],
+        linked_prs: [],
+        linked_issues: [],
+        linked_adrs: ["ADR-0158"],
+        linked_questions: ["T1220M.1"],
+        findings: [
+          {
+            code: "D1",
+            severity: "high",
+            title: "Dedicated `Studies` tab + Full-Width Standalone Page vs folding into `Files`",
+            evidence: "`Files` is a filesystem HTML/Image mockup gallery linked by `OwnerContext.files(W####)`; plans need a full-width standalone reading surface.",
+            proposed_fix: "Ship Option B: top-level `Studies` tab with `ready_for_review` badge and dedicated full-width Standalone Study Pages.",
+            status: "open",
+            linked_task_id: "",
+            linked_pr: null,
+            linked_question_ref: "T1220M.1",
+          },
+          {
+            code: "D2",
+            severity: "high",
+            title: "Single unified `@json-render/react` catalog (`coord.study_visual.v1`) — zero second visual engine",
+            evidence: "`mockup/src/questions/Visual.tsx` + `explainer.ts` already enforce CSP-safe Zod schemas with a Rust↔TS drift test (`oq_rich.rs:1230`).",
+            proposed_fix: "Extend the shared catalog with 4 Study primitives (`ArchitectureDiagram`, `BenchmarkCompare`, `PhaseRoadmap`, `FindingCards`).",
+            status: "accepted",
+            linked_task_id: "W1668",
+            linked_pr: null,
+            linked_question_ref: "",
+          },
+          {
+            code: "D3",
+            severity: "medium",
+            title: "3-layer digestibility enforcement guarantees zero Markdown text walls",
+            evidence: "Hard caps (`summary <= 280`, `rec <= 220`, `narrative <= 420`, `2..=12` GenUI blocks) mirror `MAX_UNSTRUCTURED_BODY_CHARS = 350` on `oq`.",
+            proposed_fix: "Enforce simultaneously in `studies.rs`, `coord-tool-guard.sh` (PreToolUse), and `skills/coord/audits.md`.",
+            status: "accepted",
+            linked_task_id: "W1668",
+            linked_pr: null,
+            linked_question_ref: "",
+          },
+        ],
+        visual: {
+          schema: "coord.study_visual.v1",
+          blocks: [
+            {
+              id: "metrics",
+              toc: "Key Metrics",
+              type: "MetricStrip",
+              title: "Architecture Budgets & Digestibility Guarantees",
+              items: [
+                { label: "GenUI Catalog", value: "10 + 4", note: "10 shared · 4 new primitives", tone: "info" },
+                { label: "MCP Surface", value: "2 tools", note: "coord_read + coord_write only", tone: "good" },
+                { label: "Text-Wall Cap", value: "280 / 220", note: "Summary / Rec max chars", tone: "warn" },
+                { label: "Scratch Noise", value: "0 files", note: "100% curated SQLite index", tone: "good" },
+              ],
+            },
+            {
+              id: "arch",
+              toc: "System Architecture",
+              type: "ArchitectureDiagram",
+              title: "Single-Writer Ownership & GenUI Document Flow",
+              defaultSelectedId: "studies_rs",
+              nodes: [
+                {
+                  id: "board_ui", x: 12, y: 18, w: 176, h: 66,
+                  badge: "CLIENT", label: "Owner Board UI", sublabel: "Standalone Page + @json-render",
+                  tone: "info",
+                  owner: "mockup/src/components/StudyPage.tsx",
+                  files: "StudyPage.tsx, visual/catalog.ts, board.tsx",
+                  invariant: "100% CSP-safe declarative rendering via shared @json-render/react catalog; zero eval or raw HTML injection.",
+                  deps: "Reads /api/studies/{id}; posts decisions & finding actions",
+                },
+                {
+                  id: "coord_mcp", x: 12, y: 112, w: 176, h: 66,
+                  badge: "AGENT", label: "Main Coordinator", sublabel: "2-Tool MCP + CLI + Hooks",
+                  tone: "blocked",
+                  owner: "src/mcp.rs + hooks/coord-tool-guard.sh",
+                  files: "src/mcp.rs, src/main.rs, skills/coord/audits.md",
+                  invariant: "Strictly 2 MCP tools (coord_read + coord_write). PreToolUse hook blocks >280 char summaries or missing visual_json.",
+                  deps: "Calls workflow:'study' -> crates/intake/src/execution/studies.rs",
+                },
+                {
+                  id: "studies_rs", x: 300, y: 54, w: 204, h: 88,
+                  badge: "SINGLE WRITER", label: "execution/studies.rs", sublabel: "Domain Validator + Transactions",
+                  tone: "brand",
+                  owner: "Execution Module (ownership.rs ratchet)",
+                  files: "crates/intake/src/execution/studies.rs, crates/domain/src/studies.rs",
+                  invariant: "Sole permitted SQL writer for studies & study_findings; validates coord.study_visual.v1 (<=48 KiB, 2..=12 blocks, depth <=5).",
+                  deps: "Writes coord.sqlite inside BEGIN IMMEDIATE; updates html_digest",
+                },
+                {
+                  id: "sqlite", x: 616, y: 18, w: 192, h: 66,
+                  badge: "STORAGE", label: "coord.sqlite (0024)", sublabel: "studies + study_findings",
+                  tone: "good",
+                  owner: "crates/intake/migrations/0024_studies.sql",
+                  files: "0024_studies.sql, crates/intake/tests/ownership.rs",
+                  invariant: "CHECK constraints pin summary <=280, rec <=220, valid JSON arrays/objects, and prefix IDs (AUD/PLN/RES).",
+                  deps: "Leaves 0023 free for parallel CI Journey migration",
+                },
+                {
+                  id: "html_doc", x: 616, y: 112, w: 192, h: 66,
+                  badge: "HTML EXPORT", label: "studies_html.rs", sublabel: "GET /api/studies/{id}/document",
+                  tone: "warn",
+                  owner: "src/owner/studies_html.rs",
+                  files: "src/owner/studies.rs, src/owner/studies_html.rs, src/http_server.rs",
+                  invariant: "Deterministic self-contained HTML renderer with Studio/Midnight CSS tokens, print stylesheet, strict CSP & ETag.",
+                  deps: "Reads validated coord.study_visual.v1 + live study_findings",
+                },
+              ],
+              edges: [
+                { from: "board_ui", to: "studies_rs", label: "REST API" },
+                { from: "coord_mcp", to: "studies_rs", label: "MCP study" },
+                { from: "studies_rs", to: "sqlite", label: "SQLite TX" },
+                { from: "studies_rs", to: "html_doc", label: "visual_json" },
+              ],
+            },
+            {
+              id: "options",
+              toc: "Design Trade-offs",
+              type: "OptionMatrix",
+              title: "Owner Board Placement & Reading Surface Decision",
+              options: [
+                {
+                  label: "Option A — Fold into Files → Library",
+                  subtitle: "Add tabs inside FeatureFiles gallery + right-hand drawer",
+                  recommended: false,
+                  badge: "Not recommended",
+                  scores: [
+                    { k: "Reading Ergonomics", v: "Cramped side drawer", tone: "risk" },
+                    { k: "Urgency Badge", v: "Mixed with mockups", tone: "warn" },
+                    { k: "Files Compatibility", v: "Remaps OwnerContext.files", tone: "warn" },
+                  ],
+                  pros: ["Keeps sidebar at 9 top-level items"],
+                  cons: ["Conflates executive governance plans with raw PNG/HTML attachments", "Buries ready_for_review urgency behind a generic Library label"],
+                },
+                {
+                  label: "Option B — Top-Level Studies + Standalone Pages",
+                  subtitle: "Dedicated Studies nav tab + full-width GenUI document pages",
+                  recommended: true,
+                  badge: "Recommended",
+                  scores: [
+                    { k: "Reading Ergonomics", v: "Full-width + Reader Mode", tone: "good" },
+                    { k: "Urgency Badge", v: "Exact ready_for_review count", tone: "good" },
+                    { k: "Files Compatibility", v: "Zero regression on Files", tone: "good" },
+                  ],
+                  pros: ["Matches Coord's 1-word sidebar grammar (Studies beside Releases)", "Supports clean standalone HTML export (/api/studies/{id}/document)"],
+                  cons: ["Adds 1 item to 200px desktop sidebar (10 total; easily fits above fold)"],
+                },
+              ],
+            },
+            {
+              id: "roadmap",
+              toc: "Phased Rollout",
+              type: "PhaseRoadmap",
+              title: "5-Slice Incremental Implementation Plan",
+              phases: [
+                {
+                  num: 1, status: "ready", risk: "low",
+                  title: "Domain Validator + SQLite 0024 + coord study CLI",
+                  summary: "Ship `coord.study_visual.v1` bounds, `0024_studies.sql`, single-writer `studies.rs`, `ownership.rs` ratchet, and `coord study` CLI.",
+                  files: ["crates/domain/src/studies.rs", "0024_studies.sql", "execution/studies.rs", "src/main.rs"],
+                  gate: "cargo test --test ownership + char-cap rejection tests",
+                },
+                {
+                  num: 2, status: "planned", risk: "low",
+                  title: "2-Tool MCP + skills/coord/audits.md + 3-Layer Hooks",
+                  summary: "Wire `workflow: 'study'` on `coord_read`/`coord_write`, add disclosed skill reference, and enforce PreToolUse digestibility blocks.",
+                  files: ["src/mcp.rs", "skills/coord/audits.md", "hooks/coord-tool-guard.sh", "hooks/coord-reground.sh"],
+                  gate: "MCP strictly-2-tools assertion + hooks/test-hooks.sh",
+                },
+                {
+                  num: 3, status: "planned", risk: "medium",
+                  title: "Owner HTTP API + Deterministic Standalone HTML Renderer",
+                  summary: "Serve `/api/studies*` and CSP-safe self-contained HTML at `GET /api/studies/{id}/document` with SHA-256 `ETag`.",
+                  files: ["src/owner/studies.rs", "src/owner/studies_html.rs", "src/http_server.rs"],
+                  gate: "Auth middleware, CSP header & O_NOFOLLOW symlink tests",
+                },
+                {
+                  num: 4, status: "planned", risk: "medium",
+                  title: "Shared @json-render/react Catalog + Standalone StudyPage UI",
+                  summary: "Add 4 new GenUI primitives beside the 10 Question primitives and ship the full-width Standalone Study Page + Reader Mode.",
+                  files: ["mockup/src/visual/*", "mockup/src/components/StudyPage.tsx", "mockup/src/board.tsx"],
+                  gate: "Rust↔TS block-type drift test + Playwright 1440×900 & 390×844 QA",
+                },
+                {
+                  num: 5, status: "planned", risk: "low",
+                  title: "Dropped-Work Watchdog, oq --study & Summary Highlights",
+                  summary: "Flag unstaffed accepted P0/P1 findings after 24h, link Questions bidirectionally, and surface `studies_ready` in Bangkok Summary slots.",
+                  files: ["execution/exceptions.rs", "execution/oq_rich.rs", "execution/owner_summary.rs"],
+                  gate: "Watchdog rejection tests + idempotent legacy import dry-run",
+                },
+              ],
+            },
+            {
+              id: "findings",
+              toc: "Design Decisions",
+              type: "FindingCards",
+              title: "Architecture Decisions & Action Items",
+            },
+            {
+              id: "evidence",
+              toc: "Supporting Evidence",
+              type: "EvidenceDrawer",
+              title: "Schema SQL (`0024_studies.sql`) & `coord.study_visual.v1` Payload",
+              summary: "Collapsed by default — inspect DDL constraints and raw JSON spec",
+              items: [
+                {
+                  title: "0024_studies.sql (digestibility CHECK constraints)",
+                  lang: "sql",
+                  content: `CREATE TABLE IF NOT EXISTS studies (\n  id TEXT PRIMARY KEY,\n  executive_summary TEXT NOT NULL CHECK (length(executive_summary) <= 280),\n  recommendation    TEXT NOT NULL CHECK (length(recommendation) <= 220),\n  visual_json       TEXT NOT NULL CHECK (visual_json = '' OR json_valid(visual_json)),\n  html_digest       TEXT NOT NULL DEFAULT ''\n);\nPRAGMA user_version = 24;`,
+                },
+                {
+                  title: "Digestibility enforcement layers",
+                  lang: "text",
+                  content: `1. Rust (studies.rs): rejects >280 summary, >220 recommendation, >420 open prose, <2 visual blocks, >48 KiB JSON.\n2. Hook (coord-tool-guard.sh): PreToolUse exit 2 before DB write if --visual-json missing on ready_for_review.\n3. Skill (skills/coord/audits.md): briefs every worker with the compact coord.study_visual.v1 contract.`,
+                },
+              ],
+            },
+          ],
+        },
+      },
+      {
+        id: "AUD-042",
+        kind: "audit",
+        domain: "ci",
+        status: "ready_for_review",
+        title: "CI Footprint, Runner Budget & DB Cache Miss Audit",
+        executive_summary: "Backend CI spends 61% of runner minutes on cold EF Core migrations and uncached NuGet restores across 6 shards. A shared Postgres template DB and lockfile cache cut p95 PR latency from 18m 40s to 7m 15s.",
+        recommendation: "Approve C1 (Postgres template DB) + C2 (NuGet lockfile cache) for immediate rollout on W1642; keep full nightly matrix intact.",
+        owner_request: "Audit why GitHub Actions CI is slow and burning runner minutes on backend PRs; verify cache hit ratios before proposing any job changes.",
+        assigned_worker: "WCI9 · pat-dev2",
+        reviewer: "main",
+        html_digest: "sha256:e84b92c1…7d04",
+        artifact_path: "reports/studies/AUD-042/ci-footprint-audit.md",
+        updated_label: "24m ago",
+        linked_tasks: ["W1642", "W1648"],
+        linked_prs: [3050],
+        linked_issues: ["ERP-912"],
+        linked_adrs: ["ADR-0152"],
+        linked_questions: ["T1219M.4"],
+        findings: [
+          {
+            code: "C1",
+            severity: "critical",
+            title: "Cold EF Core migrations execute 6x per PR across backend test shards",
+            evidence: "`.github/workflows/backend-ci.yml:114-142` runs `dotnet ef database update` independently on every shard (+4m10s × 6).",
+            proposed_fix: "Build one template DB per migration hash and clone via `CREATE DATABASE ... TEMPLATE` in <1.4s.",
+            status: "open",
+            linked_task_id: "",
+            linked_pr: null,
+            linked_question_ref: "T1219M.4",
+          },
+          {
+            code: "C2",
+            severity: "critical",
+            title: "NuGet cache key hashes transient lock timestamps (14% hit rate)",
+            evidence: "`actions/cache` key in `backend-ci.yml:62` hashes `obj/project.assets.json` instead of `packages.lock.json`.",
+            proposed_fix: "Hash `**/packages.lock.json` + `Directory.Packages.props` with NuGet global-packages restore.",
+            status: "tasked",
+            linked_task_id: "W1642",
+            linked_pr: 3050,
+            linked_question_ref: "",
+          },
+          {
+            code: "H1",
+            severity: "high",
+            title: "Playwright smoke suite runs on docs-only and SQL-only PRs (19% wasted runs)",
+            evidence: "`web-e2e.yml` lacks `paths-ignore` for `docs/**` and `reports/**`.",
+            proposed_fix: "Add path-filter gate preserving required status via lightweight skip-pass sentinel job.",
+            status: "open",
+            linked_task_id: "",
+            linked_pr: null,
+            linked_question_ref: "",
+          },
+          {
+            code: "H2",
+            severity: "high",
+            title: "Unbounded Playwright trace uploads save 1.8 GB zips on passing runs",
+            evidence: "`trace: 'on'` uploads 420 MB per shard even when 0 specs fail.",
+            proposed_fix: "Switch to `trace: 'retain-on-failure'` and cap artifact retention to 7 days.",
+            status: "accepted",
+            linked_task_id: "",
+            linked_pr: null,
+            linked_question_ref: "",
+          },
+          {
+            code: "M1",
+            severity: "medium",
+            title: "Duplicate `dotnet build` step before `dotnet test` without `--no-build`",
+            evidence: "`backend-ci.yml:158` recompiles 14 projects twice (+1m25s per shard).",
+            proposed_fix: "Pass `--no-build --no-restore` to `dotnet test`.",
+            status: "fixed",
+            linked_task_id: "W1642",
+            linked_pr: 3050,
+            linked_question_ref: "",
+          },
+          {
+            code: "L1",
+            severity: "low",
+            title: "Missing branch concurrency cancellation leaves superseded PR runs alive",
+            evidence: "Stale PR pushes burn full 18m runs after force-push.",
+            proposed_fix: "Add PR-scoped `cancel-in-progress: true` (excluded from merge train).",
+            status: "fixed",
+            linked_task_id: "W1648",
+            linked_pr: 3050,
+            linked_question_ref: "",
+          },
+        ],
+        visual: {
+          schema: "coord.study_visual.v1",
+          blocks: [
+            {
+              id: "metrics",
+              toc: "Key Metrics",
+              type: "MetricStrip",
+              title: "14-Day CI Telemetry Snapshot (142 PR Runs)",
+              items: [
+                { label: "p95 PR Latency", value: "18m → 7m", note: "-61% wall-clock time", tone: "good" },
+                { label: "Runner Minutes", value: "74m → 31m", note: "-58% billable minutes/PR", tone: "good" },
+                { label: "NuGet Cache Hit", value: "14% → 93%", note: "+79 pts after C2 fix", tone: "info" },
+                { label: "Tests Dropped", value: "0", note: "100% coverage preserved", tone: "good" },
+              ],
+            },
+            {
+              id: "benchmarks",
+              toc: "Benchmark Impact",
+              type: "BenchmarkCompare",
+              title: "Before vs. After CI Pipeline Measurements",
+              items: [
+                { label: "p95 PR wall-clock time", beforePct: 100, afterPct: 39, beforeLabel: "18m 40s", afterLabel: "7m 15s", delta: "-61%" },
+                { label: "Total runner minutes / PR", beforePct: 100, afterPct: 42, beforeLabel: "74.2 min", afterLabel: "31.0 min", delta: "-58%" },
+                { label: "DB bootstrap per shard (6x)", beforePct: 100, afterPct: 4, beforeLabel: "4m 10s", afterLabel: "1.4 s", delta: "-99%" },
+                { label: "SQL setup queries / test job", beforePct: 100, afterPct: 21, beforeLabel: "14 queries", afterLabel: "3 queries", delta: "-79%" },
+              ],
+            },
+            {
+              id: "findings",
+              toc: "Audit Findings",
+              type: "FindingCards",
+              title: "Severity-Ranked Actionable Findings (Live SQLite Sync)",
+            },
+            {
+              id: "risks",
+              toc: "Risk Register",
+              type: "RiskList",
+              title: "Rollout Risks & Safeguards",
+              items: [
+                {
+                  title: "Template DB hash drift if a migration edits seed SQL outside Migrations/",
+                  severity: "medium",
+                  reversibility: "Reversible",
+                  mitigation: "Include both `Migrations/**` and `SeedData/**` in the template cache hash; nightly job still runs cold migrate from scratch.",
+                },
+                {
+                  title: "GitHub branch protection blocking docs PRs if Playwright job is skipped",
+                  severity: "high",
+                  reversibility: "Reversible",
+                  mitigation: "Emit a 4-second sentinel check under the exact required job name when `paths-ignore` triggers.",
+                },
+              ],
+            },
+            {
+              id: "evidence",
+              toc: "Supporting Evidence",
+              type: "EvidenceDrawer",
+              title: "Raw `coord-feedback audit` Timings & Workflow Diffs",
+              summary: "Collapsed by default — 142 runs, shard timings, and workflow lines",
+              items: [
+                {
+                  title: ".github/workflows/backend-ci.yml:114-142 (hot path)",
+                  lang: "text",
+                  content: `Shard 1..6 cold bootstrap:\n  dotnet ef database update  -> 250s x 6 = 1,500s/PR\nTemplate DB clone:\n  CREATE DATABASE shard_db TEMPLATE rsh_mig_9fa3134 -> 1.4s x 6 = 8.4s/PR`,
+                },
+              ],
+            },
+          ],
+        },
+      },
+      {
+        id: "AUD-041",
+        kind: "audit",
+        domain: "architecture",
+        status: "in_execution",
+        title: "Modular Monolith Split-Truth Architecture Audit",
+        executive_summary: "Found 4 business-rule duplications where invoice VAT rounding and supplier credit holds diverge between API handlers and nightly workers. 3 of 5 findings have shipped; C2 awaits staffing.",
+        recommendation: "Staff C2 (Supplier CSV bulk import bypass) immediately and lock controller arithmetic with an architecture ratchet test.",
+        owner_request: "Audit modular monolith boundaries for split-truth bugs across Billing, Inventory, and Supplier Fleet.",
+        assigned_worker: "WARCH2 · pat-dev3",
+        reviewer: "main",
+        html_digest: "sha256:c091a77f…3e18",
+        artifact_path: "reports/studies/AUD-041/split-truth-audit.md",
+        updated_label: "4h ago",
+        linked_tasks: ["W1655", "W1660"],
+        linked_prs: [3062, 3069],
+        linked_issues: ["ERP-889"],
+        linked_adrs: ["ADR-0154"],
+        linked_questions: [],
+        findings: [
+          { code: "C1", severity: "critical", title: "Invoice VAT rounding mode diverges between API and settlement job", evidence: "`BillingController.cs:218` uses `AwayFromZero`; `SettlementJob.cs:94` uses `ToEven`.", proposed_fix: "Route both through `MoneyRounding.Standard()` in `Billing.Domain`.", status: "fixed", linked_task_id: "W1655", linked_pr: 3062, linked_question_ref: "" },
+          { code: "C2", severity: "critical", title: "Supplier credit hold check bypassed in bulk CSV import handler", evidence: "`SupplierImportEndpoint.cs:141` writes directly to DbContext skipping `SupplierPolicy.CanDispatch()`.", proposed_fix: "Route bulk import through `SupplierApplicationService` command handler.", status: "accepted", linked_task_id: "", linked_pr: null, linked_question_ref: "" },
+          { code: "H1", severity: "high", title: "Inventory reservation expiry hardcoded across 3 services", evidence: "15m in Checkout, 30m in WarehouseWorker, 20m in API config.", proposed_fix: "Centralize in `InventoryReservationPolicy` domain constant.", status: "tasked", linked_task_id: "W1660", linked_pr: 3069, linked_question_ref: "" },
+          { code: "M1", severity: "medium", title: "Cross-module EF join from Reporting into Orders internal draft table", evidence: "`SalesSummaryQuery.cs:67` joins `orders_internal_drafts`.", proposed_fix: "Read published `v_orders_confirmed` view.", status: "fixed", linked_task_id: "W1655", linked_pr: 3062, linked_question_ref: "" },
+          { code: "M2", severity: "medium", title: "Duplicate THB currency formatting helpers in 2 frontend packages", evidence: "`packages/billing-ui` and `apps/portal` diverge on zero-satang display.", proposed_fix: "Export canonical `formatMoney` from `@rsh/money`.", status: "fixed", linked_task_id: "W1655", linked_pr: 3062, linked_question_ref: "" },
+        ],
+        visual: {
+          schema: "coord.study_visual.v1",
+          blocks: [
+            {
+              id: "metrics", toc: "Key Metrics", type: "MetricStrip", title: "Split-Truth Remediation Progress",
+              items: [
+                { label: "Findings Fixed", value: "3 / 5", note: "PR #3062 live", tone: "good" },
+                { label: "Unstaffed P0", value: "1 (C2)", note: "Watchdog flagged", tone: "risk" },
+                { label: "Ratchet Coverage", value: "42% → 94%", note: "Arch tests passing", tone: "info" },
+                { label: "Rounding Drift", value: "0 THB", note: "Down from 3/mo", tone: "good" },
+              ],
+            },
+            { id: "findings", toc: "Audit Findings", type: "FindingCards", title: "Boundary Violations & Remediation Status" },
+            {
+              id: "evidence", toc: "Supporting Evidence", type: "EvidenceDrawer",
+              title: "Roslyn Architecture Ratchet Test Output", summary: "18 boundaries scanned across Billing, Inventory & Suppliers",
+              items: [{ title: "ArchBoundaryTests.cs", lang: "text", content: "PASS Billing.Domain isolation (0 controller arithmetic violations)\nFAIL SupplierImportEndpoint -> direct DbContext write (C2 open)" }],
+            },
+          ],
+        },
+      },
+      {
+        id: "AUD-039",
+        kind: "audit",
+        domain: "tooling",
+        status: "completed",
+        title: "TypeScript, OxLint & Frontend Build Speed Audit",
+        executive_summary: "Migrated 4 workspaces from ESLint to OxLint + TS project references, cutting lint from 34.2s to 2.1s (-94%) and Vite builds from 48s to 11.4s (-76%). All 5 findings shipped live.",
+        recommendation: "Keep OxLint anti-slop rules enforced in CI and pre-push; revisit Rolldown bundler in Q2.",
+        owner_request: "Audit frontend tooling and TypeScript build speed — workers wait too long on lint and typecheck.",
+        assigned_worker: "WTOOL4 · pat-dev",
+        reviewer: "main",
+        html_digest: "sha256:7f42bc01…11a0",
+        artifact_path: "reports/studies/AUD-039/tooling-speed-audit.md",
+        updated_label: "2d ago",
+        linked_tasks: ["W1618", "W1624"],
+        linked_prs: [2998, 3012],
+        linked_issues: ["ERP-860"],
+        linked_adrs: ["ADR-0148"],
+        linked_questions: [],
+        findings: [
+          { code: "H1", severity: "high", title: "ESLint typed-linting re-parsed full TS program per package", evidence: "34.2s median wall time across 4 packages.", proposed_fix: "Replace structural rules with OxLint; keep minimal type-checked rules in `tsc`.", status: "fixed", linked_task_id: "W1618", linked_pr: 2998, linked_question_ref: "" },
+          { code: "H2", severity: "high", title: "Missing `incremental: true` across monorepo", evidence: "Every worker ran cold `tsc`.", proposed_fix: "Enable composite project references + cached `.tsbuildinfo`.", status: "fixed", linked_task_id: "W1618", linked_pr: 2998, linked_question_ref: "" },
+          { code: "M1", severity: "medium", title: "Barrel `index.ts` re-exports defeated icon tree-shaking", evidence: "640 KB unused icons shipped in dashboard chunk.", proposed_fix: "Direct icon imports + OxLint ban on barrel files.", status: "fixed", linked_task_id: "W1624", linked_pr: 3012, linked_question_ref: "" },
+        ],
+        visual: {
+          schema: "coord.study_visual.v1",
+          blocks: [
+            {
+              id: "benchmarks", toc: "Benchmark Impact", type: "BenchmarkCompare", title: "Measured Worker Tooling Speedups",
+              items: [
+                { label: "Monorepo lint wall time", beforePct: 100, afterPct: 6, beforeLabel: "34.2 s", afterLabel: "2.1 s", delta: "-94%" },
+                { label: "Full production Vite build", beforePct: 100, afterPct: 24, beforeLabel: "48.0 s", afterLabel: "11.4 s", delta: "-76%" },
+                { label: "Main JS bundle (gzip)", beforePct: 100, afterPct: 58, beforeLabel: "412 KB", afterLabel: "238 KB", delta: "-42%" },
+              ],
+            },
+            { id: "findings", toc: "Completed Findings", type: "FindingCards", title: "All Findings Shipped Live" },
+          ],
+        },
+      },
+      {
+        id: "PLN-015",
+        kind: "plan",
+        domain: "database",
+        status: "in_execution",
+        title: "Accounting Package Invoicing & Immutable Tax Ledger Plan",
+        executive_summary: "Replaces mutable invoice-line totals with an append-only tax journal ledger and covering partial indexes, cutting monthly VAT close from 14.8s to 0.42s.",
+        recommendation: "Flip read-cutover flag `accounting_ledger_read_v2` on PR #3021 once 48h parity shows 0.00 THB drift.",
+        owner_request: "Design the database and invoicing plan so monthly VAT close runs under 2 seconds with audit-grade immutability.",
+        assigned_worker: "WSQL9 · pat-dev2",
+        reviewer: "main",
+        html_digest: "sha256:9a301e55…cc21",
+        artifact_path: "reports/studies/PLN-015/accounting-invoicing-plan.md",
+        updated_label: "1d ago",
+        linked_tasks: ["W1590", "W1604"],
+        linked_prs: [3021],
+        linked_issues: ["ERP-842"],
+        linked_adrs: ["ADR-0149"],
+        linked_questions: [],
+        findings: [
+          { code: "P1", severity: "critical", title: "Append-only `tax_ledger_entries` with immutable trigger guard", evidence: "Posted rows cannot be mutated; reversals emit offsetting entries.", proposed_fix: "Postgres trigger + hash-chain sequence.", status: "fixed", linked_task_id: "W1590", linked_pr: 3021, linked_question_ref: "" },
+          { code: "P2", severity: "high", title: "Covering partial index for monthly VAT close", evidence: "Sequential scan on 2.4M invoice lines took 14.8s.", proposed_fix: "Concurrent index on `(org_id, tax_period, posted_at)`.", status: "fixed", linked_task_id: "W1590", linked_pr: 3021, linked_question_ref: "" },
+          { code: "P3", severity: "medium", title: "Cut over PDF invoice export to read from ledger view", evidence: "Awaiting final 48h zero-drift parity window.", proposed_fix: "Enable `accounting_ledger_read_v2` flag on production.", status: "tasked", linked_task_id: "W1604", linked_pr: 3021, linked_question_ref: "" },
+        ],
+        visual: {
+          schema: "coord.study_visual.v1",
+          blocks: [
+            {
+              id: "benchmarks", toc: "Query Benchmarks", type: "BenchmarkCompare", title: "Postgres Ledger Performance",
+              items: [
+                { label: "Monthly VAT close query", beforePct: 100, afterPct: 3, beforeLabel: "14.8 s", afterLabel: "0.42 s", delta: "-97%" },
+                { label: "Invoice line write p99", beforePct: 100, afterPct: 28, beforeLabel: "68 ms", afterLabel: "19 ms", delta: "-72%" },
+              ],
+            },
+            { id: "findings", toc: "Plan Milestones", type: "FindingCards", title: "Execution Milestones" },
+          ],
+        },
+      },
+      {
+        id: "RES-011",
+        kind: "research",
+        domain: "performance",
+        status: "in_progress",
+        title: "Live Paseo WebSocket Presence & SSE Coalescing Benchmarks",
+        executive_summary: "Benchmarking multi-host Paseo WebSocket bursts into `LivePresenceStore` and measuring Owner Board repaint cost under 1-second SSE debounce.",
+        recommendation: "Preliminary numbers favor 1,000ms trailing debounce with `If-None-Match` board shell caching (2h soak test running).",
+        owner_request: "Research how live Paseo status updates scale when 8+ workers stream events simultaneously to the Owner Board.",
+        assigned_worker: "WLIVE2 · pat-dev",
+        reviewer: "",
+        html_digest: "pending",
+        artifact_path: "reports/studies/RES-011/live-presence-research.md",
+        updated_label: "12m ago",
+        linked_tasks: ["W1671"],
+        linked_prs: [3074],
+        linked_issues: [],
+        linked_adrs: [],
+        linked_questions: [],
+        findings: [
+          { code: "R1", severity: "medium", title: "Coalesce bursty presence events via 1s debounce", evidence: "Eliminated 12 redundant `/api/board` fetches/sec during 6-worker build.", proposed_fix: "Shipped `BOARD_LIVE_PRESENCE_DEBOUNCE = 1s` on PR #3074.", status: "fixed", linked_task_id: "W1671", linked_pr: 3074, linked_question_ref: "" },
+          { code: "R2", severity: "info", title: "Verify Tailscale proxy SSE keepalive interval on iOS Safari", evidence: "2h soak test running on `rsh-coord-vps`.", proposed_fix: "Compare 30s vs 45s keepalive heartbeat.", status: "open", linked_task_id: "W1671", linked_pr: null, linked_question_ref: "" },
+        ],
+        visual: {
+          schema: "coord.study_visual.v1",
+          blocks: [
+            {
+              id: "benchmarks", toc: "Load Results", type: "BenchmarkCompare", title: "Burst Traffic Coalescing",
+              items: [
+                { label: "Board fetches / min under burst", beforePct: 100, afterPct: 9, beforeLabel: "148 req/m", afterLabel: "14 req/m", delta: "-91%" },
+              ],
+            },
+            { id: "findings", toc: "Observations", type: "FindingCards", title: "Preliminary Research Findings" },
+          ],
+        },
+      },
+    ];
+
+    // =========================================================================
+    // Application State
+    // =========================================================================
+    const state = {
+      view: "index", // "index" | "study"
+      activeStudyId: null,
+      readerMode: false,
+      kind: "all",
+      domain: "all",
+      status: "all",
+      kpi: null,
+      search: "",
+      findingSevFilter: "all",
+      selectedArchNodes: {}, // studyId -> nodeId
+      activeTocId: "brief",
+      nextTaskNum: 1672,
+      nextQNum: 5,
+    };
+
+    // =========================================================================
+    // Helpers
+    // =========================================================================
+    function esc(s) {
+      return String(s ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    }
+    function fmtCode(s) {
+      return esc(s).replace(/`([^`]+)`/g, '<code class="inline-code">$1</code>');
+    }
+    function rollup(study) {
+      const total = study.findings.length;
+      const fixed = study.findings.filter(f => f.status === "fixed").length;
+      const wontfix = study.findings.filter(f => f.status === "wontfix").length;
+      const resolved = fixed + wontfix;
+      const openCrit = study.findings.filter(f => f.severity === "critical" && (f.status === "open" || f.status === "accepted")).length;
+      const openHigh = study.findings.filter(f => f.severity === "high" && (f.status === "open" || f.status === "accepted")).length;
+      const unstaffedAccepted = study.findings.filter(
+        f => (f.severity === "critical" || f.severity === "high") && f.status === "accepted" && !f.linked_task_id
+      ).length;
+      const pct = total ? Math.round((resolved / total) * 100) : 0;
+      return { total, fixed, wontfix, resolved, openCrit, openHigh, unstaffedAccepted, pct };
+    }
+
+    let toastTimer = null;
+    function showToast(msg) {
+      const el = document.getElementById("toast");
+      el.textContent = msg;
+      el.classList.add("show");
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => el.classList.remove("show"), 3200);
+    }
+    function setTheme(theme) {
+      document.documentElement.dataset.theme = theme;
+      renderTopHeader();
+    }
+    function toggleTheme() {
+      const next = document.documentElement.dataset.theme === "midnight" ? "studio" : "midnight";
+      setTheme(next);
+    }
+    function setReaderMode(enabled) {
+      state.readerMode = enabled;
+      document.body.classList.toggle("reader-mode", enabled);
+      renderTopHeader();
+    }
+
+    function openStudy(id) {
+      if (!studies.some(s => s.id === id)) return;
+      state.view = "study";
+      state.activeStudyId = id;
+      state.findingSevFilter = "all";
+      state.activeTocId = "brief";
+      window.scrollTo({ top: 0, behavior: "instant" });
+      renderApp();
+    }
+    function goIndex() {
+      state.view = "index";
+      state.activeStudyId = null;
+      if (state.readerMode) setReaderMode(false);
+      window.scrollTo({ top: 0, behavior: "instant" });
+      renderApp();
+    }
+
+    // =========================================================================
+    // Top Bar Renderer
+    // =========================================================================
+    function renderTopHeader() {
+      const isDark = document.documentElement.dataset.theme === "midnight";
+      const themeIcon = isDark
+        ? '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2m-7.07-17.07 1.41 1.41m11.32 11.32 1.41 1.41M2 12h2M20 12h2m-15.66 5.66-1.41 1.41m12.73-12.73-1.41 1.41"/></svg>'
+        : '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>';
+      const themeLabel = isDark ? "Studio Light" : "Midnight";
+
+      const header = document.getElementById("topHeader");
+      if (state.view === "study") {
+        const s = studies.find(x => x.id === state.activeStudyId);
+        header.innerHTML = `
+          <div class="top-left">
+            <button class="breadcrumb-back" id="backToStudiesBtn" type="button">
+              <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><path d="m15 18-6-6 6-6"/></svg>
+              All Studies
+            </button>
+            <span style="color:var(--muted-foreground);">/</span>
+            <span class="study-id">${esc(s.id)}</span>
+            <span class="top-crumb">${esc(s.title)}</span>
+          </div>
+          <div class="top-actions">
+            <button class="btn hide-sm-btn ${state.readerMode ? "btn-active-toggle" : ""}" id="readerModeBtn" type="button" title="Hide sidebar for distraction-free reading">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg>
+              <span class="hide-sm">${state.readerMode ? "Exit Reader" : "Reader View"}</span>
+            </button>
+            <button class="btn" id="openStandaloneHtmlBtn" type="button" title="GET /api/studies/${esc(s.id)}/document">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg>
+              <span class="hide-sm">Standalone HTML</span>
+            </button>
+            <button class="btn" id="themeToggleBtn" type="button" aria-label="Toggle theme">${themeIcon}<span class="hide-sm">${themeLabel}</span></button>
+          </div>
+        `;
+        document.getElementById("backToStudiesBtn").addEventListener("click", goIndex);
+        document.getElementById("readerModeBtn").addEventListener("click", () => setReaderMode(!state.readerMode));
+        document.getElementById("openStandaloneHtmlBtn").addEventListener("click", () => openStandaloneHtmlPreview(s));
+        document.getElementById("themeToggleBtn").addEventListener("click", toggleTheme);
+      } else {
+        header.innerHTML = `
+          <div class="top-left">
+            <span class="top-title">Studies</span>
+            <span class="top-crumb">Curated Audits · Architecture Plans · Research</span>
+          </div>
+          <div class="top-actions">
+            <span class="checked-time tabular">Checked 14:22 BKK</span>
+            <button class="btn" id="themeToggleBtn" type="button" aria-label="Toggle theme">${themeIcon}<span>${themeLabel}</span></button>
+            <button class="btn btn-primary" id="openCommissionBtn" type="button">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14"/></svg>
+              <span>Commission study</span>
+            </button>
+          </div>
+        `;
+        document.getElementById("themeToggleBtn").addEventListener("click", toggleTheme);
+        document.getElementById("openCommissionBtn").addEventListener("click", openModal);
+      }
+    }
+
+    // =========================================================================
+    // VIEW 1: STUDIES INDEX RENDERER
+    // =========================================================================
+    function filteredStudies() {
+      const q = state.search.trim().toLowerCase();
+      return studies.filter(s => {
+        if (state.kind !== "all" && s.kind !== state.kind) return false;
+        if (state.domain !== "all" && s.domain !== state.domain) return false;
+        if (state.status !== "all" && s.status !== state.status) return false;
+        if (state.kpi === "ready" && s.status !== "ready_for_review") return false;
+        if (state.kpi === "active" && s.status !== "queued" && s.status !== "in_progress") return false;
+        if (state.kpi === "inflight" && s.status !== "accepted" && s.status !== "in_execution") return false;
+        if (state.kpi === "findings") {
+          const r = rollup(s);
+          if (r.openCrit + r.openHigh === 0) return false;
+        }
+        if (q) {
+          const hay = [
+            s.id, s.title, s.executive_summary, s.domain, s.assigned_worker,
+            ...s.linked_tasks, ...s.linked_prs.map(p => "#" + p), ...s.linked_adrs,
+            ...s.findings.map(f => `${f.code} ${f.title}`)
+          ].join(" ").toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      });
+    }
+
+    function renderIndexView() {
+      const ready = studies.filter(s => s.status === "ready_for_review").length;
+      const active = studies.filter(s => s.status === "queued" || s.status === "in_progress").length;
+      const openCritHigh = studies
+        .filter(s => s.status !== "archived" && s.status !== "superseded")
+        .reduce((acc, s) => { const r = rollup(s); return acc + r.openCrit + r.openHigh; }, 0);
+      const inFlight = studies.filter(s => s.status === "accepted" || s.status === "in_execution").length;
+      const list = filteredStudies();
+
+      document.getElementById("viewMount").innerHTML = `
+        <div class="coord-page">
+          <div class="page-head">
+            <h1>Research, Audits &amp; Architecture Plans</h1>
+            <p>Click any study to open its full-width Standalone GenUI Page (<code class="inline-code">coord.study_visual.v1</code>) — zero scratch-file noise or Markdown text walls.</p>
+          </div>
+
+          <section class="kpi-grid" aria-label="Study summary metrics">
+            <button class="kpi-card" type="button" data-kpi="ready" aria-pressed="${state.kpi === "ready"}">
+              <div class="kpi-top"><span>Ready for your review</span><span class="kpi-dot" style="background:var(--attention)"></span></div>
+              <div class="kpi-val">${ready}</div>
+              <div class="kpi-sub">Awaiting accept or revision</div>
+            </button>
+            <button class="kpi-card" type="button" data-kpi="active" aria-pressed="${state.kpi === "active"}">
+              <div class="kpi-top"><span>In progress</span><span class="kpi-dot" style="background:var(--blocked)"></span></div>
+              <div class="kpi-val">${active}</div>
+              <div class="kpi-sub">Queued or worker investigating</div>
+            </button>
+            <button class="kpi-card" type="button" data-kpi="findings" aria-pressed="${state.kpi === "findings"}">
+              <div class="kpi-top"><span>Open critical / high</span><span class="kpi-dot" style="background:var(--exception)"></span></div>
+              <div class="kpi-val">${openCritHigh}</div>
+              <div class="kpi-sub">Unresolved P0/P1 findings</div>
+            </button>
+            <button class="kpi-card" type="button" data-kpi="inflight" aria-pressed="${state.kpi === "inflight"}">
+              <div class="kpi-top"><span>Accepted plans in flight</span><span class="kpi-dot" style="background:var(--progress)"></span></div>
+              <div class="kpi-val">${inFlight}</div>
+              <div class="kpi-sub">Converting into W#### &amp; PRs</div>
+            </button>
+          </section>
+
+          <section class="panel" aria-label="Curated studies">
+            <div class="toolbar">
+              <div class="toolbar-row">
+                <div class="kind-tabs" role="tablist">
+                  <button class="kind-tab" role="tab" data-kind="all" aria-selected="${state.kind === "all"}" type="button">All <span class="count">${studies.length}</span></button>
+                  <button class="kind-tab" role="tab" data-kind="audit" aria-selected="${state.kind === "audit"}" type="button">Audits <span class="count">${studies.filter(s => s.kind === "audit").length}</span></button>
+                  <button class="kind-tab" role="tab" data-kind="plan" aria-selected="${state.kind === "plan"}" type="button"><span class="hide-xs">Architecture </span>Plans <span class="count">${studies.filter(s => s.kind === "plan").length}</span></button>
+                  <button class="kind-tab" role="tab" data-kind="research" aria-selected="${state.kind === "research"}" type="button">Research <span class="count">${studies.filter(s => s.kind === "research").length}</span></button>
+                </div>
+                <div class="search-group">
+                  <div class="search-box">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+                    <input class="input" id="searchInput" type="search" value="${esc(state.search)}" placeholder="Search PLN-018, AUD-042, W1642, CI…" aria-label="Search studies" />
+                  </div>
+                  <select class="select" id="statusFilter" aria-label="Filter by status">
+                    ${["all", "ready_for_review", "in_progress", "queued", "accepted", "in_execution", "completed", "archived"].map(st =>
+                      `<option value="${st}" ${state.status === st ? "selected" : ""}>${st === "all" ? "All statuses" : STATUS_META[st].label}</option>`
+                    ).join("")}
+                  </select>
+                </div>
+              </div>
+              <div class="domain-chips">
+                ${DOMAINS.map(d => {
+                  const cnt = d.id === "all" ? studies.length : studies.filter(s => s.domain === d.id).length;
+                  return `<button class="chip" type="button" data-domain="${d.id}" aria-pressed="${state.domain === d.id}">${esc(d.label)}${d.id !== "all" && cnt ? ` <span class="tabular" style="opacity:.7">${cnt}</span>` : ""}</button>`;
+                }).join("")}
+              </div>
+            </div>
+
+            <div class="study-list">
+              ${list.length ? list.map(s => {
+                const st = STATUS_META[s.status] || STATUS_META.queued;
+                const km = KIND_META[s.kind];
+                const r = rollup(s);
+                const domainLabel = DOMAINS.find(d => d.id === s.domain)?.label || s.domain;
+                const blockCount = s.visual?.blocks?.length || 0;
+                const refs = [
+                  ...s.linked_tasks.slice(0, 2),
+                  ...s.linked_prs.slice(0, 2).map(p => "#" + p),
+                  ...s.linked_adrs.slice(0, 1),
+                ];
+                return `
+                  <button class="study-row" type="button" data-open-study="${esc(s.id)}">
+                    <div class="row-top">
+                      <span class="study-id">${esc(s.id)}</span>
+                      <span class="badge b-neutral">${esc(km.label)}</span>
+                      <span class="badge b-brand">${esc(domainLabel)}</span>
+                      <span class="badge ${st.tone}">${esc(st.label)}</span>
+                      <span class="badge b-neutral">${blockCount} GenUI blocks</span>
+                      <span class="row-time">${esc(s.updated_label)}</span>
+                    </div>
+                    <h3 class="row-title">${esc(s.title)}</h3>
+                    <p class="row-summary">${fmtCode(s.executive_summary)}</p>
+                    <div class="row-foot">
+                      <div class="progress-cluster">
+                        <div class="meter-track"><div class="meter-fill ${r.openCrit ? "has-crit" : ""}" style="width:${r.pct}%"></div></div>
+                        <span class="meter-text">${r.total ? `${r.resolved}/${r.total} resolved` : "No findings yet"}</span>
+                        ${r.openCrit ? `<span class="badge b-exception">${r.openCrit} critical open</span>` : ""}
+                        ${r.openHigh ? `<span class="badge b-attention">${r.openHigh} high open</span>` : ""}
+                        ${r.unstaffedAccepted && s.status === "in_execution" ? `<span class="badge b-exception">${r.unstaffedAccepted} unstaffed P0/P1</span>` : ""}
+                      </div>
+                      <div class="ref-cluster">
+                        ${refs.map(ref => `<span class="ref-pill">${esc(ref)}</span>`).join("")}
+                        <span class="open-cta">Open standalone page →</span>
+                      </div>
+                    </div>
+                  </button>
+                `;
+              }).join("") : `<div style="padding:36px 20px;text-align:center;color:var(--muted-foreground);">No studies match these filters. <button class="btn btn-sm" id="resetFiltersBtn" type="button" style="margin-left:8px;">Clear filters</button></div>`}
+            </div>
+          </section>
+        </div>
+      `;
+
+      // Wire Index interactions
+      document.querySelectorAll("[data-kpi]").forEach(btn => btn.addEventListener("click", () => {
+        state.kpi = state.kpi === btn.dataset.kpi ? null : btn.dataset.kpi;
+        renderApp();
+      }));
+      document.querySelectorAll("[data-kind]").forEach(btn => btn.addEventListener("click", () => {
+        state.kind = btn.dataset.kind;
+        renderApp();
+      }));
+      document.querySelectorAll("[data-domain]").forEach(btn => btn.addEventListener("click", () => {
+        state.domain = btn.dataset.domain;
+        renderApp();
+      }));
+      document.getElementById("searchInput").addEventListener("input", e => {
+        state.search = e.target.value;
+        renderIndexView();
+        const inp = document.getElementById("searchInput");
+        inp.focus();
+        inp.setSelectionRange(inp.value.length, inp.value.length);
+      });
+      document.getElementById("statusFilter").addEventListener("change", e => {
+        state.status = e.target.value;
+        renderApp();
+      });
+      document.querySelectorAll("[data-open-study]").forEach(row => row.addEventListener("click", () => {
+        openStudy(row.dataset.openStudy);
+      }));
+      document.getElementById("resetFiltersBtn")?.addEventListener("click", () => {
+        state.kind = "all"; state.domain = "all"; state.status = "all"; state.kpi = null; state.search = "";
+        renderApp();
+      });
+    }
+
+    // =========================================================================
+    // VIEW 2: STANDALONE STUDY PAGE + coord.study_visual.v1 GENUI RENDERER
+    // =========================================================================
+    function nodeColors(tone) {
+      switch (tone) {
+        case "good":    return { fill: "var(--progress-soft)", stroke: "var(--progress)", ink: "var(--progress-ink)" };
+        case "warn":    return { fill: "var(--attention-soft)", stroke: "var(--attention)", ink: "var(--attention-ink)" };
+        case "blocked": return { fill: "var(--blocked-soft)", stroke: "var(--blocked)", ink: "var(--blocked-ink)" };
+        case "brand":   return { fill: "var(--accent)", stroke: "var(--brand)", ink: "var(--tint)" };
+        default:        return { fill: "var(--background)", stroke: "var(--border-strong)", ink: "var(--muted-foreground)" };
+      }
+    }
+
+    function renderArchitectureDiagram(study, block) {
+      const selId = state.selectedArchNodes[study.id] || block.defaultSelectedId || block.nodes[0]?.id;
+      const active = block.nodes.find(n => n.id === selId) || block.nodes[0];
+      const byId = Object.fromEntries(block.nodes.map(n => [n.id, n]));
+
+      const edgesSvg = block.edges.map(e => {
+        const a = byId[e.from], b = byId[e.to];
+        if (!a || !b) return "";
+        const x1 = a.x + a.w, y1 = a.y + a.h / 2;
+        const x2 = b.x,       y2 = b.y + b.h / 2;
+        const mx = (x1 + x2) / 2;
+        const my = (y1 + y2) / 2;
+        const pillW = Math.max(54, e.label.length * 6.2 + 12);
+        return `
+          <g>
+            <path d="M ${x1} ${y1} C ${mx} ${y1}, ${mx} ${y2}, ${x2} ${y2}" fill="none" stroke="var(--muted-foreground)" stroke-width="1.6" marker-end="url(#arch-arr)"/>
+            <rect x="${mx - pillW / 2}" y="${my - 9}" width="${pillW}" height="18" rx="4" fill="var(--background)" stroke="var(--border)" stroke-width="1"/>
+            <text x="${mx}" y="${my + 3}" text-anchor="middle" font-size="9.5" font-weight="650" fill="var(--muted-foreground)">${esc(e.label)}</text>
+          </g>
+        `;
+      }).join("");
+
+      const nodesSvg = block.nodes.map(n => {
+        const pal = nodeColors(n.tone);
+        const isSel = n.id === active.id;
+        return `
+          <g class="arch-node" role="button" tabindex="0" data-arch-node="${esc(n.id)}" aria-pressed="${isSel}">
+            <rect x="${n.x}" y="${n.y}" width="${n.w}" height="${n.h}" rx="10"
+              fill="${pal.fill}" stroke="${isSel ? "var(--brand)" : pal.stroke}" stroke-width="${isSel ? 2.6 : 1.5}" />
+            <text x="${n.x + 11}" y="${n.y + 18}" font-size="9.5" font-weight="700" letter-spacing="0.04em" fill="${pal.ink}">${esc(n.badge)}</text>
+            <text x="${n.x + 11}" y="${n.y + 37}" font-size="12.5" font-weight="650" fill="var(--foreground)">${esc(n.label)}</text>
+            <text x="${n.x + 11}" y="${n.y + 53}" font-size="10.2" fill="var(--muted-foreground)">${esc(n.sublabel)}</text>
+          </g>
+        `;
+      }).join("");
+
+      return `
+        <section class="genui-section" id="sec-${esc(block.id)}">
+          <div class="genui-head">
+            <h2 class="genui-title">${esc(block.title)}</h2>
+            <span class="genui-tag">ArchitectureDiagram · click any node to inspect</span>
+          </div>
+          <div class="arch-svg-wrap">
+            <svg viewBox="0 0 820 198" width="100%" style="min-width:620px;max-width:820px;height:auto;display:block;margin:0 auto;" role="img" aria-label="${esc(block.title)}">
+              <defs>
+                <marker id="arch-arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+                  <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--muted-foreground)"/>
+                </marker>
+              </defs>
+              ${edgesSvg}
+              ${nodesSvg}
+            </svg>
+          </div>
+          <div class="arch-inspector" data-inspected-node="${esc(active.id)}">
+            <div class="arch-inspector-top">
+              <span class="arch-inspector-title">${esc(active.label)} <span style="font-weight:450;color:var(--muted-foreground);">— ${esc(active.sublabel)}</span></span>
+              <span class="badge b-brand">${esc(active.badge)}</span>
+            </div>
+            <div class="arch-facts">
+              <div><div class="arch-fact-k">Decision Owner</div><div class="arch-fact-v">${esc(active.owner)}</div></div>
+              <div><div class="arch-fact-k">Owned Files</div><div class="arch-fact-v mono" style="font-size:11px;">${esc(active.files)}</div></div>
+              <div><div class="arch-fact-k">Allowed Dependencies</div><div class="arch-fact-v">${esc(active.deps)}</div></div>
+            </div>
+            <div style="font-size:12px;padding-top:6px;border-top:1px solid color-mix(in srgb, var(--brand) 22%, transparent);">
+              <strong style="color:var(--tint);">Hard Invariant:</strong> ${esc(active.invariant)}
+            </div>
+          </div>
+        </section>
+      `;
+    }
+
+    function renderBenchmarkCompare(block) {
+      return `
+        <section class="genui-section" id="sec-${esc(block.id)}">
+          <div class="genui-head">
+            <h2 class="genui-title">${esc(block.title)}</h2>
+            <span class="genui-tag">BenchmarkCompare · measured delta</span>
+          </div>
+          <div class="bench-list">
+            ${block.items.map(b => `
+              <div class="bench-item">
+                <div class="bench-row-head">
+                  <span class="bench-name">${esc(b.label)}</span>
+                  <span class="badge b-progress tabular">${esc(b.delta)}</span>
+                </div>
+                <div class="bench-bars">
+                  <div class="bench-bar-row">
+                    <span class="bench-bar-tag">Before</span>
+                    <div class="bench-track"><div class="bench-fill-before" style="width:${b.beforePct}%"></div></div>
+                    <span class="bench-val" style="color:var(--muted-foreground);">${esc(b.beforeLabel)}</span>
+                  </div>
+                  <div class="bench-bar-row">
+                    <span class="bench-bar-tag" style="color:var(--progress-ink);">After</span>
+                    <div class="bench-track"><div class="bench-fill-after" style="width:${Math.max(4, b.afterPct)}%"></div></div>
+                    <span class="bench-val" style="color:var(--progress-ink);">${esc(b.afterLabel)}</span>
+                  </div>
+                </div>
+              </div>
+            `).join("")}
+          </div>
+        </section>
+      `;
+    }
+
+    function renderOptionMatrix(block) {
+      return `
+        <section class="genui-section" id="sec-${esc(block.id)}">
+          <div class="genui-head">
+            <h2 class="genui-title">${esc(block.title)}</h2>
+            <span class="genui-tag">OptionMatrix · shared with Questions</span>
+          </div>
+          <div class="option-grid">
+            ${block.options.map(o => `
+              <div class="opt-card ${o.recommended ? "is-rec" : ""}">
+                <div class="opt-head">
+                  <div>
+                    <h3 class="opt-title">${esc(o.label)}</h3>
+                    <p class="opt-sub">${esc(o.subtitle)}</p>
+                  </div>
+                  <span class="badge ${o.recommended ? "b-brand" : "b-neutral"}">${esc(o.badge)}</span>
+                </div>
+                <div class="opt-scores">
+                  ${o.scores.map(sc => `
+                    <div class="opt-score-row">
+                      <span class="opt-score-k">${esc(sc.k)}</span>
+                      <span class="badge ${sc.tone === "good" ? "b-progress" : sc.tone === "risk" ? "b-exception" : "b-attention"}">${esc(sc.v)}</span>
+                    </div>
+                  `).join("")}
+                </div>
+                <div class="opt-procon">
+                  ${o.pros.map(p => `<div class="opt-pro">+ ${esc(p)}</div>`).join("")}
+                  ${o.cons.map(c => `<div class="opt-con">− ${esc(c)}</div>`).join("")}
+                </div>
+              </div>
+            `).join("")}
+          </div>
+        </section>
+      `;
+    }
+
+    function renderPhaseRoadmap(block) {
+      return `
+        <section class="genui-section" id="sec-${esc(block.id)}">
+          <div class="genui-head">
+            <h2 class="genui-title">${esc(block.title)}</h2>
+            <span class="genui-tag">PhaseRoadmap · vertical slices</span>
+          </div>
+          <div class="roadmap-list">
+            ${block.phases.map(p => `
+              <div class="phase-card">
+                <div class="phase-num">P${p.num}</div>
+                <div class="phase-body">
+                  <div class="phase-head">
+                    <h3 class="phase-title">${esc(p.title)}</h3>
+                    <span class="badge ${p.risk === "low" ? "b-progress" : "b-attention"}">${esc(p.risk)} risk</span>
+                    <span class="badge ${p.status === "ready" ? "b-brand" : "b-neutral"}">${esc(p.status)}</span>
+                  </div>
+                  <p class="phase-desc">${fmtCode(p.summary)}</p>
+                  <div class="phase-meta">
+                    ${p.files.map(f => `<span class="ref-pill">${esc(f)}</span>`).join("")}
+                  </div>
+                  <div style="font-size:11.5px;color:var(--progress-ink);"><strong>Ratchet gate:</strong> ${esc(p.gate)}</div>
+                </div>
+              </div>
+            `).join("")}
+          </div>
+        </section>
+      `;
+    }
+
+    function renderFindingCards(study, block) {
+      const r = rollup(study);
+      const sorted = [...study.findings]
+        .sort((a, b) => (SEV_META[a.severity]?.rank ?? 9) - (SEV_META[b.severity]?.rank ?? 9))
+        .filter(f => state.findingSevFilter === "all" || f.severity === state.findingSevFilter);
+
+      return `
+        <section class="genui-section" id="sec-${esc(block.id)}">
+          <div class="genui-head">
+            <h2 class="genui-title">${esc(block.title)}</h2>
+            <span class="genui-tag">FindingCards · synced to study_findings</span>
+          </div>
+          <div class="findings-toolbar">
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+              ${["all", "critical", "high", "medium", "low"].map(sv => {
+                const cnt = sv === "all" ? study.findings.length : study.findings.filter(f => f.severity === sv).length;
+                if (sv !== "all" && cnt === 0) return "";
+                return `<button class="chip" type="button" data-fsev="${sv}" aria-pressed="${state.findingSevFilter === sv}">${sv === "all" ? "All" : SEV_META[sv].label} (${cnt})</button>`;
+              }).join("")}
+            </div>
+            <div class="progress-cluster">
+              <div class="meter-track"><div class="meter-fill ${r.openCrit ? "has-crit" : ""}" style="width:${r.pct}%"></div></div>
+              <span class="meter-text">${r.resolved}/${r.total} resolved (${r.pct}%)</span>
+            </div>
+          </div>
+
+          <div class="finding-list">
+            ${sorted.map(f => {
+              const sm = SEV_META[f.severity] || SEV_META.info;
+              const fm = FSTATUS_META[f.status] || FSTATUS_META.open;
+              const isDone = f.status === "fixed" || f.status === "wontfix";
+              return `
+                <article class="finding-card" data-finding-code="${esc(f.code)}">
+                  <div class="finding-head">
+                    <span class="study-id">${esc(f.code)}</span>
+                    <span class="badge ${sm.tone}">${esc(sm.label)}</span>
+                    <span class="badge ${fm.tone}">${esc(fm.label)}</span>
+                    ${f.linked_task_id ? `<span class="ref-pill">${esc(f.linked_task_id)}</span>` : ""}
+                    ${f.linked_pr ? `<span class="ref-pill">#${esc(f.linked_pr)}</span>` : ""}
+                    ${f.linked_question_ref ? `<span class="badge b-attention">OQ ${esc(f.linked_question_ref)}</span>` : ""}
+                  </div>
+                  <h3 class="finding-title">${fmtCode(f.title)}</h3>
+                  <dl class="finding-dl">
+                    <dt>Evidence</dt><dd>${fmtCode(f.evidence)}</dd>
+                    <dt>Fix</dt><dd>${fmtCode(f.proposed_fix)}</dd>
+                  </dl>
+                  <div class="finding-actions">
+                    <span style="font-size:11.5px;color:var(--muted-foreground);">${isDone ? "Resolved — reflected in rollup." : "Live SQLite triage actions:"}</span>
+                    <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                      ${!isDone && !f.linked_task_id ? `<button class="btn btn-sm btn-progress" type="button" data-faction="task" data-fcode="${esc(f.code)}">Accept &amp; Create Task</button>` : ""}
+                      ${!isDone && f.linked_task_id ? `<button class="btn btn-sm btn-progress" type="button" data-faction="fix" data-fcode="${esc(f.code)}">Mark Fixed</button>` : ""}
+                      ${!isDone ? `<button class="btn btn-sm" type="button" data-faction="question" data-fcode="${esc(f.code)}">Ask Question</button>` : ""}
+                      ${!isDone ? `<button class="btn btn-sm btn-ghost" type="button" data-faction="wontfix" data-fcode="${esc(f.code)}">Won't Fix</button>` : ""}
+                    </div>
+                  </div>
+                </article>
+              `;
+            }).join("")}
+          </div>
+        </section>
+      `;
+    }
+
+    function renderGenUIBlock(study, block) {
+      switch (block.type) {
+        case "MetricStrip":
+          return `
+            <section class="genui-section" id="sec-${esc(block.id)}">
+              <div class="genui-head">
+                <h2 class="genui-title">${esc(block.title || "Key Metrics")}</h2>
+                <span class="genui-tag">MetricStrip · shared primitive</span>
+              </div>
+              <div class="ex-metric-strip">
+                ${block.items.map(m => `
+                  <div class="ex-metric-tile tone-${esc(m.tone || "neutral")}">
+                    <span class="ex-metric-label">${esc(m.label)}</span>
+                    <span class="ex-metric-value">${esc(m.value)}</span>
+                    ${m.note ? `<span class="ex-metric-note">${esc(m.note)}</span>` : ""}
+                  </div>
+                `).join("")}
+              </div>
+            </section>
+          `;
+        case "ArchitectureDiagram":
+          return renderArchitectureDiagram(study, block);
+        case "BenchmarkCompare":
+          return renderBenchmarkCompare(block);
+        case "OptionMatrix":
+          return renderOptionMatrix(block);
+        case "PhaseRoadmap":
+          return renderPhaseRoadmap(block);
+        case "FindingCards":
+          return renderFindingCards(study, block);
+        case "RiskList":
+          return `
+            <section class="genui-section" id="sec-${esc(block.id)}">
+              <div class="genui-head">
+                <h2 class="genui-title">${esc(block.title || "Risks")}</h2>
+                <span class="genui-tag">RiskList · shared primitive</span>
+              </div>
+              <div class="risk-list">
+                ${block.items.map(rk => `
+                  <div class="risk-row">
+                    <div class="risk-top">
+                      <span class="badge ${rk.severity === "high" ? "b-attention" : "b-blocked"}">${esc(rk.severity)}</span>
+                      <span class="badge b-neutral">${esc(rk.reversibility)}</span>
+                      <span class="risk-title">${esc(rk.title)}</span>
+                    </div>
+                    <p class="risk-mit"><strong>Mitigation:</strong> ${fmtCode(rk.mitigation)}</p>
+                  </div>
+                `).join("")}
+              </div>
+            </section>
+          `;
+        case "EvidenceDrawer":
+          return `
+            <section id="sec-${esc(block.id)}" style="scroll-margin-top:72px;">
+              <details class="evidence-drawer">
+                <summary>
+                  <span>${fmtCode(block.title)} <span style="font-weight:450;color:var(--muted-foreground);margin-left:6px;">— ${esc(block.summary)}</span></span>
+                  <span class="genui-tag">EvidenceDrawer · collapsed</span>
+                </summary>
+                <div class="evidence-inner">
+                  ${block.items.map(it => `
+                    <div>
+                      <div style="font-size:11.5px;font-weight:650;margin-bottom:5px;color:var(--muted-foreground);">${esc(it.title)}</div>
+                      <pre class="evidence-pre">${esc(it.content)}</pre>
+                    </div>
+                  `).join("")}
+                </div>
+              </details>
+            </section>
+          `;
+        default:
+          return "";
+      }
+    }
+
+    function renderStandaloneStudyView() {
+      const s = studies.find(x => x.id === state.activeStudyId);
+      if (!s) { goIndex(); return; }
+
+      const st = STATUS_META[s.status] || STATUS_META.queued;
+      const km = KIND_META[s.kind];
+      const domainLabel = DOMAINS.find(d => d.id === s.domain)?.label || s.domain;
+      const blocks = s.visual?.blocks || [];
+      const tocItems = [
+        { id: "brief", label: "Executive Brief" },
+        ...blocks.map(b => ({ id: b.id, label: b.toc || b.title || b.type })),
+      ];
+      const allLinks = [
+        ...s.linked_tasks.map(t => `<span class="ref-pill">${esc(t)}</span>`),
+        ...s.linked_prs.map(p => `<span class="ref-pill">#${esc(p)}</span>`),
+        ...s.linked_issues.map(i => `<span class="ref-pill">${esc(i)}</span>`),
+        ...s.linked_adrs.map(a => `<span class="ref-pill">${esc(a)}</span>`),
+        ...s.linked_questions.map(q => `<span class="badge b-attention">${esc(q)}</span>`),
+      ];
+      const acceptLabel = s.kind === "plan" ? "Accept Plan" : "Accept Study";
+
+      document.getElementById("viewMount").innerHTML = `
+        <div class="standalone-shell">
+          <!-- Sticky Left Table of Contents + Passport -->
+          <aside class="toc-rail" aria-label="Document contents">
+            <nav class="toc-card">
+              <div class="toc-heading">On this page</div>
+              ${tocItems.map((t, idx) => `
+                <a class="toc-link ${state.activeTocId === t.id ? "is-active" : ""}" href="#sec-${esc(t.id)}" data-toc-jump="${esc(t.id)}">
+                  <span>${esc(t.label)}</span>
+                  <span class="toc-num">${String(idx + 1).padStart(2, "0")}</span>
+                </a>
+              `).join("")}
+            </nav>
+
+            <div class="toc-card">
+              <div class="toc-heading">Study Passport</div>
+              <dl class="passport-dl">
+                <div><dt>Schema &amp; Digestibility</dt><dd><span class="badge b-progress">✓ GenUI v1 · ${blocks.length} blocks</span></dd></div>
+                <div><dt>Assigned / Reviewer</dt><dd>${esc(s.assigned_worker || "Queued")}${s.reviewer ? ` · ${esc(s.reviewer)}` : ""}</dd></div>
+                <div><dt>HTML Digest</dt><dd class="mono" style="font-size:10.5px;">${esc(s.html_digest)}</dd></div>
+                <div>
+                  <dt>Execution Graph</dt>
+                  <dd style="display:flex;gap:4px;flex-wrap:wrap;margin-top:3px;">
+                    ${allLinks.length ? allLinks.join("") : `<span style="color:var(--muted-foreground);">None linked yet</span>`}
+                  </dd>
+                </div>
+              </dl>
+            </div>
+          </aside>
+
+          <!-- Main Full-Width Document Canvas -->
+          <article class="doc-canvas">
+            <!-- Mobile Quick Section Jumper -->
+            <div class="mobile-toc" aria-label="Jump to section">
+              ${tocItems.map(t => `<a href="#sec-${esc(t.id)}">${esc(t.label)}</a>`).join("")}
+            </div>
+
+            <!-- Executive Hero & Hard-Capped TL;DR -->
+            <header class="doc-hero" id="sec-brief" style="scroll-margin-top:72px;">
+              <div class="doc-hero-top">
+                <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;">
+                  <span class="study-id">${esc(s.id)}</span>
+                  <span class="badge b-neutral">${esc(km.label)}</span>
+                  <span class="badge b-brand">${esc(domainLabel)}</span>
+                  <span class="badge ${st.tone}">${esc(st.label)}</span>
+                  <span class="badge b-progress">coord.study_visual.v1</span>
+                </div>
+                <span style="font-size:12px;color:var(--muted-foreground);">Updated ${esc(s.updated_label)}</span>
+              </div>
+
+              <h1>${esc(s.title)}</h1>
+              <p class="doc-ask"><strong>Owner Ask:</strong> ${esc(s.owner_request)}</p>
+
+              <div class="tldr-grid">
+                <div class="tldr-box">
+                  <div class="tldr-head">
+                    <span>Executive Summary</span>
+                    <span class="cap-pill">${s.executive_summary.length}/280 chars</span>
+                  </div>
+                  <p>${fmtCode(s.executive_summary)}</p>
+                </div>
+                <div class="tldr-box is-rec">
+                  <div class="tldr-head">
+                    <span>Recommendation</span>
+                    <span class="cap-pill">${s.recommendation.length}/220 chars</span>
+                  </div>
+                  <p>${fmtCode(s.recommendation)}</p>
+                </div>
+              </div>
+            </header>
+
+            <!-- Declarative GenUI Blocks -->
+            ${blocks.map(b => renderGenUIBlock(s, b)).join("")}
+          </article>
+        </div>
+
+        <!-- Pinned Bottom Owner Decision Bar -->
+        <div class="pinned-decision" role="region" aria-label="Owner decisions">
+          <div class="decision-meta">
+            <span class="study-id">${esc(s.id)}</span>
+            <span class="badge ${st.tone}">${esc(st.label)}</span>
+            <span class="badge b-progress">0 text walls · standalone HTML ready</span>
+          </div>
+          <div class="decision-btns">
+            ${s.status !== "accepted" && s.status !== "in_execution" && s.status !== "completed"
+              ? `<button class="btn btn-primary" type="button" data-decision="accept">${acceptLabel}</button>`
+              : `<button class="btn btn-progress" type="button" data-decision="complete">Mark Completed</button>`}
+            <button class="btn btn-attention" type="button" data-decision="revision">Request Revision</button>
+            <button class="btn" type="button" data-decision="archive">Archive / Supersede</button>
+          </div>
+        </div>
+      `;
+
+      // Wire Standalone Page interactions
+      document.querySelectorAll("[data-toc-jump]").forEach(link => {
+        link.addEventListener("click", () => {
+          state.activeTocId = link.dataset.tocJump;
+          document.querySelectorAll("[data-toc-jump]").forEach(el => el.classList.toggle("is-active", el === link));
+        });
+      });
+
+      document.querySelectorAll("[data-arch-node]").forEach(node => {
+        const select = () => {
+          state.selectedArchNodes[s.id] = node.dataset.archNode;
+          renderStandaloneStudyView();
+        };
+        node.addEventListener("click", select);
+        node.addEventListener("keydown", e => {
+          if (e.key === "Enter" || e.key === " ") { e.preventDefault(); select(); }
+        });
+      });
+
+      document.querySelectorAll("[data-fsev]").forEach(btn => btn.addEventListener("click", () => {
+        state.findingSevFilter = btn.dataset.fsev;
+        renderStandaloneStudyView();
+      }));
+
+      document.querySelectorAll("[data-faction]").forEach(btn => btn.addEventListener("click", () => {
+        const f = s.findings.find(x => x.code === btn.dataset.fcode);
+        if (!f) return;
+        const kind = btn.dataset.faction;
+        if (kind === "task") {
+          const wid = "W" + state.nextTaskNum++;
+          f.status = "tasked";
+          f.linked_task_id = wid;
+          if (!s.linked_tasks.includes(wid)) s.linked_tasks.push(wid);
+          if (s.status === "ready_for_review" || s.status === "accepted") s.status = "in_execution";
+          showToast(`Created ${wid} and linked to ${s.id}/${f.code}`);
+        } else if (kind === "fix") {
+          f.status = "fixed";
+          showToast(`Marked ${s.id}/${f.code} fixed`);
+        } else if (kind === "question") {
+          const qref = `T1221M.${state.nextQNum++}`;
+          f.linked_question_ref = qref;
+          if (!s.linked_questions.includes(qref)) s.linked_questions.push(qref);
+          showToast(`Linked decision question ${qref} to ${s.id}/${f.code}`);
+        } else if (kind === "wontfix") {
+          f.status = "wontfix";
+          showToast(`Marked ${s.id}/${f.code} won't fix`);
+        }
+        renderApp();
+      }));
+
+      document.querySelectorAll("[data-decision]").forEach(btn => btn.addEventListener("click", () => {
+        const d = btn.dataset.decision;
+        if (d === "accept") {
+          s.status = "accepted";
+          s.updated_label = "just now";
+          showToast(`${s.id} accepted — Main Coordinator notified`);
+        } else if (d === "complete") {
+          s.status = "completed";
+          s.updated_label = "just now";
+          showToast(`${s.id} marked completed`);
+        } else if (d === "revision") {
+          s.status = "in_progress";
+          s.updated_label = "just now";
+          showToast(`Revision requested on ${s.id}`);
+        } else if (d === "archive") {
+          s.status = "archived";
+          s.updated_label = "just now";
+          showToast(`${s.id} archived`);
+        }
+        renderApp();
+      }));
+    }
+
+    // =========================================================================
+    // Standalone HTML Document Generator (GET /api/studies/{id}/document mock)
+    // =========================================================================
+    let lastGeneratedHtml = "";
+    let lastGeneratedFilename = "study.html";
+
+    function buildStandaloneHtmlDocument(s) {
+      const theme = document.documentElement.dataset.theme || "studio";
+      const bg = theme === "midnight" ? "#0e1018" : "#eff1f5";
+      const card = theme === "midnight" ? "#1b1e2c" : "#ffffff";
+      const fg = theme === "midnight" ? "#f0f2fe" : "#191e2b";
+      const muted = theme === "midnight" ? "#b0b6cb" : "#586276";
+      const brand = theme === "midnight" ? "#b2a0ff" : "#384dba";
+      const border = theme === "midnight" ? "#2e3348" : "#dce0e8";
+      return `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>${esc(s.id)} · ${esc(s.title)}</title>
+<style>
+  body{margin:0;padding:32px;background:${bg};color:${fg};font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif;line-height:1.5;font-size:14px}
+  .doc{max-width:840px;margin:0 auto;display:flex;flex-direction:column;gap:16px}
+  .card{background:${card};border:1px solid ${border};border-radius:12px;padding:20px 22px}
+  h1{margin:6px 0 10px;font-size:22px;letter-spacing:-0.02em}
+  h2{margin:0 0 10px;font-size:15px}
+  .pill{display:inline-block;padding:2px 8px;border-radius:5px;border:1px solid ${border};font-size:11px;font-weight:600;margin-right:6px}
+  .grid{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:12px}
+  .box{padding:12px 14px;border-radius:9px;border:1px solid ${border}}
+  .rec{border-color:${brand}}
+  table{width:100%;border-collapse:collapse;font-size:12.5px}
+  th,td{padding:8px 10px;border-bottom:1px solid ${border};text-align:left}
+  th{color:${muted};font-size:11px;text-transform:uppercase}
+  .foot{font-size:11.5px;color:${muted};text-align:center;margin-top:8px}
+</style></head><body><div class="doc">
+  <div class="card">
+    <div><span class="pill">${esc(s.id)}</span><span class="pill">${esc(KIND_META[s.kind].label)}</span><span class="pill">${esc(STATUS_META[s.status].label)}</span><span class="pill">coord.study_visual.v1</span></div>
+    <h1>${esc(s.title)}</h1>
+    <div style="color:${muted};font-size:12.5px;">Owner Ask: ${esc(s.owner_request)}</div>
+    <div class="grid">
+      <div class="box"><strong style="font-size:11px;color:${muted};text-transform:uppercase;">Executive Summary</strong><p style="margin:6px 0 0">${esc(s.executive_summary)}</p></div>
+      <div class="box rec"><strong style="font-size:11px;color:${brand};text-transform:uppercase;">Recommendation</strong><p style="margin:6px 0 0">${esc(s.recommendation)}</p></div>
+    </div>
+  </div>
+  <div class="card">
+    <h2>Actionable Findings (${s.findings.length})</h2>
+    <table><thead><tr><th>Code</th><th>Severity</th><th>Status</th><th>Finding &amp; Proposed Fix</th></tr></thead><tbody>
+      ${s.findings.map(f => `<tr><td><strong>${esc(f.code)}</strong></td><td>${esc(f.severity)}</td><td>${esc(f.status)}</td><td><strong>${esc(f.title)}</strong><div style="color:${muted};margin-top:2px;">${esc(f.proposed_fix)}</div></td></tr>`).join("")}
+    </tbody></table>
+  </div>
+  <div class="foot">Rendered deterministically by Coord · GET /api/studies/${esc(s.id)}/document · ${esc(s.html_digest)}</div>
+</div></body></html>`;
+    }
+
+    const htmlDocModal = document.getElementById("htmlDocModal");
+    function openStandaloneHtmlPreview(s) {
+      lastGeneratedHtml = buildStandaloneHtmlDocument(s);
+      lastGeneratedFilename = `${s.id.toLowerCase()}-standalone.html`;
+      document.getElementById("htmlDocTitle").textContent = `${s.id} · Standalone HTML Document`;
+      document.getElementById("htmlDocEndpoint").textContent = `GET /api/studies/${s.id}/document`;
+      document.getElementById("htmlDocFrame").srcdoc = lastGeneratedHtml;
+      htmlDocModal.classList.add("open");
+    }
+    document.getElementById("closeHtmlDocBtn").addEventListener("click", () => htmlDocModal.classList.remove("open"));
+    htmlDocModal.addEventListener("click", e => { if (e.target === htmlDocModal) htmlDocModal.classList.remove("open"); });
+    document.getElementById("printHtmlBtn").addEventListener("click", () => {
+      htmlDocModal.classList.remove("open");
+      window.print();
+    });
+    document.getElementById("downloadHtmlBtn").addEventListener("click", () => {
+      const blob = new Blob([lastGeneratedHtml], { type: "text/html;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url; a.download = lastGeneratedFilename; a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      showToast(`Saved ${lastGeneratedFilename}`);
+    });
+
+    // =========================================================================
+    // Commission Study Modal
+    // =========================================================================
+    const PRESETS = {
+      ci: { kind: "audit", domain: "ci", title: "CI Runner Cost & Test Flake Audit", ask: "Measure runner minutes per workflow over 14 days, identify cache misses, and propose fixes without dropping required tests." },
+      arch: { kind: "audit", domain: "architecture", title: "Module Ownership & Split-Truth Audit", ask: "Check where domain policies or SQL writes bypass single-owner boundaries across backend services." },
+      tooling: { kind: "audit", domain: "tooling", title: "Developer Tooling, Lint & Build Speed Audit", ask: "Profile local typecheck, lint, and test loops on worker hosts and recommend concrete speedups." },
+      db: { kind: "audit", domain: "database", title: "Slow Queries, Missing Indexes & Migration Safety Audit", ask: "Inspect pg_stat_statements top queries and recent migrations for lock risk or N+1 regressions." },
+    };
+    const modal = document.getElementById("commissionModal");
+    function updateCliPreview() {
+      const k = document.getElementById("fKind").value;
+      const d = document.getElementById("fDomain").value;
+      const t = document.getElementById("fTitle").value.trim() || "<title>";
+      const a = document.getElementById("fAsk").value.trim() || "<owner ask>";
+      document.getElementById("cliPreview").textContent =
+        `coord study create ${k} --domain ${d} --title ${JSON.stringify(t)} --ask ${JSON.stringify(a)}\n# Worker delivers coord.study_visual.v1 (2..=12 GenUI blocks) + findings.json`;
+    }
+    function openModal() { modal.classList.add("open"); updateCliPreview(); document.getElementById("fTitle").focus(); }
+    function closeModal() { modal.classList.remove("open"); }
+
+    document.getElementById("quickCommissionBtn").addEventListener("click", openModal);
+    document.getElementById("closeModalBtn").addEventListener("click", closeModal);
+    document.getElementById("cancelModalBtn").addEventListener("click", closeModal);
+    modal.addEventListener("click", e => { if (e.target === modal) closeModal(); });
+    ["fKind", "fDomain", "fTitle", "fAsk"].forEach(id => {
+      document.getElementById(id).addEventListener("input", updateCliPreview);
+      document.getElementById(id).addEventListener("change", updateCliPreview);
+    });
+    document.querySelectorAll("[data-preset]").forEach(btn => btn.addEventListener("click", () => {
+      const p = PRESETS[btn.dataset.preset];
+      if (!p) return;
+      document.getElementById("fKind").value = p.kind;
+      document.getElementById("fDomain").value = p.domain;
+      document.getElementById("fTitle").value = p.title;
+      document.getElementById("fAsk").value = p.ask;
+      updateCliPreview();
+    }));
+    document.getElementById("commissionForm").addEventListener("submit", e => {
+      e.preventDefault();
+      const kind = document.getElementById("fKind").value;
+      const domain = document.getElementById("fDomain").value;
+      const title = document.getElementById("fTitle").value.trim();
+      const ask = document.getElementById("fAsk").value.trim();
+      if (!title || !ask) return;
+      const prefix = KIND_META[kind].prefix;
+      const maxNum = studies.filter(s => s.id.startsWith(prefix + "-")).reduce((m, s) => Math.max(m, parseInt(s.id.split("-")[1], 10) || 0), 0);
+      const id = `${prefix}-${String(maxNum + 1).padStart(3, "0")}`;
+      studies.unshift({
+        id, kind, domain, status: "queued", title,
+        executive_summary: "Queued for Main Coordinator dispatch. Worker will return a validated `coord.study_visual.v1` GenUI brief + `findings.json`.",
+        recommendation: "Pending worker investigation.",
+        owner_request: ask, assigned_worker: "Main · queuing", reviewer: "",
+        html_digest: "pending", artifact_path: `reports/studies/${id}/report.md`, updated_label: "just now",
+        linked_tasks: [], linked_prs: [], linked_issues: [], linked_adrs: [], linked_questions: [],
+        findings: [],
+        visual: {
+          schema: "coord.study_visual.v1",
+          blocks: [
+            {
+              id: "metrics", toc: "Status", type: "MetricStrip", title: "Dispatch Status",
+              items: [
+                { label: "Study ID", value: id, note: "Minted in SQLite", tone: "info" },
+                { label: "Status", value: "Queued", note: "Awaiting worker slot", tone: "warn" },
+                { label: "GenUI Gate", value: "Required", note: "2..=12 blocks on review", tone: "good" },
+                { label: "Summary Cap", value: "<=280 ch", note: "Zero text walls", tone: "good" },
+              ],
+            },
+            { id: "findings", toc: "Findings", type: "FindingCards", title: "Findings (Pending Delivery)" },
+          ],
+        },
+      });
+      e.target.reset();
+      closeModal();
+      openStudy(id);
+      showToast(`Commissioned ${id} — queued for Main Coordinator`);
+    });
+
+    // =========================================================================
+    // Root Render & Boot
+    // =========================================================================
+    function renderApp() {
+      const ready = studies.filter(s => s.status === "ready_for_review").length;
+      const sb = document.getElementById("sidebarReadyBadge");
+      sb.textContent = ready;
+      sb.style.display = ready > 0 ? "" : "none";
+
+      renderTopHeader();
+      if (state.view === "study") renderStandaloneStudyView();
+      else renderIndexView();
+    }
+
+    document.getElementById("navStudiesBtn").addEventListener("click", goIndex);
+    document.getElementById("mobileStudiesBtn").addEventListener("click", goIndex);
+    document.addEventListener("keydown", e => {
+      if (e.key === "Escape") {
+        if (modal.classList.contains("open")) closeModal();
+        else if (htmlDocModal.classList.contains("open")) htmlDocModal.classList.remove("open");
+      }
+    });
+
+    const params = new URLSearchParams(location.search);
+    document.documentElement.dataset.theme = params.get("theme") === "midnight" ? "midnight" : "studio";
+    if (params.get("reader") === "1") {
+      state.readerMode = true;
+      document.body.classList.add("reader-mode");
+    }
+    const targetStudy = params.get("study");
+    if (targetStudy && studies.some(s => s.id === targetStudy)) {
+      state.view = "study";
+      state.activeStudyId = targetStudy;
+    }
+    renderApp();
+  </script>
+</body>
+</html>
