@@ -142,6 +142,7 @@ fn arg_subcommands() -> Vec<ClapCommand> {
         ledger_subcommand(),
         ledger_relay_subcommand(),
         pr_owner_subcommand(),
+        pr_watch_subcommand(),
         train_subcommand(),
         boot_packet_subcommand(),
         checkpoint_subcommand(),
@@ -526,6 +527,45 @@ fn pr_owner_subcommand() -> ClapCommand {
         )
 }
 
+fn pr_watch_subcommand() -> ClapCommand {
+    ClapCommand::new("pr-watch")
+        .about("Manage native SQLite PR CI and merge-state watches")
+        .subcommand_required(true)
+        .subcommand(
+            ClapCommand::new("add")
+                .about("Add or atomically re-arm a PR watch")
+                .arg(i64_arg("pr", "PR").required(true))
+                .arg(opt_str_flag("sha", "SHA"))
+                .arg(opt_str_flag("on-green", "notify|enqueue").default_value("notify"))
+                .arg(
+                    Arg::new("require-clean")
+                        .long("require-clean")
+                        .action(ArgAction::SetTrue)
+                        .help("Wait until checks=success AND merge_state=CLEAN AND draft=0"),
+                )
+                .arg(opt_str_flag("note", "TEXT"))
+                .arg(opt_str_flag("project", "PROJECT")),
+        )
+        .subcommand(
+            ClapCommand::new("list")
+                .alias("ls")
+                .about("List active or recent PR watches")
+                .arg(
+                    Arg::new("all")
+                        .long("all")
+                        .action(ArgAction::SetTrue)
+                        .help("Include completed and cancelled watches"),
+                )
+                .arg(opt_str_flag("project", "PROJECT")),
+        )
+        .subcommand(
+            ClapCommand::new("cancel")
+                .about("Cancel an active PR watch")
+                .arg(i64_arg("pr", "PR").required(true))
+                .arg(opt_str_flag("project", "PROJECT")),
+        )
+}
+
 fn train_state_subcommand(name: &'static str, about: &'static str) -> ClapCommand {
     ClapCommand::new(name)
         .about(about)
@@ -839,6 +879,7 @@ async fn dispatch_command(
         "ledger" => run_ledger(path, m).await?,
         "ledger-relay" => run_ledger_relay(path, m).await?,
         "pr-owner" => run_pr_owner(path, m).await?,
+        "pr-watch" => run_pr_watch(path, m).await?,
         "train" => run_train(path, m).await?,
         "checkpoint" => run_checkpoint(path, m).await?,
         "accept" => run_accept(path, m).await?,
@@ -1710,6 +1751,45 @@ async fn run_pr_owner(db_path: &str, m: &ArgMatches) -> io::Result<coord_intake:
     }
 }
 
+async fn run_pr_watch(db_path: &str, m: &ArgMatches) -> io::Result<coord_intake::Reply> {
+    let (sub_name, sub_m) = m
+        .subcommand()
+        .ok_or_else(|| io::Error::other("missing pr-watch subcommand"))?;
+    match sub_name {
+        "add" => {
+            let on_green = req_str(sub_m, "on-green")?
+                .parse::<coord_intake::PrWatchAction>()
+                .map_err(|err| io::Error::new(io::ErrorKind::InvalidInput, err.to_string()))?;
+            let input = coord_intake::AddPrWatchInput {
+                project: sub_m.get_one::<String>("project").cloned(),
+                pr: req_i64(sub_m, "pr")?,
+                expected_head_sha: sub_m.get_one::<String>("sha").cloned(),
+                on_green,
+                require_clean: sub_m.get_flag("require-clean"),
+                note: sub_m.get_one::<String>("note").cloned(),
+            };
+            Ok(coord_intake::add_pr_watch(db_path, &input, now()?).await)
+        }
+        "list" => {
+            let project = sub_m.get_one::<String>("project").map(String::as_str);
+            let scope = if sub_m.get_flag("all") {
+                coord_intake::PrWatchListScope::IncludeDone
+            } else {
+                coord_intake::PrWatchListScope::ActiveOnly
+            };
+            Ok(coord_intake::list_pr_watches(db_path, project, scope).await)
+        }
+        "cancel" => {
+            let project = sub_m.get_one::<String>("project").map(String::as_str);
+            let pr = req_i64(sub_m, "pr")?;
+            Ok(coord_intake::cancel_pr_watch(db_path, project, pr, now()?).await)
+        }
+        other => Err(io::Error::other(format!(
+            "unknown pr-watch subcommand: {other}"
+        ))),
+    }
+}
+
 async fn run_train(db_path: &str, m: &ArgMatches) -> io::Result<coord_intake::Reply> {
     use coord_intake::ledger_bus::{self, TrainInput};
 
@@ -2568,6 +2648,36 @@ mod tests {
             let parsed = build_cli().try_get_matches_from(resolved).unwrap();
             assert_eq!(req_str(&parsed, "db").unwrap(), "/path/db");
             assert_eq!(parsed.subcommand_name(), Some("briefing"));
+        }
+    }
+
+    #[test]
+    fn pr_watch_subcommands_resolve_default_db_and_parse() {
+        let tails: &[&[&str]] = &[
+            &[
+                "pr-watch",
+                "add",
+                "3062",
+                "--sha",
+                "abc1234",
+                "--on-green",
+                "enqueue",
+                "--require-clean",
+                "--note",
+                "ci-required",
+                "--project",
+                "acme/demo",
+            ],
+            &["pr-watch", "list", "--all", "--project", "acme/demo"],
+            &["pr-watch", "cancel", "3062", "--project", "acme/demo"],
+        ];
+        for tail in tails {
+            let mut omitted = vec!["coord"];
+            omitted.extend_from_slice(tail);
+            let resolved = with_default_db(os_args(&omitted), coord_db_env, |_| false).unwrap();
+            let parsed = build_cli().try_get_matches_from(resolved).unwrap();
+            assert_eq!(req_str(&parsed, "db").unwrap(), "/path/db");
+            assert_eq!(parsed.subcommand_name(), Some("pr-watch"));
         }
     }
 }

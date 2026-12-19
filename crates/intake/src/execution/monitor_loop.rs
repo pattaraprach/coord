@@ -34,7 +34,7 @@ use super::{
     ledger_bus, ledger_relay,
     legacy_import::{self, LegacySyncMode, LiveFleetAgents},
     mockup_sync::{MockupSyncConfig, sync_all_configured_mockups},
-    tracker, workflow_cli, workflow_store,
+    pr_watch, tracker, workflow_cli, workflow_store,
 };
 
 /// Execution mode for the native Rust monitor loop.
@@ -642,18 +642,15 @@ async fn run_watch_cycle_inner<C: GitHubClient>(
     )
     .await;
 
-    let github_sync = match sync_github_workboard_inner(
+    let github_sync = sync_watch_github(
         &config.db_path,
         &repo,
         config.open_pr_limit,
         now_secs,
         client,
     )
-    .await
-    {
-        Ok(summary) => json!({ "ok": true, "summary": summary }),
-        Err(err) => json!({ "ok": false, "error": err.message() }),
-    };
+    .await;
+    let pr_watch = evaluate_watch_pr_watches(config, &repo, now_secs).await;
 
     let freshness = read_watch_freshness(&config.db_path, &repo, now_secs).await?;
 
@@ -728,6 +725,7 @@ async fn run_watch_cycle_inner<C: GitHubClient>(
         "tick": tick_json,
         "paseo": paseo,
         "github_sync": github_sync,
+        "pr_watch": pr_watch,
         "freshness": freshness,
         "ci_health": ci_health,
         "rust_fleet": rust_fleet,
@@ -767,6 +765,27 @@ async fn deliver_watch_ledger_relay(config: &WatchConfig, repo: &str, now_secs: 
     ledger_relay::deliver_pending_ledger(&config.db_path, &relay_cfg, now_secs)
         .await
         .map_or_else(|err| json!({ "error": err }), |outcome| outcome.to_json())
+}
+
+async fn sync_watch_github<C: GitHubClient>(
+    db_path: &str,
+    repo: &str,
+    open_pr_limit: usize,
+    now_secs: i64,
+    client: &C,
+) -> Value {
+    match sync_github_workboard_inner(db_path, repo, open_pr_limit, now_secs, client).await {
+        Ok(summary) => json!({ "ok": true, "summary": summary }),
+        Err(err) => json!({ "ok": false, "error": err.message() }),
+    }
+}
+
+async fn evaluate_watch_pr_watches(config: &WatchConfig, repo: &str, now_secs: i64) -> Value {
+    let watch_cfg =
+        pr_watch::PrWatchConfig::new(config.paseo_port, config.paseo_sessions.clone(), repo);
+    pr_watch::evaluate_pr_watches(&config.db_path, &watch_cfg, now_secs)
+        .await
+        .map_or_else(|err| json!({ "error": err }), |summary| json!(summary))
 }
 
 async fn read_watch_freshness(db_path: &str, repo: &str, now_secs: i64) -> Result<Value, AppError> {

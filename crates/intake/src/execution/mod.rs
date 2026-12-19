@@ -80,6 +80,14 @@ pub use owner_summary::{
 mod owner_work_store;
 mod placement;
 pub use placement::placement;
+pub mod pr_watch;
+pub use pr_watch::{
+    AddPrWatchInput, MAX_PR_WATCH_NOTE_CHARS, MAX_PR_WATCH_OUTCOME_CHARS,
+    MIN_PR_WATCH_SCHEMA_VERSION, PR_WATCH_EXPIRY_SECS, ParsePrWatchActionError, PrWatchAction,
+    PrWatchConfig, PrWatchEvalSummary, PrWatchListScope, PrWatchRecord, add_pr_watch,
+    cancel_pr_watch, evaluate_pr_watches, evaluate_pr_watches_with, list_pr_watches,
+    pr_watch_message_id,
+};
 mod reference_index;
 pub use reference_index::{
     ReferencePrRow, ReferenceQuestionRow, ReferenceRows, ReferenceTaskRow,

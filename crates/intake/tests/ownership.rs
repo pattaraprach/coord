@@ -55,6 +55,7 @@ const OWNERS: &[(&str, &str)] = &[
     ("study_findings", "execution"),
     ("ledger_entries", "execution"),
     ("ledger_relay_state", "execution"),
+    ("pr_watches", "execution"),
     ("pr_owners", "execution"),
     ("train_queue", "execution"),
     ("owner_holds", "execution"),
@@ -187,6 +188,7 @@ fn permitted_execution_crud(file: &str, table: &str) -> bool {
             file == "execution/ledger_bus.rs"
         }
         "ledger_relay_state" => file == "execution/ledger_relay.rs",
+        "pr_watches" => file == "execution/pr_watch.rs",
         "staff_copy" => file == "execution/staff_status_store.rs",
         "owner_summaries" => file == "execution/owner_summary.rs",
         "ci_budget_readings" | "ci_journey_entries" => file == "execution/ci_journey.rs",
@@ -673,6 +675,43 @@ fn only_ledger_relay_writes_ledger_relay_state() {
         ),
         ("work/items.rs", "SELECT * FROM ledger_relay_state"),
         ("requests/view.rs", "SELECT * FROM ledger_relay_state"),
+    ] {
+        assert!(
+            check_sql(file, sql).unwrap_err().contains("no authority"),
+            "expected ownership failure for {sql}"
+        );
+    }
+}
+
+#[test]
+fn only_pr_watch_writes_pr_watches() {
+    for (file, sql) in [
+        (
+            "execution/monitor_loop.rs",
+            "INSERT INTO pr_watches(project, pr, created_at, updated_at) VALUES('p', 1, 1, 1)",
+        ),
+        (
+            "execution/ledger_bus.rs",
+            "UPDATE pr_watches SET status='cancelled' WHERE id=1",
+        ),
+        (
+            "execution/digest_store.rs",
+            "DELETE FROM pr_watches WHERE id=1",
+        ),
+        (
+            "execution/tracker.rs",
+            "UPDATE pr_watches SET notified_at=1 WHERE id=1",
+        ),
+        (
+            "execution/pr_watch.rs",
+            "INSERT INTO train_queue(pr, position, state, added_at, updated_at) VALUES(1, 1, 'queued', 1, 1)",
+        ),
+        (
+            "execution/pr_watch.rs",
+            "UPDATE tracker_prs SET checks='success' WHERE n=1",
+        ),
+        ("work/items.rs", "SELECT * FROM pr_watches"),
+        ("requests/view.rs", "SELECT * FROM pr_watches"),
     ] {
         assert!(
             check_sql(file, sql).unwrap_err().contains("no authority"),
