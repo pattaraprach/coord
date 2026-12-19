@@ -1376,9 +1376,10 @@ pub(crate) mod delivery {
     use crate::{
         db,
         error::AppError,
-        paseo::{
-            ActiveTurnBehavior, PaseoClient, PaseoSessionTarget, PaseoSessionsConfig,
-            SendAgentMessageParams, resolve_sessions,
+        paseo::PaseoSessionsConfig,
+        paseo::routing::{
+            PaseoRoutedTransport, RoutedMessageRequest, RoutedMessageTransport,
+            deterministic_message_id, resolve_coordinator_target,
         },
     };
 
@@ -1482,83 +1483,6 @@ pub(crate) mod delivery {
         }
     }
 
-    /// Sends one notice to a coordinator agent. Tests inject a fake; production uses Paseo.
-    pub trait DigestTransport: Sync {
-        /// Deliver `text` to `target`, deduplicated by `message_id`.
-        fn send(
-            &self,
-            target: &PaseoSessionTarget,
-            text: &str,
-            message_id: &str,
-        ) -> impl std::future::Future<Output = Result<(), String>> + Send;
-    }
-
-    /// Production transport: the native Paseo WebSocket client, routed to remote hosts when needed.
-    #[derive(Debug, Clone, Copy)]
-    pub struct PaseoDigestTransport {
-        port: u16,
-    }
-
-    impl PaseoDigestTransport {
-        /// Send through the local Paseo daemon listening on `port`.
-        pub const fn new(port: u16) -> Self {
-            Self { port }
-        }
-
-        /// Build the [`SendAgentMessageParams`] sent by this transport (always
-        /// [`ActiveTurnBehavior::Queue`]).
-        pub fn build_message_params(
-            target: &PaseoSessionTarget,
-            text: &str,
-            message_id: &str,
-        ) -> SendAgentMessageParams {
-            build_digest_message_params(target, text, message_id)
-        }
-    }
-
-    fn build_digest_message_params(
-        target: &PaseoSessionTarget,
-        text: &str,
-        message_id: &str,
-    ) -> SendAgentMessageParams {
-        SendAgentMessageParams {
-            agent_id: target.agent.clone(),
-            text: text.to_owned(),
-            source_agent_id: None,
-            source_agent_server_id: None,
-            message_id: Some(message_id.to_owned()),
-            active_turn_behavior: Some(ActiveTurnBehavior::Queue),
-        }
-    }
-
-    impl DigestTransport for PaseoDigestTransport {
-        async fn send(
-            &self,
-            target: &PaseoSessionTarget,
-            text: &str,
-            message_id: &str,
-        ) -> Result<(), String> {
-            let mut client = PaseoClient::connect_port(self.port)
-                .await
-                .map_err(|err| err.to_string())?;
-            let params = build_digest_message_params(target, text, message_id);
-            let result = if client.server_id() == target.server {
-                client.send_agent_message(&params).await.map(|_| ())
-            } else {
-                match client.open_host_route(&target.server).await {
-                    Ok(mut route) => {
-                        let sent = route.send_agent_message(&params).await.map(|_| ());
-                        let _ = route.close().await;
-                        sent
-                    }
-                    Err(err) => Err(err),
-                }
-            };
-            let _ = client.close().await;
-            result.map_err(|err| err.to_string())
-        }
-    }
-
     /// Deliver the pending `main` digest to the active coordinator over the local Paseo daemon.
     ///
     /// # Errors
@@ -1569,21 +1493,25 @@ pub(crate) mod delivery {
         config: &DigestDeliveryConfig,
         now_secs: i64,
     ) -> Result<DigestDeliveryOutcome, AppError> {
-        let transport = PaseoDigestTransport::new(config.paseo_port);
+        let transport = PaseoRoutedTransport::new(config.paseo_port);
         deliver_pending_digest_with(db_path, config, now_secs, &transport).await
     }
 
-    /// [`deliver_pending_digest`] with an injected transport.
+    /// [`deliver_pending_digest`] with an injected [`RoutedMessageTransport`].
     ///
     /// # Errors
     /// Returns [`AppError`] when `coord.sqlite` cannot be read or updated.
-    pub(crate) async fn deliver_pending_digest_with<T: DigestTransport>(
+    pub(crate) async fn deliver_pending_digest_with<T: RoutedMessageTransport>(
         db_path: &str,
         config: &DigestDeliveryConfig,
         now_secs: i64,
         transport: &T,
     ) -> Result<DigestDeliveryOutcome, AppError> {
-        let Some(target) = resolve_coordinator(config.sessions.as_ref()) else {
+        let Some(target) =
+            resolve_coordinator_target(db_path, Some(&config.target), config.sessions.as_ref())
+                .await
+                .map_err(AppError::Invalid)?
+        else {
             return Ok(DigestDeliveryOutcome::NoCoordinator);
         };
         let now_ms = now_secs.saturating_mul(1_000);
@@ -1604,13 +1532,13 @@ pub(crate) mod delivery {
                 return Err(err);
             }
         };
-        let message_id = notice_message_id(&version);
-        let sent =
-            tokio::time::timeout(SEND_TIMEOUT, transport.send(&target, &message, &message_id))
-                .await
-                .unwrap_or_else(|_| Err("send timed out".to_owned()));
+        let message_id = deterministic_message_id("coord-checks-v1", &version);
+        let request = RoutedMessageRequest::queued(&target, &message, &message_id);
+        let sent = tokio::time::timeout(SEND_TIMEOUT, transport.send(request))
+            .await
+            .unwrap_or_else(|_| Err("send timed out".to_owned()));
         match sent {
-            Ok(()) => {
+            Ok(_) => {
                 sqlx::query(
                     "UPDATE check_digest SET delivery = 'sent' \
                      WHERE id = 1 AND version = ? AND delivery = 'uncertain'",
@@ -1630,47 +1558,6 @@ pub(crate) mod delivery {
     enum Claim {
         Skip(DigestDeliveryOutcome),
         Send { version: String, message: String },
-    }
-
-    /// Resolve the active coordinator from `COORD_COORDINATOR_FILE` (via `sessions`) with
-    /// fallback to `COORD_PASEO_AGENT` + `COORD_PASEO_SERVER`/`COORD_COORDINATOR_SERVER`.
-    pub(crate) fn resolve_coordinator(
-        sessions: Option<&PaseoSessionsConfig>,
-    ) -> Option<PaseoSessionTarget> {
-        resolve_coordinator_with_env(sessions, |key| std::env::var(key).ok())
-    }
-
-    pub(crate) fn resolve_coordinator_with_env<F>(
-        sessions: Option<&PaseoSessionsConfig>,
-        get_env: F,
-    ) -> Option<PaseoSessionTarget>
-    where
-        F: Fn(&str) -> Option<String>,
-    {
-        if let Some(cfg) = sessions {
-            let resolved = resolve_sessions(cfg);
-            if resolved.coordinator.is_some()
-                && let Some(target) = resolved.targets.into_iter().next()
-            {
-                return Some(target);
-            }
-        }
-        let agent = get_env("COORD_PASEO_AGENT")
-            .map(|raw| raw.trim().to_owned())
-            .filter(|raw| coord_domain::is_valid_uuid(raw))?;
-        let server = sessions
-            .and_then(|cfg| cfg.coordinator_server.clone())
-            .or_else(|| {
-                get_env("COORD_PASEO_SERVER")
-                    .map(|raw| raw.trim().to_owned())
-                    .filter(|raw| !raw.is_empty())
-            })
-            .or_else(|| {
-                get_env("COORD_COORDINATOR_SERVER")
-                    .map(|raw| raw.trim().to_owned())
-                    .filter(|raw| !raw.is_empty())
-            })?;
-        PaseoSessionTarget::new(&server, &agent).ok()
     }
 
     /// Check every delivery rule and mark the digest `uncertain` + `attempted` before sending.
@@ -1739,15 +1626,6 @@ pub(crate) mod delivery {
         observed > 0
             && now_ms.saturating_sub(observed) < FRESH_WINDOW_MS
             && observed.saturating_sub(now_ms) < MINUTE_MS
-    }
-
-    fn notice_message_id(version: &str) -> String {
-        let safe: String = version
-            .chars()
-            .filter(char::is_ascii_alphanumeric)
-            .take(64)
-            .collect();
-        format!("coord-checks-{safe}")
     }
 
     fn notice_rank(item: &Value) -> u8 {
@@ -1875,22 +1753,28 @@ pub(crate) mod delivery {
             }
         }
 
-        impl DigestTransport for FakeTransport {
+        impl RoutedMessageTransport for FakeTransport {
             fn send(
                 &self,
-                target: &PaseoSessionTarget,
-                text: &str,
-                message_id: &str,
-            ) -> impl std::future::Future<Output = Result<(), String>> + Send {
+                request: RoutedMessageRequest<'_>,
+            ) -> impl std::future::Future<
+                Output = Result<crate::paseo::RoutedDeliveryOutcome, String>,
+            > + Send {
                 self.sent.lock().expect("lock").push((
-                    target.source.clone(),
-                    text.to_owned(),
-                    message_id.to_owned(),
+                    request.target.route_label(),
+                    request.text.to_owned(),
+                    request.message_id.to_owned(),
                 ));
+                let coordinator = request.target.name.clone();
                 std::future::ready(if self.fail {
                     Err("connection refused".to_owned())
                 } else {
-                    Ok(())
+                    Ok(crate::paseo::RoutedDeliveryOutcome {
+                        coordinator,
+                        delivered: true,
+                        method: "paseo-local".to_owned(),
+                        error: None,
+                    })
                 })
             }
         }
@@ -2000,7 +1884,10 @@ pub(crate) mod delivery {
             assert!(text.contains(&format!("coord-feedback seen {version}")));
             let sent = transport.sent.lock().expect("lock");
             assert_eq!(sent[0].0, format!("paseo/srv_alpha/{AGENT}"));
-            assert!(sent[0].2.starts_with("coord-checks-"));
+            assert_eq!(
+                sent[0].2,
+                deterministic_message_id("coord-checks-v1", &version)
+            );
         }
 
         #[tokio::test]
@@ -2182,18 +2069,24 @@ pub(crate) mod delivery {
 
         #[test]
         fn digest_message_params_queue_active_turns() {
-            let target = PaseoSessionTarget::new("srv_alpha", AGENT).expect("valid target");
-            let params = build_digest_message_params(
-                &target,
-                "[coord-checks] 1 open check",
-                "coord-checks-abc",
-            );
+            let target = crate::paseo::ResolvedCoordinatorTarget {
+                name: "main".to_owned(),
+                session_id: AGENT.to_owned(),
+                server_id: Some("srv_alpha".to_owned()),
+                source: crate::paseo::CoordinatorTargetSource::PointerFile,
+            };
+            let request =
+                RoutedMessageRequest::queued(&target, "[coord-checks] 1 open check", "msg-abc");
+            let params = PaseoRoutedTransport::build_message_params(&request);
             assert_eq!(params.agent_id, AGENT);
             assert_eq!(params.text, "[coord-checks] 1 open check");
             assert_eq!(params.source_agent_id, None);
             assert_eq!(params.source_agent_server_id, None);
-            assert_eq!(params.message_id.as_deref(), Some("coord-checks-abc"));
-            assert_eq!(params.active_turn_behavior, Some(ActiveTurnBehavior::Queue));
+            assert_eq!(params.message_id.as_deref(), Some("msg-abc"));
+            assert_eq!(
+                params.active_turn_behavior,
+                Some(crate::paseo::ActiveTurnBehavior::Queue)
+            );
         }
     }
 }

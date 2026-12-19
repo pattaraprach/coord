@@ -19,6 +19,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { time } from "@/components/Briefing";
 import "./questions.css";
+import { formatCoordinatorLabel } from "@/lib/studies";
 import { isManualChoice, MANUAL_CHOICE_KEY, type Question, useDesk, options } from "./state";
 import { ExplainerSurface, Visual, hasAttachedExplainer } from "./Visual";
 import { parseExplainer } from "./explainer";
@@ -82,10 +83,18 @@ function Decide({ q }: { q: Question }) {
       textareaRef.current.focus();
     }
   }, [showNote, isManual]);
+  const ownerCoord = (q.owner_coordinator ?? "").trim().toLowerCase();
+  const isCustomCoord = Boolean(ownerCoord && ownerCoord !== "main");
+  const coordLabel = formatCoordinatorLabel(ownerCoord);
   return (
     <section className="@container min-w-0 space-y-3 [overflow-wrap:anywhere]">
       <div className="flex flex-wrap items-center gap-2 text-xs tabular-nums text-muted-foreground">
-        {q.ref} · Main coordinator{" "}
+        {q.ref} · {coordLabel} coordinator{" "}
+        {isCustomCoord && (
+          <Badge variant="outline" size="xs">
+            {coordLabel}
+          </Badge>
+        )}
         {q.refs
           .filter((id) => !q.external || !id.startsWith("#"))
           .map((id) => (

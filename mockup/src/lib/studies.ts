@@ -204,6 +204,8 @@ export type StudySummary = {
   owner_request: string;
   assigned_worker: string;
   reviewer: string;
+  owner_coordinator?: string | null;
+  owner_coordinator_session?: string | null;
   artifact_path: string;
   artifact_file_id: string;
   html_digest: string;
@@ -258,10 +260,30 @@ export type DecideStudyInput = {
   superseded_by?: string;
 };
 
+export type StudyDecisionDelivery = {
+  coordinator: string;
+  delivered: boolean;
+  method: string;
+  error?: string | null;
+};
+
 export type DecideStudyResponse = {
   ok: true;
   study: StudyDetail;
+  delivery?: StudyDecisionDelivery;
 };
+
+export function formatCoordinatorLabel(raw?: string | null): string {
+  const cleaned = (raw ?? "").trim().toLowerCase();
+  if (!cleaned || cleaned === "main") return "Main";
+  if (cleaned.length <= 2) return cleaned;
+  return cleaned.charAt(0).toUpperCase() + cleaned.slice(1);
+}
+
+export function formatStudyDeliveryPill(delivery: StudyDecisionDelivery): string {
+  const label = formatCoordinatorLabel(delivery.coordinator);
+  return delivery.delivered ? `Sent to ${label}` : `Saved · ${label} offline`;
+}
 
 export type FindingActionInput = {
   action: FindingAction;

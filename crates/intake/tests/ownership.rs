@@ -62,6 +62,8 @@ const OWNERS: &[(&str, &str)] = &[
     ("studies", "execution"),
     ("study_findings", "execution"),
     ("ledger_entries", "execution"),
+    ("coordinators", "execution/coordinator_registry.rs"),
+    ("ledger_relay_cursors", "execution/ledger_relay.rs"),
     ("ledger_relay_state", "execution"),
     ("pr_watches", "execution"),
     ("pr_owners", "execution"),
@@ -372,6 +374,18 @@ fn permitted_with_tracking(
     let Some((_, owner)) = OWNERS.iter().find(|(name, _)| *name == table) else {
         return false;
     };
+    if owner.contains('/') {
+        if file != *owner {
+            return false;
+        }
+        return matches!(
+            stmt,
+            Statement::Query(_)
+                | Statement::Insert(_)
+                | Statement::Update(_)
+                | Statement::Delete(_)
+        );
+    }
     if file.split('/').next() != Some(*owner) {
         return false;
     }
@@ -1390,6 +1404,99 @@ fn only_ledger_relay_writes_ledger_relay_state() {
         assert!(
             check_sql(file, sql).unwrap_err().contains("no authority"),
             "expected ownership failure for {sql}"
+        );
+    }
+}
+
+#[test]
+fn only_coordinator_registry_accesses_coordinators() {
+    assert!(
+        check_sql(
+            "execution/coordinator_registry.rs",
+            "INSERT INTO coordinators(project, name, role, host_server_id, session_id, active, updated_at) VALUES('p', 'pp', 'secondary', '', '81a6317a-1111-4222-8333-444444444444', 1, 1)"
+        )
+        .is_ok()
+    );
+    assert!(
+        check_sql(
+            "execution/coordinator_registry.rs",
+            "SELECT * FROM coordinators WHERE project='p'"
+        )
+        .is_ok()
+    );
+    for (file, sql) in [
+        (
+            "paseo/routing.rs",
+            "SELECT * FROM coordinators WHERE project='p'",
+        ),
+        (
+            "execution/ledger_relay.rs",
+            "SELECT * FROM coordinators WHERE project='p'",
+        ),
+        (
+            "execution/studies.rs",
+            "SELECT * FROM coordinators WHERE project='p'",
+        ),
+        (
+            "execution/tracker.rs",
+            "INSERT INTO coordinators(project, name, role, session_id, updated_at) VALUES('p', 'pp', 'secondary', 'id', 1)",
+        ),
+        (
+            "execution/handoff_store.rs",
+            "UPDATE coordinators SET active=0 WHERE project='p' AND name='pp'",
+        ),
+        (
+            "execution/digest_store.rs",
+            "DELETE FROM coordinators WHERE project='p' AND name='pp'",
+        ),
+        ("work/items.rs", "SELECT * FROM coordinators"),
+    ] {
+        assert!(
+            check_sql(file, sql).unwrap_err().contains("no authority"),
+            "expected ownership failure for {file}: {sql}"
+        );
+    }
+}
+
+#[test]
+fn only_ledger_relay_accesses_ledger_relay_cursors() {
+    assert!(
+        check_sql(
+            "execution/ledger_relay.rs",
+            "INSERT INTO ledger_relay_cursors(project, coordinator_name, last_ledger_id) VALUES('p', 'pp', 1)"
+        )
+        .is_ok()
+    );
+    assert!(
+        check_sql(
+            "execution/ledger_relay.rs",
+            "SELECT * FROM ledger_relay_cursors WHERE project='p'"
+        )
+        .is_ok()
+    );
+    for (file, sql) in [
+        (
+            "execution/coordinator_registry.rs",
+            "SELECT * FROM ledger_relay_cursors WHERE project='p'",
+        ),
+        (
+            "execution/ledger_bus.rs",
+            "INSERT INTO ledger_relay_cursors(project, coordinator_name, last_ledger_id) VALUES('p', 'main', 1)",
+        ),
+        (
+            "execution/digest_store.rs",
+            "UPDATE ledger_relay_cursors SET last_ledger_id=5 WHERE project='p'",
+        ),
+        (
+            "execution/monitor_loop.rs",
+            "DELETE FROM ledger_relay_cursors WHERE project='p'",
+        ),
+        ("work/items.rs", "SELECT * FROM ledger_relay_cursors"),
+        ("requests/view.rs", "SELECT * FROM ledger_relay_cursors"),
+    ] {
+        assert!(
+            check_sql(file, sql).unwrap_err().contains("no authority"),
+            "expected ownership failure for {file}: {sql}"
         );
     }
 }

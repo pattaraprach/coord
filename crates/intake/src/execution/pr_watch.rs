@@ -14,13 +14,15 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::SqliteConnection;
 use tokio::sync::Mutex;
-use uuid::Uuid;
 
 use crate::error::{AppError, CommandReply};
 use crate::paseo::PaseoSessionsConfig;
+use crate::paseo::routing::{
+    PaseoRoutedTransport, RoutedMessageRequest, RoutedMessageTransport, deterministic_message_id,
+    resolve_coordinator_target_for_project,
+};
 use crate::{Reply, db};
 
-use super::digest_store::delivery::{DigestTransport, PaseoDigestTransport, resolve_coordinator};
 use super::ledger_bus::{self, TrainInput};
 use super::worker_roster::resolve_project;
 
@@ -42,11 +44,6 @@ const LIST_LIMIT: i64 = 100;
 const SEND_TIMEOUT: Duration = Duration::from_secs(30);
 /// Outcome recorded when an active watch exceeds [`PR_WATCH_EXPIRY_SECS`].
 const EXPIRED_OUTCOME_MESSAGE: &str = "Watch expired after 24h";
-
-/// RFC 4122 OID namespace UUID (`6ba7b812-9dad-11d1-80b4-00c04fd430c8`) for deterministic `UUIDv5` IDs.
-const UUID_NAMESPACE_OID: [u8; 16] = [
-    0x6b, 0xa7, 0xb8, 0x12, 0x9d, 0xad, 0x11, 0xd1, 0x80, 0xb4, 0x00, 0xc0, 0x4f, 0xd4, 0x30, 0xc8,
-];
 
 /// In-process serialization lock so overlapping evaluation passes cannot race notifications or enqueues.
 fn eval_process_lock() -> &'static Mutex<()> {
@@ -624,16 +621,16 @@ pub async fn evaluate_pr_watches(
     now_secs: i64,
 ) -> Result<PrWatchEvalSummary, String> {
     let _guard = eval_process_lock().lock().await;
-    let transport = PaseoDigestTransport::new(config.paseo_port);
+    let transport = PaseoRoutedTransport::new(config.paseo_port);
     evaluate_pr_watches_with(db_path, config, now_secs, &transport).await
 }
 
-/// Evaluate active `pr_watches` using an injected [`DigestTransport`].
+/// Evaluate active `pr_watches` using an injected [`RoutedMessageTransport`].
 ///
 /// # Errors
 ///
 /// Returns an error message when `coord.sqlite` cannot be opened, migrated, or updated.
-pub async fn evaluate_pr_watches_with<T: DigestTransport>(
+pub async fn evaluate_pr_watches_with<T: RoutedMessageTransport>(
     db_path: &str,
     config: &PrWatchConfig,
     now_secs: i64,
@@ -644,7 +641,7 @@ pub async fn evaluate_pr_watches_with<T: DigestTransport>(
         .map_err(|err| err.message())
 }
 
-async fn evaluate_inner<T: DigestTransport>(
+async fn evaluate_inner<T: RoutedMessageTransport>(
     db_path: &str,
     config: &PrWatchConfig,
     now_secs: i64,
@@ -669,7 +666,16 @@ async fn evaluate_inner<T: DigestTransport>(
         apply_transition(db_path, &mut conn, watch, transition, now, &mut summary).await?;
     }
 
-    deliver_unnotified(&mut conn, config, project, now, transport, &mut summary).await?;
+    deliver_unnotified(
+        db_path,
+        &mut conn,
+        config,
+        project,
+        now,
+        transport,
+        &mut summary,
+    )
+    .await?;
     Ok(summary)
 }
 
@@ -1027,7 +1033,8 @@ async fn persist_terminal_status(
     Ok(done.rows_affected() > 0)
 }
 
-async fn deliver_unnotified<T: DigestTransport>(
+async fn deliver_unnotified<T: RoutedMessageTransport>(
+    db_path: &str,
     conn: &mut SqliteConnection,
     config: &PrWatchConfig,
     project: &str,
@@ -1050,12 +1057,21 @@ async fn deliver_unnotified<T: DigestTransport>(
     .fetch_all(&mut *conn)
     .await?;
 
+    let target = resolve_coordinator_target_for_project(
+        db_path,
+        Some(project),
+        None,
+        config.sessions.as_ref(),
+    )
+    .await
+    .map_err(AppError::Invalid)?;
+
     if pending.is_empty() {
-        summary.coordinator_available = resolve_coordinator(config.sessions.as_ref()).is_some();
+        summary.coordinator_available = target.is_some();
         return Ok(());
     }
 
-    let Some(target) = resolve_coordinator(config.sessions.as_ref()) else {
+    let Some(target) = target else {
         summary.coordinator_available = false;
         return Ok(());
     };
@@ -1065,11 +1081,12 @@ async fn deliver_unnotified<T: DigestTransport>(
     for row in &pending {
         let message_id = pr_watch_message_id(&row.project, row.id, &row.status, &row.last_head_sha);
         let text = format_watch_notice(row);
-        let sent = tokio::time::timeout(SEND_TIMEOUT, transport.send(&target, &text, &message_id))
+        let request = RoutedMessageRequest::queued(&target, &text, &message_id);
+        let sent = tokio::time::timeout(SEND_TIMEOUT, transport.send(request))
             .await
             .unwrap_or_else(|_| Err("send timed out".to_owned()));
         match sent {
-            Ok(()) => {
+            Ok(_) => {
                 db::begin_immediate(conn).await?;
                 let res = sqlx::query(
                     "UPDATE pr_watches \
@@ -1194,95 +1211,16 @@ fn truncate_chars(raw: &str, max_chars: usize) -> String {
 
 /// Compute the deterministic RFC 4122 `UUIDv5` `message_id` for a `pr_watches` notification.
 pub fn pr_watch_message_id(project: &str, watch_id: i64, status: &str, head_sha: &str) -> String {
-    let seed = format!("coord-pr-watch-v1:{project}:{watch_id}:{status}:{head_sha}");
-    uuid_v5(&UUID_NAMESPACE_OID, seed.as_bytes()).to_string()
-}
-
-/// RFC 4122 `UUIDv5` (SHA-1) without adding extra Cargo features or crates.
-fn uuid_v5(namespace: &[u8; 16], name: &[u8]) -> Uuid {
-    let mut input = Vec::with_capacity(namespace.len() + name.len());
-    input.extend_from_slice(namespace);
-    input.extend_from_slice(name);
-    let digest = sha1_digest(&input);
-    let mut bytes = [0_u8; 16];
-    bytes.copy_from_slice(&digest[..16]);
-    bytes[6] = (bytes[6] & 0x0f) | 0x50;
-    bytes[8] = (bytes[8] & 0x3f) | 0x80;
-    Uuid::from_bytes(bytes)
-}
-
-fn sha1_digest(data: &[u8]) -> [u8; 20] {
-    let mut state: [u32; 5] = [
-        0x6745_2301,
-        0xEFCD_AB89,
-        0x98BA_DCFE,
-        0x1032_5476,
-        0xC3D2_E1F0,
-    ];
-    let bit_len = u64::try_from(data.len()).unwrap_or(0).saturating_mul(8);
-    let mut padded = Vec::with_capacity(data.len() + 72);
-    padded.extend_from_slice(data);
-    padded.push(0x80);
-    while padded.len() % 64 != 56 {
-        padded.push(0);
-    }
-    padded.extend_from_slice(&bit_len.to_be_bytes());
-
-    let (blocks, _) = padded.as_chunks::<64>();
-    for block in blocks {
-        sha1_compress(&mut state, block);
-    }
-    let mut out = [0_u8; 20];
-    for (idx, word) in state.iter().enumerate() {
-        out[idx * 4..idx * 4 + 4].copy_from_slice(&word.to_be_bytes());
-    }
-    out
-}
-
-fn sha1_compress(state: &mut [u32; 5], block: &[u8; 64]) {
-    let mut schedule = [0_u32; 80];
-    let (words, _) = block.as_chunks::<4>();
-    for (idx, word_bytes) in words.iter().enumerate() {
-        schedule[idx] = u32::from_be_bytes(*word_bytes);
-    }
-    for idx in 16..80 {
-        schedule[idx] =
-            (schedule[idx - 3] ^ schedule[idx - 8] ^ schedule[idx - 14] ^ schedule[idx - 16])
-                .rotate_left(1);
-    }
-    let [mut reg_a, mut reg_b, mut reg_c, mut reg_d, mut reg_e] = *state;
-    for (round, &word) in schedule.iter().enumerate() {
-        let (mixed, round_k) = match round {
-            0..=19 => ((reg_b & reg_c) | ((!reg_b) & reg_d), 0x5A82_7999_u32),
-            20..=39 => (reg_b ^ reg_c ^ reg_d, 0x6ED9_EBA1_u32),
-            40..=59 => (
-                (reg_b & reg_c) | (reg_b & reg_d) | (reg_c & reg_d),
-                0x8F1B_BCDC_u32,
-            ),
-            _ => (reg_b ^ reg_c ^ reg_d, 0xCA62_C1D6_u32),
-        };
-        let next_a = reg_a
-            .rotate_left(5)
-            .wrapping_add(mixed)
-            .wrapping_add(reg_e)
-            .wrapping_add(round_k)
-            .wrapping_add(word);
-        reg_e = reg_d;
-        reg_d = reg_c;
-        reg_c = reg_b.rotate_left(30);
-        reg_b = reg_a;
-        reg_a = next_a;
-    }
-    state[0] = state[0].wrapping_add(reg_a);
-    state[1] = state[1].wrapping_add(reg_b);
-    state[2] = state[2].wrapping_add(reg_c);
-    state[3] = state[3].wrapping_add(reg_d);
-    state[4] = state[4].wrapping_add(reg_e);
+    deterministic_message_id(
+        "coord-pr-watch-v1",
+        &format!("{project}:{watch_id}:{status}:{head_sha}"),
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use uuid::Uuid;
 
     #[test]
     fn head_sha_matching_accepts_exact_and_seven_char_prefix() {

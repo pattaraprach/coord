@@ -21,6 +21,7 @@ pub use coord_domain::{
 };
 pub use execution::boot_packet;
 pub use execution::ci_journey;
+pub use execution::coordinator_registry;
 pub use execution::dismiss_playbook_run;
 pub use execution::handoff_store;
 pub use execution::handoff_supervisor;
@@ -58,12 +59,18 @@ pub use execution::{
     pr_watch_message_id,
 };
 pub use execution::{
-    AnswerDeliveryConfig, AnswerMessage, AnswerTransport, DEFAULT_ANSWER_RETRY_COOLDOWN_SECS,
-    DigestTransport, LedgerRelayConfig, LedgerRelayOutcome, MAX_BATCH_BYTES, MAX_BATCH_LINES,
-    MIN_LEDGER_RELAY_SCHEMA_VERSION, OWNER_API_NOTICE_TOKEN, PaseoAnswerTransport,
-    PaseoDigestTransport, compute_backoff_secs, deliver_pending_answers,
-    deliver_pending_answers_with, deliver_pending_ledger, deliver_pending_ledger_with,
-    is_actionable_for_main, read_ledger_relay_status, relay_message_id,
+    AnswerDeliveryConfig, AnswerMessage, AnswerTransport, CoordinatorListScope, CoordinatorRecord,
+    CoordinatorRole, DEFAULT_ANSWER_RETRY_COOLDOWN_SECS, LedgerRelayConfig, LedgerRelayOutcome,
+    MAX_BATCH_BYTES, MAX_BATCH_LINES, MIN_COORDINATORS_SCHEMA_VERSION,
+    MIN_LEDGER_RELAY_CURSORS_SCHEMA_VERSION, MIN_LEDGER_RELAY_SCHEMA_VERSION,
+    OWNER_API_NOTICE_TOKEN, ParseCoordinatorRoleError, PaseoAnswerTransport,
+    RegisterCoordinatorInput, compute_backoff_secs, deliver_pending_answers,
+    deliver_pending_answers_with, deliver_pending_ledger, deliver_pending_ledger_all_with,
+    deliver_pending_ledger_with, extract_session_uuid, get_coordinator,
+    is_actionable_for_coordinator, is_actionable_for_main, list_active_coordinators,
+    list_coordinators, normalize_coordinator_name, read_ledger_relay_status, register_coordinator,
+    relay_message_id, relay_message_id_for_coordinator, remove_coordinator,
+    resolve_owner_coordinator_attribution, resolve_primary_coordinator,
 };
 pub use execution::{
     BudgetReadingInput, CommitInclusion, Coordinator, FleetObserverConfig, GhCliClient,
@@ -86,18 +93,25 @@ pub use execution::{
 mod fault;
 mod messaging;
 mod paseo;
+pub use paseo::routing;
 pub use paseo::{
     ActiveTurnBehavior, AgentDetail, AgentSnapshot, ArchiveAgentParams, ArchiveAgentResponse,
-    COMPLETED_HOLD_SECS, CreateAgentConfig, CreateAgentParams, CreateAgentResponse,
-    HANDSHAKE_TIMEOUT, HostDirectory, HostSelf, HostSummary, LiveAgentPresence,
-    LivePresenceSnapshot, LivePresenceStore, MAX_LIVE_PRESENCE_AGENTS, MAX_REPLAY_PAGES,
-    NormalizedMessage, PageNormalizeError, PaseoClient, PaseoClientError, PaseoCoordinatorRuntime,
-    PaseoRoute, PaseoRuntimeConfig, PaseoSessionTarget, PaseoSessionsConfig, PaseoSyncConfig,
-    PriorCheckpoint, RPC_TIMEOUT, RawTimelineEntry, RawTimelineItem, RawTimelinePage,
-    ReadPageError, ReplayProof, ResolvedSessions, STALE_PRESENCE_SECS, SendAgentMessageParams,
-    SendAgentMessageResponse, ServerInfo, SessionConfigError, SyncPagePayload, TIMELINE_PAGE_LIMIT,
-    TimelineCursor, TimelineDiscontinuityFlags, TimelineReader, classify_tool_phase,
-    normalize_page, read_page, resolve_sessions, run_live_presence_subscriber, sync_paseo_session,
+    COMPLETED_HOLD_SECS, CoordinatorTargetSource, CreateAgentConfig, CreateAgentParams,
+    CreateAgentResponse, DEFAULT_PASEO_PORT, DEFAULT_ROUTED_SEND_TIMEOUT, HANDSHAKE_TIMEOUT,
+    HostDirectory, HostSelf, HostSummary, LiveAgentPresence, LivePresenceSnapshot,
+    LivePresenceStore, MAX_LIVE_PRESENCE_AGENTS, MAX_REPLAY_PAGES, NormalizedMessage,
+    PageNormalizeError, PaseoClient, PaseoClientError, PaseoCoordinatorRuntime, PaseoRoute,
+    PaseoRoutedTransport, PaseoRuntimeConfig, PaseoSessionTarget, PaseoSessionsConfig,
+    PaseoSyncConfig, PriorCheckpoint, RPC_TIMEOUT, RawTimelineEntry, RawTimelineItem,
+    RawTimelinePage, ReadPageError, ReplayProof, ResolvedCoordinatorTarget, ResolvedSessions,
+    RoutedDeliveryOutcome, RoutedMessageRequest, RoutedMessageTransport, STALE_PRESENCE_SECS,
+    SendAgentMessageParams, SendAgentMessageResponse, ServerInfo, SessionConfigError,
+    SyncPagePayload, TIMELINE_PAGE_LIMIT, TimelineCursor, TimelineDiscontinuityFlags,
+    TimelineReader, classify_tool_phase, deliver_best_effort, deterministic_message_id,
+    normalize_page, paseo_port_from_env, read_page, resolve_attributed_target,
+    resolve_attributed_target_with_env, resolve_coordinator_target,
+    resolve_coordinator_target_for_project, resolve_coordinator_target_with_env, resolve_sessions,
+    run_live_presence_subscriber, sync_paseo_session,
 };
 mod project;
 mod requests;

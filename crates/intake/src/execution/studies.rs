@@ -23,6 +23,9 @@ use crate::{
     error::{AppError, CommandReply},
 };
 
+use super::coordinator_registry::{
+    extract_session_uuid, normalize_coordinator_name, resolve_owner_coordinator_attribution,
+};
 use super::legacy_import::resolve_project;
 use super::oq_rich::oq_cli_rich;
 use super::studies_html::{
@@ -32,6 +35,8 @@ use super::tracker_cli::work_cli;
 
 /// Minimum `PRAGMA user_version` containing `studies` and `study_findings`.
 const MIN_STUDIES_SCHEMA_VERSION: i64 = 24;
+/// Minimum `PRAGMA user_version` containing `studies.owner_coordinator` attribution columns.
+const MIN_STUDY_ATTRIBUTION_SCHEMA_VERSION: i64 = 28;
 /// Maximum UTF-8 byte length read from `--from-json` findings files (128 KiB).
 const MAX_FINDINGS_JSON_BYTES: usize = 128 * 1024;
 /// Maximum character length of auto-created owner question body text (well under 350 cap).
@@ -118,6 +123,10 @@ pub struct CreateStudyInput {
     pub linked_adrs: Vec<String>,
     /// Initial linked owner question references.
     pub linked_questions: Vec<String>,
+    /// Optional owning coordinator name (defaults to `COORD_COORDINATOR_NAME` or `"main"`).
+    pub owner_coordinator: Option<String>,
+    /// Optional owning coordinator Paseo session UUID (defaults to `COORD_PASEO_AGENT`).
+    pub owner_coordinator_session: Option<String>,
 }
 
 /// Partial update payload for [`update_study`].
@@ -145,6 +154,10 @@ pub struct UpdateStudyInput {
     pub visual_json: Option<String>,
     /// Optional replacement `superseded_by` study ID.
     pub superseded_by: Option<String>,
+    /// Optional replacement owning coordinator name (normalized lowercase).
+    pub owner_coordinator: Option<String>,
+    /// Optional replacement owning coordinator Paseo session UUID.
+    pub owner_coordinator_session: Option<String>,
 }
 
 /// Input payload for adding or upserting one structured finding via [`add_study_findings`].
@@ -258,6 +271,8 @@ struct StudyRow {
     created_at: i64,
     updated_at: i64,
     reviewed_at: Option<i64>,
+    owner_coordinator: Option<String>,
+    owner_coordinator_session: Option<String>,
 }
 
 #[derive(Debug, Clone, sqlx::FromRow)]
@@ -459,8 +474,8 @@ async fn run_study_cli(
 fn study_usage_json() -> Value {
     json!({
         "commands": [
-            "study create <audit|plan|research> --domain <d> --title \"...\" [--ask \"...\"] [--who <worker>] [--task W####]... [--pr N]... [--issue KEY]... [--adr ID]... [--question REF]...",
-            "study update <ID> [--status <S>] [--title \"...\"] [--summary \"...\"] [--recommendation \"...\"] [--visual-json @file|JSON] [--artifact <path>] [--who <worker>] [--reviewer <name>]",
+            "study create <audit|plan|research> --domain <d> --title \"...\" [--ask \"...\"] [--who <worker>] [--coordinator <name>] [--coordinator-session <uuid>] [--task W####]... [--pr N]... [--issue KEY]... [--adr ID]... [--question REF]...",
+            "study update <ID> [--status <S>] [--title \"...\"] [--summary \"...\"] [--recommendation \"...\"] [--visual-json @file|JSON] [--artifact <path>] [--who <worker>] [--reviewer <name>] [--coordinator <name>] [--coordinator-session <uuid>]",
             "study finding add <ID> (--from-json @file|JSON | --code <C> --severity <sev> --title \"...\" [--evidence \"...\"] [--fix \"...\"] [--status <S>] [--task W####] [--pr N] [--question REF])",
             "study finding set <ID> <CODE> [--status <S>] [--severity <sev>] [--title \"...\"] [--evidence \"...\"] [--fix \"...\"] [--task W####] [--pr N] [--question REF]",
             "study list [--kind ...] [--domain ...] [--status ...] [--q <term>] [--open-only] [--limit N]",
@@ -500,6 +515,13 @@ async fn cli_create(
             "--question" => input
                 .linked_questions
                 .push(take_opt(rest, &mut i, "--question")?),
+            "--coordinator" => {
+                input.owner_coordinator = Some(take_opt(rest, &mut i, "--coordinator")?);
+            }
+            "--coordinator-session" => {
+                input.owner_coordinator_session =
+                    Some(take_opt(rest, &mut i, "--coordinator-session")?);
+            }
             arg if !arg.starts_with("--") && input.kind.is_empty() => {
                 input.kind = arg.to_owned();
             }
@@ -555,6 +577,13 @@ async fn cli_update(
             }
             "--superseded-by" => {
                 patch.superseded_by = Some(take_opt(rest, &mut i, "--superseded-by")?);
+            }
+            "--coordinator" => {
+                patch.owner_coordinator = Some(take_opt(rest, &mut i, "--coordinator")?);
+            }
+            "--coordinator-session" => {
+                patch.owner_coordinator_session =
+                    Some(take_opt(rest, &mut i, "--coordinator-session")?);
             }
             other => {
                 return Err(AppError::Invalid(format!(
@@ -969,6 +998,11 @@ async fn create_study_inner(
     let linked_issues = dedup_strings(&input.linked_issues);
     let linked_adrs = dedup_strings(&input.linked_adrs);
     let linked_questions = dedup_strings(&input.linked_questions);
+    let (owner_coordinator, owner_coordinator_session) = resolve_owner_coordinator_attribution(
+        input.owner_coordinator.as_deref(),
+        input.owner_coordinator_session.as_deref(),
+    )
+    .map_err(AppError::Invalid)?;
 
     let mut conn = db::open_writer(db_path).await?;
     db::begin_immediate(&mut conn).await?;
@@ -999,6 +1033,8 @@ async fn create_study_inner(
             created_at: now_secs,
             updated_at: now_secs,
             reviewed_at: None,
+            owner_coordinator: Some(owner_coordinator),
+            owner_coordinator_session,
         };
         row.html_digest = render_row_html(&row, &[], StudyHtmlTheme::Studio).digest;
         insert_study_row(&mut conn, &row).await?;
@@ -1095,6 +1131,21 @@ async fn apply_study_patch(
         ) && row.reviewed_at.is_none()
         {
             row.reviewed_at = Some(now_secs);
+        }
+    }
+    if let Some(raw_coord) = patch.owner_coordinator.as_deref() {
+        let normalized = normalize_coordinator_name(raw_coord).map_err(AppError::Invalid)?;
+        row.owner_coordinator = Some(normalized);
+    }
+    if let Some(raw_session) = patch.owner_coordinator_session.as_deref() {
+        let trimmed = raw_session.trim();
+        if trimmed.is_empty() {
+            row.owner_coordinator_session = None;
+        } else {
+            let uuid = extract_session_uuid(trimmed).ok_or_else(|| {
+                AppError::Invalid(format!("invalid coordinator session UUID '{trimmed}'"))
+            })?;
+            row.owner_coordinator_session = Some(uuid);
         }
     }
     validate_study_state_invariants(row)
@@ -1552,23 +1603,23 @@ async fn owner_action_ask_question(
     note: Option<&str>,
     now_secs: i64,
 ) -> Result<CommandReply, AppError> {
-    let (finding, q_ref) = {
+    let (study, finding, q_ref) = {
         let mut conn = db::open_writer(db_path).await?;
-        if fetch_study(&mut conn, study_id).await?.is_none() {
+        let Some(study) = fetch_study(&mut conn, study_id).await? else {
             return Err(AppError::NotFound(format!("study not found: {study_id}")));
-        }
+        };
         let Some(finding) = fetch_single_finding(&mut conn, study_id, code).await? else {
             return Err(AppError::NotFound(format!(
                 "finding not found: {study_id}/{code}"
             )));
         };
         let q_ref = mint_next_question_ref(&mut conn, study_id, code).await?;
-        (finding, q_ref)
+        (study, finding, q_ref)
     };
 
     let q_title = format!("{study_id} {code}: {}", finding.title);
     let raw_body = build_question_body(study_id, &finding, note);
-    let q_args = vec![
+    let mut q_args = vec![
         "add".to_owned(),
         q_ref.clone(),
         q_title,
@@ -1579,6 +1630,24 @@ async fn owner_action_ask_question(
         "--choice".to_owned(),
         "wontfix:Decline (won't fix)".to_owned(),
     ];
+    if let Some(coord) = study
+        .owner_coordinator
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        q_args.push("--coordinator".to_owned());
+        q_args.push(coord.to_owned());
+    }
+    if let Some(sess) = study
+        .owner_coordinator_session
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        q_args.push("--coordinator-session".to_owned());
+        q_args.push(sess.to_owned());
+    }
     let created = oq_cli_rich(db_path, &q_args, now_secs).await;
     if !created.succeeded() {
         return Err(AppError::Invalid(format!(
@@ -1691,8 +1760,8 @@ async fn insert_study_row(conn: &mut SqliteConnection, row: &StudyRow) -> Result
             owner_request, assigned_worker, reviewer, artifact_path, artifact_file_id, \
             visual_json, html_digest, superseded_by, linked_tasks_json, linked_prs_json, \
             linked_issues_json, linked_adrs_json, linked_questions_json, \
-            created_at, updated_at, reviewed_at\
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            created_at, updated_at, reviewed_at, owner_coordinator, owner_coordinator_session\
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&row.id)
     .bind(&row.project)
@@ -1718,6 +1787,8 @@ async fn insert_study_row(conn: &mut SqliteConnection, row: &StudyRow) -> Result
     .bind(row.created_at)
     .bind(row.updated_at)
     .bind(row.reviewed_at)
+    .bind(&row.owner_coordinator)
+    .bind(&row.owner_coordinator_session)
     .execute(conn)
     .await?;
     Ok(())
@@ -1730,7 +1801,8 @@ async fn save_study_row(conn: &mut SqliteConnection, row: &StudyRow) -> Result<(
             owner_request = ?, assigned_worker = ?, reviewer = ?, artifact_path = ?, \
             artifact_file_id = ?, visual_json = ?, html_digest = ?, superseded_by = ?, \
             linked_tasks_json = ?, linked_prs_json = ?, linked_issues_json = ?, \
-            linked_adrs_json = ?, linked_questions_json = ?, updated_at = ?, reviewed_at = ? \
+            linked_adrs_json = ?, linked_questions_json = ?, updated_at = ?, reviewed_at = ?, \
+            owner_coordinator = ?, owner_coordinator_session = ? \
          WHERE id = ?",
     )
     .bind(&row.status)
@@ -1752,6 +1824,8 @@ async fn save_study_row(conn: &mut SqliteConnection, row: &StudyRow) -> Result<(
     .bind(&row.linked_questions_json)
     .bind(row.updated_at)
     .bind(row.reviewed_at)
+    .bind(&row.owner_coordinator)
+    .bind(&row.owner_coordinator_session)
     .bind(&row.id)
     .execute(conn)
     .await?;
@@ -1823,17 +1897,33 @@ async fn fetch_study(
     conn: &mut SqliteConnection,
     study_id: &str,
 ) -> Result<Option<StudyRow>, AppError> {
-    let row = sqlx::query_as::<_, StudyRow>(
-        "SELECT id, project, kind, domain, status, title, executive_summary, recommendation, \
-                owner_request, assigned_worker, reviewer, artifact_path, artifact_file_id, \
-                visual_json, html_digest, superseded_by, linked_tasks_json, linked_prs_json, \
-                linked_issues_json, linked_adrs_json, linked_questions_json, \
-                created_at, updated_at, reviewed_at \
-         FROM studies WHERE id = ?",
-    )
-    .bind(study_id)
-    .fetch_optional(conn)
-    .await?;
+    let has_attr = db::version(conn).await? >= MIN_STUDY_ATTRIBUTION_SCHEMA_VERSION;
+    let row = if has_attr {
+        sqlx::query_as::<_, StudyRow>(
+            "SELECT id, project, kind, domain, status, title, executive_summary, recommendation, \
+                    owner_request, assigned_worker, reviewer, artifact_path, artifact_file_id, \
+                    visual_json, html_digest, superseded_by, linked_tasks_json, linked_prs_json, \
+                    linked_issues_json, linked_adrs_json, linked_questions_json, \
+                    created_at, updated_at, reviewed_at, owner_coordinator, owner_coordinator_session \
+             FROM studies WHERE id = ?",
+        )
+        .bind(study_id)
+        .fetch_optional(conn)
+        .await?
+    } else {
+        sqlx::query_as::<_, StudyRow>(
+            "SELECT id, project, kind, domain, status, title, executive_summary, recommendation, \
+                    owner_request, assigned_worker, reviewer, artifact_path, artifact_file_id, \
+                    visual_json, html_digest, superseded_by, linked_tasks_json, linked_prs_json, \
+                    linked_issues_json, linked_adrs_json, linked_questions_json, \
+                    created_at, updated_at, reviewed_at, \
+                    NULL AS owner_coordinator, NULL AS owner_coordinator_session \
+             FROM studies WHERE id = ?",
+        )
+        .bind(study_id)
+        .fetch_optional(conn)
+        .await?
+    };
     Ok(row)
 }
 
@@ -1841,17 +1931,33 @@ async fn fetch_all_studies_for_project(
     conn: &mut SqliteConnection,
     project: &str,
 ) -> Result<Vec<StudyRow>, AppError> {
-    let rows = sqlx::query_as::<_, StudyRow>(
-        "SELECT id, project, kind, domain, status, title, executive_summary, recommendation, \
-                owner_request, assigned_worker, reviewer, artifact_path, artifact_file_id, \
-                visual_json, html_digest, superseded_by, linked_tasks_json, linked_prs_json, \
-                linked_issues_json, linked_adrs_json, linked_questions_json, \
-                created_at, updated_at, reviewed_at \
-         FROM studies WHERE project = ? ORDER BY updated_at DESC, id DESC",
-    )
-    .bind(project)
-    .fetch_all(conn)
-    .await?;
+    let has_attr = db::version(conn).await? >= MIN_STUDY_ATTRIBUTION_SCHEMA_VERSION;
+    let rows = if has_attr {
+        sqlx::query_as::<_, StudyRow>(
+            "SELECT id, project, kind, domain, status, title, executive_summary, recommendation, \
+                    owner_request, assigned_worker, reviewer, artifact_path, artifact_file_id, \
+                    visual_json, html_digest, superseded_by, linked_tasks_json, linked_prs_json, \
+                    linked_issues_json, linked_adrs_json, linked_questions_json, \
+                    created_at, updated_at, reviewed_at, owner_coordinator, owner_coordinator_session \
+             FROM studies WHERE project = ? ORDER BY updated_at DESC, id DESC",
+        )
+        .bind(project)
+        .fetch_all(conn)
+        .await?
+    } else {
+        sqlx::query_as::<_, StudyRow>(
+            "SELECT id, project, kind, domain, status, title, executive_summary, recommendation, \
+                    owner_request, assigned_worker, reviewer, artifact_path, artifact_file_id, \
+                    visual_json, html_digest, superseded_by, linked_tasks_json, linked_prs_json, \
+                    linked_issues_json, linked_adrs_json, linked_questions_json, \
+                    created_at, updated_at, reviewed_at, \
+                    NULL AS owner_coordinator, NULL AS owner_coordinator_session \
+             FROM studies WHERE project = ? ORDER BY updated_at DESC, id DESC",
+        )
+        .bind(project)
+        .fetch_all(conn)
+        .await?
+    };
     Ok(rows)
 }
 
@@ -2085,6 +2191,8 @@ fn study_summary_json(study: &StudyRow, findings: &[FindingRow]) -> Value {
         "recommendation": study.recommendation,
         "assigned_worker": study.assigned_worker,
         "reviewer": study.reviewer,
+        "owner_coordinator": study.owner_coordinator.as_deref().unwrap_or("main"),
+        "owner_coordinator_session": study.owner_coordinator_session,
         "html_digest": study.html_digest,
         "linked_tasks": parse_string_array(&study.linked_tasks_json),
         "linked_prs": parse_i64_array(&study.linked_prs_json),

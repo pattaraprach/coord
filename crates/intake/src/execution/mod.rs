@@ -24,8 +24,14 @@ pub use ci_journey::{
     get_ci_journey_entry, import_from_sources, list_ci_journey, read_ci_journey_view,
     record_budget_reading,
 };
+pub mod coordinator_registry;
+pub use coordinator_registry::{
+    CoordinatorListScope, CoordinatorRecord, CoordinatorRole, MIN_COORDINATORS_SCHEMA_VERSION,
+    ParseCoordinatorRoleError, RegisterCoordinatorInput, extract_session_uuid, get_coordinator,
+    list_active_coordinators, list_coordinators, normalize_coordinator_name, register_coordinator,
+    remove_coordinator, resolve_owner_coordinator_attribution, resolve_primary_coordinator,
+};
 mod digest_store;
-pub use digest_store::delivery::{DigestTransport, PaseoDigestTransport};
 pub use digest_store::{
     ReleaseHistoryEntry, list_recent_briefings, list_release_history, save_briefing_snapshot,
     upsert_release_history_batch,
@@ -57,9 +63,10 @@ pub mod ledger_bus;
 pub mod ledger_relay;
 pub use ledger_relay::{
     LedgerRelayConfig, LedgerRelayOutcome, MAX_BATCH_BYTES, MAX_BATCH_LINES,
-    MIN_LEDGER_RELAY_SCHEMA_VERSION, compute_backoff_secs, deliver_pending_ledger,
-    deliver_pending_ledger_with, is_actionable_for_main, read_ledger_relay_status,
-    relay_message_id,
+    MIN_LEDGER_RELAY_CURSORS_SCHEMA_VERSION, MIN_LEDGER_RELAY_SCHEMA_VERSION, compute_backoff_secs,
+    deliver_pending_ledger, deliver_pending_ledger_all_with, deliver_pending_ledger_with,
+    is_actionable_for_coordinator, is_actionable_for_main, read_ledger_relay_status,
+    relay_message_id, relay_message_id_for_coordinator,
 };
 mod legacy_import;
 pub use legacy_import::{LegacyDbPaths, LegacySyncMode, SQLITE_ONLY_ENV, migrate_legacy_dbs};

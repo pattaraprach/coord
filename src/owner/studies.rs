@@ -90,6 +90,16 @@ pub(crate) async fn handle_create(db_path: &str, data: &Value, now_secs: i64) ->
         .get("project")
         .and_then(Value::as_str)
         .map(ToOwned::to_owned);
+    let owner_coordinator = obj
+        .get("owner_coordinator")
+        .or_else(|| obj.get("coordinator"))
+        .and_then(Value::as_str)
+        .map(ToOwned::to_owned);
+    let owner_coordinator_session = obj
+        .get("owner_coordinator_session")
+        .or_else(|| obj.get("coordinator_session"))
+        .and_then(Value::as_str)
+        .map(ToOwned::to_owned);
     let input = coord_intake::CreateStudyInput {
         project,
         kind: kind.to_owned(),
@@ -97,6 +107,8 @@ pub(crate) async fn handle_create(db_path: &str, data: &Value, now_secs: i64) ->
         title: title.to_owned(),
         owner_request,
         assigned_worker: None,
+        owner_coordinator,
+        owner_coordinator_session,
         ..coord_intake::CreateStudyInput::default()
     };
     let reply = coord_intake::create_study(db_path, &input, now_secs).await;
@@ -114,11 +126,26 @@ pub(crate) async fn handle_show(db_path: &str, id: &str) -> Response {
 }
 
 /// Serve `POST /api/studies/{id}/decision`.
+///
+/// Records the decision in `SQLite`, appends a concise `DECISION` audit row to `ledger_entries`,
+/// and immediately pushes to the study's `owner_coordinator` via `paseo::routing` (`queue` mode).
+/// Transport failure never fails the persisted `SQLite` decision; it is reported under `delivery`.
 pub(crate) async fn handle_decision(
     db_path: &str,
     id: &str,
     data: &Value,
     now_secs: i64,
+) -> Response {
+    let transport = coord_intake::PaseoRoutedTransport::from_env();
+    handle_decision_with_transport(db_path, id, data, now_secs, &transport).await
+}
+
+pub(crate) async fn handle_decision_with_transport<T: coord_intake::RoutedMessageTransport>(
+    db_path: &str,
+    id: &str,
+    data: &Value,
+    now_secs: i64,
+    transport: &T,
 ) -> Response {
     let Some(obj) = data.as_object() else {
         return bad_request("request body must be a JSON object");
@@ -138,7 +165,106 @@ pub(crate) async fn handle_decision(
             .map(ToOwned::to_owned),
     };
     let reply = coord_intake::apply_owner_study_decision(db_path, id, &input, now_secs).await;
-    reply_to_response(&reply)
+    if !reply.succeeded() {
+        return reply_to_response(&reply);
+    }
+
+    let mut body: Value = serde_json::from_str(reply.json()).unwrap_or_else(|_| json!({}));
+    let delivery =
+        audit_and_deliver_study_decision(db_path, id, &body, &input, now_secs, transport).await;
+    if let Some(map) = body.as_object_mut() {
+        map.insert(
+            "delivery".to_owned(),
+            serde_json::to_value(&delivery).unwrap_or_else(|_| {
+                json!({
+                    "coordinator": delivery.coordinator,
+                    "delivered": false,
+                    "method": "none"
+                })
+            }),
+        );
+    }
+    (StatusCode::OK, Json(body)).into_response()
+}
+
+/// Write a concise `DECISION` audit row to `ledger_entries` and push the decision to the
+/// study's owning coordinator via canonical `paseo::routing` (never failing the SQLite write).
+async fn audit_and_deliver_study_decision<T: coord_intake::RoutedMessageTransport>(
+    db_path: &str,
+    fallback_id: &str,
+    body: &Value,
+    input: &coord_intake::OwnerDecisionInput,
+    now_secs: i64,
+    transport: &T,
+) -> coord_intake::RoutedDeliveryOutcome {
+    let study = body.get("study");
+    let study_id = study
+        .and_then(|s| s.get("id"))
+        .and_then(Value::as_str)
+        .unwrap_or(fallback_id);
+    let project = study.and_then(|s| s.get("project")).and_then(Value::as_str);
+    let owner_coordinator = study
+        .and_then(|s| s.get("owner_coordinator"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("main")
+        .to_ascii_lowercase();
+    let owner_coordinator_session = study
+        .and_then(|s| s.get("owner_coordinator_session"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let reviewed_at = study
+        .and_then(|s| s.get("reviewed_at"))
+        .and_then(Value::as_i64)
+        .unwrap_or(now_secs);
+
+    let decision_lower = input.decision.trim().to_ascii_lowercase();
+    let note_trimmed = input.note.as_deref().map_or("", str::trim);
+    let ledger_text = if note_trimmed.is_empty() {
+        format!("STUDY {study_id} {decision_lower}")
+    } else {
+        format!("STUDY {study_id} {decision_lower}: {note_trimmed}")
+    };
+
+    let audit_input = coord_intake::ledger_bus::LedgerAddInput {
+        from: "owner".to_owned(),
+        to: owner_coordinator.clone(),
+        status: "DECISION".to_owned(),
+        text: ledger_text.clone(),
+        source: Some("owner-api".to_owned()),
+        request_id: Some(format!(
+            "study-decision:{study_id}:{decision_lower}:{reviewed_at}"
+        )),
+        ..coord_intake::ledger_bus::LedgerAddInput::default()
+    };
+    let _ = coord_intake::ledger_bus::ledger_add(db_path, &audit_input).await;
+
+    let target = coord_intake::resolve_attributed_target(
+        db_path,
+        project,
+        Some(&owner_coordinator),
+        owner_coordinator_session,
+        None,
+    )
+    .await
+    .ok()
+    .flatten();
+
+    let message_id = coord_intake::deterministic_message_id(
+        "coord-study-decision-v1",
+        &format!("{study_id}:{decision_lower}:{reviewed_at}"),
+    );
+    let notice_text = format!("[owner-decision] {ledger_text}");
+    coord_intake::deliver_best_effort(
+        transport,
+        &owner_coordinator,
+        target.as_ref(),
+        &notice_text,
+        &message_id,
+    )
+    .await
 }
 
 /// Serve `POST /api/studies/{id}/findings/{code}`.
@@ -265,4 +391,262 @@ fn reply_to_response(reply: &coord_intake::Reply) -> Response {
         _ => StatusCode::SERVICE_UNAVAILABLE,
     };
     (status, Json(body)).into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::to_bytes;
+    use std::sync::Mutex;
+    use tempfile::tempdir;
+
+    const MAIN_UUID: &str = "81a6317a-1111-4222-8333-444444444444";
+    const PP_UUID: &str = "92b7428b-2222-4333-8444-555555555555";
+    const EXPLICIT_UUID: &str = "b4d9640d-4444-4555-8666-777777777777";
+
+    #[derive(Clone)]
+    struct SentDecision {
+        coordinator: String,
+        session_id: String,
+        text: String,
+        active_turn_behavior: coord_intake::ActiveTurnBehavior,
+    }
+
+    #[derive(Default)]
+    struct FakeRoutedTransport {
+        fail_with: Mutex<Option<String>>,
+        sent: Mutex<Vec<SentDecision>>,
+    }
+
+    impl FakeRoutedTransport {
+        fn failing(msg: &str) -> Self {
+            Self {
+                fail_with: Mutex::new(Some(msg.to_owned())),
+                sent: Mutex::default(),
+            }
+        }
+
+        fn records(&self) -> Vec<SentDecision> {
+            self.sent.lock().expect("lock").clone()
+        }
+    }
+
+    impl coord_intake::RoutedMessageTransport for FakeRoutedTransport {
+        fn send(
+            &self,
+            request: coord_intake::RoutedMessageRequest<'_>,
+        ) -> impl std::future::Future<Output = Result<coord_intake::RoutedDeliveryOutcome, String>> + Send
+        {
+            self.sent.lock().expect("lock").push(SentDecision {
+                coordinator: request.target.name.clone(),
+                session_id: request.target.session_id.clone(),
+                text: request.text.to_owned(),
+                active_turn_behavior: request.active_turn_behavior,
+            });
+            let err = self.fail_with.lock().expect("lock").clone();
+            let method = if request.target.server_id.is_some() {
+                "paseo-remote"
+            } else {
+                "paseo-local"
+            };
+            let coordinator = request.target.name.clone();
+            std::future::ready(match err {
+                Some(e) => Err(e),
+                None => Ok(coord_intake::RoutedDeliveryOutcome {
+                    coordinator,
+                    delivered: true,
+                    method: method.to_owned(),
+                    error: None,
+                }),
+            })
+        }
+    }
+
+    async fn response_json(resp: Response) -> (StatusCode, Value) {
+        let status = resp.status();
+        let bytes = to_bytes(resp.into_body(), 1024 * 1024).await.unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        (status, body)
+    }
+
+    async fn register_main_and_pp(db: &str) {
+        for (name, role, sess) in [
+            ("main", coord_intake::CoordinatorRole::Primary, MAIN_UUID),
+            ("pp", coord_intake::CoordinatorRole::Secondary, PP_UUID),
+        ] {
+            let reg = coord_intake::register_coordinator(
+                db,
+                &coord_intake::RegisterCoordinatorInput {
+                    project: Some("acme/demo".to_owned()),
+                    name: name.to_owned(),
+                    role,
+                    host_server_id: None,
+                    session_id: sess.to_owned(),
+                },
+                100,
+            )
+            .await;
+            assert!(reg.succeeded(), "{}", reg.json());
+        }
+    }
+
+    #[tokio::test]
+    async fn study_decision_routes_to_owner_coordinator_and_writes_ledger_audit() {
+        let dir = tempdir().unwrap();
+        let db = dir.path().join("coord.sqlite").to_str().unwrap().to_owned();
+        register_main_and_pp(&db).await;
+
+        let created = coord_intake::create_study(
+            &db,
+            &coord_intake::CreateStudyInput {
+                project: Some("acme/demo".to_owned()),
+                kind: "audit".to_owned(),
+                domain: "ux".to_owned(),
+                title: "Owner board delivery feedback".to_owned(),
+                owner_request: "Audit studies UX".to_owned(),
+                owner_coordinator: Some("pp".to_owned()),
+                ..coord_intake::CreateStudyInput::default()
+            },
+            200,
+        )
+        .await;
+        assert!(created.succeeded(), "{}", created.json());
+        let created_doc: Value = serde_json::from_str(created.json()).unwrap();
+        let study_id = created_doc["id"].as_str().unwrap().to_owned();
+        assert_eq!(created_doc["owner_coordinator"], "pp");
+
+        let ok_transport = FakeRoutedTransport::default();
+        let resp = handle_decision_with_transport(
+            &db,
+            &study_id,
+            &json!({ "decision": "accept", "note": "Ship phase 1" }),
+            210,
+            &ok_transport,
+        )
+        .await;
+        let (status, body) = response_json(resp).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["study"]["status"], "accepted");
+        assert_eq!(body["delivery"]["coordinator"], "pp");
+        assert_eq!(body["delivery"]["delivered"], true);
+        assert_eq!(body["delivery"]["method"], "paseo-local");
+
+        let sent = ok_transport.records();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].coordinator, "pp");
+        assert_eq!(sent[0].session_id, PP_UUID);
+        assert_eq!(
+            sent[0].active_turn_behavior,
+            coord_intake::ActiveTurnBehavior::Queue
+        );
+        assert!(
+            sent[0]
+                .text
+                .contains(&format!("STUDY {study_id} accept: Ship phase 1"))
+        );
+
+        let tail = coord_intake::ledger_bus::ledger_tail(
+            &db,
+            &coord_intake::ledger_bus::LedgerTailQuery {
+                from: Some("owner".to_owned()),
+                to: Some("pp".to_owned()),
+                status: Some("DECISION".to_owned()),
+                ..coord_intake::ledger_bus::LedgerTailQuery::default()
+            },
+        )
+        .await;
+        assert!(tail.succeeded(), "{}", tail.json());
+        let tail_doc: Value = serde_json::from_str(tail.json()).unwrap();
+        let rows = tail_doc["entries"].as_array().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            rows[0]["text"],
+            format!("STUDY {study_id} accept: Ship phase 1")
+        );
+    }
+
+    #[tokio::test]
+    async fn study_decision_handles_offline_transport_and_explicit_session_fallback() {
+        let dir = tempdir().unwrap();
+        let db = dir.path().join("coord.sqlite").to_str().unwrap().to_owned();
+        register_main_and_pp(&db).await;
+
+        let created_main = coord_intake::create_study(
+            &db,
+            &coord_intake::CreateStudyInput {
+                project: Some("acme/demo".to_owned()),
+                kind: "plan".to_owned(),
+                domain: "architecture".to_owned(),
+                title: "Canonical routing plan".to_owned(),
+                owner_request: "Unify routing".to_owned(),
+                ..coord_intake::CreateStudyInput::default()
+            },
+            220,
+        )
+        .await;
+        assert!(created_main.succeeded(), "{}", created_main.json());
+        let main_study_id = serde_json::from_str::<Value>(created_main.json()).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+
+        let offline = FakeRoutedTransport::failing("connection refused");
+        let resp_off = handle_decision_with_transport(
+            &db,
+            &main_study_id,
+            &json!({ "decision": "accept" }),
+            230,
+            &offline,
+        )
+        .await;
+        let (off_status, off_body) = response_json(resp_off).await;
+        assert_eq!(
+            off_status,
+            StatusCode::OK,
+            "offline delivery must not fail decision"
+        );
+        assert_eq!(off_body["study"]["status"], "accepted");
+        assert_eq!(off_body["delivery"]["coordinator"], "main");
+        assert_eq!(off_body["delivery"]["delivered"], false);
+        assert!(
+            off_body["delivery"]["error"]
+                .as_str()
+                .unwrap_or("")
+                .contains("connection refused")
+        );
+
+        let created_beta = coord_intake::create_study(
+            &db,
+            &coord_intake::CreateStudyInput {
+                project: Some("acme/demo".to_owned()),
+                kind: "research".to_owned(),
+                domain: "ci".to_owned(),
+                title: "Beta study".to_owned(),
+                owner_request: "Check beta".to_owned(),
+                owner_coordinator: Some("beta".to_owned()),
+                owner_coordinator_session: Some(EXPLICIT_UUID.to_owned()),
+                ..coord_intake::CreateStudyInput::default()
+            },
+            240,
+        )
+        .await;
+        let beta_id = serde_json::from_str::<Value>(created_beta.json()).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let beta_transport = FakeRoutedTransport::default();
+        let resp_beta = handle_decision_with_transport(
+            &db,
+            &beta_id,
+            &json!({ "decision": "request_revision", "note": "Add benchmarks" }),
+            250,
+            &beta_transport,
+        )
+        .await;
+        let (beta_status, beta_body) = response_json(resp_beta).await;
+        assert_eq!(beta_status, StatusCode::OK);
+        assert_eq!(beta_body["delivery"]["coordinator"], "beta");
+        assert_eq!(beta_body["delivery"]["delivered"], true);
+        assert_eq!(beta_transport.records()[0].session_id, EXPLICIT_UUID);
+    }
 }

@@ -133,6 +133,19 @@ fn ratchet_canonical_domain_constants_and_single_project_default() {
             }
         }
 
+        if rel != "crates/intake/src/paseo/routing.rs" {
+            assert!(
+                !prod.contains("UUID_NAMESPACE_OID"),
+                "duplicate `UUID_NAMESPACE_OID` in `{rel}`; call `coord_intake::paseo::routing::deterministic_message_id`"
+            );
+            assert!(
+                !prod.contains("trait DigestTransport")
+                    && !prod.contains("struct PaseoDigestTransport")
+                    && !prod.contains("REMOTE_PASEO_SEND_CMD"),
+                "legacy duplicate routing/transport construct in `{rel}`; use `paseo::routing`"
+            );
+        }
+
         if rel != "crates/intake/src/execution/legacy_import.rs" {
             assert!(
                 !prod.contains("\"royalsilkholidays/rsh-erp\"")

@@ -143,6 +143,7 @@ fn arg_subcommands() -> Vec<ClapCommand> {
         ledger_relay_subcommand(),
         pr_owner_subcommand(),
         pr_watch_subcommand(),
+        coordinator_subcommand(),
         playbook_subcommand(),
         train_subcommand(),
         boot_packet_subcommand(),
@@ -567,6 +568,45 @@ fn pr_watch_subcommand() -> ClapCommand {
         )
 }
 
+fn coordinator_subcommand() -> ClapCommand {
+    ClapCommand::new("coordinator")
+        .about("Register, list, or remove multi-coordinator routing identities")
+        .subcommand_required(true)
+        .subcommand(
+            ClapCommand::new("register")
+                .about("Register or update a coordinator identity in SQLite")
+                .arg(
+                    Arg::new("name")
+                        .value_name("NAME")
+                        .required(true)
+                        .help("Normalized coordinator name (for example main, pp, alpha)"),
+                )
+                .arg(opt_str_flag("session", "UUID").required(true))
+                .arg(opt_str_flag("server", "SERVER_ID"))
+                .arg(opt_str_flag("role", "primary|secondary").default_value("secondary"))
+                .arg(opt_str_flag("project", "PROJECT")),
+        )
+        .subcommand(
+            ClapCommand::new("list")
+                .alias("ls")
+                .about("List registered coordinators for a project")
+                .arg(
+                    Arg::new("all")
+                        .long("all")
+                        .action(ArgAction::SetTrue)
+                        .help("Include inactive coordinators"),
+                )
+                .arg(opt_str_flag("project", "PROJECT")),
+        )
+        .subcommand(
+            ClapCommand::new("remove")
+                .alias("rm")
+                .about("Remove a registered coordinator identity")
+                .arg(Arg::new("name").value_name("NAME").required(true))
+                .arg(opt_str_flag("project", "PROJECT")),
+        )
+}
+
 fn playbook_subcommand() -> ClapCommand {
     ClapCommand::new("playbook")
         .about("Manage observed playbook runs")
@@ -897,6 +937,7 @@ async fn dispatch_command(
         "ledger-relay" => run_ledger_relay(path, m).await?,
         "pr-owner" => run_pr_owner(path, m).await?,
         "pr-watch" => run_pr_watch(path, m).await?,
+        "coordinator" => run_coordinator(path, m).await?,
         "playbook" => run_playbook(path, m).await?,
         "train" => run_train(path, m).await?,
         "checkpoint" => run_checkpoint(path, m).await?,
@@ -1808,6 +1849,44 @@ async fn run_pr_watch(db_path: &str, m: &ArgMatches) -> io::Result<coord_intake:
     }
 }
 
+async fn run_coordinator(db_path: &str, m: &ArgMatches) -> io::Result<coord_intake::Reply> {
+    let (sub_name, sub_m) = m
+        .subcommand()
+        .ok_or_else(|| io::Error::other("missing coordinator subcommand"))?;
+    match sub_name {
+        "register" => {
+            let role = req_str(sub_m, "role")?
+                .parse::<coord_intake::CoordinatorRole>()
+                .map_err(|err| io::Error::new(io::ErrorKind::InvalidInput, err.to_string()))?;
+            let input = coord_intake::RegisterCoordinatorInput {
+                project: sub_m.get_one::<String>("project").cloned(),
+                name: req_str(sub_m, "name")?.to_owned(),
+                role,
+                host_server_id: sub_m.get_one::<String>("server").cloned(),
+                session_id: req_str(sub_m, "session")?.to_owned(),
+            };
+            Ok(coord_intake::register_coordinator(db_path, &input, now()?).await)
+        }
+        "list" => {
+            let project = sub_m.get_one::<String>("project").map(String::as_str);
+            let scope = if sub_m.get_flag("all") {
+                coord_intake::CoordinatorListScope::IncludeInactive
+            } else {
+                coord_intake::CoordinatorListScope::ActiveOnly
+            };
+            Ok(coord_intake::list_coordinators(db_path, project, scope).await)
+        }
+        "remove" => {
+            let project = sub_m.get_one::<String>("project").map(String::as_str);
+            let name = req_str(sub_m, "name")?;
+            Ok(coord_intake::remove_coordinator(db_path, project, name).await)
+        }
+        other => Err(io::Error::other(format!(
+            "unknown coordinator subcommand: {other}"
+        ))),
+    }
+}
+
 async fn run_playbook(db_path: &str, m: &ArgMatches) -> io::Result<coord_intake::Reply> {
     let (sub_name, sub_m) = m
         .subcommand()
@@ -2711,6 +2790,35 @@ mod tests {
             let parsed = build_cli().try_get_matches_from(resolved).unwrap();
             assert_eq!(req_str(&parsed, "db").unwrap(), "/path/db");
             assert_eq!(parsed.subcommand_name(), Some("pr-watch"));
+        }
+    }
+
+    #[test]
+    fn coordinator_subcommands_resolve_default_db_and_parse() {
+        let tails: &[&[&str]] = &[
+            &[
+                "coordinator",
+                "register",
+                "pp",
+                "--session",
+                "92b7428b-2222-4333-8444-555555555555",
+                "--server",
+                "srv_7tuFhuo86P5u",
+                "--role",
+                "secondary",
+                "--project",
+                "acme/demo",
+            ],
+            &["coordinator", "list", "--all", "--project", "acme/demo"],
+            &["coordinator", "remove", "pp", "--project", "acme/demo"],
+        ];
+        for tail in tails {
+            let mut omitted = vec!["coord"];
+            omitted.extend_from_slice(tail);
+            let resolved = with_default_db(os_args(&omitted), coord_db_env, |_| false).unwrap();
+            let parsed = build_cli().try_get_matches_from(resolved).unwrap();
+            assert_eq!(req_str(&parsed, "db").unwrap(), "/path/db");
+            assert_eq!(parsed.subcommand_name(), Some("coordinator"));
         }
     }
 }

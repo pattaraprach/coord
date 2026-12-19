@@ -5,12 +5,15 @@ use std::sync::Mutex;
 
 use coord_intake::ledger_bus::{self, LedgerAddInput};
 use coord_intake::{
-    ActiveTurnBehavior, DigestTransport, LedgerRelayConfig, LedgerRelayOutcome, MAX_BATCH_BYTES,
-    MAX_BATCH_LINES, PaseoDigestTransport, PaseoSessionTarget, PaseoSessionsConfig,
-    deliver_pending_ledger_with, is_actionable_for_main, read_ledger_relay_status,
-    relay_message_id,
+    ActiveTurnBehavior, CoordinatorRole, CoordinatorTargetSource, LedgerRelayConfig,
+    LedgerRelayOutcome, MAX_BATCH_BYTES, MAX_BATCH_LINES, PaseoRoutedTransport,
+    PaseoSessionsConfig, RegisterCoordinatorInput, ResolvedCoordinatorTarget,
+    RoutedDeliveryOutcome, RoutedMessageRequest, RoutedMessageTransport,
+    deliver_pending_ledger_all_with, deliver_pending_ledger_with, is_actionable_for_main,
+    read_ledger_relay_status, register_coordinator, relay_message_id,
 };
 use serde_json::Value;
+use sqlx::{Connection as _, SqliteConnection};
 use tempfile::{TempDir, tempdir};
 
 const NOW: i64 = 1_797_600_000;
@@ -40,22 +43,31 @@ impl FakeTransport {
     }
 }
 
-impl DigestTransport for FakeTransport {
+impl RoutedMessageTransport for FakeTransport {
     fn send(
         &self,
-        target: &PaseoSessionTarget,
-        text: &str,
-        message_id: &str,
-    ) -> impl std::future::Future<Output = Result<(), String>> + Send {
+        request: RoutedMessageRequest<'_>,
+    ) -> impl std::future::Future<Output = Result<RoutedDeliveryOutcome, String>> + Send {
         self.sent.lock().expect("lock").push((
-            target.source.clone(),
-            text.to_owned(),
-            message_id.to_owned(),
+            request.target.route_label(),
+            request.text.to_owned(),
+            request.message_id.to_owned(),
         ));
         let err = self.fail_with.lock().expect("lock").clone();
+        let coordinator = request.target.name.clone();
+        let method = if request.target.server_id.is_some() {
+            "paseo-remote"
+        } else {
+            "paseo-local"
+        };
         std::future::ready(match err {
             Some(e) => Err(e),
-            None => Ok(()),
+            None => Ok(RoutedDeliveryOutcome {
+                coordinator,
+                delivered: true,
+                method: method.to_owned(),
+                error: None,
+            }),
         })
     }
 }
@@ -483,16 +495,233 @@ async fn follows_atomic_coordinator_pointer_flip_dynamically() {
 }
 
 #[test]
-fn paseo_digest_transport_always_uses_queue_mode_never_steer() {
-    let target = PaseoSessionTarget::new("srv_vps", COORD_UUID).expect("valid target");
+fn paseo_routed_transport_always_uses_queue_mode_never_steer() {
+    let target = ResolvedCoordinatorTarget {
+        name: "main".to_owned(),
+        session_id: COORD_UUID.to_owned(),
+        server_id: Some("srv_vps".to_owned()),
+        source: CoordinatorTargetSource::PointerFile,
+    };
     let mid = relay_message_id(PROJECT, 1, 3);
-    let params = PaseoDigestTransport::build_message_params(
+    let request = RoutedMessageRequest::queued(
         &target,
         "[ledger 1 new · ids 1..3]\n- [#1] W1->main READY: ok",
         &mid,
     );
+    let params = PaseoRoutedTransport::build_message_params(&request);
     assert_eq!(params.agent_id, COORD_UUID);
     assert_eq!(params.message_id.as_deref(), Some(mid.as_str()));
     assert_eq!(params.active_turn_behavior, Some(ActiveTurnBehavior::Queue));
     assert_ne!(params.active_turn_behavior, Some(ActiveTurnBehavior::Steer));
+}
+
+#[tokio::test]
+async fn migration_0028_preserves_main_cursor_from_ledger_relay_state_without_replay() {
+    let dir = tempdir().expect("tempdir");
+    let db_path = dir.path().join("legacy_v27.sqlite");
+    let pre_v28_dir = dir.path().join("pre_v28_migrations");
+    fs::create_dir_all(&pre_v28_dir).expect("create pre_v28_migrations");
+
+    let migrations_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("migrations");
+    for entry in fs::read_dir(&migrations_dir).expect("read migrations") {
+        let path = entry.expect("entry").path();
+        if path.extension().is_none_or(|e| e != "sql") {
+            continue;
+        }
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        if name.starts_with("0028_") {
+            continue;
+        }
+        fs::copy(&path, pre_v28_dir.join(name)).expect("copy pre-v28 migration");
+    }
+
+    // Apply genuine SQLx migrations 0001..0027 to simulate a live v27 VPS database.
+    let db_url = format!("sqlite://{}?mode=rwc", db_path.display());
+    let mut conn = SqliteConnection::connect(&db_url).await.expect("connect");
+    let pre_v28 = sqlx::migrate::Migrator::new(pre_v28_dir)
+        .await
+        .expect("build pre-v28 migrator");
+    pre_v28
+        .run_direct(&mut conn)
+        .await
+        .expect("apply pre-v28 migrations");
+
+    // Seed historical ledger entries and an existing v26 cursor at id=2.
+    sqlx::query(
+        "INSERT INTO ledger_entries (ts, ts_epoch, from_agent, to_agent, route, status, text) \
+         VALUES ('2026-12-19T00:00:01Z', 100, 'W1', 'main', 'W1->main', 'READY', 'Old row 1'), \
+                ('2026-12-19T00:00:02Z', 101, 'W2', 'main', 'W2->main', 'READY', 'Old row 2')",
+    )
+    .execute(&mut conn)
+    .await
+    .expect("seed ledger");
+    sqlx::query(
+        "INSERT INTO ledger_relay_state \
+         (project, last_ledger_id, last_sent_at, last_attempt_at, last_error, sent_count, consecutive_fails, updated_at) \
+         VALUES (?1, 2, 101, 101, '', 7, 0, 101)",
+    )
+    .bind(PROJECT)
+    .execute(&mut conn)
+    .await
+    .expect("seed legacy cursor");
+    drop(conn);
+
+    // Calling deliver_pending_ledger_with triggers the real SQLx v27->v28 upgrade,
+    // preserving Main's exact cursor (id=2, sent_count=7) with zero historical replay.
+    let db_str = db_path.to_str().expect("db str");
+    let pointer = dir.path().join("coordinator-id");
+    fs::write(&pointer, format!("{COORD_UUID}\n")).expect("write pointer");
+    let sessions =
+        PaseoSessionsConfig::from_options(Some("srv_vps"), Some(&pointer), &[]).expect("sessions");
+    let cfg = LedgerRelayConfig::new(6767, Some(sessions), PROJECT);
+    let transport = FakeTransport::default();
+
+    let outcome = deliver_pending_ledger_with(db_str, &cfg, NOW, &transport)
+        .await
+        .expect("deliver after upgrade");
+    assert_eq!(outcome, LedgerRelayOutcome::Clear { advanced_to: 2 });
+    assert_eq!(
+        transport.sent_records().len(),
+        0,
+        "must not replay old rows"
+    );
+
+    let status = read_status_json(db_str).await;
+    assert_eq!(status["bootstrapped"], true);
+    assert_eq!(status["last_ledger_id"], 2);
+    assert_eq!(status["sent_count"], 7);
+    assert_eq!(status["coordinators"][0]["coordinator"], "main");
+    assert_eq!(status["coordinators"][0]["last_ledger_id"], 2);
+}
+
+async fn register_fleet_coordinators(db: &str, pp_uuid: &str, alpha_uuid: &str) {
+    for (name, role, server, sess) in [
+        ("main", CoordinatorRole::Primary, None, COORD_UUID),
+        ("pp", CoordinatorRole::Secondary, None, pp_uuid),
+        (
+            "alpha",
+            CoordinatorRole::Secondary,
+            Some("srv_7tuFhuo86P5u".to_owned()),
+            alpha_uuid,
+        ),
+    ] {
+        let reply = register_coordinator(
+            db,
+            &RegisterCoordinatorInput {
+                project: Some(PROJECT.to_owned()),
+                name: name.to_owned(),
+                role,
+                host_server_id: server,
+                session_id: sess.to_owned(),
+            },
+            NOW,
+        )
+        .await;
+        assert!(reply.succeeded(), "register {name}: {}", reply.json());
+    }
+}
+
+#[tokio::test]
+async fn multi_coordinator_main_pp_and_remote_alpha_have_independent_cursors_and_zero_crosstalk() {
+    let fx = fixture();
+    let pp_uuid = "92b7428b-2222-4333-8444-555555555555";
+    let alpha_uuid = "a3c8539c-3333-4444-8555-666666666666";
+    register_fleet_coordinators(&fx.db, pp_uuid, alpha_uuid).await;
+
+    let transport = FakeTransport::default();
+
+    // First pass bootstraps all 3 independent cursors without flood.
+    let boot = deliver_pending_ledger_all_with(&fx.db, &fx.config, NOW, &transport)
+        .await
+        .expect("bootstrap all");
+    assert_eq!(boot.len(), 3);
+    assert!(
+        boot.iter()
+            .all(|(_, o)| matches!(o, LedgerRelayOutcome::Bootstrapped { .. }))
+    );
+    assert_eq!(transport.sent_records().len(), 0);
+
+    // Write 4 rows: pp->main, main->pp, W1->alpha, and W1->all broadcast.
+    add_row(&fx.db, "pp", "main", "READY", "PR #501 ready for main").await;
+    add_row(&fx.db, "main", "pp", "FYI", "Please triage UI audit").await;
+    add_row(&fx.db, "W1", "alpha", "BLOCKED", "Need Mac build signoff").await;
+    add_row(&fx.db, "W1", "all", "BLOCKED", "CI queue spike ERP-99").await;
+
+    let outcomes = deliver_pending_ledger_all_with(&fx.db, &fx.config, NOW + 10, &transport)
+        .await
+        .expect("deliver all");
+    assert_eq!(outcomes.len(), 3);
+
+    let sent = transport.sent_records();
+    assert_eq!(
+        sent.len(),
+        3,
+        "each coordinator gets exactly one batch: {sent:?}"
+    );
+
+    // main gets pp->main AND actionable W1->all (never main->pp or W1->alpha).
+    let main_msg = sent
+        .iter()
+        .find(|(route, _, _)| route == &format!("local/{COORD_UUID}"))
+        .expect("main local delivery");
+    assert!(main_msg.1.contains("pp->main READY"), "{}", main_msg.1);
+    assert!(main_msg.1.contains("W1->all BLOCKED"), "{}", main_msg.1);
+    assert!(
+        !main_msg.1.contains("main->pp"),
+        "no cross-talk: {}",
+        main_msg.1
+    );
+    assert!(
+        !main_msg.1.contains("W1->alpha"),
+        "no cross-talk: {}",
+        main_msg.1
+    );
+
+    // pp gets ONLY main->pp over local loopback (no all flood, no main/alpha traffic).
+    let pp_msg = sent
+        .iter()
+        .find(|(route, _, _)| route == &format!("local/{pp_uuid}"))
+        .expect("pp local delivery");
+    assert!(pp_msg.1.contains("main->pp FYI"), "{}", pp_msg.1);
+    assert!(
+        !pp_msg.1.contains("pp->main"),
+        "no self/cross-talk: {}",
+        pp_msg.1
+    );
+    assert!(
+        !pp_msg.1.contains("W1->all"),
+        "no all flood to pp: {}",
+        pp_msg.1
+    );
+
+    // alpha gets ONLY W1->alpha with remote server_id preserved.
+    let alpha_msg = sent
+        .iter()
+        .find(|(route, _, _)| route == &format!("paseo/srv_7tuFhuo86P5u/{alpha_uuid}"))
+        .expect("alpha remote delivery");
+    assert!(alpha_msg.1.contains("W1->alpha BLOCKED"), "{}", alpha_msg.1);
+    assert!(
+        !alpha_msg.1.contains("W1->all"),
+        "no all flood to alpha: {}",
+        alpha_msg.1
+    );
+
+    // Status reports per-coordinator cursors cleanly.
+    let status = read_status_json(&fx.db).await;
+    let coords = status["coordinators"]
+        .as_array()
+        .expect("coordinators array");
+    assert_eq!(coords.len(), 3);
+    assert_eq!(coords[0]["coordinator"], "main");
+    assert_eq!(coords[0]["sent_count"], 2);
+    let pp_stat = coords
+        .iter()
+        .find(|c| c["coordinator"] == "pp")
+        .expect("pp stat");
+    assert_eq!(pp_stat["sent_count"], 1);
+    let alpha_stat = coords
+        .iter()
+        .find(|c| c["coordinator"] == "alpha")
+        .expect("alpha stat");
+    assert_eq!(alpha_stat["sent_count"], 1);
 }

@@ -38,11 +38,14 @@ import {
   decideStudy,
   extractStudyToc,
   fetchStudyDocument,
+  formatCoordinatorLabel,
   formatRelativeTime,
+  formatStudyDeliveryPill,
   parseStudyVisual,
   resolveDocumentTheme,
   type FindingAction,
   type StudyDecision,
+  type StudyDecisionDelivery,
   type StudyDetail,
 } from "@/lib/studies";
 import {
@@ -92,6 +95,7 @@ export function StudyStandalonePage({
   const [decisionNote, setDecisionNote] = useState("");
   const [supersededBy, setSupersededBy] = useState("");
   const [actionError, setActionError] = useState("");
+  const [lastDelivery, setLastDelivery] = useState<StudyDecisionDelivery | null>(null);
   const [toast, setToast] = useState("");
   const toastTimerRef = useRef<number | null>(null);
 
@@ -131,6 +135,7 @@ export function StudyStandalonePage({
     setDecisionNote("");
     setSupersededBy("");
     setActionError("");
+    setLastDelivery(null);
   }, [study.id]);
 
   const parsedVisual = useMemo(() => {
@@ -267,12 +272,17 @@ export function StudyStandalonePage({
       setPendingDecisionMode(null);
       setDecisionNote("");
       setSupersededBy("");
+      setLastDelivery(res.delivery ?? null);
 
+      const coordLabel = formatCoordinatorLabel(res.delivery?.coordinator ?? res.study.owner_coordinator);
+      const deliverySuffix = res.delivery
+        ? ` · ${formatStudyDeliveryPill(res.delivery)}`
+        : ` — ${coordLabel} notified`;
       const labelMap: Record<StudyDecision, string> = {
-        accept: `${study.id} accepted — Main Coordinator notified`,
-        request_revision: `Revision requested on ${study.id}`,
-        archive: `${study.id} archived`,
-        supersede: `${study.id} marked superseded`,
+        accept: `${study.id} accepted${deliverySuffix}`,
+        request_revision: `Revision requested on ${study.id}${deliverySuffix}`,
+        archive: `${study.id} archived${deliverySuffix}`,
+        supersede: `${study.id} marked superseded${deliverySuffix}`,
       };
       showToast(labelMap[decision]);
     } catch (e) {
@@ -393,6 +403,14 @@ export function StudyStandalonePage({
                 </dd>
               </div>
               <div>
+                <dt>Coordinator</dt>
+                <dd>
+                  <span className="st-badge st-b-neutral">
+                    {formatCoordinatorLabel(study.owner_coordinator)}
+                  </span>
+                </dd>
+              </div>
+              <div>
                 <dt>Assigned / Reviewer</dt>
                 <dd>
                   {study.assigned_worker || "Queued"}
@@ -507,6 +525,9 @@ export function StudyStandalonePage({
                 <span className="st-badge st-b-neutral">{kindMeta.label}</span>
                 <span className="st-badge st-b-brand">{domainMeta.label}</span>
                 <span className={`st-badge st-b-${statusMeta.badgeTone}`}>{statusMeta.label}</span>
+                <span className="st-badge st-b-neutral" title={`Owner coordinator: ${study.owner_coordinator || "main"}`}>
+                  {formatCoordinatorLabel(study.owner_coordinator)}
+                </span>
                 <span className="st-badge st-b-progress">{STUDY_VISUAL_SCHEMA}</span>
               </div>
               <span className="text-xs text-muted-foreground tabular">
@@ -621,9 +642,22 @@ export function StudyStandalonePage({
           <div className="st-decision-meta">
             <span className="st-study-id">{study.id}</span>
             <span className={`st-badge st-b-${statusMeta.badgeTone}`}>{statusMeta.label}</span>
-            <span className="st-badge st-b-progress">
-              {parsedVisual?.ok ? `${visualBlocksCount} GenUI blocks · standalone HTML ready` : "Awaiting GenUI brief"}
+            <span className="st-badge st-b-neutral">
+              {formatCoordinatorLabel(study.owner_coordinator)}
             </span>
+            {lastDelivery ? (
+              <span
+                className={`st-badge ${lastDelivery.delivered ? "st-b-progress" : "st-b-attention"}`}
+                title={lastDelivery.error ?? `Delivered via ${lastDelivery.method}`}
+                role="status"
+              >
+                {formatStudyDeliveryPill(lastDelivery)}
+              </span>
+            ) : (
+              <span className="st-badge st-b-progress">
+                {parsedVisual?.ok ? `${visualBlocksCount} GenUI blocks · standalone HTML ready` : "Awaiting GenUI brief"}
+              </span>
+            )}
           </div>
 
           <div className="st-decision-btns">
