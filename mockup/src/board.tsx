@@ -17,7 +17,9 @@ import { Messages } from "./components/Messages";
 import { Dashboard } from "./components/Overview";
 import { SummaryPage } from "./components/SummaryPage";
 import { Tracker } from "./components/WorkViews";
+import { StudiesPage } from "./studies/StudiesPage";
 import type { BriefingsDayResponse } from "./lib/summary";
+import type { StudiesListResponse } from "./lib/studies";
 import { DetailDialog } from "./components/DetailDialog";
 import { Suggestions } from "@/components/Suggestions";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -29,6 +31,7 @@ import {
   Newspaper,
   ListChecks,
   GitPullRequest,
+  BookOpen,
   MessageSquareText,
   Files,
   Images,
@@ -114,6 +117,7 @@ const pages = [
   ["questions", "Questions", CircleHelp],
   ["work", "Work", ListChecks],
   ["releases", "Releases", GitPullRequest],
+  ["studies", "Studies", BookOpen],
   ["files", "Files", Images],
   ["requests", "Requests", Files],
   ["messages", "Messages", MessageSquareText],
@@ -184,6 +188,8 @@ function Board() {
   keyRef.current = key;
   const [now, setNow] = useState(current);
   const [unreadSummary, setUnreadSummary] = useState(0);
+  const [readyStudies, setReadyStudies] = useState(0);
+  const [studyReaderMode, setStudyReaderMode] = useState(false);
   const [briefingsDay, setBriefingsDay] = useState<BriefingsDayResponse | null>(null);
   const [view, setView] = useState<{ page: Page; filter: string; nav: number }>({
     page: "overview",
@@ -191,6 +197,7 @@ function Board() {
     nav: 0,
   });
   const go = (page: Page, filter = "") => {
+    if (page !== "studies") setStudyReaderMode(false);
     setView((prev) => ({ page, filter, nav: prev.nav + 1 }));
     window.scrollTo(0, 0);
   };
@@ -248,6 +255,13 @@ function Board() {
             if (request === latestManual.current) {
               setUnreadSummary(res.unread_today);
               setBriefingsDay(res);
+            }
+          })
+          .catch(() => {});
+        void api<StudiesListResponse>(token, "studies")
+          .then((res) => {
+            if (request === latestManual.current) {
+              setReadyStudies(res.counts?.ready_for_review ?? 0);
             }
           })
           .catch(() => {});
@@ -407,6 +421,7 @@ function Board() {
     files: 0,
     work: briefing?.latest?.nextSteps.length,
     releases: briefing?.tasks.flatMap((t) => t.prs).filter((pr) => pr.rawState === "open").length,
+    studies: readyStudies,
     requests: (intake?.topics?.length ?? 0) + requests.filter((r) => !["fulfilled", "cancelled"].includes(r.status)).length,
     messages: pending,
     operations: handoff ? 1 : 0,
@@ -459,7 +474,7 @@ function Board() {
     <PinProvider key={workspace?.current ?? "local"} project={workspace?.current ?? "local"} defaults={briefing?.releasePlan?.pins}>
     <Answers.Provider value={enabled?desk:null}>
     <OwnerContext.Provider value={key ? { open, files: (id) => go("files", id), message: (id) => go("messages", "#" + id) } : null}>
-      <div className="coord-shell min-h-dvh md:grid md:grid-cols-[200px_minmax(0,1fr)]">
+      <div className={"coord-shell min-h-dvh md:grid md:grid-cols-[200px_minmax(0,1fr)]" + (page === "studies" && studyReaderMode ? " study-reader-mode" : "")}>
         <aside className="coord-sidebar border-b bg-sidebar md:sticky md:top-0 md:flex md:h-dvh md:flex-col md:overflow-auto md:border-r md:border-b-0">
           <div className="flex h-14 items-center justify-between px-5 md:h-16">
             <div className="wordmark flex items-center gap-2.5 text-lg font-semibold tracking-tight">
@@ -646,6 +661,19 @@ function Board() {
             )}
             {page === "releases" && (
               <Releases initial={filter} data={briefing} journey={data.ciJourney} token={key} go={go} />
+            )}
+            {page === "studies" && (
+              <StudiesPage
+                key={workspace?.current ?? "local"}
+                token={key}
+                initialFilter={filter}
+                nav={nav}
+                catalog={desk.catalog}
+                go={go}
+                readerMode={studyReaderMode}
+                onReaderModeChange={setStudyReaderMode}
+                onReadyCountChange={setReadyStudies}
+              />
             )}
             {page === "work" &&
               (briefing ? (

@@ -46,7 +46,7 @@ const defaultRuntime: ExplainerRuntime = {
 
 export const ExplainerRuntimeContext = createContext<ExplainerRuntime>(defaultRuntime);
 
-function toneClass(tone?: Tone): string {
+export function toneClass(tone?: Tone): string {
   switch (tone) {
     case "info":
       return "ex-tone-info";
@@ -64,7 +64,7 @@ function toneClass(tone?: Tone): string {
 /**
  * Renders plain text with safe inline backtick spans (`code`), zero HTML injection.
  */
-function RichText({ text }: { text: string }) {
+export function RichText({ text }: { text: string }) {
   const parts = text.split(/(`[^`]+`)/g);
   return (
     <>
