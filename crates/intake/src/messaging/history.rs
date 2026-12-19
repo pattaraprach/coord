@@ -1,8 +1,25 @@
 use super::{ReceiptRow, SourceState};
 use crate::error::AppError;
-use coord_domain::gaps_for;
+use coord_domain::{gaps_for, sanitize_inline_text, truncate_to_chars};
 use serde_json::{Value, json};
 use sqlx::{Row, SqliteConnection};
+
+const OWNER_MESSAGE_PREVIEW_MAX_CHARS: usize = 90;
+
+const AUTOMATED_RECEIPT_PREFIXES: &[&str] = &[
+    "[ledger]",
+    "[train]",
+    "[coord-",
+    "[owner-answers",
+    "[owner-summary",
+];
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct OwnerMessagePreview {
+    pub(crate) id: i64,
+    pub(crate) source: String,
+    pub(crate) text: String,
+}
 pub(super) async fn source_state(
     connection: &mut SqliteConnection,
     source: &str,
@@ -120,4 +137,42 @@ pub(crate) async fn identity_conflicts(
         }));
     }
     Ok(conflicts)
+}
+
+fn is_automated_receipt(trimmed: &str) -> bool {
+    let lower = trimmed.to_ascii_lowercase();
+    AUTOMATED_RECEIPT_PREFIXES
+        .iter()
+        .any(|prefix| lower.starts_with(prefix))
+}
+
+pub(crate) async fn recent_owner_messages(
+    connection: &mut SqliteConnection,
+    limit: usize,
+) -> Result<Vec<OwnerMessagePreview>, AppError> {
+    if limit == 0 {
+        return Ok(Vec::new());
+    }
+    let fetch_cap = i64::try_from(limit.saturating_mul(6).max(30)).unwrap_or(100);
+    let rows = sqlx::query("SELECT id, source, text FROM receipts ORDER BY id DESC LIMIT ?1")
+        .bind(fetch_cap)
+        .fetch_all(&mut *connection)
+        .await?;
+    let mut out = Vec::with_capacity(limit);
+    for row in rows {
+        let raw_text: String = row.get("text");
+        let cleaned = sanitize_inline_text(&raw_text);
+        if cleaned.is_empty() || is_automated_receipt(&cleaned) {
+            continue;
+        }
+        out.push(OwnerMessagePreview {
+            id: row.get("id"),
+            source: row.get("source"),
+            text: truncate_to_chars(&cleaned, OWNER_MESSAGE_PREVIEW_MAX_CHARS),
+        });
+        if out.len() >= limit {
+            break;
+        }
+    }
+    Ok(out)
 }

@@ -11,6 +11,11 @@ pub use answer_store::{
 };
 mod backup;
 pub use backup::backup_database;
+pub mod boot_packet;
+pub use boot_packet::{
+    BootBriefingSlot, BootHeader, BootOpenQuestion, BootOwnerHold, BootOwnerMessage, BootPacket,
+    BootPendingAnswer, BootTrainItem, boot_packet_reply, build_boot_packet,
+};
 mod checks_cli;
 pub use checks_cli::{check_brief, check_rules, ci_health};
 pub mod ci_journey;
@@ -31,6 +36,18 @@ mod github_transport;
 pub use github_transport::{
     CommitInclusion, GhCliClient, GitHubClient, gh_deployed, gh_sync, launchd_plist,
     mark_github_deployed_with_client, sync_github_workboard_with_client,
+};
+pub mod handoff_store;
+pub use handoff_store::{
+    AcceptHandoffInput, AutoPolicyInput, CheckpointPatchInput, CheckpointRecord, ContinuityView,
+    EnqueueHandoffInput, HandoffRecord, ProfileRecord, ProfileView, UpsertProfileInput,
+    accept_handoff, clear_profile_cooldown, enqueue_handoff, get_checkpoint, list_profiles,
+    read_continuity_view, set_auto_policy, set_checkpoint, set_profile_cooldown, upsert_profile,
+};
+pub mod handoff_supervisor;
+pub use handoff_supervisor::{
+    CoordinatorRuntime, HandoffSupervisor, SpawnCoordinatorRequest, SpawnedCoordinator,
+    StepOutcome, SupervisorConfig, step_once,
 };
 mod handoffs;
 mod host_observer;

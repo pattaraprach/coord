@@ -9,6 +9,7 @@ mod coordinator_checks;
 mod coverage;
 mod freshness;
 mod github_sync;
+mod handoff;
 mod launchd;
 mod owner_work;
 mod passages;
@@ -82,6 +83,19 @@ pub use github_sync::{
     RequiredCiRun, StoredPrSnapshot, StoredTaskSnapshot, SyncReconcileError, format_unix_iso_utc,
     lane_of_branch, missing_open_prs, reconcile_workboard_sync, select_latest_required_ci_run,
     select_rollup_required_check, validate_github_repo,
+};
+pub use handoff::{
+    ATTEMPT_WINDOW_SECS, BOOT_PACKET_MAX_CHARS, CHECKPOINT_FOCUS_MAX_CHARS,
+    CHECKPOINT_NEXT_MAX_CHARS, CHECKPOINT_ORDERS_MAX_CHARS, CHECKPOINT_WATCHING_MAX_CHARS,
+    DEFAULT_ACCEPT_TIMEOUT_SECS, DEFAULT_DRAIN_TIMEOUT_SECS, DEFAULT_HYGIENE_INTERVAL_SECS,
+    DEFAULT_LEASE_SECS, DEFAULT_PROFILE_COOLDOWN_SECS, HandoffPhase, HandoffTrigger,
+    HandoffValidationError, MAX_HANDOFF_ATTEMPTS_WINDOW, MAX_HYGIENE_INTERVAL_SECS,
+    MIN_HYGIENE_ACTIVE_AGE_SECS, MIN_HYGIENE_INTERVAL_SECS, PROFILE_ID_MAX_CHARS,
+    PROFILE_LABEL_MAX_CHARS, PROFILE_LAST_ERROR_MAX_CHARS, ProfileStatus, SessionHealth,
+    ValidatedCheckpointPatch, is_quota_limit_error, sanitize_inline_text, truncate_to_chars,
+    validate_checkpoint_patch, validate_checkpoint_slot, validate_hygiene_interval,
+    validate_profile_id, validate_profile_label, validate_profile_priority,
+    validate_profile_provider,
 };
 pub use launchd::{
     DEFAULT_LAUNCHD_LABEL, LaunchAgentSpec, LaunchdError, MAX_WATCH_INTERVAL_SECS,
