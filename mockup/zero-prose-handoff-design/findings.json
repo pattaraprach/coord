@@ -1,0 +1,50 @@
+[
+  {
+    "code": "H1",
+    "severity": "critical",
+    "title": "Eliminate split-brain via atomic coordinator_terms flip and Candidate write fence",
+    "evidence": "crates/intake/src/execution/handoffs.rs enforces Access::Candidate read-only checks, while scripts/transfer.py and scripts/continuity.mjs split authority updates across external files and a sidecar DB.",
+    "proposed_fix": "Run pointer flock+fsync+rename then execute handoffs::activate, handoffs::retire_prior, and handoff_store::mark_active inside one BEGIN IMMEDIATE transaction in coord.sqlite.",
+    "status": "open"
+  },
+  {
+    "code": "H2",
+    "severity": "critical",
+    "title": "Consolidate .continuity.sqlite/.json into migration 0025 with idempotent spawn leases",
+    "evidence": "Legacy sidecar state in scripts/continuity.mjs is invisible to Rust coord.service, and crashing mid-spawn risks spawning duplicate coordinators if no operation_id is persisted before RPC.",
+    "proposed_fix": "Add coordinator_checkpoint, coordinator_handoffs, and coordinator_profiles in 0025_handoff_checkpoint.sql; persist operation_id + 90s lease_until before spawn and probe fetch_agent(op) on retry.",
+    "status": "open"
+  },
+  {
+    "code": "H3",
+    "severity": "high",
+    "title": "Prevent quota-exhaustion flap storms with 60m profile cooldowns and 3-in-30m halt",
+    "evidence": "A rate-limited coordinator profile currently has no automatic failover ring or cooldown backoff, risking endless rapid respawn loops when all accounts hit 429 limits.",
+    "proposed_fix": "Order failover ring in coordinator_profiles (claude-m -> claude-p -> claude), stamp cooldown_until = now + 3600 on QuotaExhausted, and halt in phase=failed with an urgent Owner alert if exhausted or >=3 fails in 30m.",
+    "status": "open"
+  },
+  {
+    "code": "H4",
+    "severity": "high",
+    "title": "Unify startup, compaction, and handoff on one <=2,200-char deterministic boot packet",
+    "evidence": "hooks/coord-reground.sh duplicates 192 lines of raw Python SQLite queries, diverging from execution/resume.rs and prose HANDOFF.md instructions.",
+    "proposed_fix": "Implement pure read-only coord boot-packet (CLI + MCP workflow=boot) reading coordinator_checkpoint + live SQLite state (using messaging helper for receipts), and shrink coord-reground.sh to a 12-line wrapper.",
+    "status": "open"
+  },
+  {
+    "code": "H5",
+    "severity": "high",
+    "title": "Decouple handoff supervisor from Paseo behind 3-method CoordinatorRuntime trait",
+    "evidence": "crates/intake/src/paseo/client.rs supports fetch_agent, fetch_timeline, and send_agent_message but lacks create_agent/archive_agent RPCs, and future t3code adoption needs zero core rewrites.",
+    "proposed_fix": "Define CoordinatorRuntime (spawn_coordinator, check_health, archive_session); implement PaseoCoordinatorRuntime with create_agent_request/archive_agent_request + LivePresenceStore fast-path so t3code plugs in cleanly.",
+    "status": "open"
+  },
+  {
+    "code": "H6",
+    "severity": "medium",
+    "title": "Unify orphaned /api/automatic and /api/replace calls onto POST /api/rotate with SSE",
+    "evidence": "mockup/src/board.tsx:650-651 posts to /api/automatic and /api/replace which do not exist in src/http_server.rs, and src/owner/view.rs does not yet emit operations.continuity.",
+    "proposed_fix": "Extend POST /api/rotate for rotate, set_auto, and clear_cooldown with supervisor Notify wakeup and SSE event: board; emit operations.continuity + profile ring chips in view.rs and Rotation.tsx.",
+    "status": "open"
+  }
+]

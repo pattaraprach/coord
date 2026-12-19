@@ -1,0 +1,372 @@
+{
+  "schema": "coord.study_visual.v1",
+  "summary": "Zero-prose automatic coordinator handoff and profile-failover architecture inside coord.sqlite, with a ~450-token deterministic boot packet and runtime-agnostic spawner.",
+  "blocks": [
+    {
+      "type": "MetricStrip",
+      "id": "targets",
+      "toc": "Key Targets",
+      "title": "Architecture Targets & Hard Caps",
+      "items": [
+        {
+          "label": "Rolling Intent",
+          "value": "< 250 tok",
+          "note": "4 capped slots (<= 900 chars) in SQLite",
+          "tone": "good"
+        },
+        {
+          "label": "Boot Packet Cap",
+          "value": "<= 2,200 ch",
+          "note": "~450-550 tokens; startup + compact + handoff",
+          "tone": "info"
+        },
+        {
+          "label": "Profile Cooldown",
+          "value": "60 min",
+          "note": "3-in-30m circuit breaker halts storm",
+          "tone": "warn"
+        },
+        {
+          "label": "Sidecar Files",
+          "value": "0",
+          "note": "Eliminates .continuity.sqlite/.json + HANDOFF.md",
+          "tone": "good"
+        }
+      ]
+    },
+    {
+      "type": "ArchitectureDiagram",
+      "id": "topology",
+      "toc": "System Topology",
+      "title": "Zero-Prose Handoff & Profile-Failover Topology",
+      "defaultSelectedId": "supervisor",
+      "layers": [
+        { "id": "control", "label": "Control & UI", "tone": "brand" },
+        { "id": "state", "label": "Single-Writer State", "tone": "info" },
+        { "id": "runtime", "label": "Runtime & Hooks", "tone": "good" }
+      ],
+      "nodes": [
+        {
+          "id": "owner_api",
+          "label": "Owner HTTP + Rotation UI",
+          "sublabel": "POST /api/rotate + SSE board",
+          "badge": "CONTROL",
+          "layer": "control",
+          "tone": "brand",
+          "owner": "src/http_server.rs & mockup/src/components/Rotation.tsx",
+          "files": "src/http_server.rs, src/owner/view.rs, mockup/src/components/Rotation.tsx, mockup/src/board.tsx",
+          "invariant": "All manual rotations, auto-handoff toggles, and cooldown resets flow through authenticated POST /api/rotate and push live phase updates over SSE event: board.",
+          "deps": "handoff_store, supervisor"
+        },
+        {
+          "id": "supervisor",
+          "label": "HandoffSupervisor",
+          "sublabel": "6-step crash-proof state machine",
+          "badge": "ORCHESTRATOR",
+          "layer": "control",
+          "tone": "good",
+          "owner": "crates/intake/src/execution/handoff_supervisor.rs",
+          "files": "crates/intake/src/execution/handoff_supervisor.rs, crates/intake/src/execution/monitor_loop.rs",
+          "invariant": "Persists operation_id and 90s lease_until before spawn_coordinator; skips drain on quota_limit/error, drains up to 120s on routine age_hygiene.",
+          "deps": "handoff_store, boot_packet, runtime_trait"
+        },
+        {
+          "id": "handoff_store",
+          "label": "SQLite Handoff Store",
+          "sublabel": "0025_handoff_checkpoint.sql",
+          "badge": "SINGLE WRITER",
+          "layer": "state",
+          "tone": "info",
+          "owner": "crates/intake/src/execution/handoff_store.rs",
+          "files": "crates/intake/migrations/0025_handoff_checkpoint.sql, crates/intake/src/execution/handoff_store.rs, crates/intake/src/execution/handoffs.rs",
+          "invariant": "Sole writer for coordinator_checkpoint, coordinator_handoffs, and coordinator_profiles; shares BEGIN IMMEDIATE with handoffs.rs on authority flip.",
+          "deps": "coord.sqlite"
+        },
+        {
+          "id": "boot_packet",
+          "label": "Deterministic Boot Packet",
+          "sublabel": "coord boot-packet & MCP boot",
+          "badge": "READ-ONLY",
+          "layer": "state",
+          "tone": "info",
+          "owner": "crates/intake/src/execution/boot_packet.rs",
+          "files": "crates/intake/src/execution/boot_packet.rs, crates/intake/src/messaging/mod.rs, hooks/coord-reground.sh",
+          "invariant": "Pure read-only SQLite snapshot capped at 2,200 chars; reads receipts via messaging helper to preserve crates/intake/tests/ownership.rs.",
+          "deps": "handoff_store, messaging"
+        },
+        {
+          "id": "runtime_trait",
+          "label": "CoordinatorRuntime Trait",
+          "sublabel": "Paseo ws:6767 now; t3code next",
+          "badge": "ADAPTER",
+          "layer": "runtime",
+          "tone": "good",
+          "owner": "crates/intake/src/paseo/runtime.rs",
+          "files": "crates/intake/src/paseo/protocol.rs, crates/intake/src/paseo/client.rs, crates/intake/src/paseo/runtime.rs",
+          "invariant": "3-method trait (spawn_coordinator, check_health, archive_session) uses fetch_agent(op) + create_agent_request(idempotencyKey=op) to prevent double-spawn.",
+          "deps": "LivePresenceStore, PaseoClient"
+        },
+        {
+          "id": "pointer_file",
+          "label": "Atomic Coord Pointer",
+          "sublabel": "~/coord-run/coord-id (0600)",
+          "badge": "CUTOVER",
+          "layer": "runtime",
+          "tone": "warn",
+          "owner": "crates/intake/src/execution/handoff_supervisor.rs",
+          "files": "crates/intake/src/execution/handoff_supervisor.rs",
+          "invariant": "Verifies UID, non-symlink, and mode 0600 under parent flock before temp-write, fsync, and atomic rename during flipping.",
+          "deps": "supervisor"
+        }
+      ],
+      "edges": [
+        { "from": "owner_api", "to": "supervisor", "label": "wake + rotate", "kind": "normal" },
+        { "from": "supervisor", "to": "handoff_store", "label": "BEGIN IMMEDIATE", "kind": "normal" },
+        { "from": "supervisor", "to": "boot_packet", "label": "build <=2.2k", "kind": "normal" },
+        { "from": "supervisor", "to": "runtime_trait", "label": "spawn/health/archive", "kind": "merge" },
+        { "from": "supervisor", "to": "pointer_file", "label": "atomic rename", "kind": "conditional" },
+        { "from": "boot_packet", "to": "handoff_store", "label": "RO snapshot", "kind": "normal" }
+      ]
+    },
+    {
+      "type": "StepTimeline",
+      "id": "state_machine",
+      "toc": "6-Step Flow",
+      "title": "Crash-Proof 6-Step Atomic Handoff Lifecycle",
+      "steps": [
+        {
+          "label": "1. queued -> spawning",
+          "detail": "Drain up to 120s on owner/age_hygiene (skip on quota/error); select non-cooled profile; persist operation_id + 90s lease BEFORE spawn.",
+          "meta": "Idempotent key",
+          "status": "done"
+        },
+        {
+          "label": "2. spawning -> booting",
+          "detail": "fetch_agent(op) adopts any prior agent or calls create_agent_request(idempotencyKey=op); nominates read-only Candidate term.",
+          "meta": "No double-spawn",
+          "status": "done"
+        },
+        {
+          "label": "3. booting -> awaiting_accept",
+          "detail": "Deliver deterministic <=2,200-char boot packet on GUPP Turn 1 with deterministic message_id; poll candidate health up to 180s.",
+          "meta": "Zero prose",
+          "status": "current"
+        },
+        {
+          "label": "4. awaiting_accept -> flipping",
+          "detail": "Candidate proves liveness via coord accept matching generation + operation_id; old session remains sole writer until flip.",
+          "meta": "Liveness proof",
+          "status": "pending"
+        },
+        {
+          "label": "5. flipping -> active",
+          "detail": "Atomic flock + fsync + rename of ~/coord-run/coord-id; single BEGIN IMMEDIATE activates new term, retires old term, marks handoff active.",
+          "meta": "Zero split-brain",
+          "status": "pending"
+        },
+        {
+          "label": "6. active cleanup / failed halt",
+          "detail": "Best-effort archive_session(old) and SSE board broadcast. If ring exhausted or 3 fails in 30m, enter failed (halted) and raise Owner alert.",
+          "meta": "Storm-proof",
+          "status": "pending"
+        }
+      ]
+    },
+    {
+      "type": "OptionMatrix",
+      "id": "design_options",
+      "toc": "Design Options",
+      "title": "Handoff & Continuity Architecture Comparison",
+      "options": [
+        {
+          "label": "Zero-Prose SQLite + Runtime Trait",
+          "subtitle": "Single-writer coord.sqlite, rolling checkpoint, ~450-tok boot packet",
+          "recommended": true,
+          "badge": "Recommended",
+          "scores": [
+            { "k": "Quota 429 survival", "v": "100% (no outgoing turn)", "tone": "good" },
+            { "k": "Split-brain safety", "v": "Single BEGIN IMMEDIATE", "tone": "good" },
+            { "k": "Runtime portability", "v": "3-method trait (Paseo/t3code)", "tone": "good" },
+            { "k": "Hook/handoff parity", "v": "One coord boot-packet", "tone": "good" }
+          ],
+          "pros": [
+            "Survives sudden 429/crash with zero state loss",
+            "Eliminates .continuity.sqlite, .continuity.json, and 192-line reground Python"
+          ],
+          "cons": [
+            "Requires 2 new Paseo WS RPCs (create_agent, archive_agent)"
+          ]
+        },
+        {
+          "label": "Legacy Sidecar + Prose HANDOFF.md",
+          "subtitle": "Current scripts/continuity.mjs + scripts/transfer.py + manual notes",
+          "badge": "Status Quo",
+          "scores": [
+            { "k": "Quota 429 survival", "v": "Fails (dead session)", "tone": "risk" },
+            { "k": "Split-brain safety", "v": "Multi-DB / SSH race", "tone": "warn" },
+            { "k": "Runtime portability", "v": "Hard-coded to Paseo JS", "tone": "risk" },
+            { "k": "Hook/handoff parity", "v": "3 diverging paths", "tone": "warn" }
+          ],
+          "pros": [
+            "Already has basic generation fencing in coordinator_terms"
+          ],
+          "cons": [
+            "Orphaned /api/automatic & /api/replace endpoints broken in Rust server",
+            "No profile failover ring or cooldown circuit breaker"
+          ]
+        },
+        {
+          "label": "External Cron + Paseo CLI Wrapper",
+          "subtitle": "Shell script polling paseo inspect and running paseo run",
+          "badge": "Rejected",
+          "scores": [
+            { "k": "Quota 429 survival", "v": "Partial (slow poll)", "tone": "warn" },
+            { "k": "Split-brain safety", "v": "No atomic DB/pointer flip", "tone": "risk" },
+            { "k": "Runtime portability", "v": "Paseo CLI only", "tone": "risk" },
+            { "k": "Hook/handoff parity", "v": "Separate script", "tone": "warn" }
+          ],
+          "pros": [
+            "Quick to prototype without Rust changes"
+          ],
+          "cons": [
+            "paseo run lacks client-supplied idempotencyKey -> crash double-spawn risk",
+            "No live SSE progress or Owner Board Rotation.tsx integration"
+          ]
+        }
+      ]
+    },
+    {
+      "type": "PhaseRoadmap",
+      "id": "roadmap",
+      "toc": "Implementation Slices",
+      "title": "3 Disjoint Parallel Implementation Slices",
+      "phases": [
+        {
+          "num": 1,
+          "title": "Slice A: SQLite 0025, Boot Packet & Crash-Proof Supervisor",
+          "summary": "Add migration 0025, domain validators, single-writer handoff_store, read-only boot_packet (<=2,200 chars), CoordinatorRuntime trait, 6-step supervisor, and ownership + fault-injection tests.",
+          "status": "planned",
+          "risk": "medium",
+          "files": [
+            "crates/domain/src/handoff.rs",
+            "crates/intake/migrations/0025_handoff_checkpoint.sql",
+            "crates/intake/src/execution/handoff_store.rs",
+            "crates/intake/src/execution/boot_packet.rs",
+            "crates/intake/src/execution/handoff_supervisor.rs",
+            "crates/intake/tests/ownership.rs"
+          ],
+          "gate": "cargo test --locked -p coord-domain -p coord-intake passes ownership, split-brain, crash-idempotency, and quota-storm tests."
+        },
+        {
+          "num": 2,
+          "title": "Slice B: Paseo WS Runtime, Daemon Loop, CLI/MCP & Owner API",
+          "summary": "Add create_agent/archive_agent WS RPCs, PaseoCoordinatorRuntime with LivePresenceStore fast-path, daemon supervisor wiring, boot/checkpoint/accept CLI+MCP, unified POST /api/rotate, and operations.continuity.",
+          "status": "planned",
+          "risk": "medium",
+          "files": [
+            "crates/intake/src/paseo/protocol.rs",
+            "crates/intake/src/paseo/client.rs",
+            "crates/intake/src/paseo/runtime.rs",
+            "crates/intake/src/execution/monitor_loop.rs",
+            "src/http_server.rs",
+            "src/owner/view.rs",
+            "src/mcp.rs",
+            "src/main.rs"
+          ],
+          "gate": "Mock Paseo WS integration tests + /api/rotate & /api/board contract tests + scripts/verify exit 0."
+        },
+        {
+          "num": 3,
+          "title": "Slice C: Rotation.tsx Profile Ring, Reground Hook & Cleanup",
+          "summary": "Add failover ring chips, target profile picker, and unified POST /api/rotate wiring in Rotation.tsx/board.tsx; replace 192-line hooks/coord-reground.sh with coord boot-packet; update Coord skills.",
+          "status": "planned",
+          "risk": "low",
+          "files": [
+            "mockup/src/lib/snapshot.ts",
+            "mockup/src/components/Rotation.tsx",
+            "mockup/src/board.tsx",
+            "hooks/coord-reground.sh",
+            "skills/coord/SKILL.md"
+          ],
+          "gate": "npm --prefix mockup test && npm --prefix mockup run build + coord-reground.sh fixture smoke test pass."
+        }
+      ]
+    },
+    {
+      "type": "RiskList",
+      "id": "risks",
+      "toc": "Safety Invariants",
+      "title": "Safety Invariants & Failure Mitigations",
+      "items": [
+        {
+          "title": "Split-brain dual active coordinators during cutover",
+          "severity": "critical",
+          "reversibility": "reversible",
+          "mitigation": "Candidate stays read-only Access::Candidate until coord accept; single BEGIN IMMEDIATE activates new generation and sets retired=1 on all prior generations.",
+          "ref": "INV-I1"
+        },
+        {
+          "title": "Double-spawn if coord.service crashes mid-RPC",
+          "severity": "high",
+          "reversibility": "reversible",
+          "mitigation": "Commit operation_id + 90s lease_until before spawn_coordinator; on restart call fetch_agent(operation_id) before create_agent_request(idempotencyKey=op).",
+          "ref": "INV-I2"
+        },
+        {
+          "title": "Quota-exhaustion flap loop burning all profiles",
+          "severity": "high",
+          "reversibility": "reversible",
+          "mitigation": "Mark 429/usage-limit profile in 60-min cooldown; halt into phase=failed with urgent Owner Board alert if all profiles cooled or 3 fails occur in 30 min.",
+          "ref": "INV-I3"
+        },
+        {
+          "title": "Mid-turn interruption on routine age hygiene rotation",
+          "severity": "medium",
+          "reversibility": "reversible",
+          "mitigation": "Require active_age >= 30m and drain up to 120s for LivePresenceStore Idle on owner/age_hygiene; bypass drain immediately on quota_limit, error, or Missing.",
+          "ref": "INV-I4"
+        },
+        {
+          "title": "Cross-feature SQL read violation in boot-packet",
+          "severity": "medium",
+          "reversibility": "reversible",
+          "mitigation": "Read last 5 owner messages via crate::messaging::recent_owner_messages instead of raw SQL on receipts inside execution/, keeping ownership.rs green.",
+          "ref": "INV-OWN"
+        }
+      ]
+    },
+    {
+      "type": "EvidenceDrawer",
+      "id": "contracts",
+      "toc": "Contracts & DDL",
+      "title": "Schema DDL, Runtime Trait & API Contract",
+      "summary": "Exact 0025 SQLite tables, 3-method CoordinatorRuntime trait, and POST /api/rotate contract",
+      "defaultOpen": false,
+      "items": [
+        {
+          "kind": "code",
+          "title": "0025_handoff_checkpoint.sql (Core Tables)",
+          "language": "sql",
+          "content": "CREATE TABLE coordinator_checkpoint (\n  project TEXT PRIMARY KEY,\n  focus_now TEXT NOT NULL DEFAULT '' CHECK (length(focus_now) <= 200),\n  watching_for TEXT NOT NULL DEFAULT '' CHECK (length(watching_for) <= 200),\n  standing_orders TEXT NOT NULL DEFAULT '' CHECK (length(standing_orders) <= 300),\n  next_action TEXT NOT NULL DEFAULT '' CHECK (length(next_action) <= 200),\n  updated_by TEXT NOT NULL DEFAULT '',\n  updated_at INTEGER NOT NULL DEFAULT 0\n) STRICT;\n\nCREATE TABLE coordinator_handoffs (\n  singleton INTEGER PRIMARY KEY CHECK (singleton = 1),\n  generation INTEGER NOT NULL DEFAULT 0,\n  from_session TEXT NOT NULL DEFAULT '',\n  to_session TEXT NOT NULL DEFAULT '',\n  from_profile TEXT NOT NULL DEFAULT '',\n  to_profile TEXT NOT NULL DEFAULT '',\n  trigger TEXT NOT NULL CHECK (trigger IN ('owner','quota_limit','error','age_hygiene')),\n  phase TEXT NOT NULL CHECK (phase IN ('queued','spawning','booting','awaiting_accept','flipping','active','failed')),\n  auto_enabled INTEGER NOT NULL DEFAULT 0 CHECK (auto_enabled IN (0,1)),\n  hygiene_interval_secs INTEGER NOT NULL DEFAULT 28800,\n  operation_id TEXT NOT NULL DEFAULT '',\n  lease_owner TEXT NOT NULL DEFAULT '',\n  lease_until INTEGER NOT NULL DEFAULT 0,\n  attempt INTEGER NOT NULL DEFAULT 0,\n  window_start_at INTEGER NOT NULL DEFAULT 0,\n  window_attempts INTEGER NOT NULL DEFAULT 0,\n  problem TEXT NOT NULL DEFAULT '',\n  created_at INTEGER NOT NULL DEFAULT 0,\n  updated_at INTEGER NOT NULL DEFAULT 0\n) STRICT;\n\nCREATE TABLE coordinator_profiles (\n  profile TEXT PRIMARY KEY,\n  priority INTEGER NOT NULL UNIQUE CHECK (priority >= 1),\n  label TEXT NOT NULL,\n  provider TEXT NOT NULL,\n  model TEXT NOT NULL,\n  thinking TEXT NOT NULL DEFAULT '',\n  mode_id TEXT NOT NULL DEFAULT 'bypassPermissions',\n  enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0,1)),\n  cooldown_until INTEGER NOT NULL DEFAULT 0,\n  last_error TEXT NOT NULL DEFAULT '',\n  updated_at INTEGER NOT NULL DEFAULT 0\n) STRICT;"
+        },
+        {
+          "kind": "code",
+          "title": "CoordinatorRuntime Trait (Paseo Today, t3code Tomorrow)",
+          "language": "rust",
+          "content": "pub enum SessionHealth {\n    Running,\n    Idle,\n    QuotaExhausted(String),\n    Errored(String),\n    Missing,\n}\n\npub trait CoordinatorRuntime: Send + Sync {\n    fn spawn_coordinator<'a>(&'a self, spec: &'a SpawnSpec)\n        -> Pin<Box<dyn Future<Output = Result<SpawnedSession, RuntimeError>> + Send + 'a>>;\n    fn check_health<'a>(&'a self, session_id: &'a str)\n        -> Pin<Box<dyn Future<Output = Result<SessionHealth, RuntimeError>> + Send + 'a>>;\n    fn archive_session<'a>(&'a self, session_id: &'a str)\n        -> Pin<Box<dyn Future<Output = Result<(), RuntimeError>> + Send + 'a>>;\n}"
+        },
+        {
+          "kind": "kv",
+          "title": "POST /api/rotate & operations.continuity Contract",
+          "pairs": [
+            { "key": "Manual Rotate", "value": "POST /api/rotate { action: \"rotate\", generation, profile?, force? }", "mono": true },
+            { "key": "Toggle Auto", "value": "POST /api/rotate { action: \"set_auto\", generation, automatic, hygieneIntervalSecs? }", "mono": true },
+            { "key": "Clear Cooldown", "value": "POST /api/rotate { action: \"clear_cooldown\", profile }", "mono": true },
+            { "key": "Live Updates", "value": "Every supervisor transition invalidates BoardCache and pushes SSE event: board" },
+            { "key": "Legacy Bug Fixed", "value": "Unifies orphaned /api/automatic and /api/replace calls in mockup/src/board.tsx:650-651" }
+          ]
+        }
+      ]
+    }
+  ]
+}
