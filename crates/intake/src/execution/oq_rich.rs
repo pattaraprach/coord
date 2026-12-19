@@ -20,6 +20,9 @@ use crate::{
     error::{AppError, CommandReply},
 };
 
+use super::coordinator_registry::{
+    extract_session_uuid, normalize_coordinator_name, resolve_owner_coordinator_attribution,
+};
 use super::mockup_sync::{self, MockupSyncConfig};
 use super::owner_work_store::{self, OqListFilter};
 
@@ -29,14 +32,18 @@ const MAX_TRADEOFF_CHARS: usize = 195;
 const MAX_CODEOWNERS_BYTES: usize = 262_144;
 /// Minimum `PRAGMA user_version` that includes `owner_questions.explainer_json`.
 const MIN_EXPLAINER_SCHEMA_VERSION: i64 = 22;
+/// Minimum `PRAGMA user_version` that includes `owner_questions.owner_coordinator` columns.
+const MIN_OQ_ATTRIBUTION_SCHEMA_VERSION: i64 = 28;
 
 const ADD_USAGE: &str = "oq add REF TITLE [--task W####] [--prs N,...] [--body TEXT] [--kind q|later] \
      [--choice \"[key:]Label[|detail]\"]... [--choices-json JSON] [--rec KEY --why TEXT] \
-     [--explainer-json JSON|@path] [--mockup SLUG|HOST:PATH] [--owned-path PATH...]";
+     [--explainer-json JSON|@path] [--mockup SLUG|HOST:PATH] [--owned-path PATH...] \
+     [--coordinator NAME] [--coordinator-session UUID]";
 const UPDATE_USAGE: &str = "oq update REF [--title T] [--task W####] [--prs N,...] [--body TEXT] \
      [--kind q|later] [--choice \"[key:]Label[|detail]\"]... [--choices-json JSON] [--clear-choices] \
      [--rec KEY --why TEXT] [--explainer-json JSON|@path] [--clear-explainer] \
-     [--mockup SLUG|HOST:PATH] [--owned-path PATH...]";
+     [--mockup SLUG|HOST:PATH] [--owned-path PATH...] \
+     [--coordinator NAME] [--coordinator-session UUID]";
 
 /// Run `oq add | update | show | answer | close | ls` against `coord.sqlite`, storing and returning
 /// `body`, `kind`, `choices`, `rec` and `why` with every question.
@@ -148,6 +155,8 @@ struct Fields {
     explainer: ExplainerPatch,
     mockup: Option<String>,
     owned_paths: Vec<String>,
+    owner_coordinator: Option<String>,
+    owner_coordinator_session: Option<String>,
 }
 
 impl Fields {
@@ -162,6 +171,8 @@ impl Fields {
             && self.why.is_none()
             && matches!(self.explainer, ExplainerPatch::Keep)
             && self.mockup.is_none()
+            && self.owner_coordinator.is_none()
+            && self.owner_coordinator_session.is_none()
     }
 }
 
@@ -179,6 +190,8 @@ struct Question {
     rec: String,
     why: String,
     explainer_json: String,
+    owner_coordinator: Option<String>,
+    owner_coordinator_session: Option<String>,
     created_at: i64,
     updated_at: i64,
 }
@@ -197,6 +210,8 @@ impl Question {
             explainer,
             mockup: _,
             owned_paths: _,
+            owner_coordinator,
+            owner_coordinator_session,
         } = fields;
         set_trimmed(&mut self.title, title);
         set_trimmed(&mut self.task_id, task_id);
@@ -214,6 +229,12 @@ impl Question {
             ExplainerPatch::Keep => {}
             ExplainerPatch::Set(raw) => self.explainer_json = raw,
             ExplainerPatch::Clear => self.explainer_json.clear(),
+        }
+        if let Some(coord) = owner_coordinator {
+            self.owner_coordinator = Some(coord);
+        }
+        if let Some(sess) = owner_coordinator_session {
+            self.owner_coordinator_session = (!sess.trim().is_empty()).then_some(sess);
         }
     }
 
@@ -275,6 +296,8 @@ impl Question {
             "choices": self.choices,
             "rec": self.rec,
             "why": self.why,
+            "owner_coordinator": self.owner_coordinator.as_deref().unwrap_or("main"),
+            "owner_coordinator_session": self.owner_coordinator_session,
             "created_at": self.created_at,
             "updated_at": self.updated_at
         });
@@ -306,6 +329,13 @@ async fn add(
     let mut fields = parse_fields(options, "add")?;
     check_owned_paths(&fields)?;
     let explicit_mockup = validate_explicit_mockup(fields.mockup.take(), mockup_config)?;
+    let (owner_coordinator, owner_coordinator_session) = resolve_owner_coordinator_attribution(
+        fields.owner_coordinator.as_deref(),
+        fields.owner_coordinator_session.as_deref(),
+    )
+    .map_err(AppError::Invalid)?;
+    fields.owner_coordinator = Some(owner_coordinator);
+    fields.owner_coordinator_session = owner_coordinator_session;
     let mut question = Question {
         item_ref: item_ref.trim().to_owned(),
         task_id: String::new(),
@@ -318,6 +348,8 @@ async fn add(
         rec: String::new(),
         why: String::new(),
         explainer_json: String::new(),
+        owner_coordinator: None,
+        owner_coordinator_session: None,
         created_at: now_secs,
         updated_at: now_secs,
     };
@@ -583,6 +615,23 @@ fn parse_fields(options: &[String], cmd: &str) -> Result<Fields, AppError> {
             }
             "--clear-explainer" if cmd == "update" => fields.explainer = ExplainerPatch::Clear,
             "--mockup" => fields.mockup = Some(take(options, &mut i, flag)?),
+            "--coordinator" => {
+                let raw = take(options, &mut i, flag)?;
+                let normalized = normalize_coordinator_name(&raw).map_err(AppError::Invalid)?;
+                fields.owner_coordinator = Some(normalized);
+            }
+            "--coordinator-session" => {
+                let raw = take(options, &mut i, flag)?;
+                let trimmed = raw.trim();
+                if trimmed.is_empty() {
+                    fields.owner_coordinator_session = Some(String::new());
+                } else {
+                    let uuid = extract_session_uuid(trimmed).ok_or_else(|| {
+                        AppError::Invalid(format!("invalid coordinator session UUID '{trimmed}'"))
+                    })?;
+                    fields.owner_coordinator_session = Some(uuid);
+                }
+            }
             other => {
                 return Err(AppError::Invalid(format!(
                     "unknown oq {cmd} option: {other}"
@@ -823,13 +872,16 @@ async fn add_owner_question_rich(
     let choices_json = serde_json::to_string(&question.choices)?;
     sqlx::query(
         "INSERT INTO owner_questions \
-           (ref, task_id, prs, title, status, body, kind, choices_json, rec, why, explainer_json, created_at, updated_at) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
+           (ref, task_id, prs, title, status, body, kind, choices_json, rec, why, explainer_json, \
+            owner_coordinator, owner_coordinator_session, created_at, updated_at) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
          ON CONFLICT(ref) DO UPDATE SET \
            task_id = excluded.task_id, prs = excluded.prs, title = excluded.title, \
            status = excluded.status, body = excluded.body, kind = excluded.kind, \
            choices_json = excluded.choices_json, rec = excluded.rec, why = excluded.why, \
            explainer_json = excluded.explainer_json, \
+           owner_coordinator = excluded.owner_coordinator, \
+           owner_coordinator_session = excluded.owner_coordinator_session, \
            updated_at = MAX(excluded.updated_at, owner_questions.updated_at + 1)",
     )
     .bind(&question.item_ref)
@@ -843,6 +895,8 @@ async fn add_owner_question_rich(
     .bind(&question.rec)
     .bind(&question.why)
     .bind(&question.explainer_json)
+    .bind(&question.owner_coordinator)
+    .bind(&question.owner_coordinator_session)
     .bind(question.created_at)
     .bind(question.updated_at)
     .execute(&mut *conn)
@@ -879,7 +933,8 @@ async fn update_owner_question_rich(
     let choices_json = serde_json::to_string(&question.choices)?;
     sqlx::query(
         "UPDATE owner_questions SET task_id = ?, prs = ?, title = ?, body = ?, kind = ?, \
-           choices_json = ?, rec = ?, why = ?, explainer_json = ?, updated_at = ? WHERE ref = ?",
+           choices_json = ?, rec = ?, why = ?, explainer_json = ?, \
+           owner_coordinator = ?, owner_coordinator_session = ?, updated_at = ? WHERE ref = ?",
     )
     .bind(&question.task_id)
     .bind(&question.prs)
@@ -890,6 +945,8 @@ async fn update_owner_question_rich(
     .bind(&question.rec)
     .bind(&question.why)
     .bind(&question.explainer_json)
+    .bind(&question.owner_coordinator)
+    .bind(&question.owner_coordinator_session)
     .bind(question.updated_at)
     .bind(&question.item_ref)
     .execute(&mut *conn)
@@ -903,7 +960,8 @@ async fn read_question(
 ) -> Result<Option<Question>, AppError> {
     let row = sqlx::query(
         "SELECT ref, task_id, prs, title, status, body, kind, choices_json, rec, why, \
-         explainer_json, created_at, updated_at FROM owner_questions WHERE ref = ?",
+         explainer_json, owner_coordinator, owner_coordinator_session, created_at, updated_at \
+         FROM owner_questions WHERE ref = ?",
     )
     .bind(item_ref)
     .fetch_optional(conn)
@@ -915,16 +973,24 @@ async fn read_question_readonly(
     conn: &mut SqliteConnection,
     item_ref: &str,
 ) -> Result<Option<Question>, AppError> {
-    let has_explainer = db::version(conn).await? >= MIN_EXPLAINER_SCHEMA_VERSION;
-    let query = if has_explainer {
+    let version = db::version(conn).await?;
+    let query = if version >= MIN_OQ_ATTRIBUTION_SCHEMA_VERSION {
         sqlx::query(
             "SELECT ref, task_id, prs, title, status, body, kind, choices_json, rec, why, \
-             explainer_json, created_at, updated_at FROM owner_questions WHERE ref = ?",
+             explainer_json, owner_coordinator, owner_coordinator_session, created_at, updated_at \
+             FROM owner_questions WHERE ref = ?",
+        )
+    } else if version >= MIN_EXPLAINER_SCHEMA_VERSION {
+        sqlx::query(
+            "SELECT ref, task_id, prs, title, status, body, kind, choices_json, rec, why, \
+             explainer_json, NULL AS owner_coordinator, NULL AS owner_coordinator_session, \
+             created_at, updated_at FROM owner_questions WHERE ref = ?",
         )
     } else {
         sqlx::query(
             "SELECT ref, task_id, prs, title, status, body, kind, choices_json, rec, why, \
-             '' AS explainer_json, created_at, updated_at FROM owner_questions WHERE ref = ?",
+             '' AS explainer_json, NULL AS owner_coordinator, NULL AS owner_coordinator_session, \
+             created_at, updated_at FROM owner_questions WHERE ref = ?",
         )
     };
     let row = query.bind(item_ref).fetch_optional(conn).await?;
@@ -946,6 +1012,8 @@ fn question_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<Question, AppError
         rec: row.get("rec"),
         why: row.get("why"),
         explainer_json: row.get("explainer_json"),
+        owner_coordinator: row.get("owner_coordinator"),
+        owner_coordinator_session: row.get("owner_coordinator_session"),
         created_at: row.get("created_at"),
         updated_at: row.get("updated_at"),
     })
@@ -956,23 +1024,41 @@ pub(super) async fn list_owner_questions_rich(
     conn: &mut SqliteConnection,
     filter: OqListFilter,
 ) -> Result<Value, AppError> {
-    let has_explainer = db::version(conn).await? >= MIN_EXPLAINER_SCHEMA_VERSION;
-    let query = match (filter, has_explainer) {
-        (OqListFilter::OpenOnly, true) => sqlx::query(
+    let version = db::version(conn).await?;
+    let query = match (
+        filter,
+        version >= MIN_OQ_ATTRIBUTION_SCHEMA_VERSION,
+        version >= MIN_EXPLAINER_SCHEMA_VERSION,
+    ) {
+        (OqListFilter::OpenOnly, true, _) => sqlx::query(
             "SELECT ref, task_id, prs, title, status, body, kind, choices_json, rec, why, \
-         explainer_json, created_at, updated_at FROM owner_questions WHERE status = 'open' ORDER BY ref",
+             explainer_json, owner_coordinator, owner_coordinator_session, created_at, updated_at \
+             FROM owner_questions WHERE status = 'open' ORDER BY ref",
         ),
-        (OqListFilter::All, true) => sqlx::query(
+        (OqListFilter::All, true, _) => sqlx::query(
             "SELECT ref, task_id, prs, title, status, body, kind, choices_json, rec, why, \
-         explainer_json, created_at, updated_at FROM owner_questions ORDER BY updated_at DESC, ref",
+             explainer_json, owner_coordinator, owner_coordinator_session, created_at, updated_at \
+             FROM owner_questions ORDER BY updated_at DESC, ref",
         ),
-        (OqListFilter::OpenOnly, false) => sqlx::query(
+        (OqListFilter::OpenOnly, false, true) => sqlx::query(
             "SELECT ref, task_id, prs, title, status, body, kind, choices_json, rec, why, \
-         '' AS explainer_json, created_at, updated_at FROM owner_questions WHERE status = 'open' ORDER BY ref",
+             explainer_json, NULL AS owner_coordinator, NULL AS owner_coordinator_session, \
+             created_at, updated_at FROM owner_questions WHERE status = 'open' ORDER BY ref",
         ),
-        (OqListFilter::All, false) => sqlx::query(
+        (OqListFilter::All, false, true) => sqlx::query(
             "SELECT ref, task_id, prs, title, status, body, kind, choices_json, rec, why, \
-         '' AS explainer_json, created_at, updated_at FROM owner_questions ORDER BY updated_at DESC, ref",
+             explainer_json, NULL AS owner_coordinator, NULL AS owner_coordinator_session, \
+             created_at, updated_at FROM owner_questions ORDER BY updated_at DESC, ref",
+        ),
+        (OqListFilter::OpenOnly, false, false) => sqlx::query(
+            "SELECT ref, task_id, prs, title, status, body, kind, choices_json, rec, why, \
+             '' AS explainer_json, NULL AS owner_coordinator, NULL AS owner_coordinator_session, \
+             created_at, updated_at FROM owner_questions WHERE status = 'open' ORDER BY ref",
+        ),
+        (OqListFilter::All, false, false) => sqlx::query(
+            "SELECT ref, task_id, prs, title, status, body, kind, choices_json, rec, why, \
+             '' AS explainer_json, NULL AS owner_coordinator, NULL AS owner_coordinator_session, \
+             created_at, updated_at FROM owner_questions ORDER BY updated_at DESC, ref",
         ),
     };
     let rows = query.fetch_all(conn).await?;
@@ -1069,6 +1155,8 @@ mod tests {
             rec: "Ship it".into(),
             why: "It is ready".into(),
             explainer_json: String::new(),
+            owner_coordinator: Some("main".into()),
+            owner_coordinator_session: None,
             created_at: 1,
             updated_at: 1,
         };

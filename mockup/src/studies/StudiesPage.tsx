@@ -28,6 +28,7 @@ import {
   STUDY_VISUAL_SCHEMA,
   computeFindingsRollup,
   createStudy,
+  formatCoordinatorLabel,
   formatFindingRollup,
   formatRelativeTime,
   getStudy,
@@ -646,6 +647,9 @@ export function StudiesPage({
                       <span className="st-badge st-b-neutral">{kindMeta.label}</span>
                       <span className="st-badge st-b-brand">{domainMeta.label}</span>
                       <span className={`st-badge st-b-${statusMeta.badgeTone}`}>{statusMeta.label}</span>
+                      <span className="st-badge st-b-neutral" title={`Owner coordinator: ${study.owner_coordinator || "main"}`}>
+                        {formatCoordinatorLabel(study.owner_coordinator)}
+                      </span>
                       {study.visual_block_count > 0 ? (
                         <span className="st-badge st-b-neutral">{study.visual_block_count} GenUI blocks</span>
                       ) : null}

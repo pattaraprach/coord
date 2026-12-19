@@ -6,11 +6,11 @@ use std::sync::Mutex;
 use coord_domain::{DraftStatus, FetchedClosedPr, FetchedOpenPr};
 use coord_intake::ledger_bus::{self, OwnerHoldInput, TrainInput};
 use coord_intake::{
-    ActiveTurnBehavior, AddPrWatchInput, CommitInclusion, DigestTransport, GitHubClient,
-    PR_WATCH_EXPIRY_SECS, PaseoDigestTransport, PaseoSessionTarget, PaseoSessionsConfig,
-    PrWatchAction, PrWatchConfig, PrWatchListScope, WatchConfig, WatchMode, add_pr_watch,
-    administer, cancel_pr_watch, evaluate_pr_watches_with, list_pr_watches, pr_watch_message_id,
-    run_watch_cycle_with_client,
+    ActiveTurnBehavior, AddPrWatchInput, CommitInclusion, CoordinatorTargetSource, GitHubClient,
+    PR_WATCH_EXPIRY_SECS, PaseoRoutedTransport, PaseoSessionsConfig, PrWatchAction, PrWatchConfig,
+    PrWatchListScope, ResolvedCoordinatorTarget, RoutedDeliveryOutcome, RoutedMessageRequest,
+    RoutedMessageTransport, WatchConfig, WatchMode, add_pr_watch, administer, cancel_pr_watch,
+    evaluate_pr_watches_with, list_pr_watches, pr_watch_message_id, run_watch_cycle_with_client,
 };
 use serde_json::{Value, json};
 use tempfile::{TempDir, tempdir};
@@ -44,22 +44,26 @@ impl FakeTransport {
     }
 }
 
-impl DigestTransport for FakeTransport {
+impl RoutedMessageTransport for FakeTransport {
     fn send(
         &self,
-        target: &PaseoSessionTarget,
-        text: &str,
-        message_id: &str,
-    ) -> impl std::future::Future<Output = Result<(), String>> + Send {
+        request: RoutedMessageRequest<'_>,
+    ) -> impl std::future::Future<Output = Result<RoutedDeliveryOutcome, String>> + Send {
         self.sent.lock().expect("lock").push((
-            target.source.clone(),
-            text.to_owned(),
-            message_id.to_owned(),
+            request.target.route_label(),
+            request.text.to_owned(),
+            request.message_id.to_owned(),
         ));
         let err = self.fail_with.lock().expect("lock").clone();
+        let coordinator = request.target.name.clone();
         std::future::ready(match err {
             Some(e) => Err(e),
-            None => Ok(()),
+            None => Ok(RoutedDeliveryOutcome {
+                coordinator,
+                delivered: true,
+                method: "paseo-local".to_owned(),
+                error: None,
+            }),
         })
     }
 }
@@ -882,17 +886,19 @@ async fn failed_transport_retries_notice_without_double_enqueue() {
 
 #[test]
 fn paseo_transport_uses_queue_mode_never_steer() {
-    let target = PaseoSessionTarget {
-        source: format!("paseo/srv_vps/{COORD_UUID}"),
-        server: "srv_vps".to_owned(),
-        agent: COORD_UUID.to_owned(),
+    let target = ResolvedCoordinatorTarget {
+        name: "main".to_owned(),
+        session_id: COORD_UUID.to_owned(),
+        server_id: Some("srv_vps".to_owned()),
+        source: CoordinatorTargetSource::PointerFile,
     };
     let msg_id = pr_watch_message_id(PROJECT, 42, "enqueued", SHA_A);
-    let params = PaseoDigestTransport::build_message_params(
+    let request = RoutedMessageRequest::queued(
         &target,
         "[pr-watch #3062 · enqueued] CI GREEN #3062 at a1b2c3d — auto-enqueued on merge train",
         &msg_id,
     );
+    let params = PaseoRoutedTransport::build_message_params(&request);
     assert_eq!(params.active_turn_behavior, Some(ActiveTurnBehavior::Queue));
     assert_eq!(params.message_id.as_deref(), Some(msg_id.as_str()));
     assert_eq!(params.agent_id, COORD_UUID);

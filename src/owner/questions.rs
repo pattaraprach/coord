@@ -3,7 +3,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write as _;
-use std::path::{Path, PathBuf};
+#[cfg(test)]
+use std::path::Path;
 
 use axum::Json;
 use axum::http::StatusCode;
@@ -14,17 +15,6 @@ use uuid::Uuid;
 use crate::owner::sse::QuestionEventBus;
 
 const DEFAULT_VERIFY_TEXT: &str = "Owner verified the evidence.";
-/// File holding the live coordinator's agent id, as the monitor and Paseo sessions read it.
-const COORDINATOR_FILE_ENV: &str = "COORD_COORDINATOR_FILE";
-/// Paseo server hosting the coordinator, as the monitor reads it.
-const COORDINATOR_SERVER_ENV: &str = "COORD_COORDINATOR_SERVER";
-/// Fixed-session Paseo server fallback (matching `owner::view::configured_coordinator_source`).
-const PASEO_SERVER_ENV: &str = "COORD_PASEO_SERVER";
-/// Fixed-session coordinator agent id (matching `owner::view::configured_coordinator_source`).
-const PASEO_AGENT_ENV: &str = "COORD_PASEO_AGENT";
-/// Local Paseo daemon port, as the monitor reads it.
-const PASEO_PORT_ENV: &str = "COORD_PASEO_PORT";
-const DEFAULT_PASEO_PORT: u16 = 6767;
 /// Feed signals that mean the session is being read right now (matching `owner::view::LIVE_FEED_SIGNALS`).
 const LIVE_FEED_SIGNALS: [&str; 4] = ["running", "idle", "catching_up", "quiet"];
 /// Title prefix older board builds wrote in place of a missing question.
@@ -153,9 +143,6 @@ async fn handle_send(
     else {
         return bad_request("invalid id");
     };
-    let Some(target) = resolve_send_target(db_path, data).await else {
-        return bad_request("invalid target");
-    };
     let Some(raw_answers) = data
         .get("answers")
         .and_then(Value::as_array)
@@ -168,35 +155,136 @@ async fn handle_send(
     let Ok(normalized) = normalize_send_answers(raw_answers, &open_by_ref) else {
         return bad_request("invalid answer");
     };
+    let Ok(groups) = group_answers_by_coordinator(db_path, data, &normalized, &open_by_ref).await
+    else {
+        return bad_request("invalid target");
+    };
     let now_ms = unix_millis(now_secs);
-    let cmd = json!({
-        "kind": "enqueue_answers",
-        "id": batch_id,
-        "target": target,
-        "now_ms": now_ms,
-        "answers": normalized
-    });
-    let reply = coord_intake::administer(db_path, &cmd.to_string()).await;
-    if !reply.succeeded() {
-        return conflict_from_reply(&reply);
+    for (idx, group) in groups.into_iter().enumerate() {
+        let group_batch_id = if idx == 0 {
+            batch_id.to_owned()
+        } else {
+            coord_intake::deterministic_message_id(
+                "coord-answer-batch-split-v1",
+                &format!("{batch_id}:{}", group.target_uuid),
+            )
+        };
+        let cmd = json!({
+            "kind": "enqueue_answers",
+            "id": group_batch_id,
+            "target": group.target_uuid,
+            "now_ms": now_ms,
+            "answers": group.answers
+        });
+        let reply = coord_intake::administer(db_path, &cmd.to_string()).await;
+        if !reply.succeeded() {
+            return conflict_from_reply(&reply);
+        }
+        let _ = coord_intake::record_answer_notice(
+            db_path,
+            &group_batch_id,
+            coord_intake::OWNER_API_NOTICE_TOKEN,
+            "queued",
+            now_secs.max(0),
+        )
+        .await;
+        spawn_answer_delivery(db_path, &group.target_uuid, group.server_id, now_secs, bus);
     }
-    let _ = coord_intake::record_answer_notice(
-        db_path,
-        batch_id,
-        coord_intake::OWNER_API_NOTICE_TOKEN,
-        "queued",
-        now_secs.max(0),
-    )
-    .await;
-    spawn_answer_delivery(db_path, &target, now_secs, bus);
     bus.notify_refresh();
     handle_get(db_path, now_secs).await
 }
 
+struct RoutedAnswerGroup {
+    target_uuid: String,
+    server_id: Option<String>,
+    answers: Vec<Value>,
+}
+
+async fn group_answers_by_coordinator(
+    db_path: &str,
+    data: &Value,
+    normalized: &[Value],
+    open_by_ref: &BTreeMap<String, Value>,
+) -> Result<Vec<RoutedAnswerGroup>, ()> {
+    let default_target = resolve_send_target(db_path, data).await;
+    let mut groups: Vec<RoutedAnswerGroup> = Vec::new();
+    for answer in normalized {
+        let (target_uuid, server_id) =
+            resolve_answer_destination(db_path, answer, open_by_ref, default_target.as_ref())
+                .await
+                .ok_or(())?;
+        if let Some(existing) = groups
+            .iter_mut()
+            .find(|g| g.target_uuid == target_uuid && g.server_id == server_id)
+        {
+            existing.answers.push(answer.clone());
+        } else {
+            groups.push(RoutedAnswerGroup {
+                target_uuid,
+                server_id,
+                answers: vec![answer.clone()],
+            });
+        }
+    }
+    if groups.is_empty() {
+        return Err(());
+    }
+    Ok(groups)
+}
+
+async fn resolve_answer_destination(
+    db_path: &str,
+    answer: &Value,
+    open_by_ref: &BTreeMap<String, Value>,
+    default_target: Option<&(String, Option<String>)>,
+) -> Option<(String, Option<String>)> {
+    let item_ref = answer
+        .get("ref")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let stored = open_by_ref.get(item_ref);
+    let owner_coord = stored
+        .and_then(|q| q.get("owner_coordinator"))
+        .or_else(|| {
+            answer
+                .get("question")
+                .and_then(|q| q.get("owner_coordinator"))
+        })
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_ascii_lowercase);
+    let owner_session = stored
+        .and_then(|q| q.get("owner_coordinator_session"))
+        .or_else(|| {
+            answer
+                .get("question")
+                .and_then(|q| q.get("owner_coordinator_session"))
+        })
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    if let Some(coord) = owner_coord.as_deref().filter(|c| *c != "main")
+        && let Ok(Some(resolved)) =
+            coord_intake::resolve_attributed_target(db_path, None, Some(coord), owner_session, None)
+                .await
+    {
+        return Some((resolved.session_id, resolved.server_id));
+    }
+    default_target.cloned()
+}
+
 /// Send the queued answers to the coordinator now instead of waiting for the next monitor
 /// cycle, then refresh every open board. The monitor retries anything this attempt misses.
-fn spawn_answer_delivery(db_path: &str, target: &str, now_secs: i64, bus: &QuestionEventBus) {
-    let config = answer_delivery_config(target, |key| std::env::var(key).ok());
+fn spawn_answer_delivery(
+    db_path: &str,
+    target: &str,
+    server_id: Option<String>,
+    now_secs: i64,
+    bus: &QuestionEventBus,
+) {
+    let config = answer_delivery_config(target, server_id, |key| std::env::var(key).ok());
     let db_path = db_path.to_owned();
     let bus = bus.clone();
     tokio::spawn(async move {
@@ -212,7 +300,11 @@ fn spawn_answer_delivery(db_path: &str, target: &str, now_secs: i64, bus: &Quest
     });
 }
 
-fn answer_delivery_config<F>(target: &str, get_env: F) -> coord_intake::AnswerDeliveryConfig
+fn answer_delivery_config<F>(
+    target: &str,
+    explicit_server: Option<String>,
+    get_env: F,
+) -> coord_intake::AnswerDeliveryConfig
 where
     F: Fn(&str) -> Option<String>,
 {
@@ -221,25 +313,41 @@ where
             .map(|raw| raw.trim().to_owned())
             .filter(|raw| !raw.is_empty())
     };
-    let port = env(PASEO_PORT_ENV)
+    let port = env("COORD_PASEO_PORT")
         .and_then(|raw| raw.parse::<u16>().ok())
         .filter(|port| *port > 0)
-        .unwrap_or(DEFAULT_PASEO_PORT);
-    let server = env(COORDINATOR_SERVER_ENV).or_else(|| env(PASEO_SERVER_ENV));
+        .unwrap_or(coord_intake::DEFAULT_PASEO_PORT);
+    let server = explicit_server
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .or_else(|| env("COORD_COORDINATOR_SERVER"))
+        .or_else(|| env("COORD_PASEO_SERVER"));
     coord_intake::AnswerDeliveryConfig::new(port, server, session_uuid(target))
 }
 
-async fn resolve_send_target(db_path: &str, data: &Value) -> Option<String> {
+async fn resolve_send_target(db_path: &str, data: &Value) -> Option<(String, Option<String>)> {
+    let canonical = coord_intake::resolve_coordinator_target(db_path, None, None)
+        .await
+        .ok()
+        .flatten();
     if let Some(raw) = data
         .get("target")
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        return session_uuid(raw);
+        let uuid = session_uuid(raw)?;
+        let server_id = canonical
+            .as_ref()
+            .filter(|t| t.session_id.eq_ignore_ascii_case(&uuid))
+            .and_then(|t| t.server_id.clone());
+        return Some((uuid, server_id));
+    }
+    if let Some(target) = canonical {
+        return Some((target.session_id, target.server_id));
     }
     let active = load_active_target(db_path).await;
-    (!active.is_empty()).then_some(active)
+    (!active.is_empty()).then_some((active, None))
 }
 
 fn normalize_send_answers(
@@ -328,28 +436,41 @@ async fn build_questions_view(db_path: &str, now_secs: i64) -> Result<Value, Str
     Ok(view)
 }
 
-/// The live coordinator's agent UUID that answers go to, or empty when none is known.
+/// The live primary coordinator's agent UUID that answers go to, or empty when none is known.
 async fn load_active_target(db_path: &str) -> String {
-    let coordinator_file = std::env::var_os(COORDINATOR_FILE_ENV).map(PathBuf::from);
-    let paseo_agent = std::env::var(PASEO_AGENT_ENV).ok();
-    active_target(coordinator_file.as_deref(), paseo_agent.as_deref(), db_path).await
+    if let Ok(Some(target)) = coord_intake::resolve_coordinator_target(db_path, None, None).await {
+        return target.session_id;
+    }
+    let rotation_session = load_rotation_session(db_path).await;
+    let feeds = load_feeds(db_path).await;
+    resolve_coordinator_target(rotation_session.as_deref(), &feeds).unwrap_or_default()
 }
 
-/// Resolve the active coordinator UUID in the same precedence order as `owner::view`:
-/// `COORD_COORDINATOR_FILE` -> `COORD_PASEO_AGENT` -> live rotation -> live Paseo feed -> stale rotation.
+/// Resolve the active coordinator UUID via canonical `paseo::routing` with rotation/feed fallback
+/// (`coordinators` registry -> `COORD_COORDINATOR_FILE` -> `COORD_PASEO_AGENT` -> live rotation ->
+/// live Paseo feed -> stale rotation).
+#[cfg(test)]
 async fn active_target(
     coordinator_file: Option<&Path>,
     paseo_agent: Option<&str>,
     db_path: &str,
 ) -> String {
-    if let Some(id) = coordinator_file
-        .and_then(|path| std::fs::read_to_string(path).ok())
-        .and_then(|raw| session_uuid(&raw))
+    let file_str = coordinator_file.and_then(|p| p.to_str()).map(str::to_owned);
+    let agent_str = paseo_agent.map(str::to_owned);
+    if let Ok(Some(target)) = coord_intake::resolve_coordinator_target_with_env(
+        db_path,
+        None,
+        None,
+        None,
+        |key| match key {
+            "COORD_COORDINATOR_FILE" => file_str.clone(),
+            "COORD_PASEO_AGENT" => agent_str.clone(),
+            _ => None,
+        },
+    )
+    .await
     {
-        return id;
-    }
-    if let Some(id) = paseo_agent.and_then(session_uuid) {
-        return id;
+        return target.session_id;
     }
     let rotation_session = load_rotation_session(db_path).await;
     let feeds = load_feeds(db_path).await;
@@ -647,6 +768,16 @@ fn format_open_question(raw: &Value) -> Option<Value> {
     } else {
         board_choices(stored)
     };
+    let owner_coordinator = raw
+        .get("owner_coordinator")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("main");
+    let owner_coordinator_session = raw
+        .get("owner_coordinator_session")
+        .cloned()
+        .unwrap_or(Value::Null);
     let mut question = json!({
         "ref": item_ref,
         "revision": revision,
@@ -659,6 +790,8 @@ fn format_open_question(raw: &Value) -> Option<Value> {
         "why": text("why"),
         "refs": refs,
         "prs": prs,
+        "owner_coordinator": owner_coordinator,
+        "owner_coordinator_session": owner_coordinator_session,
         "images": []
     });
     if let Some(comparison) = comparison {
@@ -1097,6 +1230,7 @@ mod tests {
         };
         let config = answer_delivery_config(
             &format!("paseo/srv_vps1/{VPS_MAIN}"),
+            None,
             env(&[
                 ("COORD_PASEO_PORT", "7001"),
                 ("COORD_COORDINATOR_SERVER", " srv_vps1 "),
@@ -1106,8 +1240,8 @@ mod tests {
         assert_eq!(config.coordinator_server.as_deref(), Some("srv_vps1"));
         assert_eq!(config.fallback_target.as_deref(), Some(VPS_MAIN));
 
-        let config = answer_delivery_config("garbage", env(&[("COORD_PASEO_PORT", "0")]));
-        assert_eq!(config.paseo_port, DEFAULT_PASEO_PORT);
+        let config = answer_delivery_config("garbage", None, env(&[("COORD_PASEO_PORT", "0")]));
+        assert_eq!(config.paseo_port, coord_intake::DEFAULT_PASEO_PORT);
         assert_eq!(config.coordinator_server, None);
         assert_eq!(config.fallback_target, None);
     }
@@ -1203,5 +1337,96 @@ mod tests {
         let notices = grouped.get("b1").expect("batch notices");
         assert_eq!(notices[0]["at"], json!(1_797_574_000_000_i64));
         assert_eq!(notices[1]["at"], json!(1_797_574_123_000_i64));
+    }
+
+    #[tokio::test]
+    async fn question_answers_route_to_owner_coordinator_pp_vs_main_via_canonical_router() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("coord.sqlite").to_str().unwrap().to_owned();
+        let pp_uuid = "92b7428b-2222-4333-8444-555555555555";
+
+        for (name, role, sess) in [
+            ("main", coord_intake::CoordinatorRole::Primary, VPS_MAIN),
+            ("pp", coord_intake::CoordinatorRole::Secondary, pp_uuid),
+        ] {
+            let reg = coord_intake::register_coordinator(
+                &db,
+                &coord_intake::RegisterCoordinatorInput {
+                    project: None,
+                    name: name.to_owned(),
+                    role,
+                    host_server_id: None,
+                    session_id: sess.to_owned(),
+                },
+                100,
+            )
+            .await;
+            assert!(reg.succeeded(), "{}", reg.json());
+        }
+
+        let add_pp = coord_intake::oq_rich::oq_cli_rich(
+            &db,
+            &args(&[
+                "add",
+                "Q-PP.1",
+                "Ship PP layout tweak?",
+                "--choice",
+                "yes:Ship",
+                "--choice",
+                "no:Hold",
+                "--coordinator",
+                "pp",
+            ]),
+            200,
+        )
+        .await;
+        assert!(add_pp.succeeded(), "{}", add_pp.json());
+
+        let add_main = coord_intake::oq_rich::oq_cli_rich(
+            &db,
+            &args(&[
+                "add",
+                "Q-MAIN.1",
+                "Merge train hotfix?",
+                "--choice",
+                "yes:Ship",
+                "--choice",
+                "no:Hold",
+            ]),
+            201,
+        )
+        .await;
+        assert!(add_main.succeeded(), "{}", add_main.json());
+
+        let view = build_questions_view(&db, 210).await.unwrap();
+        assert_eq!(view["target"], VPS_MAIN);
+        let qs = view["questions"].as_array().unwrap();
+        let q_pp = by_ref(qs, "Q-PP.1");
+        let q_main = by_ref(qs, "Q-MAIN.1");
+        assert_eq!(q_pp["owner_coordinator"], "pp");
+        assert_eq!(q_main["owner_coordinator"], "main");
+
+        // Even when the Owner Board client sends `target: VPS_MAIN`, Q-PP.1 routes to pp_uuid
+        // and Q-MAIN.1 routes to VPS_MAIN!
+        let open_by_ref = load_open_question_map(&db, 210).await;
+        let payload = json!({
+            "op": "send",
+            "id": "11111111-1111-4111-8111-111111111111",
+            "target": VPS_MAIN,
+            "answers": [
+                { "ref": "Q-PP.1", "revision": q_pp["revision"], "key": "yes", "note": "" },
+                { "ref": "Q-MAIN.1", "revision": q_main["revision"], "key": "no", "note": "" }
+            ]
+        });
+        let normalized =
+            normalize_send_answers(payload["answers"].as_array().unwrap(), &open_by_ref).unwrap();
+        let groups = group_answers_by_coordinator(&db, &payload, &normalized, &open_by_ref)
+            .await
+            .unwrap();
+        assert_eq!(groups.len(), 2, "must split answers by owning coordinator");
+        assert_eq!(groups[0].target_uuid, pp_uuid);
+        assert_eq!(groups[0].answers[0]["ref"], "Q-PP.1");
+        assert_eq!(groups[1].target_uuid, VPS_MAIN);
+        assert_eq!(groups[1].answers[0]["ref"], "Q-MAIN.1");
     }
 }

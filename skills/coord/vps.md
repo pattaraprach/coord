@@ -1,6 +1,15 @@
 # Coord on the VPS: what you can and must do
 
-Run any command without arguments to print its usage: `coord oq`, `coord work`, `coord checkpoint`, `coord boot-packet`, `coord accept`, `coord pr-watch`, `coord ledger-relay status`, `coord briefing publish --help`, `coord-feedback <command>`. The usage is the source of truth for flags; this page holds what the usage does not say.
+Run any command without arguments to print its usage: `coord oq`, `coord work`, `coord coordinator`, `coord checkpoint`, `coord boot-packet`, `coord accept`, `coord pr-watch`, `coord ledger-relay status`, `coord briefing publish --help`, `coord-feedback <command>`. The usage is the source of truth for flags; this page holds what the usage does not say.
+
+## Multi-coordinator routing (`coord coordinator`)
+
+- Register co-located VPS coordinators (`main` + `pp`) and linked remote coordinators (`alpha`) in SQLite `coordinators` so ledger push, study decisions, and owner question answers route natively over Paseo WS:
+  - `coord coordinator register main --session <UUID> --role primary` (empty `--server` = local loopback Paseo daemon)
+  - `coord coordinator register pp --session <UUID> --role secondary` (co-located on VPS)
+  - `coord coordinator register alpha --session <UUID> --server <SERVER_ID> --role secondary` (linked remote Paseo host)
+  - `coord coordinator list` / `coord coordinator remove <NAME>` (or MCP `coord_read`/`coord_write` with `workflow: "coordinator"`).
+- Pass `--coordinator <NAME>` (or set `COORD_COORDINATOR_NAME` / `COORD_PASEO_AGENT`) on `coord study create|update` and `coord oq add|update` so Owner Board decisions push directly to the owning coordinator.
 
 ## Zero-prose handoff
 
@@ -47,7 +56,7 @@ Publish each edition with `coord briefing publish --slot 06:00|12:00|21:00 --dat
 
 ## Ledger (VPS)
 
-- **Native push relay**: `coord.service` pushes actionable `ledger_entries` directly to Main via Paseo `queue` mode, cursor-tracked per project in SQLite `ledger_relay_state` (instant wakeup on `POST /api/bus/ledger`, <=5s check for `waiting.tsv` imports). Main must **NOT** run a polling `Monitor` task or `coordw/ledger-watch.sh`. Inspect cursor, `sent_count`, and `last_error` with `coord ledger-relay status`.
+- **Native push relay**: `coord.service` pushes actionable `ledger_entries` directly to Main and every active registered coordinator (`pp`, `alpha`, ...) via Paseo `queue` mode, cursor-tracked per `(project, coordinator_name)` in SQLite `ledger_relay_cursors` (instant wakeup on `POST /api/bus/ledger`, <=5s check for `waiting.tsv` imports). Main must **NOT** run a polling `Monitor` task or `coordw/ledger-watch.sh`. Inspect per-coordinator cursors, `sent_count`, and `last_error` with `coord ledger-relay status`.
 - Append one line: `cd ~/coord && bin/lock bash -c "printf '%s\n' \"\$1\" >> waiting.tsv" _ "$L"`, then `bin/sync`.
 - Line format: `UTC<TAB>FROM->TO<TAB>STATUS<TAB>text<TAB>ref`.
 - `PR-OWNER` text is `#N agent <first 8 hex of the real Paseo id> note ...`. Take the id from `paseo inspect`; a wrong id makes the stall watcher and the train gates lose the owner.

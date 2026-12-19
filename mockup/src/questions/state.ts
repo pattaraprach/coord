@@ -18,6 +18,8 @@ export type Question = {
   why: string;
   refs: string[];
   prs?: string;
+  owner_coordinator?: string | null;
+  owner_coordinator_session?: string | null;
   images: { id: string | null; caption: string; remote?: boolean }[];
   comparison?: { cards: Card[]; source: "Asker" };
   explainer?: unknown;

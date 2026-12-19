@@ -5,6 +5,7 @@ mod live_presence;
 mod page;
 mod protocol;
 mod replay;
+pub mod routing;
 mod runtime;
 mod sessions;
 
@@ -31,6 +32,13 @@ pub use protocol::{
     SendAgentMessageResponse, ServerInfo, TimelineCursor, TimelineDiscontinuityFlags,
 };
 pub use replay::{MAX_REPLAY_PAGES, ReadPageError, TIMELINE_PAGE_LIMIT, TimelineReader, read_page};
+pub use routing::{
+    CoordinatorTargetSource, DEFAULT_PASEO_PORT, DEFAULT_ROUTED_SEND_TIMEOUT, PaseoRoutedTransport,
+    ResolvedCoordinatorTarget, RoutedDeliveryOutcome, RoutedMessageRequest, RoutedMessageTransport,
+    deliver_best_effort, deterministic_message_id, paseo_port_from_env, resolve_attributed_target,
+    resolve_attributed_target_with_env, resolve_coordinator_target,
+    resolve_coordinator_target_for_project, resolve_coordinator_target_with_env,
+};
 pub use runtime::{PaseoCoordinatorRuntime, PaseoRuntimeConfig};
 pub use sessions::{
     PaseoSessionTarget, PaseoSessionsConfig, ResolvedSessions, SessionConfigError, resolve_sessions,

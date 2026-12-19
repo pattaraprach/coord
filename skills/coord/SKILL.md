@@ -13,7 +13,7 @@ With `coord_read` and `coord_write`, send `{"workflow":"name","input":{...}}`. O
 
 On transfer or stand-down, read [what crosses the handoff](../../docs/handoff.md#what-crosses-the-handoff). For `coord_read` and `coord_write`, use [native startup](#native-startup). For an existing Paseo session without those tools, use `~/Applications/coord-feedback` below.
 
-For owner-commissioned **audits** (CI, architecture, tooling, DB, security, performance, UX), **architecture plans**, or **research studies**, read [the study protocol](audits.md) before dispatching a worker; record CI journey milestones with `coord ci-journey note add` (see [the VPS command reference](vps.md)).
+For owner-commissioned **audits** (CI, architecture, tooling, DB, security, performance, UX), **architecture plans**, or **research studies**, read [the study protocol](audits.md) before dispatching a worker; secondary coordinators pass `--coordinator <name>` on `coord study create|update` (register co-located/remote coordinators via `coord coordinator register`, see [the VPS command reference](vps.md#multi-coordinator-routing-coord-coordinator)) and record CI journey milestones with `coord ci-journey note add`.
 
 ### Zero-prose handoff
 
@@ -33,7 +33,7 @@ For owner-commissioned **audits** (CI, architecture, tooling, DB, security, perf
 Every owner question goes on the question page. A question asked only in chat is not an ask. Ask only product decisions (visible behaviour, placement, scope, code-owned approvals, releases); decide host, disk, slot and launch choices yourself and report the result.
 
 1. Check the facts first. Open every picture you attach and compare it with the owner's request.
-2. Publish with `coord oq add REF TITLE --task W#### --prs N,... --body TEXT`, one `--choice "key:Label|what happens, who gains, what they give up"` per option, and `--rec KEY --why "why this fits now"`. Lead the body with the decision; put evidence below it. Never invent a trade-off. (The legacy Mac `oq.py` writer takes `--choice KEY "what happens" --tradeoff KEY "benefit" "drawback"` instead; see [the writer install](../../docs/operations.md).)
+2. Publish with `coord oq add REF TITLE --task W#### --prs N,... --body TEXT`, one `--choice "key:Label|what happens, who gains, what they give up"` per option, and `--rec KEY --why "why this fits now"`. Secondary coordinators (e.g. `pp`, `alpha`) pass `--coordinator <name>` (or set `COORD_COORDINATOR_NAME`) so owner answers route back to them automatically. Lead the body with the decision; put evidence below it. Never invent a trade-off. (The legacy Mac `oq.py` writer takes `--choice KEY "what happens" --tradeoff KEY "benefit" "drawback"` instead; see [the writer install](../../docs/operations.md).)
 3. For a complex question add `--explainer-json @file` (schema `coord.question_explainer.v1`; blocks `SummaryCallout`, `MetricStrip`, `OptionMatrix` whose `choiceKeys` equal the choice keys, `RiskList`, `ScreenshotCompare`, `FileRef`). Keep --body <= 350 chars; longer decisions require --explainer-json (enforced by CLI & hook).
 4. For mockups and screenshots add `--mockup SLUG` (or `HOST:PATH`). coord mirrors `/home/pat/mockups/<slug>` from every worker host and attaches `*-today`/`*-before` and `*-new`/`*-after` pairs as `ScreenshotCompare`. The Owner Board cannot open worker-host paths, so never name one as the place to look.
 5. Change a published ask with `oq update REF`; withdraw it with `oq close REF`. An answer given in chat: record it on the question at once.

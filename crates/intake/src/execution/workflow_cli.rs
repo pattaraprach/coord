@@ -11,8 +11,6 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
-    process::Stdio,
-    time::Duration,
 };
 
 use coord_domain::{
@@ -23,11 +21,15 @@ use coord_domain::{
 };
 use serde_json::{Value, json};
 use sqlx::Row as _;
-use tokio::{io::AsyncWriteExt as _, process::Command};
+use tokio::process::Command;
 
 use crate::{
     db,
     error::{AppError, CommandReply},
+    paseo::routing::{
+        PaseoRoutedTransport, ResolvedCoordinatorTarget, RoutedMessageRequest,
+        RoutedMessageTransport, deterministic_message_id, resolve_coordinator_target,
+    },
 };
 
 use super::{
@@ -39,7 +41,8 @@ use super::{
 
 const MIN_LEDGER_SCHEMA_VERSION: i64 = 18;
 
-/// Resolve worker `NAME` (label or 6+ char UUID prefix) from live `monitor.json` and send a Paseo message.
+/// Resolve coordinator `NAME` (in `SQLite` `coordinators`) or worker `NAME` (label or 6+ char UUID
+/// prefix from live `monitor.json`) and deliver a Paseo message natively via `paseo::routing`.
 ///
 /// Refuses to wake an `idle` worker when its host fails unified `admit` (worker cap, heavy slots,
 /// CPU busy, RAM < 14, swap >= 50%, or CI pressure) unless `--force` is passed.
@@ -48,6 +51,17 @@ pub(super) async fn feedback_send(
     rest: &[String],
     monitor_json_path: Option<&str>,
     now_secs: i64,
+) -> Result<CommandReply, AppError> {
+    let transport = PaseoRoutedTransport::from_env();
+    feedback_send_with_transport(db_path, rest, monitor_json_path, now_secs, &transport).await
+}
+
+async fn feedback_send_with_transport<T: RoutedMessageTransport>(
+    db_path: &str,
+    rest: &[String],
+    monitor_json_path: Option<&str>,
+    now_secs: i64,
+    transport: &T,
 ) -> Result<CommandReply, AppError> {
     let mut dry_run = false;
     let mut force = false;
@@ -67,6 +81,18 @@ pub(super) async fn feedback_send(
     if words.is_empty() {
         return Err(AppError::Invalid("Message text must not be empty".into()));
     }
+    let message = words.join(" ");
+
+    if let Ok(Some(coord_target)) = resolve_coordinator_target(db_path, Some(name), None).await {
+        let mode = if dry_run {
+            SendExecution::DryRun
+        } else {
+            SendExecution::Live
+        };
+        return send_to_registered_coordinator(&coord_target, &message, mode, now_secs, transport)
+            .await;
+    }
+
     let doc = match legacy_import::load_monitor_snapshot(Some(db_path), monitor_json_path) {
         MonitorSnapshotLoad::Loaded(val) => val,
         MonitorSnapshotLoad::Absent => {
@@ -122,7 +148,6 @@ pub(super) async fn feedback_send(
             )
         }));
     }
-    let message = words.join(" ");
     if dry_run {
         return CommandReply::ok(&json!({
             "dry_run": true,
@@ -134,7 +159,87 @@ pub(super) async fn feedback_send(
             "message": message
         }));
     }
-    send_via_ssh(target, &message).await
+    send_via_paseo_routing(target, &message, now_secs).await
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SendExecution {
+    DryRun,
+    Live,
+}
+
+async fn send_to_registered_coordinator<T: RoutedMessageTransport>(
+    target: &ResolvedCoordinatorTarget,
+    message: &str,
+    mode: SendExecution,
+    now_secs: i64,
+    transport: &T,
+) -> Result<CommandReply, AppError> {
+    if mode == SendExecution::DryRun {
+        return CommandReply::ok(&json!({
+            "dry_run": true,
+            "coordinator": target.name,
+            "server_id": target.server_id,
+            "id": target.session_id,
+            "label": target.name,
+            "message": message
+        }));
+    }
+    let msg_id = deterministic_message_id(
+        "coord-send-v1",
+        &format!("{}:{}:{now_secs}", target.session_id, message),
+    );
+    let outcome = transport
+        .send(RoutedMessageRequest::queued(target, message, &msg_id))
+        .await
+        .map_err(|err| {
+            AppError::Invalid(format!(
+                "paseo send failed for coordinator {} ({}): {err}",
+                target.name, target.session_id
+            ))
+        })?;
+    CommandReply::ok(&json!({
+        "sent": true,
+        "coordinator": target.name,
+        "server_id": target.server_id,
+        "method": outcome.method,
+        "id": target.session_id,
+        "label": target.name
+    }))
+}
+
+async fn send_via_paseo_routing(
+    target: &ResolvedWorker,
+    message: &str,
+    now_secs: i64,
+) -> Result<CommandReply, AppError> {
+    let msg_id = deterministic_message_id(
+        "coord-send-v1",
+        &format!("{}:{}:{now_secs}", target.id, message),
+    );
+    let outcome = PaseoRoutedTransport::from_env()
+        .send_to_worker(
+            &target.host,
+            &target.id,
+            target.server_id.as_deref(),
+            message,
+            &msg_id,
+        )
+        .await
+        .map_err(|err| {
+            AppError::Invalid(format!(
+                "paseo send failed on {} for {}: {err}",
+                target.host, target.id
+            ))
+        })?;
+    CommandReply::ok(&json!({
+        "sent": true,
+        "host": target.host,
+        "id": target.id,
+        "label": target.label,
+        "status": target.status,
+        "method": outcome.method
+    }))
 }
 
 fn check_wake_blockers(doc: &Value, ssh_host: &str, now_secs: i64) -> Option<Vec<String>> {
@@ -174,49 +279,6 @@ fn check_wake_blockers(doc: &Value, ssh_host: &str, now_secs: i64) -> Option<Vec
     }
 }
 
-const DEFAULT_REMOTE_PATH: &str =
-    "/home/pat/.local/bin:/home/limitrack/.local/bin:/usr/local/bin:/usr/bin:$PATH";
-const SSH_SEND_TIMEOUT: Duration = Duration::from_secs(30);
-
-const REMOTE_PASEO_SEND_CMD: &str = concat!(
-    "python3 -c '",
-    "import json,os,subprocess,sys,tempfile\n",
-    "d=json.load(sys.stdin)\n",
-    "cur=os.environ.get(\"PATH\",\"\")\n",
-    "raw=d.get(\"path\",\"\")\n",
-    "merged=raw.replace(\"$PATH\",cur) if \"$PATH\" in raw else (f\"{raw}:{cur}\" if raw and cur else (raw or cur))\n",
-    "parts=[p for p in merged.split(\":\") if p]\n",
-    "env=dict(os.environ,PATH=\":\".join(parts)) if parts else dict(os.environ)\n",
-    "with tempfile.NamedTemporaryFile(\"w\",encoding=\"utf-8\") as f:\n",
-    " f.write(d[\"message\"])\n",
-    " f.flush()\n",
-    " rc=subprocess.run([\"paseo\",\"send\",\"--behavior\",\"queue\",d[\"id\"],\"--prompt-file\",f.name],env=env).returncode\n",
-    "sys.exit(rc)",
-    "'"
-);
-
-fn resolve_remote_path_value(raw: Option<&str>) -> Result<String, AppError> {
-    let Some(value) = raw.map(str::trim).filter(|v| !v.is_empty()) else {
-        return Ok(DEFAULT_REMOTE_PATH.to_owned());
-    };
-    if value.bytes().any(|b| b == 0 || b == b'\n' || b == b'\r') {
-        return Err(AppError::Invalid(
-            "COORD_REMOTE_PATH must not contain NUL or newline characters".into(),
-        ));
-    }
-    Ok(value.to_owned())
-}
-
-fn resolve_remote_path() -> Result<String, AppError> {
-    match std::env::var("COORD_REMOTE_PATH") {
-        Ok(raw) => resolve_remote_path_value(Some(&raw)),
-        Err(std::env::VarError::NotPresent) => Ok(DEFAULT_REMOTE_PATH.to_owned()),
-        Err(std::env::VarError::NotUnicode(_)) => Err(AppError::Invalid(
-            "COORD_REMOTE_PATH contains invalid UTF-8".into(),
-        )),
-    }
-}
-
 fn non_empty_env(name: &str) -> Option<String> {
     std::env::var(name)
         .ok()
@@ -242,197 +304,12 @@ fn resolve_placement_launcher() -> String {
     })
 }
 
-fn is_valid_ssh_host_alias(host: &str) -> bool {
-    let bytes = host.as_bytes();
-    !bytes.is_empty()
-        && bytes.len() <= 63
-        && bytes[0].is_ascii_alphanumeric()
-        && bytes
-            .iter()
-            .all(|&b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
-}
-
-fn resolve_jump_host_from_json(raw: &str, host: &str) -> Result<Option<String>, AppError> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Ok(None);
-    }
-    let jumps: BTreeMap<String, String> = serde_json::from_str(trimmed)
-        .map_err(|err| AppError::Invalid(format!("invalid JSON in COORD_OBSERVER_JUMPS: {err}")))?;
-    let Some(jump) = jumps.get(host) else {
-        return Ok(None);
-    };
-    if !is_valid_ssh_host_alias(jump) {
-        return Err(AppError::Invalid(format!(
-            "invalid SSH jump host alias: {jump}"
-        )));
-    }
-    if jump == host {
-        return Err(AppError::Invalid(format!(
-            "host {host} cannot jump to itself"
-        )));
-    }
-    Ok(Some(jump.clone()))
-}
-
-fn resolve_jump_host(host: &str) -> Result<Option<String>, AppError> {
-    match std::env::var("COORD_OBSERVER_JUMPS") {
-        Ok(raw) => resolve_jump_host_from_json(&raw, host),
-        Err(std::env::VarError::NotPresent) => Ok(None),
-        Err(std::env::VarError::NotUnicode(_)) => Err(AppError::Invalid(
-            "COORD_OBSERVER_JUMPS contains invalid UTF-8".into(),
-        )),
-    }
-}
-
-fn build_ssh_send_args(host: &str, jump: Option<&str>) -> Result<Vec<String>, AppError> {
-    if !is_valid_ssh_host_alias(host) {
-        return Err(AppError::Invalid(format!("invalid SSH host alias: {host}")));
-    }
-    let mut args = vec![
-        "-T".to_owned(),
-        "-o".to_owned(),
-        "BatchMode=yes".to_owned(),
-        "-o".to_owned(),
-        "StrictHostKeyChecking=yes".to_owned(),
-        "-o".to_owned(),
-        "ConnectTimeout=5".to_owned(),
-        "-o".to_owned(),
-        "ServerAliveInterval=5".to_owned(),
-        "-o".to_owned(),
-        "ServerAliveCountMax=2".to_owned(),
-    ];
-    if let Some(jump_host) = jump {
-        if !is_valid_ssh_host_alias(jump_host) {
-            return Err(AppError::Invalid(format!(
-                "invalid SSH jump host alias: {jump_host}"
-            )));
-        }
-        if jump_host == host {
-            return Err(AppError::Invalid(format!(
-                "host {host} cannot jump to itself"
-            )));
-        }
-        args.push("-o".to_owned());
-        args.push(format!(
-            "ProxyCommand=ssh -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=4 -W %h:%p {jump_host}"
-        ));
-    }
-    args.push(host.to_owned());
-    args.push(REMOTE_PASEO_SEND_CMD.to_owned());
-    Ok(args)
-}
-
-fn encode_send_payload(
-    agent_id: &str,
-    message: &str,
-    remote_path: &str,
-) -> Result<Vec<u8>, AppError> {
-    if !coord_domain::is_valid_uuid(agent_id) {
-        return Err(AppError::Invalid(format!(
-            "invalid worker UUID: {agent_id}"
-        )));
-    }
-    let resolved_path = resolve_remote_path_value(Some(remote_path))?;
-    serde_json::to_vec(&json!({
-        "id": agent_id,
-        "message": message,
-        "path": resolved_path
-    }))
-    .map_err(AppError::from)
-}
-
-async fn send_via_ssh(target: &ResolvedWorker, message: &str) -> Result<CommandReply, AppError> {
-    let jump = resolve_jump_host(&target.host)?;
-    let remote_path = resolve_remote_path()?;
-    run_ssh_send_with_bin("ssh", target, jump.as_deref(), &remote_path, message).await
-}
-
-async fn run_ssh_send_with_bin(
-    ssh_bin: &str,
-    target: &ResolvedWorker,
-    jump: Option<&str>,
-    remote_path: &str,
-    message: &str,
-) -> Result<CommandReply, AppError> {
-    run_ssh_send_with_timeout(
-        ssh_bin,
-        target,
-        jump,
-        remote_path,
-        message,
-        SSH_SEND_TIMEOUT,
-    )
-    .await
-}
-
-async fn run_ssh_send_with_timeout(
-    ssh_bin: &str,
-    target: &ResolvedWorker,
-    jump: Option<&str>,
-    remote_path: &str,
-    message: &str,
-    deadline: Duration,
-) -> Result<CommandReply, AppError> {
-    let payload = encode_send_payload(&target.id, message, remote_path)?;
-    let args = build_ssh_send_args(&target.host, jump)?;
-    let mut child = Command::new(ssh_bin)
-        .kill_on_drop(true)
-        .args(&args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|err| AppError::Invalid(format!("failed to invoke ssh paseo send: {err}")))?;
-    let mut stdin = child
-        .stdin
-        .take()
-        .ok_or_else(|| AppError::Invalid("failed to open ssh paseo send stdin".into()))?;
-    let run = async move {
-        let write_fut = async move {
-            stdin.write_all(&payload).await?;
-            stdin.shutdown().await?;
-            drop(stdin);
-            Ok::<(), std::io::Error>(())
-        };
-        tokio::join!(write_fut, child.wait_with_output())
-    };
-    let (write_res, output_res) = tokio::time::timeout(deadline, run).await.map_err(|_| {
-        AppError::Invalid(format!(
-            "paseo send timed out after {}s on {} for {}",
-            deadline.as_secs(),
-            target.host,
-            target.id
-        ))
-    })?;
-    let output = output_res
-        .map_err(|err| AppError::Invalid(format!("failed waiting on ssh paseo send: {err}")))?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(AppError::Invalid(format!(
-            "paseo send failed on {} for {}: {}",
-            target.host,
-            target.id,
-            stderr.trim()
-        )));
-    }
-    write_res.map_err(|err| {
-        AppError::Invalid(format!("failed writing ssh paseo send payload: {err}"))
-    })?;
-    CommandReply::ok(&json!({
-        "sent": true,
-        "host": target.host,
-        "id": target.id,
-        "label": target.label,
-        "status": target.status
-    }))
-}
-
 struct ResolvedWorker {
     host: String,
     id: String,
     label: String,
     status: String,
+    server_id: Option<String>,
 }
 
 fn resolve_worker_matches(doc: &Value, query: &str) -> Vec<ResolvedWorker> {
@@ -448,6 +325,12 @@ fn resolve_worker_matches(doc: &Value, query: &str) -> Vec<ResolvedWorker> {
     };
     for host_row in workers {
         let host = host_row.get("host").and_then(Value::as_str).unwrap_or("");
+        let host_server_id = host_row
+            .get("server_id")
+            .or_else(|| host_row.get("serverId"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
         let Some(agents) = host_row.get("agents").and_then(Value::as_array) else {
             continue;
         };
@@ -455,6 +338,14 @@ fn resolve_worker_matches(doc: &Value, query: &str) -> Vec<ResolvedWorker> {
             let id = agent.get("id").and_then(Value::as_str).unwrap_or("");
             let label = agent.get("label").and_then(Value::as_str).unwrap_or("");
             let status = agent.get("status").and_then(Value::as_str).unwrap_or("");
+            let server_id = agent
+                .get("server_id")
+                .or_else(|| agent.get("serverId"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .or(host_server_id)
+                .map(str::to_owned);
             let matched = (!label.is_empty() && label.eq_ignore_ascii_case(wanted))
                 || (wanted.len() >= 6 && id.to_ascii_lowercase().starts_with(&wanted_lower));
             if matched {
@@ -467,6 +358,7 @@ fn resolve_worker_matches(doc: &Value, query: &str) -> Vec<ResolvedWorker> {
                         label.to_owned()
                     },
                     status: status.to_owned(),
+                    server_id,
                 });
             }
         }
@@ -1328,289 +1220,88 @@ async fn finish_tx(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Write as _;
-    use std::os::unix::fs::PermissionsExt as _;
+    use crate::execution::coordinator_registry::{
+        CoordinatorRole, RegisterCoordinatorInput, register_coordinator,
+    };
+    use crate::paseo::routing::RoutedDeliveryOutcome;
+    use std::sync::Mutex;
     use tempfile::tempdir;
 
-    #[test]
-    fn build_ssh_send_args_never_interpolates_message_or_agent_id_and_honors_jump() {
-        let agent_id = "1e072669-aaaa-4444-bbbb-111111111111";
-        let hostile_msg = "FINDING: (a) 'b' \"c\" $(id) ; | & \n";
-
-        let direct = build_ssh_send_args("pat-dev-ts", None).unwrap();
-        assert_eq!(direct.last().unwrap(), REMOTE_PASEO_SEND_CMD);
-        assert!(direct.contains(&"pat-dev-ts".to_owned()));
-        assert!(direct.contains(&"ServerAliveInterval=5".to_owned()));
-        assert!(direct.contains(&"ServerAliveCountMax=2".to_owned()));
-        assert!(!direct.iter().any(|arg| arg.contains("ProxyCommand=")));
-        assert!(!direct.iter().any(|arg| arg.contains(agent_id)));
-        assert!(!direct.iter().any(|arg| arg.contains("FINDING")));
-        assert!(!direct.iter().any(|arg| arg.contains(hostile_msg)));
-
-        let via_jump = build_ssh_send_args("pat-dev3-ts", Some("pat-dev-ts")).unwrap();
-        assert!(via_jump.contains(&"ProxyCommand=ssh -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=4 -W %h:%p pat-dev-ts".to_owned()));
-        assert_eq!(via_jump[via_jump.len() - 2], "pat-dev3-ts");
-        assert_eq!(via_jump[via_jump.len() - 1], REMOTE_PASEO_SEND_CMD);
-
-        assert!(build_ssh_send_args("-oProxyCommand=id", None).is_err());
-        assert!(build_ssh_send_args("pat-dev-ts; id", None).is_err());
-        assert!(build_ssh_send_args("pat-dev3-ts", Some("pat-dev3-ts")).is_err());
-        assert!(build_ssh_send_args("pat-dev3-ts", Some("bad jump")).is_err());
+    struct SentCall {
+        name: String,
+        session_id: String,
+        server_id: Option<String>,
+        text: String,
     }
 
-    #[test]
-    fn encode_send_payload_validates_uuid_and_preserves_shell_metacharacters() {
-        let valid_id = "1e072669-aaaa-4444-bbbb-111111111111";
-        let hostile = "FINDING: (a) 'b' \"c\" $(id) `uname` ; | & \nline2";
+    #[derive(Default)]
+    struct FakeRouted {
+        sent: Mutex<Vec<SentCall>>,
+    }
 
-        let bytes = encode_send_payload(valid_id, hostile, DEFAULT_REMOTE_PATH).unwrap();
-        let decoded: Value = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(decoded["id"], valid_id);
-        assert_eq!(decoded["message"], hostile);
-        assert_eq!(decoded["path"], DEFAULT_REMOTE_PATH);
-
-        for bad_id in [
-            "",
-            "1e072669",
-            "not-a-uuid",
-            "1e072669-aaaa-4444-bbbb-111111111111; id",
-            "{1e072669-aaaa-4444-bbbb-111111111111}",
-        ] {
-            assert!(
-                encode_send_payload(bad_id, "hello", DEFAULT_REMOTE_PATH).is_err(),
-                "must reject non-UUID {bad_id:?}"
-            );
+    impl RoutedMessageTransport for FakeRouted {
+        fn send(
+            &self,
+            request: RoutedMessageRequest<'_>,
+        ) -> impl std::future::Future<Output = Result<RoutedDeliveryOutcome, String>> + Send
+        {
+            self.sent.lock().expect("lock").push(SentCall {
+                name: request.target.name.clone(),
+                session_id: request.target.session_id.clone(),
+                server_id: request.target.server_id.clone(),
+                text: request.text.to_owned(),
+            });
+            let method = if request.target.server_id.is_some() {
+                "paseo-remote"
+            } else {
+                "paseo-local"
+            };
+            std::future::ready(Ok(RoutedDeliveryOutcome {
+                coordinator: request.target.name.clone(),
+                delivered: true,
+                method: method.to_owned(),
+                error: None,
+            }))
         }
     }
 
-    #[test]
-    fn resolve_remote_path_honors_override_default_and_rejects_control_chars() {
-        assert_eq!(
-            resolve_remote_path_value(None).unwrap(),
-            DEFAULT_REMOTE_PATH
-        );
-        assert_eq!(
-            resolve_remote_path_value(Some("   ")).unwrap(),
-            DEFAULT_REMOTE_PATH
-        );
-        assert_eq!(
-            resolve_remote_path_value(Some("/opt/paseo/bin:/usr/local/bin:$PATH")).unwrap(),
-            "/opt/paseo/bin:/usr/local/bin:$PATH"
-        );
-        assert!(resolve_remote_path_value(Some("/opt/bin\nwhoami")).is_err());
-        assert!(resolve_remote_path_value(Some("/opt/bin\rwhoami")).is_err());
-        assert!(resolve_remote_path_value(Some("/opt/bin\0whoami")).is_err());
-    }
-
-    #[test]
-    fn resolve_jump_host_from_json_parses_routes_and_rejects_invalid_entries() {
-        let raw = r#"{"pat-dev3-ts":"pat-dev-ts"}"#;
-        assert_eq!(
-            resolve_jump_host_from_json(raw, "pat-dev3-ts").unwrap(),
-            Some("pat-dev-ts".to_owned())
-        );
-        assert_eq!(
-            resolve_jump_host_from_json(raw, "pat-dev-ts").unwrap(),
-            None
-        );
-        assert_eq!(
-            resolve_jump_host_from_json("", "pat-dev3-ts").unwrap(),
-            None
-        );
-        assert!(resolve_jump_host_from_json("{bad", "pat-dev3-ts").is_err());
-        assert!(
-            resolve_jump_host_from_json(r#"{"pat-dev3-ts":"pat-dev3-ts"}"#, "pat-dev3-ts").is_err()
-        );
-        assert!(resolve_jump_host_from_json(r#"{"pat-dev3-ts":"bad;id"}"#, "pat-dev3-ts").is_err());
-    }
-
     #[tokio::test]
-    async fn run_ssh_send_pipes_json_stdin_with_zero_argv_interpolation_and_large_payload() {
+    async fn feedback_send_routes_registered_coordinator_via_paseo_routing() {
         let dir = tempdir().unwrap();
-        let argv_file = dir.path().join("argv.json");
-        let stdin_file = dir.path().join("stdin.json");
-        let fake_ssh = dir.path().join("fake-ssh");
-        fs::write(
-            &fake_ssh,
-            format!(
-                "#!/usr/bin/env python3\n\
-                 import json, sys\n\
-                 open({argv:?}, 'w').write(json.dumps(sys.argv[1:]))\n\
-                 open({stdin:?}, 'wb').write(sys.stdin.buffer.read())\n",
-                argv = argv_file.to_str().unwrap(),
-                stdin = stdin_file.to_str().unwrap(),
-            ),
+        let db = dir.path().join("coord.sqlite").to_str().unwrap().to_owned();
+        let pp_uuid = "1e072669-aaaa-4444-bbbb-111111111111";
+        let reg = register_coordinator(
+            &db,
+            &RegisterCoordinatorInput {
+                project: None,
+                name: "pp".to_owned(),
+                role: CoordinatorRole::Secondary,
+                host_server_id: Some("srv_remote1".to_owned()),
+                session_id: pp_uuid.to_owned(),
+            },
+            100,
         )
-        .unwrap();
-        fs::set_permissions(&fake_ssh, fs::Permissions::from_mode(0o755)).unwrap();
+        .await;
+        assert!(reg.succeeded(), "{}", reg.json());
 
-        let target = ResolvedWorker {
-            host: "pat-dev3-ts".to_owned(),
-            id: "1e072669-aaaa-4444-bbbb-111111111111".to_owned(),
-            label: "WREP1".to_owned(),
-            status: "running".to_owned(),
-        };
-        let big_suffix = "X".repeat(131_072);
-        let hostile = format!("FINDING: (a) 'b' \"c\" $(id) ; | & \n{big_suffix}");
-
-        let custom_remote_path = "/opt/paseo/bin:/usr/local/bin:$PATH";
-        let reply = run_ssh_send_with_bin(
-            fake_ssh.to_str().unwrap(),
-            &target,
-            Some("pat-dev-ts"),
-            custom_remote_path,
-            &hostile,
-        )
-        .await
-        .unwrap();
-        let reply_json: Value = serde_json::from_str(&reply.json).unwrap();
-        assert_eq!(reply_json["sent"], true);
-
-        let argv: Vec<String> =
-            serde_json::from_str(&fs::read_to_string(&argv_file).unwrap()).unwrap();
-        assert!(argv.iter().any(|a| a == "ProxyCommand=ssh -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=4 -W %h:%p pat-dev-ts"));
-        assert!(!argv.iter().any(|a| a.contains(&target.id)));
-        assert!(!argv.iter().any(|a| a.contains("FINDING")));
-        assert!(!argv.iter().any(|a| a.contains("/opt/paseo/bin")));
-
-        let piped: Value = serde_json::from_slice(&fs::read(&stdin_file).unwrap()).unwrap();
-        assert_eq!(piped["id"], target.id);
-        assert_eq!(piped["message"], hostile);
-        assert_eq!(piped["path"], custom_remote_path);
-    }
-
-    #[tokio::test]
-    async fn remote_paseo_command_expands_json_path_and_executes_without_shell_interpolation() {
-        let dir = tempdir().unwrap();
-        let bin_dir = dir.path().join("custom-bin");
-        fs::create_dir_all(&bin_dir).unwrap();
-        let capture_file = dir.path().join("paseo-capture.json");
-        let fake_paseo = bin_dir.join("paseo");
-        fs::write(
-            &fake_paseo,
-            format!(
-                "#!/usr/bin/env python3\n\
-                 import json, os, sys\n\
-                 argv = sys.argv[1:]\n\
-                 prompt_idx = argv.index('--prompt-file') + 1\n\
-                 prompt_body = open(argv[prompt_idx], encoding='utf-8').read()\n\
-                 open({out:?}, 'w').write(json.dumps({{'argv': argv, 'prompt': prompt_body, 'path': os.environ.get('PATH', '')}}))\n",
-                out = capture_file.to_str().unwrap(),
-            ),
-        )
-        .unwrap();
-        fs::set_permissions(&fake_paseo, fs::Permissions::from_mode(0o755)).unwrap();
-
-        let target = ResolvedWorker {
-            host: "pat-dev-ts".to_owned(),
-            id: "1e072669-aaaa-4444-bbbb-111111111111".to_owned(),
-            label: "WREP1".to_owned(),
-            status: "running".to_owned(),
-        };
-        let remote_path = format!("{}:$PATH", bin_dir.to_str().unwrap());
-        let hostile = "--host evil $(id) 'quoted' \"dq\" ; | &";
-        let payload = encode_send_payload(&target.id, hostile, &remote_path).unwrap();
-
-        let (reader, mut writer) = std::io::pipe().unwrap();
-        let child = Command::new("/bin/sh")
-            .args(["-c", REMOTE_PASEO_SEND_CMD])
-            .env("PATH", "/usr/bin:/bin")
-            .stdin(Stdio::from(reader))
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
+        let fake = FakeRouted::default();
+        let args = vec![
+            "pp".to_owned(),
+            "FINDING: (a) 'b' \"c\" $(id) ; | &".to_owned(),
+        ];
+        let reply = feedback_send_with_transport(&db, &args, None, 200, &fake)
+            .await
             .unwrap();
-        writer.write_all(&payload).unwrap();
-        drop(writer);
-        let output = child.wait_with_output().await.unwrap();
-        assert!(
-            output.status.success(),
-            "remote command failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let captured: Value =
-            serde_json::from_str(&fs::read_to_string(&capture_file).unwrap()).unwrap();
-        assert_eq!(captured["argv"].as_array().unwrap().len(), 6);
-        assert_eq!(captured["argv"][0], "send");
-        assert_eq!(captured["argv"][1], "--behavior");
-        assert_eq!(captured["argv"][2], "queue");
-        assert_eq!(captured["argv"][3], target.id);
-        assert_eq!(captured["argv"][4], "--prompt-file");
-        let temp_prompt_path = captured["argv"][5].as_str().unwrap();
-        assert!(!std::path::Path::new(temp_prompt_path).exists());
-        assert_eq!(captured["prompt"], hostile);
-        assert_eq!(
-            captured["path"].as_str().unwrap(),
-            format!("{}:/usr/bin:/bin", bin_dir.to_str().unwrap())
-        );
-    }
+        let doc: Value = serde_json::from_str(&reply.json).unwrap();
+        assert_eq!(doc["sent"], true);
+        assert_eq!(doc["coordinator"], "pp");
+        assert_eq!(doc["method"], "paseo-remote");
 
-    #[tokio::test]
-    async fn run_ssh_send_enforces_deadline_and_kills_hung_process() {
-        let dir = tempdir().unwrap();
-        let fake_ssh = dir.path().join("hang-ssh");
-        fs::write(&fake_ssh, "#!/bin/sh\nsleep 30\n").unwrap();
-        fs::set_permissions(&fake_ssh, fs::Permissions::from_mode(0o755)).unwrap();
-
-        let target = ResolvedWorker {
-            host: "pat-dev3-ts".to_owned(),
-            id: "1e072669-aaaa-4444-bbbb-111111111111".to_owned(),
-            label: "WREP1".to_owned(),
-            status: "running".to_owned(),
-        };
-        let started = std::time::Instant::now();
-        let err = run_ssh_send_with_timeout(
-            fake_ssh.to_str().unwrap(),
-            &target,
-            None,
-            DEFAULT_REMOTE_PATH,
-            "hello",
-            Duration::from_millis(150),
-        )
-        .await
-        .unwrap_err();
-        assert!(
-            started.elapsed() < Duration::from_secs(3),
-            "timed-out ssh must be killed promptly"
-        );
-        assert!(
-            err.message().contains("timed out"),
-            "unexpected error: {}",
-            err.message()
-        );
-    }
-
-    #[tokio::test]
-    async fn run_ssh_send_surfaces_ssh_stderr_even_when_remote_closes_stdin_early() {
-        let dir = tempdir().unwrap();
-        let fake_ssh = dir.path().join("fail-ssh");
-        fs::write(
-            &fake_ssh,
-            "#!/bin/sh\necho 'ssh: connect to host pat-dev3-ts: Connection refused' >&2\nexit 255\n",
-        )
-        .unwrap();
-        fs::set_permissions(&fake_ssh, fs::Permissions::from_mode(0o755)).unwrap();
-
-        let target = ResolvedWorker {
-            host: "pat-dev3-ts".to_owned(),
-            id: "1e072669-aaaa-4444-bbbb-111111111111".to_owned(),
-            label: "WREP1".to_owned(),
-            status: "running".to_owned(),
-        };
-        let big_msg = "Z".repeat(131_072);
-        let err = run_ssh_send_with_bin(
-            fake_ssh.to_str().unwrap(),
-            &target,
-            None,
-            DEFAULT_REMOTE_PATH,
-            &big_msg,
-        )
-        .await
-        .unwrap_err();
-        assert!(
-            err.message().contains("Connection refused"),
-            "unexpected error: {}",
-            err.message()
-        );
+        let sent = fake.sent.lock().expect("lock");
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].name, "pp");
+        assert_eq!(sent[0].session_id, pp_uuid);
+        assert_eq!(sent[0].server_id.as_deref(), Some("srv_remote1"));
+        assert_eq!(sent[0].text, "FINDING: (a) 'b' \"c\" $(id) ; | &");
     }
 }
