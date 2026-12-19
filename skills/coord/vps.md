@@ -1,6 +1,12 @@
 # Coord on the VPS: what you can and must do
 
-Run any command without arguments to print its usage: `coord oq`, `coord work`, `coord briefing publish --help`, `coord-feedback <command>`. The usage is the source of truth for flags; this page holds what the usage does not say.
+Run any command without arguments to print its usage: `coord oq`, `coord work`, `coord checkpoint`, `coord boot-packet`, `coord accept`, `coord briefing publish --help`, `coord-feedback <command>`. The usage is the source of truth for flags; this page holds what the usage does not say.
+
+## Zero-prose handoff
+
+- `coord checkpoint set --focus "..." --watching "..." --orders "..." --next "..."` — updates rolling `<250`-token soft intent in SQLite (partial patch; omitted flags keep existing values). Update incrementally whenever priorities shift so quota limits or crashes lose zero context; keep intent in SQLite and never write `HANDOFF.md`.
+- `coord boot-packet` — prints the deterministic ~450-token SQLite snapshot loaded automatically on boot, compaction, and cross-session handoff.
+- `coord accept` — run by a newly spawned candidate session after reviewing its boot packet to prove liveness and atomically switch active coordinator authority.
 
 ## Work board (`coord work`)
 

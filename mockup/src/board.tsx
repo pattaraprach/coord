@@ -8,7 +8,15 @@ import { triage } from "@/questions/triage";
 import { CircleHelp, Activity, Ellipsis, Clock3 } from "lucide-react";
 import { ProjectSwitcher, Fleet } from "./components/ProjectSwitcher";
 import { FeatureFiles } from "./components/FeatureFiles";
-import { type Feed, type Snapshot, isAutomatedSystemMessage, time, sourceName, words } from "./lib/snapshot";
+import {
+  type Feed,
+  type Snapshot,
+  buildRotateRequest,
+  isAutomatedSystemMessage,
+  time,
+  sourceName,
+  words,
+} from "./lib/snapshot";
 import { Releases } from "./components/Releases";
 import { Operations, handoffAction } from "./components/Operations";
 import { Rotation } from "./components/Rotation";
@@ -411,7 +419,10 @@ function Board() {
   const pending =
     intake?.unresolved ??
     messages.filter((m) => !seen.has(m.id) && !isAutomatedSystemMessage(m.text)).length;
-  const handoff = handoffAction(data.operations?.handoff?.state, data.rotation) || data.operations?.continuity?.problem;
+  const handoff =
+    handoffAction(data.operations?.handoff?.state, data.rotation) ||
+    data.operations?.continuity?.problem ||
+    (data.operations?.continuity?.phase === "failed" ? "Handoff halted" : undefined);
   const trial = enabled && (page === "overview" || page === "questions") && data.questionsUntil &&
     data.questionsUntil <= (now + 3 * 3600) * 1000 ? data.questionsUntil : null;
   const counts = {
@@ -644,12 +655,11 @@ function Board() {
                   <Rotation
                     rotation={data.rotation}
                     operations={data.operations}
+                    now={now}
                     onRotate={
                       key
-                        ? async (generation, policy, automatic) => {
-                            if (automatic !== undefined) await api(key, "automatic", { generation, policy, enabled:automatic });
-                            else if (policy) await api(key, "replace", { generation, policy });
-                            else await api(key, "rotate", { generation });
+                        ? async (request) => {
+                            await api(key, "rotate", buildRotateRequest(request));
                             await load(key);
                           }
                         : undefined

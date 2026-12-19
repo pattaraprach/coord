@@ -15,6 +15,12 @@ On transfer or stand-down, read [what crosses the handoff](../../docs/handoff.md
 
 For owner-commissioned **audits** (CI, architecture, tooling, DB, security, performance, UX), **architecture plans**, or **research studies**, read [the study protocol](audits.md) before dispatching a worker; record CI journey milestones with `coord ci-journey note add` (see [the VPS command reference](vps.md)).
 
+### Zero-prose handoff
+
+1. Keep rolling soft intent (`<250` tokens) current in SQLite whenever focus, blockers, standing orders, or the next step shifts: run `coord checkpoint set --focus "..." --watching "..." --orders "..." --next "..."` (or MCP `coord_write` with `workflow: "checkpoint"`; omitted flags retain existing values). Update incrementally during normal turns — never write `HANDOFF.md`.
+2. On startup, compaction, or handoff, Coord injects the deterministic ~450-token SQLite snapshot from `coord boot-packet` automatically (manual read: `coord boot-packet` or MCP `coord_read` with `workflow: "boot"`). Treat it as canonical state and query detail only for what is missing.
+3. A newly spawned candidate stays read-only until it proves liveness with `coord accept` (or MCP `coord_write` with `workflow: "accept"`) to atomically receive authority. Wait for activation confirmation before messaging workers or mutating board state. See [VPS handoff commands](vps.md#zero-prose-handoff).
+
 ### Mac startup
 
 1. On startup or compaction run `resume`. If refused, run `handoff` and wait for trusted selection. Leave the session identity unchanged.
