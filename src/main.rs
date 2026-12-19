@@ -136,6 +136,7 @@ fn arg_subcommands() -> Vec<ClapCommand> {
         serve_staff_subcommand(),
         staff_copy_subcommand(),
         briefing_subcommand(),
+        ci_journey_subcommand(),
         ledger_subcommand(),
         pr_owner_subcommand(),
         train_subcommand(),
@@ -359,6 +360,67 @@ fn briefing_subcommand() -> ClapCommand {
         )
 }
 
+fn ci_journey_subcommand() -> ClapCommand {
+    ClapCommand::new("ci-journey")
+        .about("Record, import, and query CI Journey budget readings and journal notes in SQLite")
+        .subcommand_required(true)
+        .subcommand(
+            ClapCommand::new("reading")
+                .about("Manage CI budget readings")
+                .subcommand_required(true)
+                .subcommand(
+                    ClapCommand::new("add")
+                        .about("Record or update one CI budget reading")
+                        .arg(opt_str_flag("end", "ISO").required(true))
+                        .arg(opt_i64_flag("minutes", "N").required(true))
+                        .arg(opt_i64_flag("merged", "N").required(true))
+                        .arg(opt_f64_flag("cancelled", "PCT").required(true))
+                        .arg(opt_f64_flag("queue", "MIN").required(true))
+                        .arg(opt_i64_flag("per-merge", "N"))
+                        .arg(opt_str_flag("status", "OK|RED"))
+                        .arg(opt_str_flag("project", "PROJECT")),
+                ),
+        )
+        .subcommand(
+            ClapCommand::new("note")
+                .about("Manage CI journey journal notes")
+                .subcommand_required(true)
+                .subcommand(
+                    ClapCommand::new("add")
+                        .about("Add or update one structured CI journey note")
+                        .arg(opt_str_flag("title", "TITLE").required(true))
+                        .arg(opt_str_flag("body", "BODY").required(true))
+                        .arg(opt_str_flag("date", "YYYY-MM-DD"))
+                        .arg(opt_str_flag(
+                            "category",
+                            "record|benchmark|change|decision|incident|note",
+                        ))
+                        .arg(opt_str_flag("prs", "PRS"))
+                        .arg(opt_str_flag("task", "TASK_ID"))
+                        .arg(opt_str_flag("author", "AUTHOR"))
+                        .arg(opt_str_flag("project", "PROJECT")),
+                ),
+        )
+        .subcommand(
+            ClapCommand::new("list")
+                .about("List stored CI budget readings and journal notes from SQLite")
+                .arg(opt_str_flag("project", "PROJECT")),
+        )
+        .subcommand(
+            ClapCommand::new("import")
+                .about("Idempotently import CI Journey readings and notes into SQLite")
+                .arg(flag_path("journal"))
+                .arg(flag_path("budget-tsv"))
+                .arg(
+                    Arg::new("from-ledger")
+                        .long("from-ledger")
+                        .action(ArgAction::SetTrue)
+                        .help("Import CI-BUDGET OK/RED readings from SQLite ledger_entries"),
+                )
+                .arg(opt_str_flag("project", "PROJECT")),
+        )
+}
+
 fn ledger_subcommand() -> ClapCommand {
     ClapCommand::new("ledger")
         .about("Append, query, import, export, and check verdicts on the SQLite ledger bus")
@@ -549,6 +611,14 @@ fn opt_i64_flag(name: &'static str, value_name: &'static str) -> Arg {
         .allow_negative_numbers(true)
 }
 
+fn opt_f64_flag(name: &'static str, value_name: &'static str) -> Arg {
+    Arg::new(name)
+        .long(name)
+        .value_name(value_name)
+        .value_parser(value_parser!(f64))
+        .allow_negative_numbers(true)
+}
+
 fn allow_host_arg() -> Arg {
     Arg::new("allow-host")
         .long("allow-host")
@@ -616,6 +686,7 @@ async fn dispatch_command(
         "followup" => coord_intake::followup_cli(path, &var_args(m), now()?).await,
         "staff-copy" => run_staff_copy(path, m).await?,
         "briefing" => run_briefing(path, m).await?,
+        "ci-journey" => run_ci_journey(path, m).await?,
         "ledger" => run_ledger(path, m).await?,
         "pr-owner" => run_pr_owner(path, m).await?,
         "train" => run_train(path, m).await?,
@@ -1098,6 +1169,12 @@ fn req_i64(m: &ArgMatches, id: &str) -> io::Result<i64> {
         .ok_or_else(|| io::Error::other(format!("missing argument: {id}")))
 }
 
+fn req_f64(m: &ArgMatches, id: &str) -> io::Result<f64> {
+    m.get_one::<f64>(id)
+        .copied()
+        .ok_or_else(|| io::Error::other(format!("missing argument: {id}")))
+}
+
 fn opt_ts(m: &ArgMatches, id: &str) -> io::Result<i64> {
     match m.get_one::<i64>(id).copied() {
         Some(ts) => Ok(ts),
@@ -1202,6 +1279,80 @@ async fn run_briefing(db_path: &str, m: &ArgMatches) -> io::Result<coord_intake:
         }
         other => Err(io::Error::other(format!(
             "unknown briefing subcommand: {other}"
+        ))),
+    }
+}
+
+async fn run_ci_journey(db_path: &str, m: &ArgMatches) -> io::Result<coord_intake::Reply> {
+    use coord_intake::{BudgetReadingInput, ImportSources, JourneyEntryInput, LedgerImportMode};
+
+    let (sub_name, sub_m) = m
+        .subcommand()
+        .ok_or_else(|| io::Error::other("missing ci-journey subcommand"))?;
+    match sub_name {
+        "reading" => {
+            let (action, action_m) = sub_m
+                .subcommand()
+                .ok_or_else(|| io::Error::other("missing ci-journey reading subcommand"))?;
+            if action != "add" {
+                return Err(io::Error::other(format!(
+                    "unknown ci-journey reading subcommand: {action}"
+                )));
+            }
+            let input = BudgetReadingInput {
+                project: action_m.get_one::<String>("project").cloned(),
+                ended_at: req_str(action_m, "end")?.to_owned(),
+                runner_min: req_i64(action_m, "minutes")?,
+                merged_prs: req_i64(action_m, "merged")?,
+                min_per_merged: action_m.get_one::<i64>("per-merge").copied(),
+                cancel_pct: req_f64(action_m, "cancelled")?,
+                backend_queue_p90: req_f64(action_m, "queue")?,
+                status: action_m.get_one::<String>("status").cloned(),
+                source: Some("cli".to_owned()),
+            };
+            Ok(coord_intake::record_budget_reading(db_path, &input, now()?).await)
+        }
+        "note" => {
+            let (action, action_m) = sub_m
+                .subcommand()
+                .ok_or_else(|| io::Error::other("missing ci-journey note subcommand"))?;
+            if action != "add" {
+                return Err(io::Error::other(format!(
+                    "unknown ci-journey note subcommand: {action}"
+                )));
+            }
+            let input = JourneyEntryInput {
+                project: action_m.get_one::<String>("project").cloned(),
+                entry_date: action_m.get_one::<String>("date").cloned(),
+                title: req_str(action_m, "title")?.to_owned(),
+                body: req_str(action_m, "body")?.to_owned(),
+                category: action_m.get_one::<String>("category").cloned(),
+                prs: action_m.get_one::<String>("prs").cloned(),
+                task_id: action_m.get_one::<String>("task").cloned(),
+                author: action_m.get_one::<String>("author").cloned(),
+                dedup_key: None,
+            };
+            Ok(coord_intake::add_journey_entry(db_path, &input, now()?).await)
+        }
+        "list" => {
+            let project = sub_m.get_one::<String>("project").map(String::as_str);
+            Ok(coord_intake::list_ci_journey(db_path, project).await)
+        }
+        "import" => {
+            let sources = ImportSources {
+                project: sub_m.get_one::<String>("project").map(String::as_str),
+                journal_md_path: sub_m.get_one::<String>("journal").map(Path::new),
+                budget_tsv_path: sub_m.get_one::<String>("budget-tsv").map(Path::new),
+                ledger: if sub_m.get_flag("from-ledger") {
+                    LedgerImportMode::Include
+                } else {
+                    LedgerImportMode::Skip
+                },
+            };
+            Ok(coord_intake::import_from_sources(db_path, &sources, now()?).await)
+        }
+        other => Err(io::Error::other(format!(
+            "unknown ci-journey subcommand: {other}"
         ))),
     }
 }

@@ -1623,3 +1623,125 @@ fn sse_streams_board_events_alongside_refresh_and_closes_promptly() {
         );
     }
 }
+
+fn seed_ci_journey_via_cli(db: &Path) {
+    run_cli_args(
+        db,
+        &[
+            "ci-journey",
+            "reading",
+            "add",
+            "--end",
+            "2026-12-15T00:30:00Z",
+            "--minutes",
+            "3014",
+            "--merged",
+            "25",
+            "--per-merge",
+            "121",
+            "--cancelled",
+            "2.8",
+            "--queue",
+            "20.9",
+            "--status",
+            "RED",
+            "--project",
+            "acme/board",
+        ],
+    );
+    run_cli_args(
+        db,
+        &[
+            "ci-journey",
+            "reading",
+            "add",
+            "--end",
+            "2026-12-15T04:00:00Z",
+            "--minutes",
+            "400",
+            "--merged",
+            "10",
+            "--cancelled",
+            "1.5",
+            "--queue",
+            "7.0",
+            "--status",
+            "OK",
+            "--project",
+            "acme/board",
+        ],
+    );
+    run_cli_args(
+        db,
+        &[
+            "ci-journey",
+            "note",
+            "add",
+            "--date",
+            "2026-12-15",
+            "--title",
+            "Split CI cache by crate",
+            "--body",
+            "Reduced runner minutes per merged PR in #2957.",
+            "--category",
+            "change",
+            "--prs",
+            "#2957",
+            "--task",
+            "WCOH1",
+            "--project",
+            "acme/board",
+        ],
+    );
+}
+
+#[test]
+fn get_board_includes_ci_journey_from_sqlite() {
+    let dir = tempdir().expect("tempdir");
+    let db = dir.path().join("coord.sqlite");
+    seed_ci_journey_via_cli(&db);
+
+    let (port, key, _guard) = spawn_server(
+        dir.path(),
+        &SpawnOptions {
+            envs: &[("COORD_REPO", "acme/board")],
+            unset_envs: &["COORD_TRACKER_REPO"],
+            board_html: None,
+        },
+    );
+
+    let (status, board) = get_json(port, "/api/board", &key);
+    assert_eq!(status, 200);
+    let journey = board
+        .get("ciJourney")
+        .expect("ciJourney present on /api/board");
+    let days = journey["budget"]["days"].as_array().expect("days");
+    assert_eq!(days.len(), 1);
+    assert_eq!(days[0]["end"], "2026-12-15T00:30:00Z");
+    assert_eq!(days[0]["minutes"], 3014);
+    assert_eq!(days[0]["merged"], 25);
+    assert_eq!(days[0]["perMerge"], 121);
+    assert_eq!(days[0]["cancelled"], 2.8);
+    assert_eq!(days[0]["queue"], 20.9);
+    assert_eq!(days[0]["status"], "RED");
+
+    let other = journey["budget"]["other"].as_array().expect("other");
+    assert_eq!(other.len(), 1);
+    assert_eq!(other[0]["end"], "2026-12-15T04:00:00Z");
+    assert_eq!(other[0]["perMerge"], 40);
+    assert_eq!(other[0]["status"], "OK");
+
+    let entries = journey["entries"].as_array().expect("entries");
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0]["date"], "2026-12-15");
+    assert_eq!(entries[0]["title"], "Split CI cache by crate");
+    assert_eq!(entries[0]["category"], "change");
+    assert_eq!(entries[0]["prs"], "2957");
+    assert_eq!(entries[0]["taskId"], "WCOH1");
+    assert!(
+        journey["journal"]
+            .as_str()
+            .expect("journal")
+            .contains("## Split CI cache by crate")
+    );
+}

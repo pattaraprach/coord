@@ -13,6 +13,7 @@ mod decisions;
 mod error;
 mod evidence;
 mod execution;
+pub use execution::ci_journey;
 pub use execution::ledger_bus;
 pub use execution::mockup_sync;
 pub use execution::oq_rich;
@@ -23,19 +24,22 @@ pub use execution::{
     deliver_pending_answers_with,
 };
 pub use execution::{
-    CommitInclusion, Coordinator, DEFAULT_PROJECT, FleetObserverConfig, GhCliClient, GitHubClient,
-    LegacyDbPaths, LegacySyncMode, OWNER_SUMMARY_SCHEMA_VERSION, ReferencePrRow,
-    ReferenceQuestionRow, ReferenceRows, ReferenceTaskRow, ReleaseHistoryEntry, SQLITE_ONLY_ENV,
-    SummaryReadState, WatchConfig, WatchMode, administer, backup_database, check_brief,
+    BudgetReadingInput, CommitInclusion, Coordinator, DEFAULT_PROJECT, FleetObserverConfig,
+    GhCliClient, GitHubClient, ImportSources, JourneyEntryInput, LedgerImportMode, LegacyDbPaths,
+    LegacySyncMode, OWNER_SUMMARY_SCHEMA_VERSION, ReferencePrRow, ReferenceQuestionRow,
+    ReferenceRows, ReferenceTaskRow, ReleaseHistoryEntry, SQLITE_ONLY_ENV, SummaryReadState,
+    WatchConfig, WatchMode, add_journey_entry, administer, backup_database, check_brief,
     check_rules, ci_health, dispatch, dropped_work_check, feedback, followup_cli,
-    get_calendar_month, get_day_briefings, gh_deployed, gh_sync, launchd_plist,
-    list_answer_notices, list_recent_briefings, list_release_history, load_artifact_reference_rows,
+    get_calendar_month, get_ci_journey_entry, get_day_briefings, gh_deployed, gh_sync,
+    import_from_sources, launchd_plist, list_answer_notices, list_ci_journey,
+    list_recent_briefings, list_release_history, load_artifact_reference_rows,
     mark_github_deployed_with_client, migrate_legacy_dbs, observe_fleet, oq_cli, placement,
-    publish_staff_snapshot, publish_summary, record_answer_notice, record_missed_slot, rotation,
-    run_watch_cycle_with_client, run_watch_loop_with_client, save_briefing_snapshot,
-    search_briefings, set_summary_read, staff_copy_list, staff_copy_set, staff_status,
-    staff_status_with_presence, sync_github_workboard_with_client, upsert_release_history_batch,
-    watch, watch_with_presence, work_cli,
+    publish_staff_snapshot, publish_summary, read_ci_journey_view, record_answer_notice,
+    record_budget_reading, record_missed_slot, rotation, run_watch_cycle_with_client,
+    run_watch_loop_with_client, save_briefing_snapshot, search_briefings, set_summary_read,
+    staff_copy_list, staff_copy_set, staff_status, staff_status_with_presence,
+    sync_github_workboard_with_client, upsert_release_history_batch, watch, watch_with_presence,
+    work_cli,
 };
 mod fault;
 mod messaging;

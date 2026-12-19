@@ -29,9 +29,22 @@ export type Reading = {
   perMerge: number | null;
   cancelled: number;
   queue: number;
+  status?: "OK" | "RED";
+};
+export type JourneyEntry = {
+  id: number;
+  date: string;
+  title: string;
+  body: string;
+  category: string;
+  prs: string;
+  taskId: string;
+  author: string;
+  updatedAt: number;
 };
 export type Journey = {
   budget?: { days: Reading[]; other: Reading[]; invalid: number } | null;
+  entries?: JourneyEntry[];
   journal?: string | null;
 };
 export type Submission = {

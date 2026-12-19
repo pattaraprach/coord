@@ -13,6 +13,12 @@ mod backup;
 pub use backup::backup_database;
 mod checks_cli;
 pub use checks_cli::{check_brief, check_rules, ci_health};
+pub mod ci_journey;
+pub use ci_journey::{
+    BudgetReadingInput, ImportSources, JourneyEntryInput, LedgerImportMode, add_journey_entry,
+    get_ci_journey_entry, import_from_sources, list_ci_journey, read_ci_journey_view,
+    record_budget_reading,
+};
 mod digest_store;
 pub use digest_store::{
     ReleaseHistoryEntry, list_recent_briefings, list_release_history, save_briefing_snapshot,

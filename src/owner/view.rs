@@ -99,7 +99,7 @@ async fn enrich_board_at(
     now_secs: i64,
 ) -> Value {
     let project = resolve_project(None);
-    let (briefing, roster_res) = tokio::join!(
+    let (briefing, roster_res, ci_journey) = tokio::join!(
         load_briefing(db_path, now_secs),
         worker_roster::resolve_live_worker_roster(
             db_path,
@@ -108,6 +108,7 @@ async fn enrich_board_at(
             now_secs,
             presence,
         ),
+        coord_intake::read_ci_journey_view(db_path, Some(&project)),
     );
     let roster = roster_res.unwrap_or_default();
     let monitor_state = load_monitor_snapshot(Some(db_path), monitor_json_path);
@@ -135,6 +136,9 @@ async fn enrich_board_at(
         obj.insert("related".to_owned(), json!({}));
         obj.insert("questionsEnabled".to_owned(), Value::Bool(true));
         obj.remove("questionsUntil");
+        if let Some(journey) = ci_journey {
+            obj.insert("ciJourney".to_owned(), journey);
+        }
         if let Some(workspace) = load_workspace_from_env() {
             obj.insert("workspace".to_owned(), workspace);
         }

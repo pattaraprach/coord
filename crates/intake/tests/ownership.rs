@@ -46,6 +46,8 @@ const OWNERS: &[(&str, &str)] = &[
     ("launch_retry_specs", "execution"),
     ("staff_copy", "execution"),
     ("owner_summaries", "execution"),
+    ("ci_budget_readings", "execution"),
+    ("ci_journey_entries", "execution"),
     ("ledger_entries", "execution"),
     ("pr_owners", "execution"),
     ("train_queue", "execution"),
@@ -177,6 +179,7 @@ fn permitted_execution_crud(file: &str, table: &str) -> bool {
         }
         "staff_copy" => file == "execution/staff_status_store.rs",
         "owner_summaries" => file == "execution/owner_summary.rs",
+        "ci_budget_readings" | "ci_journey_entries" => file == "execution/ci_journey.rs",
         _ => false,
     }
 }
@@ -534,6 +537,27 @@ fn reject_foreign_access_to_consolidated_sidecar_tables() {
             "INSERT INTO release_history(pr, at, body) VALUES(1, 1, '{}')",
         ),
         ("work/items.rs", "SELECT * FROM release_history"),
+    ] {
+        assert!(
+            check_sql(file, sql).unwrap_err().contains("no authority"),
+            "expected ownership failure for {sql}"
+        );
+    }
+}
+
+#[test]
+fn only_ci_journey_writes_ci_journey_tables() {
+    for (file, sql) in [
+        (
+            "execution/tracker.rs",
+            "INSERT INTO ci_budget_readings(project, ended_at, runner_min, merged_prs, cancel_pct, backend_queue_p90, recorded_at) VALUES('p', '2026-12-15T00:30:00Z', 100, 5, 1.0, 5.0, 1)",
+        ),
+        (
+            "execution/digest_store.rs",
+            "UPDATE ci_journey_entries SET title='x' WHERE id=1",
+        ),
+        ("work/items.rs", "SELECT * FROM ci_budget_readings"),
+        ("work/items.rs", "SELECT * FROM ci_journey_entries"),
     ] {
         assert!(
             check_sql(file, sql).unwrap_err().contains("no authority"),
