@@ -83,16 +83,18 @@ enum SourceKind {
     Briefs,
     Handoff,
     Reports,
+    Studies,
 }
 
 impl SourceKind {
-    const ALL: [Self; 3] = [Self::Briefs, Self::Handoff, Self::Reports];
+    const ALL: [Self; 4] = [Self::Briefs, Self::Handoff, Self::Reports, Self::Studies];
 
     fn as_str(self) -> &'static str {
         match self {
             Self::Briefs => "briefs",
             Self::Handoff => "handoff",
             Self::Reports => "reports",
+            Self::Studies => "studies",
         }
     }
 }
@@ -132,6 +134,7 @@ pub(crate) struct ArtifactConfig {
     pub(crate) reports: Option<String>,
     pub(crate) handoff: Option<String>,
     pub(crate) briefs: Option<String>,
+    pub(crate) studies: Option<String>,
 }
 
 impl ArtifactConfig {
@@ -141,11 +144,16 @@ impl ArtifactConfig {
                 .map(|path| path.to_string_lossy().into_owned()),
             handoff: non_empty_env("COORD_HANDOFF"),
             briefs: non_empty_env("COORD_BRIEFS"),
+            studies: coord_intake::mockup_sync::studies_root_from_env()
+                .map(|path| path.to_string_lossy().into_owned()),
         }
     }
 
     fn is_empty(&self) -> bool {
-        self.reports.is_none() && self.handoff.is_none() && self.briefs.is_none()
+        self.reports.is_none()
+            && self.handoff.is_none()
+            && self.briefs.is_none()
+            && self.studies.is_none()
     }
 
     fn raw_path(&self, source: SourceKind) -> Option<&str> {
@@ -153,6 +161,7 @@ impl ArtifactConfig {
             SourceKind::Reports => self.reports.as_deref(),
             SourceKind::Handoff => self.handoff.as_deref(),
             SourceKind::Briefs => self.briefs.as_deref(),
+            SourceKind::Studies => self.studies.as_deref(),
         }
     }
 }
@@ -169,6 +178,8 @@ pub(crate) struct ArtifactRoots {
     reports: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     handoff: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    studies: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -445,6 +456,7 @@ fn build_index(config: &ArtifactConfig, reference_rows: &ReferenceRows) -> Built
     builder.resolve_roots();
     builder.scan_all_sources();
     builder.enrich_on_disk_entries();
+    builder.link_study_references();
     builder.group_approved_handoff_images();
     builder.finish()
 }
@@ -510,14 +522,16 @@ impl IndexBuilder {
         if source != SourceKind::Briefs
             && is_sibling_doc_path(rel_path)
             && let Some(dir) = rel_dirname(rel_path)
-            && !matches!(dir, "main" | "flows")
+            && (source == SourceKind::Studies || !matches!(dir, "main" | "flows"))
         {
             self.dir_docs
                 .entry((source, dir.to_owned()))
                 .or_default()
                 .push(rel_path.to_owned());
         }
-        if Path::new(rel_path)
+        if source == SourceKind::Studies {
+            self.add_entry(source, rel_path, LinkDetail::default());
+        } else if Path::new(rel_path)
             .extension()
             .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
             && (rel_path.starts_with("main/") || rel_path.starts_with("flows/"))
@@ -635,7 +649,7 @@ impl IndexBuilder {
         let Some(root) = self.roots.get(&source).cloned() else {
             return;
         };
-        let Some((content_type, kind)) = content_type_for_path(rel_path) else {
+        let Some((content_type, kind)) = content_type_for_source_path(source, rel_path) else {
             return;
         };
         let is_linked = detail.linkage == Some(Linkage::Linked);
@@ -753,7 +767,7 @@ impl IndexBuilder {
             };
             let path_refs = extract_refs(&entry.rel_path, &self.task_prefix, &self.issue_prefix);
             merge_refs(&mut entry.item.refs, path_refs, MAX_REFS_LINKED);
-            if entry.item.kind == ArtifactKind::Html.as_str() {
+            if entry.content_type.starts_with("text/html") {
                 self.enrich_html_entry(entry, fp);
             }
             if let Some(dir) = rel_dirname(&entry.rel_path) {
@@ -813,6 +827,31 @@ impl IndexBuilder {
         }
         self.dir_doc_refs.insert(key, refs.clone());
         refs
+    }
+
+    fn link_study_references(&mut self) {
+        for entry in self.found.values() {
+            if entry.source != SourceKind::Studies {
+                continue;
+            }
+            let study_ids: Vec<String> = entry
+                .item
+                .refs
+                .iter()
+                .filter(|r| is_study_ref(r))
+                .cloned()
+                .collect();
+            for study_id in &study_ids {
+                self.references.entry(study_id.clone()).or_default();
+                for peer in &entry.item.refs {
+                    if peer == study_id {
+                        continue;
+                    }
+                    add_bounded_ref_neighbor(&mut self.references, study_id, peer);
+                    add_bounded_ref_neighbor(&mut self.references, peer, study_id);
+                }
+            }
+        }
     }
 
     fn group_approved_handoff_images(&mut self) {
@@ -893,6 +932,7 @@ impl IndexBuilder {
                 roots: ArtifactRoots {
                     reports: self.config.reports,
                     handoff: self.config.handoff,
+                    studies: self.config.studies,
                 },
                 references: self.references,
             },
@@ -902,12 +942,19 @@ impl IndexBuilder {
 }
 
 fn compute_entry_id(root: &Path, entry: &FoundEntry) -> String {
-    if entry.source == SourceKind::Reports
-        && entry.fingerprint.is_some()
-        && entry.approved_sha.is_none()
-        && let Some(id) = coord_intake::mockup_sync::compute_report_file_id(root, &entry.rel_path)
-    {
-        return id;
+    if entry.fingerprint.is_some() && entry.approved_sha.is_none() {
+        let computed = match entry.source {
+            SourceKind::Reports => {
+                coord_intake::mockup_sync::compute_report_file_id(root, &entry.rel_path)
+            }
+            SourceKind::Studies => {
+                coord_intake::mockup_sync::compute_study_file_id(root, &entry.rel_path)
+            }
+            SourceKind::Briefs | SourceKind::Handoff => None,
+        };
+        if let Some(id) = computed {
+            return id;
+        }
     }
     let id_payload = serde_json::json!([
         root.to_string_lossy(),
@@ -1127,8 +1174,22 @@ fn fingerprint_of(meta: &fs::Metadata) -> FileFingerprint {
     }
 }
 
-fn content_type_for_path(path: &str) -> Option<(&'static str, ArtifactKind)> {
+fn content_type_for_source_path(
+    source: SourceKind,
+    path: &str,
+) -> Option<(&'static str, ArtifactKind)> {
     let ext = rel_basename(path).rsplit_once('.')?.1.to_ascii_lowercase();
+    if source == SourceKind::Studies {
+        return match ext.as_str() {
+            "md" => Some(("text/markdown; charset=utf-8", ArtifactKind::Html)),
+            "html" | "htm" => Some(("text/html", ArtifactKind::Html)),
+            "png" => Some(("image/png", ArtifactKind::Image)),
+            "jpg" | "jpeg" => Some(("image/jpeg", ArtifactKind::Image)),
+            "webp" => Some(("image/webp", ArtifactKind::Image)),
+            "svg" => Some(("image/svg+xml", ArtifactKind::Image)),
+            _ => None,
+        };
+    }
     match ext.as_str() {
         "html" => Some(("text/html", ArtifactKind::Html)),
         "png" => Some(("image/png", ArtifactKind::Image)),
@@ -1136,6 +1197,29 @@ fn content_type_for_path(path: &str) -> Option<(&'static str, ArtifactKind)> {
         "webp" => Some(("image/webp", ArtifactKind::Image)),
         "gif" => Some(("image/gif", ArtifactKind::Image)),
         _ => None,
+    }
+}
+
+fn is_study_ref(token: &str) -> bool {
+    let Some(digits) = token
+        .strip_prefix("AUD-")
+        .or_else(|| token.strip_prefix("PLN-"))
+        .or_else(|| token.strip_prefix("RES-"))
+    else {
+        return false;
+    };
+    digits.len() >= 3 && digits.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn add_bounded_ref_neighbor(
+    references: &mut BTreeMap<String, Vec<String>>,
+    key: &str,
+    neighbor: &str,
+) {
+    let entry = references.entry(key.to_owned()).or_default();
+    if entry.len() < MAX_REF_GRAPH_NEIGHBORS && !entry.iter().any(|existing| existing == neighbor) {
+        entry.push(neighbor.to_owned());
+        entry.sort_unstable();
     }
 }
 
@@ -1716,6 +1800,15 @@ fn match_ref_at(
     issue_prefix: &str,
 ) -> Option<(usize, String)> {
     let slice = &text[start..];
+    for study_prefix in ["AUD-", "PLN-", "RES-"] {
+        if let Some(rest) = slice.strip_prefix(study_prefix) {
+            let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+            if digits >= 3 {
+                let end = start + study_prefix.len() + digits;
+                return Some((end, text[start..end].to_owned()));
+            }
+        }
+    }
     for prefix in [issue_prefix, "ERP-", "ROY-", task_prefix, "#"] {
         if let Some(rest) = slice.strip_prefix(prefix)
             && let Some(digits) = positive_digits_len(rest)
@@ -1912,6 +2005,7 @@ mod tests {
                 reports: Some(reports.to_string_lossy().into_owned()),
                 handoff: Some(handoff.to_string_lossy().into_owned()),
                 briefs: Some(briefs.to_string_lossy().into_owned()),
+                studies: None,
             },
             Duration::from_secs(30),
         );
@@ -2000,6 +2094,7 @@ mod tests {
                 reports: Some(reports.to_string_lossy().into_owned()),
                 handoff: None,
                 briefs: None,
+                studies: None,
             },
             Duration::from_secs(30),
         );
@@ -2119,6 +2214,7 @@ mod tests {
                 reports: Some(reports.to_string_lossy().into_owned()),
                 handoff: None,
                 briefs: None,
+                studies: None,
             },
             db,
             Duration::from_secs(30),
@@ -2185,6 +2281,7 @@ mod tests {
                 reports: Some(reports.to_string_lossy().into_owned()),
                 handoff: None,
                 briefs: None,
+                studies: None,
             },
             Duration::from_secs(300),
         );
@@ -2245,6 +2342,7 @@ mod tests {
                 reports: Some(reports.to_string_lossy().into_owned()),
                 handoff: None,
                 briefs: None,
+                studies: None,
             },
             Duration::from_secs(300),
         );
@@ -2311,6 +2409,7 @@ mod tests {
                 reports: Some(reports.to_string_lossy().into_owned()),
                 handoff: None,
                 briefs: None,
+                studies: None,
             },
             Duration::from_secs(30),
         );
@@ -2328,5 +2427,107 @@ mod tests {
         store.invalidate();
         let after = store.list().await.expect("catalog after corrupt");
         assert!(after.warnings.is_empty(), "warnings: {:?}", after.warnings);
+    }
+
+    #[tokio::test]
+    async fn studies_root_indexes_serves_extracts_study_refs_and_rejects_symlinks() {
+        let dir = tempdir().expect("tempdir");
+        let studies = dir.path().join("studies");
+        fs::create_dir_all(studies.join("PLN-001")).expect("mkdir pln");
+        fs::create_dir_all(studies.join("AUD-042")).expect("mkdir aud");
+        fs::create_dir_all(studies.join("RES-007")).expect("mkdir res");
+
+        let arch_md = b"# PLN-001 Architecture\nCovers W1577 and #3033.\n";
+        fs::write(studies.join("PLN-001/ARCHITECTURE.md"), arch_md).expect("write md");
+        fs::write(studies.join("PLN-001/diagram.svg"), b"<svg/>").expect("write svg");
+        fs::write(studies.join("PLN-001/notes.txt"), b"ignored").expect("write txt");
+        fs::write(
+            studies.join("AUD-042/summary.htm"),
+            b"<html><head><title>CI Audit</title></head><body>ERP-214</body></html>",
+        )
+        .expect("write htm");
+        fs::write(studies.join("RES-007/chart.webp"), b"fake-webp").expect("write webp");
+
+        let external = dir.path().join("outside.md");
+        fs::write(&external, b"secret outside").expect("write external");
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&external, studies.join("PLN-001/link.md"))
+                .expect("symlink");
+            fs::hard_link(&external, studies.join("PLN-001/hard.md")).expect("hardlink");
+        }
+
+        let store = ArtifactStore::with_config(
+            ArtifactConfig {
+                reports: None,
+                handoff: None,
+                briefs: None,
+                studies: Some(studies.to_string_lossy().into_owned()),
+            },
+            Duration::from_secs(30),
+        );
+        let catalog = store.list().await.expect("catalog");
+        assert!(catalog.warnings.is_empty(), "{:?}", catalog.warnings);
+        assert_eq!(
+            catalog.roots.studies.as_deref(),
+            Some(studies.to_string_lossy().as_ref())
+        );
+
+        let by_path = |p: &str| {
+            catalog
+                .items
+                .iter()
+                .find(|item| item.path == p)
+                .unwrap_or_else(|| panic!("missing item {p}"))
+        };
+
+        let md_item = by_path("studies/PLN-001/ARCHITECTURE.md");
+        assert_eq!(md_item.kind, "html");
+        assert!(md_item.refs.contains(&"PLN-001".to_owned()));
+        assert!(md_item.refs.contains(&"W1577".to_owned()));
+        assert!(md_item.refs.contains(&"#3033".to_owned()));
+        let expected_id =
+            coord_intake::mockup_sync::compute_study_file_id(&studies, "PLN-001/ARCHITECTURE.md")
+                .expect("expected study file id");
+        assert_eq!(md_item.id, expected_id);
+
+        let md_file = store.read(&md_item.id).await.expect("read md");
+        assert_eq!(md_file.content_type, "text/markdown; charset=utf-8");
+        assert_eq!(md_file.data, arch_md);
+
+        let svg_item = by_path("studies/PLN-001/diagram.svg");
+        assert_eq!(svg_item.kind, "image");
+        let svg_file = store.read(&svg_item.id).await.expect("read svg");
+        assert_eq!(svg_file.content_type, "image/svg+xml");
+
+        let htm_item = by_path("studies/AUD-042/summary.htm");
+        assert_eq!(htm_item.kind, "html");
+        assert!(htm_item.refs.contains(&"AUD-042".to_owned()));
+        assert!(htm_item.refs.contains(&"ERP-214".to_owned()));
+
+        let webp_item = by_path("studies/RES-007/chart.webp");
+        assert_eq!(webp_item.kind, "image");
+        assert!(webp_item.refs.contains(&"RES-007".to_owned()));
+
+        // Symlinks, hardlinks, and non-allowlisted extensions must be excluded.
+        assert!(!catalog.items.iter().any(|i| i.path.ends_with("link.md")));
+        assert!(!catalog.items.iter().any(|i| i.path.ends_with("hard.md")));
+        assert!(!catalog.items.iter().any(|i| i.path.ends_with("notes.txt")));
+
+        // Study refs appear in catalog.references without self-links.
+        let pln_links = catalog
+            .references
+            .get("PLN-001")
+            .expect("PLN-001 in catalog.references");
+        assert!(pln_links.contains(&"W1577".to_owned()), "{pln_links:?}");
+        assert!(pln_links.contains(&"#3033".to_owned()), "{pln_links:?}");
+        assert!(catalog.references.contains_key("AUD-042"));
+        assert!(catalog.references.contains_key("RES-007"));
+        for (key, neighbors) in &catalog.references {
+            assert!(
+                !neighbors.contains(key),
+                "self-link found for {key}: {neighbors:?}"
+            );
+        }
     }
 }

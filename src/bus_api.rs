@@ -47,6 +47,7 @@ struct Inner {
     reports_dir: Option<PathBuf>,
     on_artifact_write: Option<InvalidateHook>,
     on_train_write: Option<InvalidateHook>,
+    ledger_wakeup: Option<Arc<tokio::sync::Notify>>,
 }
 
 /// Who a bearer token speaks for.
@@ -74,6 +75,7 @@ impl BusState {
             reports_dir: None,
             on_artifact_write: None,
             on_train_write: None,
+            ledger_wakeup: None,
         }))
     }
 
@@ -88,6 +90,7 @@ impl BusState {
             reports_dir: self.0.reports_dir.clone(),
             on_artifact_write: Some(Arc::new(hook)),
             on_train_write: self.0.on_train_write.clone(),
+            ledger_wakeup: self.0.ledger_wakeup.clone(),
         }))
     }
 
@@ -103,6 +106,20 @@ impl BusState {
             reports_dir: self.0.reports_dir.clone(),
             on_artifact_write: self.0.on_artifact_write.clone(),
             on_train_write: Some(Arc::new(hook)),
+            ledger_wakeup: self.0.ledger_wakeup.clone(),
+        }))
+    }
+
+    /// Register a [`tokio::sync::Notify`] woken immediately after a successful
+    /// `POST /api/bus/ledger` insert so the background ledger relay pushes with sub-second latency.
+    pub(crate) fn with_ledger_wakeup(self, wakeup: Arc<tokio::sync::Notify>) -> Self {
+        Self(Arc::new(Inner {
+            db_path: self.0.db_path.clone(),
+            tokens: self.0.tokens.clone(),
+            reports_dir: self.0.reports_dir.clone(),
+            on_artifact_write: self.0.on_artifact_write.clone(),
+            on_train_write: self.0.on_train_write.clone(),
+            ledger_wakeup: Some(wakeup),
         }))
     }
 
@@ -115,6 +132,7 @@ impl BusState {
             reports_dir: Some(reports_dir),
             on_artifact_write: self.0.on_artifact_write.clone(),
             on_train_write: self.0.on_train_write.clone(),
+            ledger_wakeup: self.0.ledger_wakeup.clone(),
         }))
     }
 
@@ -148,6 +166,12 @@ impl BusState {
     fn notify_train_write(&self) {
         if let Some(hook) = &self.0.on_train_write {
             hook();
+        }
+    }
+
+    fn notify_ledger_write(&self) {
+        if let Some(wakeup) = &self.0.ledger_wakeup {
+            wakeup.notify_one();
         }
     }
 
@@ -272,7 +296,11 @@ async fn add(State(bus): State<BusState>, body: JsonBody<LedgerAddInput>) -> Res
     match body {
         Ok(Json(mut input)) => {
             input.source.get_or_insert_with(|| "http".to_owned());
-            respond(&ledger_bus::ledger_add(bus.db(), &input).await)
+            let reply = ledger_bus::ledger_add(bus.db(), &input).await;
+            if reply.succeeded() {
+                bus.notify_ledger_write();
+            }
+            respond(&reply)
         }
         Err(e) => invalid(&e.body_text()),
     }
@@ -527,11 +555,12 @@ mod tests {
         assert_eq!(state.reports_root(), Some(dir));
     }
 
-    #[test]
-    fn bus_state_invalidator_builders_preserve_fields_and_fire_hooks() {
+    #[tokio::test]
+    async fn bus_state_invalidator_builders_preserve_fields_and_fire_hooks() {
         let dir = PathBuf::from("/tmp/coord-bus-invalidators-test");
         let artifact_hits = Arc::new(AtomicUsize::new(0));
         let train_hits = Arc::new(AtomicUsize::new(0));
+        let ledger_wakeup = Arc::new(tokio::sync::Notify::new());
         let state = BusState::new("coord.sqlite".into(), vec!["a".repeat(32)], vec![])
             .with_artifact_invalidator({
                 let hits = Arc::clone(&artifact_hits);
@@ -545,11 +574,14 @@ mod tests {
                     hits.fetch_add(1, Ordering::AcqRel);
                 }
             })
+            .with_ledger_wakeup(Arc::clone(&ledger_wakeup))
             .with_reports_dir(dir.clone());
 
         assert_eq!(state.reports_root(), Some(dir));
         state.notify_artifact_write();
         state.notify_train_write();
+        state.notify_ledger_write();
+        ledger_wakeup.notified().await;
         assert_eq!(artifact_hits.load(Ordering::Acquire), 1);
         assert_eq!(train_hits.load(Ordering::Acquire), 1);
     }

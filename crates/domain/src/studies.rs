@@ -993,11 +993,16 @@ mod tests {
     #[test]
     fn validate_artifact_path_rejects_raw_worker_paths_and_traversal() {
         assert_eq!(
+            validate_artifact_path("studies/PLN-001/ARCHITECTURE.md").unwrap(),
+            "studies/PLN-001/ARCHITECTURE.md"
+        );
+        assert_eq!(
             validate_artifact_path("reports/studies/AUD-001/report.md").unwrap(),
             "reports/studies/AUD-001/report.md"
         );
         assert_eq!(validate_artifact_path("   ").unwrap(), "");
         for bad in [
+            "/home/pat/studies/PLN-001/ARCHITECTURE.md",
             "/home/pat/coord/reports/a.md",
             "/Users/boon/work/a.md",
             "/Volumes/pat-dev-disk/a.md",

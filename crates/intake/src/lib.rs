@@ -21,6 +21,7 @@ pub use execution::ci_journey;
 pub use execution::handoff_store;
 pub use execution::handoff_supervisor;
 pub use execution::ledger_bus;
+pub use execution::ledger_relay;
 pub use execution::mockup_sync;
 pub use execution::oq_rich;
 pub use execution::studies;
@@ -45,8 +46,11 @@ pub use execution::{
 };
 pub use execution::{
     AnswerDeliveryConfig, AnswerMessage, AnswerTransport, DEFAULT_ANSWER_RETRY_COOLDOWN_SECS,
-    OWNER_API_NOTICE_TOKEN, PaseoAnswerTransport, deliver_pending_answers,
-    deliver_pending_answers_with,
+    DigestTransport, LedgerRelayConfig, LedgerRelayOutcome, MAX_BATCH_BYTES, MAX_BATCH_LINES,
+    MIN_LEDGER_RELAY_SCHEMA_VERSION, OWNER_API_NOTICE_TOKEN, PaseoAnswerTransport,
+    PaseoDigestTransport, compute_backoff_secs, deliver_pending_answers,
+    deliver_pending_answers_with, deliver_pending_ledger, deliver_pending_ledger_with,
+    is_actionable_for_main, read_ledger_relay_status, relay_message_id,
 };
 pub use execution::{
     BudgetReadingInput, CommitInclusion, Coordinator, DEFAULT_PROJECT, FleetObserverConfig,
