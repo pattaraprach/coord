@@ -34,7 +34,7 @@ fi
 fallow dead-code --root mockup --no-cache --baseline mockup/.fallow-baselines/dead-code.json --fail-on-issues --quiet
 fallow dupes --root mockup --no-cache --baseline mockup/.fallow-baselines/dupes.json --threshold 3.0 --quiet
 fallow health --root mockup --no-cache --baseline mockup/.fallow-baselines/health.json --score --min-score 75 --quiet
-fallow audit --root mockup --gate all --no-cache --quiet
+fallow review --root mockup --gate all --brief --no-cache --quiet
 
 # Layer 3: PostHog Coherence call-graph chokepoints (guarded when installed)
 if [ "$run_coherence" -eq 1 ]; then
