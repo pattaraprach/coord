@@ -19,6 +19,9 @@ const OWNERS: &[(&str, &str)] = &[
     ("dispatch_actions", "execution"),
     ("coordinator_terms", "execution"),
     ("coordinator_notes", "execution"),
+    ("coordinator_checkpoint", "execution"),
+    ("coordinator_handoffs", "execution"),
+    ("coordinator_profiles", "execution"),
     ("tracker_view", "execution"),
     ("tracker_sync_state", "execution"),
     ("tracker_tasks", "execution"),
@@ -149,7 +152,10 @@ fn permitted_execution(file: &str, table: &str, stmt: &Statement) -> bool {
         {
             true
         }
-        Statement::Insert(_) => file == "execution/handoffs.rs",
+        Statement::Insert(_) => {
+            matches!(table, "coordinator_terms" | "coordinator_notes")
+                && file == "execution/handoffs.rs"
+        }
         Statement::Update(_) => table == "coordinator_terms" && file == "execution/handoffs.rs",
         _ => false,
     }
@@ -183,6 +189,9 @@ fn permitted_execution_crud(file: &str, table: &str) -> bool {
         "owner_summaries" => file == "execution/owner_summary.rs",
         "ci_budget_readings" | "ci_journey_entries" => file == "execution/ci_journey.rs",
         "studies" | "study_findings" => file == "execution/studies.rs",
+        "coordinator_checkpoint" | "coordinator_handoffs" | "coordinator_profiles" => {
+            file == "execution/handoff_store.rs"
+        }
         _ => false,
     }
 }
@@ -590,6 +599,45 @@ fn only_studies_writes_studies_tables() {
         ),
         ("work/items.rs", "SELECT * FROM studies"),
         ("requests/view.rs", "SELECT * FROM study_findings"),
+    ] {
+        assert!(
+            check_sql(file, sql).unwrap_err().contains("no authority"),
+            "expected ownership failure for {sql}"
+        );
+    }
+}
+
+#[test]
+fn only_handoff_store_writes_handoff_tables() {
+    for (file, sql) in [
+        (
+            "execution/handoffs.rs",
+            "INSERT INTO coordinator_checkpoint(project, focus_now) VALUES('p', 'x')",
+        ),
+        (
+            "execution/handoff_supervisor.rs",
+            "UPDATE coordinator_handoffs SET phase='active' WHERE id=1",
+        ),
+        (
+            "execution/handoff_supervisor.rs",
+            "UPDATE coordinator_profiles SET cooldown_until=100 WHERE id='claude-m'",
+        ),
+        (
+            "execution/handoff_supervisor.rs",
+            "UPDATE coordinator_terms SET retired=1 WHERE generation < 2",
+        ),
+        (
+            "execution/handoff_store.rs",
+            "UPDATE coordinator_terms SET activated=10 WHERE generation=2",
+        ),
+        (
+            "execution/boot_packet.rs",
+            "UPDATE coordinator_checkpoint SET focus_now='x' WHERE project='p'",
+        ),
+        ("execution/boot_packet.rs", "SELECT id, text FROM receipts"),
+        ("work/items.rs", "SELECT * FROM coordinator_checkpoint"),
+        ("work/items.rs", "SELECT * FROM coordinator_handoffs"),
+        ("requests/view.rs", "SELECT * FROM coordinator_profiles"),
     ] {
         assert!(
             check_sql(file, sql).unwrap_err().contains("no authority"),

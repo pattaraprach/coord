@@ -4,7 +4,8 @@ mod history;
 mod response;
 pub(crate) use capture::{CaptureDecision, capture_event};
 pub(crate) use history::{
-    get_receipt, identity_conflicts, list_receipts, list_source_states, source_receipt_ids,
+    OwnerMessagePreview, get_receipt, identity_conflicts, list_receipts, list_source_states,
+    recent_owner_messages, source_receipt_ids,
 };
 pub(crate) use response::capture_response_json;
 use serde::Deserialize;

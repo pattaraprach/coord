@@ -277,3 +277,104 @@ pub(super) async fn retire_all(db: &mut SqliteConnection) -> Result<(), AppError
         .await?;
     Ok(())
 }
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct TermInfo {
+    pub(super) generation: i64,
+    pub(super) session: String,
+    pub(super) nominated: i64,
+    pub(super) activated: Option<i64>,
+    pub(super) rotate_after: i64,
+    pub(super) expires_after: i64,
+    pub(super) retired: bool,
+}
+
+impl From<Term> for TermInfo {
+    fn from(term: Term) -> Self {
+        Self {
+            generation: term.generation,
+            session: term.session,
+            nominated: term.nominated,
+            activated: term.activated,
+            rotate_after: term.rotate_after,
+            expires_after: term.expires_after,
+            retired: term.retired,
+        }
+    }
+}
+
+pub(super) async fn load_active_and_candidate(
+    db: &mut SqliteConnection,
+) -> Result<(Option<TermInfo>, Option<TermInfo>), AppError> {
+    let terms = Terms::load(db).await?;
+    Ok((
+        terms.active.map(TermInfo::from),
+        terms.pending.map(TermInfo::from),
+    ))
+}
+
+pub(super) async fn authorize_on_conn(
+    db: &mut SqliteConnection,
+    binding: &Coordinator,
+    now: i64,
+) -> Result<Access, AppError> {
+    Terms::load(db).await?.authorize(binding, now)
+}
+
+pub(super) async fn nominate_candidate_on_conn(
+    db: &mut SqliteConnection,
+    session: &str,
+    expected_generation: i64,
+    now: i64,
+    rotate_after: i64,
+    expires_after: i64,
+) -> Result<i64, AppError> {
+    let terms = Terms::load(db).await?;
+    terms
+        .nominate(
+            db,
+            session,
+            expected_generation,
+            now,
+            rotate_after,
+            expires_after,
+        )
+        .await?;
+    expected_generation
+        .checked_add(1)
+        .ok_or_else(|| AppError::Invalid("generation overflow".into()))
+}
+
+pub(super) async fn activate_candidate_on_conn(
+    db: &mut SqliteConnection,
+    binding: &Coordinator,
+    now: i64,
+) -> Result<(), AppError> {
+    let terms = Terms::load(db).await?;
+    terms.activate(db, binding, now).await
+}
+
+pub(super) async fn retire_prior_on_conn(
+    db: &mut SqliteConnection,
+    active_generation: i64,
+) -> Result<u64, AppError> {
+    let res =
+        sqlx::query("UPDATE coordinator_terms SET retired=1 WHERE generation < ? AND retired=0")
+            .bind(active_generation)
+            .execute(&mut *db)
+            .await?;
+    Ok(res.rows_affected())
+}
+
+pub(super) async fn retire_candidate_on_conn(
+    db: &mut SqliteConnection,
+    generation: i64,
+) -> Result<u64, AppError> {
+    let res = sqlx::query(
+        "UPDATE coordinator_terms SET retired=1 WHERE generation = ? AND activated IS NULL AND retired=0",
+    )
+    .bind(generation)
+    .execute(&mut *db)
+    .await?;
+    Ok(res.rows_affected())
+}

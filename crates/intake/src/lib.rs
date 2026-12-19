@@ -14,13 +14,26 @@ mod error;
 mod evidence;
 mod execution;
 pub use coord_domain::StudyHtmlTheme;
+pub use execution::boot_packet;
 pub use execution::ci_journey;
+pub use execution::handoff_store;
+pub use execution::handoff_supervisor;
 pub use execution::ledger_bus;
 pub use execution::mockup_sync;
 pub use execution::oq_rich;
 pub use execution::studies;
 pub use execution::studies_html;
 pub use execution::worker_roster::{self, LEGACY_IMPORT_ENV, resolve_project};
+pub use execution::{
+    AcceptHandoffInput, AutoPolicyInput, BootBriefingSlot, BootHeader, BootOpenQuestion,
+    BootOwnerHold, BootOwnerMessage, BootPacket, BootPendingAnswer, BootTrainItem,
+    CheckpointPatchInput, CheckpointRecord, ContinuityView, CoordinatorRuntime,
+    EnqueueHandoffInput, HandoffRecord, HandoffSupervisor, ProfileRecord, ProfileView,
+    SpawnCoordinatorRequest, SpawnedCoordinator, StepOutcome, SupervisorConfig, UpsertProfileInput,
+    accept_handoff, boot_packet_reply, build_boot_packet, clear_profile_cooldown, enqueue_handoff,
+    get_checkpoint, list_profiles, read_continuity_view, set_auto_policy, set_checkpoint,
+    set_profile_cooldown, step_once, upsert_profile,
+};
 pub use execution::{
     AddFindingInput, CreateStudyInput, OpenOnlyFilter, OwnerDecisionInput, OwnerFindingActionInput,
     RenderedStudyDocument, SetFindingInput, StudyDocumentError, StudyLinksInput, StudyListFilter,
