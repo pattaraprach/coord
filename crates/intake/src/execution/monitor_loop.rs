@@ -34,6 +34,7 @@ use super::{
     ledger_bus, ledger_relay,
     legacy_import::{self, LegacySyncMode, LiveFleetAgents},
     mockup_sync::{MockupSyncConfig, sync_all_configured_mockups},
+    pr_owners_sync::{PrOwnersSyncConfig, sync_all_configured_pr_owners},
     pr_watch, tracker, workflow_cli, workflow_store,
 };
 
@@ -679,6 +680,8 @@ async fn run_watch_cycle_inner<C: GitHubClient>(
     let ci_health = effective_monitor_path
         .map(|path| evaluate_optional_ci_health(&config.db_path, path, now_secs));
 
+    let pr_owners_sync = sync_optional_pr_owners(&config.db_path).await;
+
     let dropped_work =
         evaluate_watch_dropped_work(&config.db_path, &repo, effective_monitor_path, now_secs).await;
 
@@ -737,13 +740,22 @@ async fn run_watch_cycle_inner<C: GitHubClient>(
         "digest_delivery": digest_delivery,
         "answer_delivery": answer_delivery,
         "staff_snapshot": staff_snapshot,
-        "mockup_sync": mockup_sync
+        "mockup_sync": mockup_sync,
+        "pr_owners_sync": pr_owners_sync
     }))
 }
 
 async fn sync_optional_mockups() -> Option<Value> {
     let config = MockupSyncConfig::from_env();
     sync_all_configured_mockups(&config).await
+}
+
+async fn sync_optional_pr_owners(db_path: &str) -> Option<Value> {
+    let config = PrOwnersSyncConfig::from_env();
+    if config.hosts.is_empty() {
+        return None;
+    }
+    Some(sync_all_configured_pr_owners(db_path, &config).await)
 }
 
 async fn deliver_watch_digest(config: &WatchConfig, now_secs: i64) -> Value {

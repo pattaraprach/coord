@@ -143,6 +143,7 @@ fn arg_subcommands() -> Vec<ClapCommand> {
         ledger_relay_subcommand(),
         pr_owner_subcommand(),
         pr_watch_subcommand(),
+        playbook_subcommand(),
         train_subcommand(),
         boot_packet_subcommand(),
         checkpoint_subcommand(),
@@ -566,6 +567,22 @@ fn pr_watch_subcommand() -> ClapCommand {
         )
 }
 
+fn playbook_subcommand() -> ClapCommand {
+    ClapCommand::new("playbook")
+        .about("Manage observed playbook runs")
+        .subcommand_required(true)
+        .subcommand(
+            ClapCommand::new("dismiss")
+                .about("Dismiss a stale failed playbook run so it no longer triggers alerts")
+                .arg(
+                    Arg::new("run-id")
+                        .value_name("RUN_ID")
+                        .required(true)
+                        .help("Playbook run identifier (for example run_f32520)"),
+                ),
+        )
+}
+
 fn train_state_subcommand(name: &'static str, about: &'static str) -> ClapCommand {
     ClapCommand::new(name)
         .about(about)
@@ -880,6 +897,7 @@ async fn dispatch_command(
         "ledger-relay" => run_ledger_relay(path, m).await?,
         "pr-owner" => run_pr_owner(path, m).await?,
         "pr-watch" => run_pr_watch(path, m).await?,
+        "playbook" => run_playbook(path, m).await?,
         "train" => run_train(path, m).await?,
         "checkpoint" => run_checkpoint(path, m).await?,
         "accept" => run_accept(path, m).await?,
@@ -1786,6 +1804,21 @@ async fn run_pr_watch(db_path: &str, m: &ArgMatches) -> io::Result<coord_intake:
         }
         other => Err(io::Error::other(format!(
             "unknown pr-watch subcommand: {other}"
+        ))),
+    }
+}
+
+async fn run_playbook(db_path: &str, m: &ArgMatches) -> io::Result<coord_intake::Reply> {
+    let (sub_name, sub_m) = m
+        .subcommand()
+        .ok_or_else(|| io::Error::other("missing playbook subcommand"))?;
+    match sub_name {
+        "dismiss" => {
+            let run_id = req_str(sub_m, "run-id")?;
+            Ok(coord_intake::dismiss_playbook_run(db_path, run_id, now()?).await)
+        }
+        other => Err(io::Error::other(format!(
+            "unknown playbook subcommand: {other}"
         ))),
     }
 }
