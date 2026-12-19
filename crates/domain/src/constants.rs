@@ -117,7 +117,8 @@ pub const STUDY_VISUAL_MAX_BLOCKS: usize = 12;
 /// Maximum JSON nesting depth allowed in a structured study visual payload.
 pub const STUDY_VISUAL_MAX_DEPTH: usize = 5;
 
-/// Maximum logical node count across top-level blocks and nested items/nodes/options/steps/phases/findings.
+/// Maximum logical node count across top-level blocks and their primary item collections
+/// (`items`, `nodes`, `options`, `steps`, `phases`, and `BeforeAfter`/`ScreenshotCompare` pairs).
 pub const STUDY_VISUAL_MAX_NODES: usize = 80;
 
 /// Maximum character count (Unicode scalar values) for a study title.

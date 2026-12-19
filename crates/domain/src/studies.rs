@@ -40,6 +40,16 @@ impl StudyKind {
     /// All supported study kinds in canonical display order.
     pub const ALL: &[Self] = &[Self::Audit, Self::Plan, Self::Research];
 
+    /// Exhaustive zero-based ordinal matching [`Self::ALL`] so adding a variant fails compilation
+    /// until `ALL` is updated.
+    pub(crate) const fn ordinal(self) -> usize {
+        match self {
+            Self::Audit => 0,
+            Self::Plan => 1,
+            Self::Research => 2,
+        }
+    }
+
     /// Canonical lowercase wire string (`"audit"`, `"plan"`, or `"research"`).
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -129,6 +139,20 @@ impl StudyDomain {
         Self::Product,
         Self::Ux,
     ];
+
+    /// Exhaustive zero-based ordinal matching [`Self::ALL`].
+    pub(crate) const fn ordinal(self) -> usize {
+        match self {
+            Self::Ci => 0,
+            Self::Architecture => 1,
+            Self::Tooling => 2,
+            Self::Database => 3,
+            Self::Security => 4,
+            Self::Performance => 5,
+            Self::Product => 6,
+            Self::Ux => 7,
+        }
+    }
 }
 
 impl fmt::Display for StudyDomain {
@@ -192,6 +216,20 @@ impl StudyStatus {
         Self::Superseded,
         Self::Archived,
     ];
+
+    /// Exhaustive zero-based ordinal matching [`Self::ALL`].
+    pub(crate) const fn ordinal(self) -> usize {
+        match self {
+            Self::Queued => 0,
+            Self::InProgress => 1,
+            Self::ReadyForReview => 2,
+            Self::Accepted => 3,
+            Self::InExecution => 4,
+            Self::Completed => 5,
+            Self::Superseded => 6,
+            Self::Archived => 7,
+        }
+    }
 
     /// Canonical lowercase wire string.
     pub const fn as_str(self) -> &'static str {
@@ -266,6 +304,17 @@ impl StudyFindingSeverity {
         Self::Info,
     ];
 
+    /// Exhaustive zero-based ordinal matching [`Self::ALL`].
+    pub(crate) const fn ordinal(self) -> usize {
+        match self {
+            Self::Critical => 0,
+            Self::High => 1,
+            Self::Medium => 2,
+            Self::Low => 3,
+            Self::Info => 4,
+        }
+    }
+
     /// Canonical lowercase wire string.
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -339,6 +388,17 @@ impl StudyFindingStatus {
         Self::Wontfix,
     ];
 
+    /// Exhaustive zero-based ordinal matching [`Self::ALL`].
+    pub(crate) const fn ordinal(self) -> usize {
+        match self {
+            Self::Open => 0,
+            Self::Accepted => 1,
+            Self::Tasked => 2,
+            Self::Fixed => 3,
+            Self::Wontfix => 4,
+        }
+    }
+
     /// Canonical lowercase wire string.
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -355,6 +415,73 @@ impl StudyFindingStatus {
         matches!(self, Self::Fixed | Self::Wontfix)
     }
 }
+
+const _: () = {
+    let mut i = 0;
+    while i < StudyKind::ALL.len() {
+        assert!(
+            StudyKind::ALL[i].ordinal() == i,
+            "StudyKind::ALL must stay in exact ordinal order"
+        );
+        i += 1;
+    }
+    assert!(
+        StudyKind::ALL.len() == StudyKind::Research.ordinal() + 1,
+        "StudyKind::ALL length must match variant count"
+    );
+
+    let mut i = 0;
+    while i < StudyDomain::ALL.len() {
+        assert!(
+            StudyDomain::ALL[i].ordinal() == i,
+            "StudyDomain::ALL must stay in exact ordinal order"
+        );
+        i += 1;
+    }
+    assert!(
+        StudyDomain::ALL.len() == StudyDomain::Ux.ordinal() + 1,
+        "StudyDomain::ALL length must match variant count"
+    );
+
+    let mut i = 0;
+    while i < StudyStatus::ALL.len() {
+        assert!(
+            StudyStatus::ALL[i].ordinal() == i,
+            "StudyStatus::ALL must stay in exact ordinal order"
+        );
+        i += 1;
+    }
+    assert!(
+        StudyStatus::ALL.len() == StudyStatus::Archived.ordinal() + 1,
+        "StudyStatus::ALL length must match variant count"
+    );
+
+    let mut i = 0;
+    while i < StudyFindingSeverity::ALL.len() {
+        assert!(
+            StudyFindingSeverity::ALL[i].ordinal() == i,
+            "StudyFindingSeverity::ALL must stay in exact ordinal order"
+        );
+        i += 1;
+    }
+    assert!(
+        StudyFindingSeverity::ALL.len() == StudyFindingSeverity::Info.ordinal() + 1,
+        "StudyFindingSeverity::ALL length must match variant count"
+    );
+
+    let mut i = 0;
+    while i < StudyFindingStatus::ALL.len() {
+        assert!(
+            StudyFindingStatus::ALL[i].ordinal() == i,
+            "StudyFindingStatus::ALL must stay in exact ordinal order"
+        );
+        i += 1;
+    }
+    assert!(
+        StudyFindingStatus::ALL.len() == StudyFindingStatus::Wontfix.ordinal() + 1,
+        "StudyFindingStatus::ALL length must match variant count"
+    );
+};
 
 impl fmt::Display for StudyFindingStatus {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -706,7 +833,7 @@ fn check_open_narrative_value(value: &Value, block_index: usize) -> Result<(), S
 }
 
 /// Count logical visual nodes across all top-level blocks and their primary item collections.
-pub fn count_study_logical_nodes(blocks: &[Value]) -> usize {
+pub(crate) fn count_study_logical_nodes(blocks: &[Value]) -> usize {
     count_logical_nodes(blocks)
 }
 
@@ -747,6 +874,26 @@ mod tests {
         assert!(StudyFindingStatus::Fixed.is_resolved());
         assert!(StudyFindingStatus::Wontfix.is_resolved());
         assert!(!StudyFindingStatus::Tasked.is_resolved());
+    }
+
+    #[test]
+    fn study_enum_all_slices_match_exhaustive_ordinals() {
+        fn assert_exhaustive<T: Copy>(all: &[T], ordinal: fn(T) -> usize) {
+            assert!(!all.is_empty());
+            let mut max_ord = 0;
+            for (idx, &variant) in all.iter().enumerate() {
+                let ord = ordinal(variant);
+                assert_eq!(ord, idx, "ALL[{idx}] ordinal mismatch ({ord})");
+                max_ord = max_ord.max(ord);
+            }
+            assert_eq!(all.len(), max_ord + 1);
+        }
+
+        assert_exhaustive(StudyKind::ALL, StudyKind::ordinal);
+        assert_exhaustive(StudyDomain::ALL, StudyDomain::ordinal);
+        assert_exhaustive(StudyStatus::ALL, StudyStatus::ordinal);
+        assert_exhaustive(StudyFindingSeverity::ALL, StudyFindingSeverity::ordinal);
+        assert_exhaustive(StudyFindingStatus::ALL, StudyFindingStatus::ordinal);
     }
 
     #[test]

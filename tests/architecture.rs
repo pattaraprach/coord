@@ -116,17 +116,58 @@ const FORBIDDEN_DOMAIN_PREFIXES: &[&str] = &[
     "std::path::Path::exists",
     "std::path::Path::metadata",
     "std::path::Path::read_dir",
+    "std::path::Path::is_file",
+    "std::path::Path::is_dir",
+    "std::path::Path::try_exists",
+    "std::path::Path::canonicalize",
+    "std::path::Path::symlink_metadata",
+    "std::path::Path::read_link",
+    "plist::from_file",
+    "plist::Value::from_file",
     "jiff::Timestamp::now",
+    "jiff::Zoned::now",
     "Timestamp::now",
+    "Zoned::now",
     "SystemTime::now",
     "Instant::now",
 ];
 
-const FORBIDDEN_DOMAIN_MACROS: &[&str] = &["println", "eprintln", "dbg"];
-const FORBIDDEN_DOMAIN_METHODS: &[&str] = &["exists", "metadata", "read_dir"];
+const FORBIDDEN_DOMAIN_GLOB_NAMESPACES: &[&str] = &[
+    "std::fs",
+    "std::io",
+    "std::env",
+    "std::process",
+    "std::net",
+    "std::time",
+    "plist",
+    "jiff",
+];
+
+const FORBIDDEN_DOMAIN_MACROS: &[&str] = &["println", "eprintln", "print", "eprint", "dbg"];
+const FORBIDDEN_DOMAIN_METHODS: &[&str] = &[
+    "exists",
+    "metadata",
+    "read_dir",
+    "is_file",
+    "is_dir",
+    "try_exists",
+    "canonicalize",
+    "symlink_metadata",
+    "read_link",
+];
 
 fn path_matches_forbidden(path: &str) -> Option<&'static str> {
     let trimmed = path.trim_start_matches("::");
+    if trimmed.starts_with("plist::to_file_") || trimmed.starts_with("plist::Value::to_file_") {
+        return Some("plist::to_file_*");
+    }
+    if let Some(ns) = trimmed.strip_suffix("::*")
+        && FORBIDDEN_DOMAIN_GLOB_NAMESPACES
+            .iter()
+            .any(|&banned| ns == banned || ns.starts_with(&format!("{banned}::")))
+    {
+        return Some("glob import of forbidden namespace");
+    }
     FORBIDDEN_DOMAIN_PREFIXES
         .iter()
         .copied()
@@ -386,6 +427,30 @@ fn domain_purity_scanner_catches_grouped_aliased_imports_and_ignores_docs_and_li
         (
             "eprintln and dbg macros",
             "fn f(x: i32) { eprintln!(\"{x}\"); let _ = dbg!(x); }",
+        ),
+        (
+            "print and eprint macros",
+            "fn f() { print!(\"a\"); eprint!(\"b\"); }",
+        ),
+        (
+            "path filesystem methods",
+            "fn f(p: &std::path::Path) -> bool { p.is_file() || p.is_dir() || p.try_exists().unwrap_or(false) || p.canonicalize().is_ok() || p.symlink_metadata().is_ok() || p.read_link().is_ok() }",
+        ),
+        (
+            "plist file I/O",
+            "fn f() { let _ = plist::from_file::<_, ()>(\"a\"); let _ = plist::Value::from_file(\"b\"); let _ = plist::to_file_xml(\"c\", &()); }",
+        ),
+        (
+            "jiff Zoned::now wall clock",
+            "fn f() { let _ = jiff::Zoned::now(); }",
+        ),
+        (
+            "glob import of std::io",
+            "use std::io::*;\nfn f() { let _ = stdin(); }",
+        ),
+        (
+            "glob import of std::time",
+            "use std::time::*;\nfn f() { let _ = SystemTime::UNIX_EPOCH; }",
         ),
         (
             "prod after cfg(test) struct field",

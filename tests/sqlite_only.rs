@@ -212,33 +212,34 @@ fn write_fake_gh(dir: &Path) -> std::path::PathBuf {
     bin_dir
 }
 
-fn count_table_rows(db_path: &Path, table: &str) -> i64 {
+async fn count_table_rows_async(db_path: &Path, table: &str) -> i64 {
     let options = SqliteConnectOptions::new()
         .filename(db_path)
         .read_only(true);
+    let mut conn = SqliteConnection::connect_with(&options)
+        .await
+        .expect("open coord.sqlite");
+    let exists: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?")
+            .bind(table)
+            .fetch_one(&mut conn)
+            .await
+            .expect("check table exists");
+    if exists == 0 {
+        return 0;
+    }
+    let sql = format!("SELECT COUNT(*) FROM {table}");
+    sqlx::query_scalar(&sql)
+        .fetch_one(&mut conn)
+        .await
+        .expect("count rows")
+}
+
+fn count_table_rows(db_path: &Path, table: &str) -> i64 {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .build()
         .expect("runtime");
-    runtime.block_on(async {
-        let mut conn = SqliteConnection::connect_with(&options)
-            .await
-            .expect("open coord.sqlite");
-        let exists: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?",
-        )
-        .bind(table)
-        .fetch_one(&mut conn)
-        .await
-        .expect("check table exists");
-        if exists == 0 {
-            return 0;
-        }
-        let sql = format!("SELECT COUNT(*) FROM {table}");
-        sqlx::query_scalar(&sql)
-            .fetch_one(&mut conn)
-            .await
-            .expect("count rows")
-    })
+    runtime.block_on(count_table_rows_async(db_path, table))
 }
 
 fn run_watch_cycle_counts(flag: Flag) -> (i64, i64, Value) {
@@ -309,9 +310,96 @@ fn sqlite_only_watch_cycle_never_imports_waiting_tsv_or_pr_owners() {
         only_owners, 0,
         "COORD_SQLITE_ONLY=1 must persist zero TSV-derived pr_owners during watch --once (reply={only_reply})"
     );
+    assert_eq!(
+        only_reply["last_cycle"]["ledger_import"]["skipped"], "COORD_SQLITE_ONLY=1",
+        "COORD_SQLITE_ONLY=1 must surface an explicit skipped notice for watch ledger_import (reply={only_reply})"
+    );
+}
+
+const LIB_WATCH_PROBE_ENV: &str = "COORD_TEST_LIB_WATCH_PROBE";
+
+struct EmptyGitHub;
+
+impl coord_intake::GitHubClient for EmptyGitHub {
+    fn list_open_prs(
+        &self,
+        _repo: &str,
+        _limit: usize,
+    ) -> Result<Vec<coord_domain::FetchedOpenPr>, String> {
+        Ok(Vec::new())
+    }
+
+    fn view_pr(&self, _repo: &str, _number: i64) -> Result<coord_domain::FetchedClosedPr, String> {
+        Err("unexpected view_pr".to_owned())
+    }
+
+    fn compare_commit_included(
+        &self,
+        _repo: &str,
+        _merged_sha: &str,
+        _deploy_sha: &str,
+    ) -> Result<coord_intake::CommitInclusion, String> {
+        Ok(coord_intake::CommitInclusion::NotIncluded)
+    }
+}
+
+#[tokio::test]
+async fn sqlite_only_run_watch_cycle_with_client_gates_tsv_at_import_point() {
+    if std::env::var(LIB_WATCH_PROBE_ENV).is_ok() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db_path = dir.path().join("coord.sqlite");
+        let db = db_path.to_str().expect("utf8 db path").to_owned();
+        let now = 1_797_600_000_i64;
+        let (_pr_owners_tsv, waiting_tsv, monitor_path) =
+            write_tsv_overlay_fixtures(dir.path(), now);
+        let mut config = coord_intake::WatchConfig::new(
+            db,
+            "acme/demo".to_owned(),
+            coord_intake::WatchMode::Once,
+        );
+        config.monitor_json_path = Some(monitor_path.to_str().expect("utf8 monitor").to_owned());
+        config.waiting_tsv_path = Some(waiting_tsv.to_str().expect("utf8 waiting").to_owned());
+
+        let report = coord_intake::run_watch_cycle_with_client(&config, 1, now, &EmptyGitHub)
+            .await
+            .expect("watch cycle succeeds under COORD_SQLITE_ONLY=1");
+        assert_eq!(
+            report["ledger_import"]["skipped"], "COORD_SQLITE_ONLY=1",
+            "library-level run_watch_cycle_with_client must gate waiting.tsv at import_optional_ledgers: {report}"
+        );
+        assert!(
+            report["ledger_checks"].is_null(),
+            "skipped TSV import with empty SQLite ledger_entries must not synthesize ledger_checks: {report}"
+        );
+        assert_eq!(
+            count_table_rows_async(&db_path, "ledger_entries").await,
+            0,
+            "zero TSV rows may be persisted under COORD_SQLITE_ONLY=1"
+        );
+        assert_eq!(
+            count_table_rows_async(&db_path, "pr_owners").await,
+            0,
+            "zero TSV-derived pr_owners may be persisted under COORD_SQLITE_ONLY=1"
+        );
+        return;
+    }
+
+    let exe = std::env::current_exe().expect("current test exe");
+    let output = Command::new(&exe)
+        .args([
+            "--exact",
+            "sqlite_only_run_watch_cycle_with_client_gates_tsv_at_import_point",
+            "--nocapture",
+        ])
+        .env(LIB_WATCH_PROBE_ENV, "1")
+        .env("COORD_SQLITE_ONLY", "1")
+        .output()
+        .expect("spawn library watch probe");
     assert!(
-        only_reply["ledger_import"].is_null(),
-        "COORD_SQLITE_ONLY=1 must skip watch ledger_import entirely (reply={only_reply})"
+        output.status.success(),
+        "library watch probe failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
     );
 }
 

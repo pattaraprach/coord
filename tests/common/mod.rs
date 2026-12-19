@@ -230,7 +230,83 @@ fn skip_item_construct(bytes: &[u8], mut i: usize) -> usize {
     panic!("unterminated #[cfg(test)] item reached EOF");
 }
 
-fn skip_member_or_stmt(bytes: &[u8], mut i: usize) -> usize {
+#[derive(Clone, Copy)]
+enum MemberKind {
+    LetStmt,
+    FieldType,
+    OtherMemberOrArm,
+}
+
+fn classify_member_kind(bytes: &[u8], i: usize) -> MemberKind {
+    let start = skip_ws_and_comments(bytes, i);
+    let Some((first_word, after_first)) = read_ident(bytes, start) else {
+        return MemberKind::OtherMemberOrArm;
+    };
+    if first_word == "let" {
+        return MemberKind::LetStmt;
+    }
+    let mut cursor = start;
+    let mut saw_pub = false;
+    if first_word == "pub" {
+        saw_pub = true;
+        let after_pub = skip_ws_and_comments(bytes, after_first);
+        cursor = if bytes.get(after_pub) == Some(&b'(')
+            && let Some(end) = skip_balanced_delim(bytes, after_pub, b'(', b')')
+        {
+            skip_ws_and_comments(bytes, end)
+        } else {
+            after_pub
+        };
+    }
+    if let Some((_, after_name)) = read_ident(bytes, cursor) {
+        let after_ws = skip_ws_and_comments(bytes, after_name);
+        if bytes.get(after_ws) == Some(&b':') && bytes.get(after_ws + 1) != Some(&b':') {
+            return MemberKind::FieldType;
+        }
+    }
+    if saw_pub {
+        MemberKind::FieldType
+    } else {
+        MemberKind::OtherMemberOrArm
+    }
+}
+
+fn skip_member_or_stmt(bytes: &[u8], i: usize) -> usize {
+    match classify_member_kind(bytes, i) {
+        MemberKind::LetStmt => skip_let_stmt(bytes, i),
+        MemberKind::FieldType => skip_field_type(bytes, i),
+        MemberKind::OtherMemberOrArm => skip_other_member_or_arm(bytes, i),
+    }
+}
+
+fn skip_let_stmt(bytes: &[u8], mut i: usize) -> usize {
+    let mut paren_depth: usize = 0;
+    let mut bracket_depth: usize = 0;
+    let mut brace_depth: usize = 0;
+    while i < bytes.len() {
+        if let Some(next) = skip_non_code_token(bytes, i) {
+            i = next;
+            continue;
+        }
+        match bytes[i] {
+            b'(' => paren_depth += 1,
+            b')' if paren_depth > 0 => paren_depth -= 1,
+            b'[' => bracket_depth += 1,
+            b']' if bracket_depth > 0 => bracket_depth -= 1,
+            b'{' => brace_depth += 1,
+            b'}' if brace_depth > 0 => brace_depth -= 1,
+            b';' if paren_depth == 0 && bracket_depth == 0 && brace_depth == 0 => return i + 1,
+            b'}' | b')' | b']' if paren_depth == 0 && bracket_depth == 0 && brace_depth == 0 => {
+                panic!("unexpected closing delimiter while stripping #[cfg(test)] let statement");
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    panic!("unterminated #[cfg(test)] let statement reached EOF");
+}
+
+fn skip_field_type(bytes: &[u8], mut i: usize) -> usize {
     let mut paren_depth: usize = 0;
     let mut bracket_depth: usize = 0;
     let mut angle_depth: usize = 0;
@@ -255,10 +331,36 @@ fn skip_member_or_stmt(bytes: &[u8], mut i: usize) -> usize {
             b',' | b';' if paren_depth == 0 && bracket_depth == 0 && angle_depth == 0 => {
                 return i + 1;
             }
-            b'}' | b')' | b']' if paren_depth == 0 && bracket_depth == 0 && angle_depth == 0 => {
+            b'}' | b')' | b']' if paren_depth == 0 && bracket_depth == 0 => {
+                assert!(
+                    angle_depth == 0,
+                    "unbalanced `<` before closing delimiter while stripping #[cfg(test)] field"
+                );
                 return i;
             }
-            b'{' if paren_depth == 0 && bracket_depth == 0 && angle_depth == 0 => {
+            _ => {}
+        }
+        i += 1;
+    }
+    panic!("unterminated #[cfg(test)] field reached EOF");
+}
+
+fn skip_other_member_or_arm(bytes: &[u8], mut i: usize) -> usize {
+    let mut paren_depth: usize = 0;
+    let mut bracket_depth: usize = 0;
+    while i < bytes.len() {
+        if let Some(next) = skip_non_code_token(bytes, i) {
+            i = next;
+            continue;
+        }
+        match bytes[i] {
+            b'(' => paren_depth += 1,
+            b')' if paren_depth > 0 => paren_depth -= 1,
+            b'[' => bracket_depth += 1,
+            b']' if bracket_depth > 0 => bracket_depth -= 1,
+            b',' | b';' if paren_depth == 0 && bracket_depth == 0 => return i + 1,
+            b'}' | b')' | b']' if paren_depth == 0 && bracket_depth == 0 => return i,
+            b'{' if paren_depth == 0 && bracket_depth == 0 => {
                 let end = skip_balanced_delim(bytes, i, b'{', b'}')
                     .expect("unbalanced `{` in #[cfg(test)] member");
                 let after_ws = skip_ws_and_comments(bytes, end);
@@ -271,7 +373,7 @@ fn skip_member_or_stmt(bytes: &[u8], mut i: usize) -> usize {
         }
         i += 1;
     }
-    panic!("unterminated #[cfg(test)] member or statement reached EOF");
+    panic!("unterminated #[cfg(test)] member or arm reached EOF");
 }
 
 fn skip_ws_and_comments(bytes: &[u8], mut i: usize) -> usize {

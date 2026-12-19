@@ -653,6 +653,25 @@ fn prod_only_fn() {}
 
 #[cfg(any(test, feature = "extra"))]
 fn dual_fn() {}
+
+fn comparison_let_counterexample(a: u8, b: u8) -> bool {
+    #[cfg(test)]
+    let small = a < b;
+    let _ = std::fs::read("from_let_counterexample");
+    a > b
+}
+
+fn guarded_match_arm_counterexample(x: u8, a: u8, b: u8) -> u8 {
+    match x {
+        #[cfg(test)]
+        0 if a < b => 1,
+        _ if a > b => {
+            let _ = std::fs::read("from_match_arm_counterexample");
+            2
+        }
+        _ => 3,
+    }
+}
 "#;
 
     let stripped = strip_rust_cfg_test(synthetic);
@@ -669,6 +688,8 @@ fn dual_fn() {}
         "SELECT 4",
         "fn prod_only_fn()",
         "fn dual_fn()",
+        "std::fs::read(\"from_let_counterexample\")",
+        "std::fs::read(\"from_match_arm_counterexample\")",
     ] {
         assert!(
             stripped.contains(must_keep),
@@ -682,6 +703,8 @@ fn dual_fn() {}
         "TestStruct",
         "unix_test_helper",
         "SELECT 99",
+        "let small = a < b;",
+        "0 if a < b => 1,",
     ] {
         assert!(
             !stripped.contains(must_strip),

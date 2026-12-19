@@ -10,8 +10,8 @@ use std::{
     path::Path,
 };
 use syn::{
-    BinOp, Expr, ExprAssign, ExprCall, ExprClosure, ExprMacro, ExprMethodCall, Lit, Pat, Token,
-    Type,
+    BinOp, Expr, ExprAssign, ExprCall, ExprClosure, ExprMacro, ExprMethodCall, ExprPath, Lit, Pat,
+    Path as SynPath, Token, Type,
     parse::{Parse, ParseStream},
     punctuated::Punctuated,
     visit::{self, Visit},
@@ -673,14 +673,6 @@ impl<'a> Queries<'a> {
                     buf.sql.push_str(" ? ");
                     buf.dirty = true;
                 }
-                "separated" => {
-                    if let Some(sep) =
-                        self.verify_static_arg(m.args.first(), "QueryBuilder::separated")
-                    {
-                        buf.sql.push_str(&sep);
-                        buf.dirty = true;
-                    }
-                }
                 "build" | "build_query_as" | "build_query_scalar" | "sql" => {
                     if !buf.sql.is_empty() {
                         let sql = buf.sql.clone();
@@ -833,6 +825,35 @@ impl<'ast> Visit<'ast> for Queries<'_> {
             }
         }
         visit::visit_expr_assign(self, assign);
+    }
+
+    fn visit_path(&mut self, path: &'ast SynPath) {
+        if path.segments.iter().any(|s| s.ident == "QueryBuilder") {
+            let rendered = path
+                .segments
+                .iter()
+                .map(|s| s.ident.to_string())
+                .collect::<Vec<_>>()
+                .join("::");
+            self.violations.push(format!(
+                "{} uses unsupported QueryBuilder path `{rendered}`",
+                self.file
+            ));
+        }
+        visit::visit_path(self, path);
+    }
+
+    fn visit_expr_path(&mut self, expr_path: &'ast ExprPath) {
+        if let Some(ident) = expr_path.path.get_ident() {
+            let name = ident.to_string();
+            if self.find_qb_scope(&name).is_some() {
+                self.violations.push(format!(
+                    "{} escapes tracked QueryBuilder `{name}` outside a direct method chain",
+                    self.file
+                ));
+            }
+        }
+        visit::visit_expr_path(self, expr_path);
     }
 
     fn visit_expr_call(&mut self, call: &'ast ExprCall) {
@@ -1522,6 +1543,46 @@ fn scanner_catches_query_builder_chains_shadowing_reuse_and_dynamic_tails() {
                 qb.push_values([1], |mut b, v| { b.push_bind(v); });
             }"#,
             "unsupported QueryBuilder method",
+        ),
+        (
+            "QueryBuilder::separated handle fails closed",
+            r#"fn f() {
+                let mut qb = sqlx::QueryBuilder::new("SELECT * ");
+                let mut s = qb.separated(", ");
+                s.push("x FROM pr_watches");
+            }"#,
+            "unsupported QueryBuilder method `separated`",
+        ),
+        (
+            "QueryBuilder alias move fails closed",
+            r#"fn f() {
+                let mut qb = sqlx::QueryBuilder::new("SELECT * ");
+                let mut q2 = qb;
+                q2.push("FROM pr_watches");
+            }"#,
+            "escapes tracked QueryBuilder `qb`",
+        ),
+        (
+            "parenthesized mutable borrow of QueryBuilder fails closed",
+            r#"fn f() {
+                let mut qb = sqlx::QueryBuilder::new("SELECT * ");
+                (&mut qb).push("FROM pr_watches");
+            }"#,
+            "escapes tracked QueryBuilder `qb`",
+        ),
+        (
+            "function taking &mut QueryBuilder fails closed",
+            r#"fn add(q: &mut sqlx::QueryBuilder<sqlx::Sqlite>) {
+                q.push("FROM pr_watches");
+            }"#,
+            "unsupported QueryBuilder path",
+        ),
+        (
+            "QueryBuilder::with_arguments fails closed",
+            r#"fn f() {
+                let _ = sqlx::QueryBuilder::with_arguments("SELECT * FROM pr_watches", args);
+            }"#,
+            "unsupported QueryBuilder path",
         ),
     ];
 

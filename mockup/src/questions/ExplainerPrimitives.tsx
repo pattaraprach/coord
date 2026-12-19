@@ -6,7 +6,7 @@ import { DetailDialog } from "@/components/DetailDialog";
 import { Cover, Preview } from "@/components/FeatureFiles";
 import { authHeaders } from "@/components/Owner";
 import type { Item } from "@/lib/inventory";
-import { isManualChoice, type Catalog } from "./state";
+import { isManualChoice, MANUAL_CHOICE_KEY, type Catalog } from "./state";
 import {
   FILE_ID_RE,
   layoutFlowDiagram,
@@ -447,7 +447,7 @@ export function OptionMatrixView({ props }: { props: OptionMatrixProps }) {
   const isSelectableChoice = (choiceKey?: string) =>
     Boolean(
       choiceKey &&
-        (!validChoiceKeys.size || choiceKey === "manual" || validChoiceKeys.has(choiceKey)),
+        (!validChoiceKeys.size || choiceKey === MANUAL_CHOICE_KEY || validChoiceKeys.has(choiceKey)),
     );
   const hasInteractiveChoices = props.options.some((opt) => isSelectableChoice(opt.choiceKey));
 
@@ -470,7 +470,7 @@ export function OptionMatrixView({ props }: { props: OptionMatrixProps }) {
           const isSelected = Boolean(
             canSelect &&
               opt.choiceKey &&
-              (opt.choiceKey === "manual"
+              (opt.choiceKey === MANUAL_CHOICE_KEY
                 ? isManualChoice(selectedKey)
                 : !isManualChoice(selectedKey) && selectedKey === opt.choiceKey),
           );

@@ -1,6 +1,7 @@
 import { createContext, useContext, useEffect, useRef, useState } from "react";
 import { api, authHeaders } from "@/components/Owner";
 import type { Navigate } from "@/components/Briefing";
+import { MANUAL_CHOICE_KEY, isManualChoiceKey } from "@/lib/domain-constants";
 import type { Item } from "@/lib/inventory";
 
 export type Card = { key: string; benefit: string; cost: string };
@@ -52,8 +53,8 @@ export type Draft = {
   target: string;
 };
 export type Catalog = { items: Item[]; references: Record<string, string[]> };
-export const MANUAL_CHOICE_KEY = "manual";
-export const isManualChoice = (key: string) => key === MANUAL_CHOICE_KEY || key === "custom";
+export { MANUAL_CHOICE_KEY };
+export const isManualChoice = isManualChoiceKey;
 export const options = (q: Question): [string, string][] =>
   q.kind === "look"
     ? [

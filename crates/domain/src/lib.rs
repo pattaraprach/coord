@@ -129,7 +129,7 @@ pub use staff_status::{
 };
 pub use studies::{
     StudyDomain, StudyFindingSeverity, StudyFindingStatus, StudyHtmlTheme, StudyKind, StudyStatus,
-    count_study_logical_nodes, validate_artifact_path, validate_finding_texts, validate_study_id,
+    validate_artifact_path, validate_finding_texts, validate_study_id,
     validate_study_recommendation, validate_study_summary, validate_study_title,
     validate_study_visual,
 };

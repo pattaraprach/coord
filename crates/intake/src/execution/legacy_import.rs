@@ -107,8 +107,7 @@ impl LegacySyncMode {
 }
 
 /// Whether `COORD_SQLITE_ONLY=1` is set for this process.
-#[must_use]
-pub fn sqlite_only_mode() -> bool {
+pub(super) fn sqlite_only_mode() -> bool {
     std::env::var_os(SQLITE_ONLY_ENV).is_some_and(|value| value == "1")
 }
 
