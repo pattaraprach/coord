@@ -1,6 +1,14 @@
 import type { Suggestion, FollowUp, Tracking } from "@/components/Suggestions";
 import type { Request } from "@/components/Owner";
 import type { Briefings } from "@/components/Briefing";
+import type {
+  HandoffTrigger,
+  ProfileStatus,
+  ProfileView,
+  RotateRequest,
+} from "../generated/api/coord-api.ts";
+
+export type { RotateRequest };
 export type Feed = {
   source: string;
   signal: string;
@@ -59,13 +67,9 @@ export type Submission = {
   sha256: string;
   text: string;
 };
-export type CoordinatorProfile = {
-  id: string;
-  label: string;
-  priority: number;
-  status: "active" | "ready" | "cooldown" | "disabled";
-  cooldownUntil: number;
-  lastError: string;
+export type CoordinatorProfile = Omit<ProfileView, "provider"> & {
+  provider?: string;
+  status: ProfileStatus;
 };
 
 export type Continuity = {
@@ -81,31 +85,11 @@ export type Continuity = {
   hygieneIntervalSecs?: number;
   activeProfile?: string | null;
   targetProfile?: string | null;
-  trigger?: "owner" | "quota_limit" | "error" | "age_hygiene" | string;
+  trigger?: HandoffTrigger | string;
   attempt?: number;
   updatedAt?: number;
   profiles?: CoordinatorProfile[];
 };
-
-export type RotateRequest =
-  | {
-      action: "rotate";
-      generation: number;
-      policy?: string;
-      profile?: string;
-      force?: boolean;
-    }
-  | {
-      action: "set_auto";
-      generation: number;
-      policy?: string;
-      automatic: boolean;
-      hygieneIntervalSecs?: number;
-    }
-  | {
-      action: "clear_cooldown";
-      profile: string;
-    };
 
 export type Workspace = { current: string; projects: { id: string; name: string }[] };
 export type Snapshot = {

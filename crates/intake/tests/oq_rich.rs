@@ -1137,10 +1137,20 @@ fn parse_ts_const_expr(ts: &str, name: &str) -> String {
         .lines()
         .map(str::trim)
         .find(|line| line.starts_with(&prefix))
-        .unwrap_or_else(|| panic!("missing `{prefix}` in mockup/src/questions/explainer.ts"));
+        .unwrap_or_else(|| {
+            panic!("missing `{prefix}` in mockup/src/generated/domain-constants.ts")
+        });
     line.strip_prefix(&prefix)
         .expect("matched prefix")
         .trim_end_matches(';')
+        .trim()
+        .strip_suffix("as const")
+        .unwrap_or_else(|| {
+            line.strip_prefix(&prefix)
+                .expect("matched prefix")
+                .trim_end_matches(';')
+                .trim()
+        })
         .trim()
         .to_owned()
 }
@@ -1184,41 +1194,48 @@ fn parse_ts_block_schema_keys(ts: &str) -> Vec<String> {
 
 #[test]
 fn explainer_constants_match_typescript_frontend_schema() {
+    let constants_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../mockup/src/generated/domain-constants.ts");
+    let constants_ts = std::fs::read_to_string(&constants_path)
+        .unwrap_or_else(|err| panic!("failed to read {}: {err}", constants_path.display()));
     let ts_path =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../mockup/src/questions/explainer.ts");
     let ts = std::fs::read_to_string(&ts_path)
         .unwrap_or_else(|err| panic!("failed to read {}: {err}", ts_path.display()));
+    assert!(
+        ts.contains("../generated/domain-constants"),
+        "mockup/src/questions/explainer.ts must import explainer constants from ../generated/domain-constants"
+    );
 
-    let ts_schema = parse_ts_const_expr(&ts, "EXPLAINER_SCHEMA_VERSION");
-    let ts_schema_unquoted = ts_schema
-        .strip_suffix("as const")
-        .unwrap_or(&ts_schema)
-        .trim()
-        .trim_matches('"');
+    let ts_schema = parse_ts_const_expr(&constants_ts, "EXPLAINER_SCHEMA_VERSION");
+    let ts_schema_unquoted = ts_schema.trim_matches('"');
     assert_eq!(
         ts_schema_unquoted, EXPLAINER_SCHEMA_VERSION,
-        "EXPLAINER_SCHEMA_VERSION drifted from mockup/src/questions/explainer.ts"
+        "EXPLAINER_SCHEMA_VERSION drifted from mockup/src/generated/domain-constants.ts"
     );
 
     assert_eq!(
-        eval_ts_usize_expr(&parse_ts_const_expr(&ts, "MAX_EXPLAINER_BYTES")),
+        eval_ts_usize_expr(&parse_ts_const_expr(&constants_ts, "MAX_EXPLAINER_BYTES")),
         EXPLAINER_MAX_BYTES,
-        "EXPLAINER_MAX_BYTES drifted from mockup/src/questions/explainer.ts"
+        "EXPLAINER_MAX_BYTES drifted from mockup/src/generated/domain-constants.ts"
     );
     assert_eq!(
-        eval_ts_usize_expr(&parse_ts_const_expr(&ts, "MAX_EXPLAINER_BLOCKS")),
+        eval_ts_usize_expr(&parse_ts_const_expr(&constants_ts, "MAX_EXPLAINER_BLOCKS")),
         EXPLAINER_MAX_BLOCKS,
-        "EXPLAINER_MAX_BLOCKS drifted from mockup/src/questions/explainer.ts"
+        "EXPLAINER_MAX_BLOCKS drifted from mockup/src/generated/domain-constants.ts"
     );
     assert_eq!(
-        eval_ts_usize_expr(&parse_ts_const_expr(&ts, "MAX_EXPLAINER_NODES")),
+        eval_ts_usize_expr(&parse_ts_const_expr(&constants_ts, "MAX_EXPLAINER_NODES")),
         EXPLAINER_MAX_NODES,
-        "EXPLAINER_MAX_NODES drifted from mockup/src/questions/explainer.ts"
+        "EXPLAINER_MAX_NODES drifted from mockup/src/generated/domain-constants.ts"
     );
     assert_eq!(
-        eval_ts_usize_expr(&parse_ts_const_expr(&ts, "MAX_EXPLAINER_RAW_DEPTH")),
+        eval_ts_usize_expr(&parse_ts_const_expr(
+            &constants_ts,
+            "MAX_EXPLAINER_RAW_DEPTH"
+        )),
         EXPLAINER_MAX_DEPTH,
-        "EXPLAINER_MAX_DEPTH drifted from mockup/src/questions/explainer.ts"
+        "EXPLAINER_MAX_DEPTH drifted from mockup/src/generated/domain-constants.ts"
     );
     assert_eq!(EXPLAINER_MIN_BLOCKS, 1);
     assert!(

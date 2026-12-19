@@ -45,7 +45,6 @@ export {
   sortCoordinatorProfiles,
   type Continuity,
   type CoordinatorProfile,
-  type RotateRequest,
 };
 
 type Props = {

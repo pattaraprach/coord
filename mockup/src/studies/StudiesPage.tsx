@@ -16,7 +16,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { api } from "@/components/Owner";
 import { RichText } from "@/questions/ExplainerPrimitives";
 import type { Catalog } from "@/questions/state";
 import {
@@ -190,16 +189,12 @@ export function StudiesPage({
     const reqId = ++listReqRef.current;
     setLoading(true);
     try {
-      const res = await listStudies(
-        token,
-        {
-          kind: kindFilter === "all" ? "" : kindFilter,
-          domain: domainFilter === "all" ? "" : domainFilter,
-          status: statusFilter === "all" ? "" : statusFilter,
-          q: debouncedQuery,
-        },
-        api,
-      );
+      const res = await listStudies(token, {
+        kind: kindFilter === "all" ? "" : kindFilter,
+        domain: domainFilter === "all" ? "" : domainFilter,
+        status: statusFilter === "all" ? "" : statusFilter,
+        q: debouncedQuery,
+      });
       if (reqId !== listReqRef.current) return;
       setItems(Array.isArray(res.items) ? res.items : []);
       const nextCounts = res.counts ?? EMPTY_COUNTS;
@@ -226,7 +221,7 @@ export function StudiesPage({
       setDetailLoading(true);
       setDetailError("");
       try {
-        const detail = await getStudy(token, id, api);
+        const detail = await getStudy(token, id);
         if (reqId !== detailReqRef.current) return;
         setActiveStudy(detail);
       } catch (e) {
@@ -317,11 +312,12 @@ export function StudiesPage({
     setCommissionBusy(true);
     setCommissionError("");
     try {
-      const res = await createStudy(
-        token,
-        { kind: formKind, domain: formDomain, title, owner_request },
-        api,
-      );
+      const res = await createStudy(token, {
+        kind: formKind,
+        domain: formDomain,
+        title,
+        owner_request,
+      });
       setCommissionOpen(false);
       setFormTitle("");
       setFormAsk("");

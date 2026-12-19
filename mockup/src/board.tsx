@@ -27,7 +27,8 @@ import { SummaryPage } from "./components/SummaryPage";
 import { Tracker } from "./components/WorkViews";
 import { StudiesPage } from "./studies/StudiesPage";
 import type { BriefingsDayResponse } from "./lib/summary";
-import type { StudiesListResponse } from "./lib/studies";
+import { listStudies } from "./lib/studies";
+import { postRotate } from "./generated/api/coord-api";
 import { DetailDialog } from "./components/DetailDialog";
 import { Suggestions } from "@/components/Suggestions";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -266,7 +267,7 @@ function Board() {
             }
           })
           .catch(() => {});
-        void api<StudiesListResponse>(token, "studies")
+        void listStudies(token)
           .then((res) => {
             if (request === latestManual.current) {
               setReadyStudies(res.counts?.ready_for_review ?? 0);
@@ -659,7 +660,7 @@ function Board() {
                     onRotate={
                       key
                         ? async (request) => {
-                            await api(key, "rotate", buildRotateRequest(request));
+                            await postRotate(buildRotateRequest(request), { token: key });
                             await load(key);
                           }
                         : undefined

@@ -13,12 +13,14 @@ fn allowed(package: &str, dependency: &str) -> bool {
     match package {
         "coord" => matches!(
             dependency,
-            "coord-intake"
+            "coord-domain"
+                | "coord-intake"
                 | "tokio"
                 | "tokio-stream"
                 | "etcetera"
                 | "hex"
                 | "sha2"
+                | "utoipa"
                 | "uuid"
                 | "rmcp"
                 | "serde"
@@ -39,11 +41,20 @@ fn allowed(package: &str, dependency: &str) -> bool {
                 | "futures-util"
                 | "hex"
                 | "thiserror"
+                | "utoipa"
                 | "uuid"
         ),
         "coord-domain" => matches!(
             dependency,
-            "jiff" | "plist" | "regex" | "serde" | "serde_json" | "subtle" | "thiserror" | "uuid"
+            "jiff"
+                | "plist"
+                | "regex"
+                | "serde"
+                | "serde_json"
+                | "subtle"
+                | "thiserror"
+                | "utoipa"
+                | "uuid"
         ),
         _ => false,
     }

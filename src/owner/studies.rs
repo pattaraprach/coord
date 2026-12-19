@@ -11,30 +11,31 @@ use std::str::FromStr as _;
 use axum::Json;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use serde::Deserialize;
 use serde_json::{Value, json};
+
+use crate::api_dto::{
+    ApiErrorResponse, CreateStudyRequest, CreateStudyResponse, DecideStudyRequest,
+    DecideStudyResponse, StudiesListResponse, StudyDetailDto, StudyFindingActionRequest,
+    StudyFindingActionResponse,
+};
+pub(crate) use crate::api_dto::{StudiesListQuery, StudyDocumentQuery};
 
 /// Strict Content-Security-Policy for standalone HTML study documents (zero JavaScript).
 pub(crate) const STUDY_DOCUMENT_CSP: &str =
     "default-src 'none'; style-src 'unsafe-inline'; img-src data:; frame-ancestors 'self'";
 
-#[derive(Debug, Default, Deserialize)]
-pub(crate) struct StudiesListQuery {
-    pub(crate) kind: Option<String>,
-    pub(crate) domain: Option<String>,
-    pub(crate) status: Option<String>,
-    pub(crate) q: Option<String>,
-    pub(crate) project: Option<String>,
-    pub(crate) limit: Option<String>,
-    pub(crate) open_only: Option<String>,
-}
-
-#[derive(Debug, Default, Deserialize)]
-pub(crate) struct StudyDocumentQuery {
-    pub(crate) theme: Option<String>,
-}
-
 /// Serve `GET /api/studies?kind=&domain=&status=&q=`.
+#[utoipa::path(
+    get,
+    path = "/api/studies",
+    operation_id = "listStudies",
+    tag = "studies",
+    params(StudiesListQuery),
+    responses(
+        (status = 200, description = "Filtered studies and project counts", body = StudiesListResponse),
+        (status = 400, description = "Invalid filter parameter", body = ApiErrorResponse),
+    )
+)]
 pub(crate) async fn handle_list(db_path: &str, query: StudiesListQuery) -> Response {
     let limit = match query
         .limit
@@ -64,10 +65,21 @@ pub(crate) async fn handle_list(db_path: &str, query: StudiesListQuery) -> Respo
         limit,
     };
     let reply = coord_intake::list_studies(db_path, &filter).await;
-    reply_to_response(&reply)
+    typed_reply_to_response::<StudiesListResponse>(&reply)
 }
 
 /// Serve `POST /api/studies` (`{ kind, domain, title, owner_request }`).
+#[utoipa::path(
+    post,
+    path = "/api/studies",
+    operation_id = "createStudy",
+    tag = "studies",
+    request_body = CreateStudyRequest,
+    responses(
+        (status = 200, description = "Created study detail", body = CreateStudyResponse),
+        (status = 400, description = "Invalid study payload", body = ApiErrorResponse),
+    )
+)]
 pub(crate) async fn handle_create(db_path: &str, data: &Value, now_secs: i64) -> Response {
     let Some(obj) = data.as_object() else {
         return bad_request("request body must be a JSON object");
@@ -107,22 +119,50 @@ pub(crate) async fn handle_create(db_path: &str, data: &Value, now_secs: i64) ->
         title: title.to_owned(),
         owner_request,
         assigned_worker: None,
+        linked_tasks: Vec::new(),
+        linked_prs: Vec::new(),
+        linked_issues: Vec::new(),
+        linked_adrs: Vec::new(),
+        linked_questions: Vec::new(),
         owner_coordinator,
         owner_coordinator_session,
-        ..coord_intake::CreateStudyInput::default()
     };
     let reply = coord_intake::create_study(db_path, &input, now_secs).await;
     if !reply.succeeded() {
         return reply_to_response(&reply);
     }
-    let study: Value = serde_json::from_str(reply.json()).unwrap_or_else(|_| json!({}));
-    (StatusCode::OK, Json(json!({ "ok": true, "study": study }))).into_response()
+    match serde_json::from_str::<StudyDetailDto>(reply.json()) {
+        Ok(study) => (
+            StatusCode::OK,
+            Json(CreateStudyResponse { ok: true, study }),
+        )
+            .into_response(),
+        Err(err) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(ApiErrorResponse::with_message(
+                "serialization_error",
+                err.to_string(),
+            )),
+        )
+            .into_response(),
+    }
 }
 
 /// Serve `GET /api/studies/{id}`.
+#[utoipa::path(
+    get,
+    path = "/api/studies/{id}",
+    operation_id = "getStudy",
+    tag = "studies",
+    params(("id" = String, Path, description = "Study identifier (AUD-###, PLN-###, or RES-###)")),
+    responses(
+        (status = 200, description = "Full study detail with findings and visual payload", body = StudyDetailDto),
+        (status = 404, description = "Study not found", body = ApiErrorResponse),
+    )
+)]
 pub(crate) async fn handle_show(db_path: &str, id: &str) -> Response {
     let reply = coord_intake::get_study(db_path, id, coord_intake::VisualMode::Include).await;
-    reply_to_response(&reply)
+    typed_reply_to_response::<StudyDetailDto>(&reply)
 }
 
 /// Serve `POST /api/studies/{id}/decision`.
@@ -130,6 +170,19 @@ pub(crate) async fn handle_show(db_path: &str, id: &str) -> Response {
 /// Records the decision in `SQLite`, appends a concise `DECISION` audit row to `ledger_entries`,
 /// and immediately pushes to the study's `owner_coordinator` via `paseo::routing` (`queue` mode).
 /// Transport failure never fails the persisted `SQLite` decision; it is reported under `delivery`.
+#[utoipa::path(
+    post,
+    path = "/api/studies/{id}/decision",
+    operation_id = "decideStudy",
+    tag = "studies",
+    params(("id" = String, Path, description = "Study identifier")),
+    request_body = DecideStudyRequest,
+    responses(
+        (status = 200, description = "Updated study and coordinator delivery outcome", body = DecideStudyResponse),
+        (status = 400, description = "Invalid decision payload", body = ApiErrorResponse),
+        (status = 404, description = "Study not found", body = ApiErrorResponse),
+    )
+)]
 pub(crate) async fn handle_decision(
     db_path: &str,
     id: &str,
@@ -169,22 +222,24 @@ pub(crate) async fn handle_decision_with_transport<T: coord_intake::RoutedMessag
         return reply_to_response(&reply);
     }
 
-    let mut body: Value = serde_json::from_str(reply.json()).unwrap_or_else(|_| json!({}));
+    let mut response: DecideStudyResponse = match serde_json::from_str(reply.json()) {
+        Ok(parsed) => parsed,
+        Err(err) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(ApiErrorResponse::with_message(
+                    "serialization_error",
+                    err.to_string(),
+                )),
+            )
+                .into_response();
+        }
+    };
     let delivery =
-        audit_and_deliver_study_decision(db_path, id, &body, &input, now_secs, transport).await;
-    if let Some(map) = body.as_object_mut() {
-        map.insert(
-            "delivery".to_owned(),
-            serde_json::to_value(&delivery).unwrap_or_else(|_| {
-                json!({
-                    "coordinator": delivery.coordinator,
-                    "delivered": false,
-                    "method": "none"
-                })
-            }),
-        );
-    }
-    (StatusCode::OK, Json(body)).into_response()
+        audit_and_deliver_study_decision(db_path, id, &response.study, &input, now_secs, transport)
+            .await;
+    response.delivery = Some(delivery);
+    (StatusCode::OK, Json(response)).into_response()
 }
 
 /// Write a concise `DECISION` audit row to `ledger_entries` and push the decision to the
@@ -192,33 +247,29 @@ pub(crate) async fn handle_decision_with_transport<T: coord_intake::RoutedMessag
 async fn audit_and_deliver_study_decision<T: coord_intake::RoutedMessageTransport>(
     db_path: &str,
     fallback_id: &str,
-    body: &Value,
+    study: &StudyDetailDto,
     input: &coord_intake::OwnerDecisionInput,
     now_secs: i64,
     transport: &T,
 ) -> coord_intake::RoutedDeliveryOutcome {
-    let study = body.get("study");
-    let study_id = study
-        .and_then(|s| s.get("id"))
-        .and_then(Value::as_str)
-        .unwrap_or(fallback_id);
-    let project = study.and_then(|s| s.get("project")).and_then(Value::as_str);
-    let owner_coordinator = study
-        .and_then(|s| s.get("owner_coordinator"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("main")
-        .to_ascii_lowercase();
+    let study_id = if study.id.is_empty() {
+        fallback_id
+    } else {
+        study.id.as_str()
+    };
+    let project = (!study.project.is_empty()).then_some(study.project.as_str());
+    let trimmed_owner = study.owner_coordinator.trim();
+    let owner_coordinator = if trimmed_owner.is_empty() {
+        "main".to_owned()
+    } else {
+        trimmed_owner.to_ascii_lowercase()
+    };
     let owner_coordinator_session = study
-        .and_then(|s| s.get("owner_coordinator_session"))
-        .and_then(Value::as_str)
+        .owner_coordinator_session
+        .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty());
-    let reviewed_at = study
-        .and_then(|s| s.get("reviewed_at"))
-        .and_then(Value::as_i64)
-        .unwrap_or(now_secs);
+    let reviewed_at = study.reviewed_at.unwrap_or(now_secs);
 
     let decision_lower = input.decision.trim().to_ascii_lowercase();
     let note_trimmed = input.note.as_deref().map_or("", str::trim);
@@ -233,11 +284,15 @@ async fn audit_and_deliver_study_decision<T: coord_intake::RoutedMessageTranspor
         to: owner_coordinator.clone(),
         status: "DECISION".to_owned(),
         text: ledger_text.clone(),
+        pr: None,
+        host: None,
+        session_id: None,
+        priority: None,
+        extra: None,
         source: Some("owner-api".to_owned()),
         request_id: Some(format!(
             "study-decision:{study_id}:{decision_lower}:{reviewed_at}"
         )),
-        ..coord_intake::ledger_bus::LedgerAddInput::default()
     };
     let _ = coord_intake::ledger_bus::ledger_add(db_path, &audit_input).await;
 
@@ -268,6 +323,22 @@ async fn audit_and_deliver_study_decision<T: coord_intake::RoutedMessageTranspor
 }
 
 /// Serve `POST /api/studies/{id}/findings/{code}`.
+#[utoipa::path(
+    post,
+    path = "/api/studies/{id}/findings/{code}",
+    operation_id = "actOnStudyFinding",
+    tag = "studies",
+    params(
+        ("id" = String, Path, description = "Study identifier"),
+        ("code" = String, Path, description = "Finding code within the study"),
+    ),
+    request_body = StudyFindingActionRequest,
+    responses(
+        (status = 200, description = "Updated study and any created task or question reference", body = StudyFindingActionResponse),
+        (status = 400, description = "Invalid finding action", body = ApiErrorResponse),
+        (status = 404, description = "Study or finding not found", body = ApiErrorResponse),
+    )
+)]
 pub(crate) async fn handle_finding_action(
     db_path: &str,
     id: &str,
@@ -289,7 +360,7 @@ pub(crate) async fn handle_finding_action(
             .map(ToOwned::to_owned),
     };
     let reply = coord_intake::apply_owner_finding_action(db_path, id, code, &input, now_secs).await;
-    reply_to_response(&reply)
+    typed_reply_to_response::<StudyFindingActionResponse>(&reply)
 }
 
 /// Serve `GET /api/studies/{id}/document?theme=studio|midnight`.
@@ -309,7 +380,7 @@ pub(crate) async fn handle_document(
         Err(coord_intake::StudyDocumentError::NotFound(msg)) => {
             return (
                 StatusCode::NOT_FOUND,
-                Json(json!({ "error": "not_found", "message": msg })),
+                Json(ApiErrorResponse::with_message("not_found", msg)),
             )
                 .into_response();
         }
@@ -319,7 +390,10 @@ pub(crate) async fn handle_document(
         Err(err) => {
             return (
                 StatusCode::SERVICE_UNAVAILABLE,
-                Json(json!({ "error": "unavailable", "message": err.to_string() })),
+                Json(ApiErrorResponse::with_message(
+                    "unavailable",
+                    err.to_string(),
+                )),
             )
                 .into_response();
         }
@@ -374,9 +448,29 @@ fn req_non_empty_str<'a>(obj: &'a serde_json::Map<String, Value>, key: &str) -> 
 fn bad_request(message: &str) -> Response {
     (
         StatusCode::BAD_REQUEST,
-        Json(json!({ "error": "invalid_input", "message": message })),
+        Json(ApiErrorResponse::with_message("invalid_input", message)),
     )
         .into_response()
+}
+
+fn typed_reply_to_response<T>(reply: &coord_intake::Reply) -> Response
+where
+    T: serde::de::DeserializeOwned + serde::Serialize,
+{
+    if !reply.succeeded() {
+        return reply_to_response(reply);
+    }
+    match serde_json::from_str::<T>(reply.json()) {
+        Ok(dto) => (StatusCode::OK, Json(dto)).into_response(),
+        Err(err) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(ApiErrorResponse::with_message(
+                "serialization_error",
+                err.to_string(),
+            )),
+        )
+            .into_response(),
+    }
 }
 
 fn reply_to_response(reply: &coord_intake::Reply) -> Response {

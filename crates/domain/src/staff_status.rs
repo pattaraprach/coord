@@ -6,6 +6,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
 
 use crate::constants::{WorkKind, classify_work_kind};
 use crate::github_sync::referenced_task_ids;
@@ -138,7 +139,7 @@ pub struct RawStaffTaskInput {
 }
 
 /// Allowlisted live activity phase observed from Paseo real-time events.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "lowercase")]
 #[non_exhaustive]
 pub enum LiveWorkerPhase {
@@ -157,6 +158,27 @@ pub enum LiveWorkerPhase {
 }
 
 impl LiveWorkerPhase {
+    /// All allowlisted live activity phases in canonical display order.
+    pub const ALL: &[Self] = &[
+        Self::Writing,
+        Self::Inspecting,
+        Self::Testing,
+        Self::Thinking,
+        Self::Waiting,
+        Self::Completed,
+    ];
+
+    const fn ordinal(self) -> usize {
+        match self {
+            Self::Writing => 0,
+            Self::Inspecting => 1,
+            Self::Testing => 2,
+            Self::Thinking => 3,
+            Self::Waiting => 4,
+            Self::Completed => 5,
+        }
+    }
+
     /// Stable lowercase wire key emitted in `StaffWorkerBadge.live_phase`.
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -190,6 +212,21 @@ impl LiveWorkerPhase {
         )
     }
 }
+
+const _: () = {
+    let mut i = 0;
+    while i < LiveWorkerPhase::ALL.len() {
+        assert!(
+            LiveWorkerPhase::ALL[i].ordinal() == i,
+            "LiveWorkerPhase::ALL must stay in exact ordinal order"
+        );
+        i += 1;
+    }
+    assert!(
+        LiveWorkerPhase::ALL.len() == LiveWorkerPhase::Completed.ordinal() + 1,
+        "LiveWorkerPhase::ALL length must match variant count"
+    );
+};
 
 /// Raw live worker facts joined in memory before staff-safe badge projection.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -340,7 +377,7 @@ impl StaffArea {
 }
 
 /// Stage date milestones shown on a staff item detail timeline.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub struct StaffTimeline {
     /// Formatted Bangkok date label when the item was received.
     pub received: Option<String>,
@@ -353,7 +390,7 @@ pub struct StaffTimeline {
 }
 
 /// One staff-safe, jargon-free item displayed on the staff status page.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub struct StaffItem {
     /// Opaque deterministic short identifier derived from sanitized area and title.
     pub id: String,
@@ -380,7 +417,7 @@ pub struct StaffItem {
 }
 
 /// One sanitized live team activity badge shown on the staff status page.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub struct StaffWorkerBadge {
     /// Stable public key for matching a worker across snapshots, never a private session ID.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -400,7 +437,7 @@ pub struct StaffWorkerBadge {
 }
 
 /// Aggregate counts displayed at the top of the staff status page.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, ToSchema)]
 pub struct StaffSummary {
     /// Total number of displayed items (`all == items.len()`).
     pub all: usize,
@@ -419,7 +456,7 @@ pub struct StaffSummary {
 }
 
 /// Sanitized live activity status for the main coordinator shown on the staff status page.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct StaffCoordinatorStatus {
     /// Friendly coordinator state (`"working"`, `"blocked"`, or `"idle"`).
     pub state: String,
@@ -470,7 +507,7 @@ impl StaffCoordinatorStatus {
 }
 
 /// Complete read-only staff status page snapshot.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub struct StaffStatusSnapshot {
     /// Unix epoch seconds when this snapshot was built.
     pub generated_at: i64,

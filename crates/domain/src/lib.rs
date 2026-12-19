@@ -5,6 +5,7 @@ mod check_key;
 mod check_policy;
 mod ci_health;
 mod constants;
+mod contracts;
 mod coordinator_checks;
 mod coverage;
 mod freshness;
@@ -54,15 +55,16 @@ pub use constants::{
     BRIEFING_SLOTS, BRIEFING_TZ_OFFSET_SECS, BriefingSlotSpec, EXPLAINER_BLOCK_TYPES,
     EXPLAINER_MAX_BLOCKS, EXPLAINER_MAX_BYTES, EXPLAINER_MAX_DEPTH, EXPLAINER_MAX_NODES,
     EXPLAINER_MIN_BLOCKS, EXPLAINER_SCHEMA_VERSION, ExplicitWorkKind, FAILED_CI_CONCLUSIONS,
-    MAX_UNSTRUCTURED_BODY_CHARS, STUDY_FINDING_EVIDENCE_MAX_CHARS, STUDY_FINDING_FIX_MAX_CHARS,
-    STUDY_FINDING_TITLE_MAX_CHARS, STUDY_NARRATIVE_MAX_CHARS, STUDY_RECOMMENDATION_MAX_CHARS,
-    STUDY_SUMMARY_MAX_CHARS, STUDY_TITLE_MAX_CHARS, STUDY_VISUAL_BLOCK_TYPES,
-    STUDY_VISUAL_MAX_BLOCKS, STUDY_VISUAL_MAX_BYTES, STUDY_VISUAL_MAX_DEPTH,
-    STUDY_VISUAL_MAX_NODES, STUDY_VISUAL_MIN_BLOCKS, STUDY_VISUAL_SCHEMA_VERSION,
-    TERMINAL_TASK_STATES, WorkKind, WorkKindSource, classify_explicit_work_kind,
-    classify_work_kind, find_briefing_slot, is_ci_failed, is_terminal_task_state,
-    normalize_task_state, parse_explicit_work_prefix,
+    MANUAL_CHOICE_KEY, MAX_UNSTRUCTURED_BODY_CHARS, STUDY_FINDING_EVIDENCE_MAX_CHARS,
+    STUDY_FINDING_FIX_MAX_CHARS, STUDY_FINDING_TITLE_MAX_CHARS, STUDY_NARRATIVE_MAX_CHARS,
+    STUDY_RECOMMENDATION_MAX_CHARS, STUDY_SUMMARY_MAX_CHARS, STUDY_TITLE_MAX_CHARS,
+    STUDY_VISUAL_BLOCK_TYPES, STUDY_VISUAL_MAX_BLOCKS, STUDY_VISUAL_MAX_BYTES,
+    STUDY_VISUAL_MAX_DEPTH, STUDY_VISUAL_MAX_NODES, STUDY_VISUAL_MIN_BLOCKS,
+    STUDY_VISUAL_SCHEMA_VERSION, TERMINAL_TASK_STATES, WorkKind, WorkKindSource,
+    classify_explicit_work_kind, classify_work_kind, find_briefing_slot, is_ci_failed,
+    is_terminal_task_state, normalize_task_state, parse_explicit_work_prefix,
 };
+pub use contracts::{GENERATED_TS_HEADER, render_domain_constants_ts};
 pub use coordinator_checks::{
     ActiveCiRun, BriefHandoffDecision, CiRunStatus, CoordinatorFinding, FIRST_TOOL_CALL_SLA_SECS,
     FindingSeverity, LedgerRow, LedgerScope, MissingHandoffPath, PostedEta, PrSurface,

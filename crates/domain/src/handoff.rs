@@ -5,6 +5,7 @@ use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+use utoipa::ToSchema;
 
 /// Maximum Unicode scalar characters allowed in `coordinator_checkpoint.focus_now`.
 pub const CHECKPOINT_FOCUS_MAX_CHARS: usize = 200;
@@ -61,7 +62,7 @@ pub const PROFILE_LABEL_MAX_CHARS: usize = 80;
 pub const PROFILE_LAST_ERROR_MAX_CHARS: usize = 240;
 
 /// Cause that initiated a coordinator handoff.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum HandoffTrigger {
@@ -119,7 +120,7 @@ impl FromStr for HandoffTrigger {
 }
 
 /// Phase of the single-writer coordinator handoff state machine.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum HandoffPhase {
@@ -187,7 +188,7 @@ impl FromStr for HandoffPhase {
 }
 
 /// Availability state of a profile in the coordinator failover ring.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum ProfileStatus {

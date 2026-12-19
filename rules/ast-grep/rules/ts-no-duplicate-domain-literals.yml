@@ -1,10 +1,11 @@
 id: ts-no-duplicate-domain-literals
 language: tsx
 severity: error
-message: "Do not duplicate canonical domain literals (terminal states, CI failure conclusions, active->building normalizer) outside mockup/src/lib/domain-constants.ts."
+message: "Do not duplicate canonical domain literals (terminal states, CI failure conclusions, active->building normalizer) outside mockup/src/generated/domain-constants.ts and mockup/src/lib/domain-constants.ts."
 files:
   - "mockup/src/**/*.{ts,tsx}"
 ignores:
+  - "mockup/src/generated/domain-constants.ts"
   - "mockup/src/lib/domain-constants.ts"
   - "mockup/src/**/*.test.*"
 rule:

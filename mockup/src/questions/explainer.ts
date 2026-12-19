@@ -1,12 +1,21 @@
 import { z } from "zod";
 import type { Spec } from "@json-render/core";
 import { MANUAL_CHOICE_KEY } from "../lib/domain-constants.ts";
+import {
+  EXPLAINER_SCHEMA_VERSION,
+  MAX_EXPLAINER_BLOCKS,
+  MAX_EXPLAINER_BYTES,
+  MAX_EXPLAINER_NODES,
+  MAX_EXPLAINER_RAW_DEPTH,
+} from "../generated/domain-constants.ts";
 
-export const EXPLAINER_SCHEMA_VERSION = "coord.question_explainer.v1" as const;
-export const MAX_EXPLAINER_BYTES = 24 * 1024;
-export const MAX_EXPLAINER_BLOCKS = 8;
-export const MAX_EXPLAINER_NODES = 40;
-export const MAX_EXPLAINER_RAW_DEPTH = 8;
+export {
+  EXPLAINER_SCHEMA_VERSION,
+  MAX_EXPLAINER_BLOCKS,
+  MAX_EXPLAINER_BYTES,
+  MAX_EXPLAINER_NODES,
+  MAX_EXPLAINER_RAW_DEPTH,
+};
 
 export const CHOICE_KEY_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
 export const FILE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/;

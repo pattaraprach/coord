@@ -9,9 +9,15 @@ use std::path::Path;
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use coord_domain::MANUAL_CHOICE_KEY;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+use crate::api_dto::{
+    AnswerHistoryEventDto, AnswerNoticeDto, ApiErrorResponse, OwnerQuestionDto,
+    QuestionComparisonCardDto, QuestionComparisonDto, QuestionsPostRequest, QuestionsViewResponse,
+    TrackedAnswerDto,
+};
 use crate::owner::sse::QuestionEventBus;
 
 const DEFAULT_VERIFY_TEXT: &str = "Owner verified the evidence.";
@@ -19,8 +25,6 @@ const DEFAULT_VERIFY_TEXT: &str = "Owner verified the evidence.";
 const LIVE_FEED_SIGNALS: [&str; 4] = ["running", "idle", "catching_up", "quiet"];
 /// Title prefix older board builds wrote in place of a missing question.
 const SYNTHESIZED_TITLE_PREFIX: &str = "Selected · ";
-/// Canonical choice key for an owner-written manual reply.
-const MANUAL_CHOICE_KEY: &str = "manual";
 /// Legacy/alternate alias accepted for a manual reply.
 const MANUAL_CHOICE_ALIAS: &str = "custom";
 const NO_TARGET_WARNING: &str = "No live coordinator found. Sending is paused.";
@@ -53,18 +57,40 @@ const YES_NO_LEADS: &[&str] = &[
 ];
 
 /// Serve `GET /api/questions` returning `{ target, checked, error, questions, approvals, history }`.
+#[utoipa::path(
+    get,
+    path = "/api/questions",
+    operation_id = "getQuestions",
+    tag = "questions",
+    responses(
+        (status = 200, description = "Current open owner questions, target, and tracked answer history", body = QuestionsViewResponse),
+        (status = 503, description = "Questions store unavailable", body = ApiErrorResponse),
+    )
+)]
 pub(crate) async fn handle_get(db_path: &str, now_secs: i64) -> Response {
-    match build_questions_view(db_path, now_secs).await {
+    match build_questions_view_typed(db_path, now_secs).await {
         Ok(view) => (StatusCode::OK, Json(view)).into_response(),
         Err(_) => (
             StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({ "error": "Questions unavailable." })),
+            Json(ApiErrorResponse::code("Questions unavailable.")),
         )
             .into_response(),
     }
 }
 
 /// Serve `POST /api/questions` supporting `op: "refresh" | "verify" | "send"`.
+#[utoipa::path(
+    post,
+    path = "/api/questions",
+    operation_id = "postQuestions",
+    tag = "questions",
+    request_body = QuestionsPostRequest,
+    responses(
+        (status = 200, description = "Updated owner questions snapshot", body = QuestionsViewResponse),
+        (status = 400, description = "Invalid questions operation or payload", body = ApiErrorResponse),
+        (status = 409, description = "Revision or answer conflict", body = ApiErrorResponse),
+    )
+)]
 pub(crate) async fn handle_post(
     db_path: &str,
     data: &Value,
@@ -77,7 +103,7 @@ pub(crate) async fn handle_post(
         Some("send") => handle_send(db_path, data, now_secs, bus).await,
         _ => (
             StatusCode::BAD_REQUEST,
-            Json(json!({ "error": "unsupported questions op" })),
+            Json(ApiErrorResponse::code("unsupported questions op")),
         )
             .into_response(),
     }
@@ -406,7 +432,10 @@ fn normalize_send_answers(
     Ok(out)
 }
 
-async fn build_questions_view(db_path: &str, now_secs: i64) -> Result<Value, String> {
+async fn build_questions_view_typed(
+    db_path: &str,
+    now_secs: i64,
+) -> Result<QuestionsViewResponse, String> {
     let now_ms = unix_millis(now_secs);
     let target = load_active_target(db_path).await;
     let list_cmd = json!({ "kind": "list_answers", "batch": null, "now_ms": now_ms });
@@ -422,18 +451,22 @@ async fn build_questions_view(db_path: &str, now_secs: i64) -> Result<Value, Str
     let hidden = collect_hidden_revisions(&history);
 
     let open_questions = load_open_questions(db_path, now_secs, &hidden).await;
-    let mut view = json!({
-        "target": target,
-        "checked": now_ms,
-        "error": "",
-        "questions": open_questions,
-        "approvals": [],
-        "history": history
-    });
-    if target.is_empty() {
-        view["warning"] = json!(NO_TARGET_WARNING);
-    }
-    Ok(view)
+    let warning = target.is_empty().then(|| NO_TARGET_WARNING.to_owned());
+    Ok(QuestionsViewResponse {
+        target,
+        checked: now_ms,
+        error: String::new(),
+        warning,
+        questions: open_questions,
+        approvals: Vec::new(),
+        history,
+    })
+}
+
+#[cfg(test)]
+async fn build_questions_view(db_path: &str, now_secs: i64) -> Result<Value, String> {
+    let view = build_questions_view_typed(db_path, now_secs).await?;
+    serde_json::to_value(view).map_err(|err| err.to_string())
 }
 
 /// The live primary coordinator's agent UUID that answers go to, or empty when none is known.
@@ -552,16 +585,16 @@ fn session_uuid(raw: &str) -> Option<String> {
 
 const NOTICE_MILLIS_CUTOFF: i64 = 10_000_000_000;
 
-fn normalize_notice_timestamp_ms(raw: Option<&Value>) -> Value {
+fn normalize_notice_timestamp_ms(raw: Option<&Value>) -> Option<i64> {
     match raw.and_then(Value::as_i64) {
-        Some(ts) if ts > 0 && ts < NOTICE_MILLIS_CUTOFF => json!(ts.saturating_mul(1_000)),
-        Some(ts) => json!(ts),
-        None => Value::Null,
+        Some(ts) if ts > 0 && ts < NOTICE_MILLIS_CUTOFF => Some(ts.saturating_mul(1_000)),
+        Some(ts) => Some(ts),
+        None => None,
     }
 }
 
-fn group_notices_by_batch(raw_notices: Option<&Value>) -> BTreeMap<String, Vec<Value>> {
-    let mut grouped: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+fn group_notices_by_batch(raw_notices: Option<&Value>) -> BTreeMap<String, Vec<AnswerNoticeDto>> {
+    let mut grouped: BTreeMap<String, Vec<AnswerNoticeDto>> = BTreeMap::new();
     let Some(items) = raw_notices.and_then(Value::as_array) else {
         return grouped;
     };
@@ -569,37 +602,105 @@ fn group_notices_by_batch(raw_notices: Option<&Value>) -> BTreeMap<String, Vec<V
         let Some(batch) = notice.get("batch").and_then(Value::as_str) else {
             continue;
         };
-        grouped.entry(batch.to_owned()).or_default().push(json!({
-            "token": notice.get("token").cloned().unwrap_or(Value::Null),
-            "state": notice.get("state").cloned().unwrap_or(Value::Null),
-            "at": normalize_notice_timestamp_ms(notice.get("at"))
-        }));
+        grouped
+            .entry(batch.to_owned())
+            .or_default()
+            .push(AnswerNoticeDto {
+                token: notice
+                    .get("token")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+                state: notice
+                    .get("state")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+                at: normalize_notice_timestamp_ms(notice.get("at")),
+            });
     }
     grouped
 }
 
 fn build_history_entries(
     raw_answers: Option<&Value>,
-    notices_by_batch: &BTreeMap<String, Vec<Value>>,
+    notices_by_batch: &BTreeMap<String, Vec<AnswerNoticeDto>>,
     titles: &BTreeMap<String, String>,
-) -> Vec<Value> {
+) -> Vec<TrackedAnswerDto> {
     let Some(items) = raw_answers.and_then(Value::as_array) else {
         return Vec::new();
     };
     items
         .iter()
-        .cloned()
-        .map(|mut entry| {
+        .map(|raw| {
+            let mut entry = raw.clone();
             ensure_question_title(&mut entry, titles);
             let batch = entry
                 .get("batch")
                 .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            let notices = notices_by_batch.get(&batch).cloned().unwrap_or_default();
+            let history = entry
+                .get("history")
+                .and_then(Value::as_array)
+                .map(|rows| {
+                    rows.iter()
+                        .map(|ev| AnswerHistoryEventDto {
+                            at: ev.get("at").and_then(Value::as_i64).unwrap_or(0),
+                            stage: ev
+                                .get("stage")
+                                .and_then(Value::as_str)
+                                .unwrap_or_default()
+                                .to_owned(),
+                            detail: ev
+                                .get("detail")
+                                .and_then(Value::as_str)
+                                .unwrap_or_default()
+                                .to_owned(),
+                        })
+                        .collect()
+                })
                 .unwrap_or_default();
-            let notices = notices_by_batch.get(batch).cloned().unwrap_or_default();
-            if let Some(obj) = entry.as_object_mut() {
-                obj.insert("notices".to_owned(), Value::Array(notices));
+            TrackedAnswerDto {
+                batch,
+                item_ref: entry
+                    .get("ref")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+                revision: entry
+                    .get("revision")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+                question: entry.get("question").cloned().unwrap_or(Value::Null),
+                choice: entry
+                    .get("choice")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+                note: entry
+                    .get("note")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+                stage: entry
+                    .get("stage")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+                at: entry.get("at").and_then(Value::as_i64).unwrap_or(0),
+                review_outcome: entry
+                    .get("reviewOutcome")
+                    .filter(|val| !val.is_null())
+                    .cloned(),
+                receipt_only: entry
+                    .get("receiptOnly")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+                flag: entry.get("flag").and_then(Value::as_str).map(str::to_owned),
+                history,
+                notices,
             }
-            entry
         })
         .collect()
 }
@@ -673,15 +774,11 @@ fn question_titles(items: &[Value]) -> BTreeMap<String, String> {
         .collect()
 }
 
-fn collect_hidden_revisions(history: &[Value]) -> BTreeSet<(String, String)> {
+fn collect_hidden_revisions(history: &[TrackedAnswerDto]) -> BTreeSet<(String, String)> {
     history
         .iter()
-        .filter(|item| item.get("stage").and_then(Value::as_str) != Some("conflict"))
-        .filter_map(|item| {
-            let item_ref = item.get("ref").and_then(Value::as_str)?;
-            let revision = item.get("revision").and_then(Value::as_str)?;
-            Some((item_ref.to_owned(), revision.to_owned()))
-        })
+        .filter(|item| item.stage != "conflict")
+        .map(|item| (item.item_ref.clone(), item.revision.clone()))
         .collect()
 }
 
@@ -689,8 +786,8 @@ async fn load_open_question_map(db_path: &str, now_secs: i64) -> BTreeMap<String
     let open = load_open_questions(db_path, now_secs, &BTreeSet::new()).await;
     open.into_iter()
         .filter_map(|q| {
-            let item_ref = q.get("ref").and_then(Value::as_str)?.to_owned();
-            Some((item_ref, q))
+            let item_ref = q.item_ref.clone();
+            serde_json::to_value(q).ok().map(|val| (item_ref, val))
         })
         .collect()
 }
@@ -699,7 +796,7 @@ async fn load_open_questions(
     db_path: &str,
     now_secs: i64,
     hidden: &BTreeSet<(String, String)>,
-) -> Vec<Value> {
+) -> Vec<OwnerQuestionDto> {
     let args = vec!["ls".to_owned()];
     let reply = coord_intake::oq_rich::oq_cli_rich(db_path, &args, now_secs).await;
     if !reply.succeeded() {
@@ -713,24 +810,12 @@ async fn load_open_questions(
     };
     items
         .iter()
-        .filter_map(format_open_question)
-        .filter(|q| {
-            let key = (
-                q.get("ref")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_owned(),
-                q.get("revision")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_owned(),
-            );
-            !hidden.contains(&key)
-        })
+        .filter_map(format_open_question_typed)
+        .filter(|q| !hidden.contains(&(q.item_ref.clone(), q.revision.clone())))
         .collect()
 }
 
-fn format_open_question(raw: &Value) -> Option<Value> {
+fn format_open_question_typed(raw: &Value) -> Option<OwnerQuestionDto> {
     let item_ref = raw.get("ref").and_then(Value::as_str)?.trim();
     if item_ref.is_empty() {
         return None;
@@ -751,7 +836,7 @@ fn format_open_question(raw: &Value) -> Option<Value> {
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        refs.push(Value::String(task_id.to_owned()));
+        refs.push(task_id.to_owned());
     }
     let prs = raw.get("prs").and_then(Value::as_str).map_or("", str::trim);
     let text = |name: &str| raw.get(name).and_then(Value::as_str).map_or("", str::trim);
@@ -764,7 +849,13 @@ fn format_open_question(raw: &Value) -> Option<Value> {
         .and_then(Value::as_array)
         .map_or(&[][..], Vec::as_slice);
     let (choices, comparison) = if stored.is_empty() && is_yes_no_decision(item_ref, kind, title) {
-        (vec![json!(["yes", "Yes"]), json!(["no", "No"])], None)
+        (
+            vec![
+                ["yes".to_owned(), "Yes".to_owned()],
+                ["no".to_owned(), "No".to_owned()],
+            ],
+            None,
+        )
     } else {
         board_choices(stored)
     };
@@ -773,39 +864,41 @@ fn format_open_question(raw: &Value) -> Option<Value> {
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .unwrap_or("main");
+        .unwrap_or("main")
+        .to_owned();
     let owner_coordinator_session = raw
         .get("owner_coordinator_session")
-        .cloned()
-        .unwrap_or(Value::Null);
-    let mut question = json!({
-        "ref": item_ref,
-        "revision": revision,
-        "updated": updated,
-        "title": title,
-        "body": text("body"),
-        "kind": kind,
-        "choices": choices,
-        "rec": text("rec"),
-        "why": text("why"),
-        "refs": refs,
-        "prs": prs,
-        "owner_coordinator": owner_coordinator,
-        "owner_coordinator_session": owner_coordinator_session,
-        "images": []
-    });
-    if let Some(comparison) = comparison {
-        question["comparison"] = comparison;
-    }
-    if let Some(explainer) = raw.get("explainer").filter(|v| v.is_object()) {
-        question["explainer"] = explainer.clone();
-    }
-    Some(question)
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let explainer = raw.get("explainer").filter(|v| v.is_object()).cloned();
+    Some(OwnerQuestionDto {
+        item_ref: item_ref.to_owned(),
+        revision,
+        updated,
+        title: title.to_owned(),
+        body: text("body").to_owned(),
+        kind: kind.to_owned(),
+        choices,
+        rec: text("rec").to_owned(),
+        why: text("why").to_owned(),
+        refs,
+        prs: prs.to_owned(),
+        owner_coordinator,
+        owner_coordinator_session,
+        images: Vec::new(),
+        comparison,
+        explainer,
+    })
+}
+
+#[cfg(test)]
+fn format_open_question(raw: &Value) -> Option<Value> {
+    format_open_question_typed(raw).and_then(|q| serde_json::to_value(q).ok())
 }
 
 /// Turn stored `{key, label, detail?, benefit?, cost?}` choices into the board's
 /// `[key, label]` pairs, plus the asker's trade-off cards when every choice has one.
-fn board_choices(stored: &[Value]) -> (Vec<Value>, Option<Value>) {
+fn board_choices(stored: &[Value]) -> (Vec<[String; 2]>, Option<QuestionComparisonDto>) {
     let field = |choice: &Value, name: &str| {
         choice
             .get(name)
@@ -829,12 +922,19 @@ fn board_choices(stored: &[Value]) -> (Vec<Value>, Option<Value>) {
         };
         let (benefit, cost) = (field(choice, "benefit"), field(choice, "cost"));
         if !benefit.is_empty() && !cost.is_empty() {
-            cards.push(json!({ "key": key, "benefit": benefit, "cost": cost }));
+            cards.push(QuestionComparisonCardDto {
+                key: key.clone(),
+                benefit,
+                cost,
+            });
         }
-        pairs.push(json!([key, shown]));
+        pairs.push([key, shown]);
     }
-    let comparison = (!pairs.is_empty() && cards.len() == pairs.len())
-        .then(|| json!({ "cards": cards, "source": "Asker" }));
+    let comparison =
+        (!pairs.is_empty() && cards.len() == pairs.len()).then(|| QuestionComparisonDto {
+            cards,
+            source: "Asker".to_owned(),
+        });
     (pairs, comparison)
 }
 
@@ -898,7 +998,7 @@ fn unix_millis(now_secs: i64) -> i64 {
 }
 
 fn bad_request(msg: &str) -> Response {
-    (StatusCode::BAD_REQUEST, Json(json!({ "error": msg }))).into_response()
+    (StatusCode::BAD_REQUEST, Json(ApiErrorResponse::code(msg))).into_response()
 }
 
 fn conflict_from_reply(reply: &coord_intake::Reply) -> Response {
@@ -1335,8 +1435,8 @@ mod tests {
         ]);
         let grouped = group_notices_by_batch(Some(&raw));
         let notices = grouped.get("b1").expect("batch notices");
-        assert_eq!(notices[0]["at"], json!(1_797_574_000_000_i64));
-        assert_eq!(notices[1]["at"], json!(1_797_574_123_000_i64));
+        assert_eq!(notices[0].at, Some(1_797_574_000_000_i64));
+        assert_eq!(notices[1].at, Some(1_797_574_123_000_i64));
     }
 
     #[tokio::test]

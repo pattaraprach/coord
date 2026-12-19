@@ -1,5 +1,7 @@
 //! Local CLI and MCP host. The intake crate owns validation, transactions and all decisions.
+mod api_dto;
 mod bus_api;
+mod contracts;
 mod host_allowlist;
 mod http_server;
 mod mcp;
@@ -36,6 +38,7 @@ async fn main() -> io::Result<ExitCode> {
         "serve-staff" => run_serve_staff(db, sub).await,
         "feedback" => run_feedback(db, sub).await,
         "boot-packet" => run_boot_packet(db, sub).await,
+        "export-contracts" => run_export_contracts(sub),
         _ => write_reply(&dispatch_command(db, name, sub).await?),
     }
 }
@@ -83,11 +86,15 @@ fn with_default_db(
     readable: impl Fn(&Path) -> bool,
 ) -> io::Result<Vec<OsString>> {
     let mut argv: Vec<OsString> = argv.into_iter().collect();
-    let first_is_subcommand = argv
+    let first_subcommand = argv
         .get(1)
         .and_then(|arg| arg.to_str())
-        .is_some_and(|arg| build_cli().find_subcommand(arg).is_some());
-    if first_is_subcommand {
+        .filter(|arg| build_cli().find_subcommand(arg).is_some());
+    if let Some(subcommand) = first_subcommand {
+        if subcommand == "export-contracts" {
+            argv.insert(1, OsString::from("_"));
+            return Ok(argv);
+        }
         let set = |name: &str| lookup_env(name).is_some_and(|v| !v.trim().is_empty());
         let system = Path::new(SYSTEM_DB_PATH);
         let db = if !set("COORD_DB") && !set("COORD_DATA_DIR") && readable(system) {
@@ -150,6 +157,7 @@ fn arg_subcommands() -> Vec<ClapCommand> {
         checkpoint_subcommand(),
         accept_subcommand(),
         handoff_subcommand(),
+        export_contracts_subcommand(),
         ClapCommand::new("feedback")
             .about("Run native coord-feedback operations")
             .arg(flag_path("monitor-json"))
@@ -796,6 +804,46 @@ fn handoff_profile_subcommand() -> ClapCommand {
                 .about("Clear a profile's active cooldown immediately")
                 .arg(Arg::new("id").value_name("PROFILE_ID").required(true)),
         )
+}
+
+fn export_contracts_subcommand() -> ClapCommand {
+    ClapCommand::new("export-contracts")
+        .about("Export generated TypeScript domain constants and OpenAPI 3.1 contract")
+        .arg(
+            Arg::new("out-dir")
+                .long("out-dir")
+                .value_name("DIR")
+                .default_value(contracts::DEFAULT_OUT_DIR),
+        )
+        .arg(
+            Arg::new("openapi")
+                .long("openapi")
+                .value_name("PATH")
+                .default_value(contracts::DEFAULT_OPENAPI_PATH),
+        )
+        .arg(
+            Arg::new("check")
+                .long("check")
+                .action(ArgAction::SetTrue)
+                .help(
+                    "Verify generated contract files are byte-for-byte up to date without writing",
+                ),
+        )
+}
+
+fn run_export_contracts(m: &ArgMatches) -> io::Result<ExitCode> {
+    let out_dir = m
+        .get_one::<String>("out-dir")
+        .map_or(contracts::DEFAULT_OUT_DIR, String::as_str);
+    let openapi = m
+        .get_one::<String>("openapi")
+        .map_or(contracts::DEFAULT_OPENAPI_PATH, String::as_str);
+    let mode = if m.get_flag("check") {
+        contracts::ExportMode::Check
+    } else {
+        contracts::ExportMode::Write
+    };
+    contracts::run_export_contracts(Path::new(out_dir), Path::new(openapi), mode)
 }
 
 fn check_rules_subcommand() -> ClapCommand {

@@ -66,6 +66,9 @@ pub fn is_ci_failed(conclusion: &str) -> bool {
         .any(|candidate| trimmed.eq_ignore_ascii_case(candidate))
 }
 
+/// Canonical choice key reserved for an owner-written manual reply.
+pub const MANUAL_CHOICE_KEY: &str = "manual";
+
 /// Schema version discriminator required on structured owner question explainers.
 pub const EXPLAINER_SCHEMA_VERSION: &str = "coord.question_explainer.v1";
 

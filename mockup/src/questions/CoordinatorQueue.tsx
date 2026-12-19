@@ -5,7 +5,8 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogClose, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { ago } from "@/lib/age";
-import { MANUAL_CHOICE_KEY, useDesk } from "./state";
+import { MANUAL_CHOICE_KEY } from "@/lib/domain-constants";
+import { useDesk } from "./state";
 import { Timeline } from "./Timeline";
 import type { Prep, Waiting } from "./triage";
 

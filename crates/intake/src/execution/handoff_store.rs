@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 use sqlx::SqliteConnection;
+use utoipa::ToSchema;
 use uuid::Uuid;
 
 use crate::{
@@ -319,7 +320,7 @@ pub(super) struct RequeueFailure<'a> {
 }
 
 /// Serialized profile entry emitted inside [`read_continuity_view`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ProfileView {
     /// Profile identifier.
@@ -339,7 +340,7 @@ pub struct ProfileView {
 }
 
 /// Continuity snapshot emitted to `operations.continuity` for `Rotation.tsx`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ContinuityView {
     /// Current state machine phase.

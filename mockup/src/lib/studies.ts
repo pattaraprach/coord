@@ -27,80 +27,94 @@ import {
   type Tone,
 } from "../questions/explainer.ts";
 
+import {
+  FINDING_SEVERITIES,
+  FINDING_STATUSES,
+  STUDY_DOMAINS,
+  STUDY_KINDS,
+  STUDY_NARRATIVE_MAX_CHARS,
+  STUDY_RECOMMENDATION_MAX_CHARS,
+  STUDY_STATUSES,
+  STUDY_SUMMARY_MAX_CHARS,
+  STUDY_VISUAL_BLOCK_TYPES,
+  STUDY_VISUAL_MAX_BLOCKS,
+  STUDY_VISUAL_MAX_BYTES,
+  STUDY_VISUAL_MAX_DEPTH,
+  STUDY_VISUAL_MAX_NODES,
+  STUDY_VISUAL_MIN_BLOCKS,
+  STUDY_VISUAL_SCHEMA,
+} from "../generated/domain-constants.ts";
+import {
+  actOnStudyFinding as actOnStudyFindingApi,
+  createStudy as createStudyApi,
+  decideStudy as decideStudyApi,
+  getStudy as getStudyApi,
+  listStudies as listStudiesApi,
+  type CreateStudyRequest,
+  type CreateStudyResponse,
+  type DecideStudyRequest,
+  type DecideStudyResponse,
+  type FindingsSummaryDto,
+  type RoutedDeliveryOutcome,
+  type StudiesCountsDto,
+  type StudiesListResponse,
+  type StudyDecisionVerb,
+  type StudyDetailDto,
+  type StudyDomain,
+  type StudyFindingActionRequest,
+  type StudyFindingActionResponse,
+  type StudyFindingActionVerb,
+  type StudyFindingDto,
+  type StudyFindingSeverity,
+  type StudyFindingStatus,
+  type StudyKind,
+  type StudyStatus,
+  type StudySummaryDto,
+} from "../generated/api/coord-api.ts";
+import { buildAuthHeaders } from "./api-mutator.ts";
+
 // ============================================================================
-// Canonical Constants (Mirrors Rust crates/domain/src/constants.rs)
+// Canonical Constants (Generated from crates/domain via coord export-contracts)
 // ============================================================================
 
-export const STUDY_VISUAL_SCHEMA = "coord.study_visual.v1" as const;
-export const STUDY_VISUAL_MAX_BYTES = 48 * 1024;
-export const STUDY_VISUAL_MIN_BLOCKS = 2;
-export const STUDY_VISUAL_MAX_BLOCKS = 12;
-export const STUDY_VISUAL_MAX_DEPTH = 5;
-export const STUDY_VISUAL_MAX_NODES = 80;
-export const STUDY_SUMMARY_MAX_CHARS = 280;
-export const STUDY_RECOMMENDATION_MAX_CHARS = 220;
-export const STUDY_NARRATIVE_MAX_CHARS = 420;
-
-export const STUDY_VISUAL_BLOCK_TYPES = [
-  "SummaryCallout",
-  "MetricStrip",
-  "FlowDiagram",
-  "OptionMatrix",
-  "BeforeAfter",
-  "StepTimeline",
-  "RiskList",
-  "EvidenceDrawer",
-  "FileRef",
-  "ScreenshotCompare",
-  "ArchitectureDiagram",
-  "BenchmarkCompare",
-  "PhaseRoadmap",
-  "FindingCards",
-] as const;
+export {
+  FINDING_SEVERITIES,
+  FINDING_STATUSES,
+  STUDY_DOMAINS,
+  STUDY_KINDS,
+  STUDY_NARRATIVE_MAX_CHARS,
+  STUDY_RECOMMENDATION_MAX_CHARS,
+  STUDY_STATUSES,
+  STUDY_SUMMARY_MAX_CHARS,
+  STUDY_VISUAL_BLOCK_TYPES,
+  STUDY_VISUAL_MAX_BLOCKS,
+  STUDY_VISUAL_MAX_BYTES,
+  STUDY_VISUAL_MAX_DEPTH,
+  STUDY_VISUAL_MAX_NODES,
+  STUDY_VISUAL_MIN_BLOCKS,
+  STUDY_VISUAL_SCHEMA,
+};
 
 export type StudyVisualBlockType = (typeof STUDY_VISUAL_BLOCK_TYPES)[number];
 
 const BLOCK_TYPE_SET: ReadonlySet<string> = new Set(STUDY_VISUAL_BLOCK_TYPES);
 
 // ============================================================================
-// Domain Enums, Metadata & Locked REST API Types
+// Domain Enums, Metadata & Generated REST API DTOs (Orval)
 // ============================================================================
 
-export const STUDY_KINDS = ["audit", "plan", "research"] as const;
-export type StudyKind = (typeof STUDY_KINDS)[number];
-
-export const STUDY_DOMAINS = [
-  "ci",
-  "architecture",
-  "tooling",
-  "database",
-  "security",
-  "performance",
-  "product",
-  "ux",
-] as const;
-export type StudyDomain = (typeof STUDY_DOMAINS)[number];
-
-export const STUDY_STATUSES = [
-  "queued",
-  "in_progress",
-  "ready_for_review",
-  "accepted",
-  "in_execution",
-  "completed",
-  "superseded",
-  "archived",
-] as const;
-export type StudyStatus = (typeof STUDY_STATUSES)[number];
-
-export const FINDING_SEVERITIES = ["critical", "high", "medium", "low", "info"] as const;
-export type FindingSeverity = (typeof FINDING_SEVERITIES)[number];
-
-export const FINDING_STATUSES = ["open", "accepted", "tasked", "fixed", "wontfix"] as const;
-export type FindingStatus = (typeof FINDING_STATUSES)[number];
-
-export type StudyDecision = "accept" | "request_revision" | "archive" | "supersede";
-export type FindingAction = "accept_create_task" | "ask_question" | "wontfix" | "fixed" | "reopen";
+export type {
+  CreateStudyResponse,
+  DecideStudyResponse,
+  StudiesListResponse,
+  StudyDomain,
+  StudyKind,
+  StudyStatus,
+};
+export type FindingSeverity = StudyFindingSeverity;
+export type FindingStatus = StudyFindingStatus;
+export type StudyDecision = StudyDecisionVerb;
+export type FindingAction = StudyFindingActionVerb;
 
 export const STUDY_KIND_META: Record<StudyKind, { label: string; shortLabel: string; prefix: string }> = {
   audit: { label: "Audit", shortLabel: "Audit", prefix: "AUD" },
@@ -155,123 +169,25 @@ export const FINDING_STATUS_META: Record<
   wontfix: { label: "Won't fix", badgeTone: "neutral" },
 };
 
-export type FindingsSummary = {
-  total: number;
+export type FindingsSummary = FindingsSummaryDto & {
   open?: number;
   accepted?: number;
   tasked?: number;
   fixed?: number;
   wontfix?: number;
-  resolved?: number;
   critical_open?: number;
   high_open?: number;
-  open_critical?: number;
-  open_high?: number;
   unstaffed_critical_high?: number;
 };
 
-export type StudyFinding = {
-  id?: number;
-  study_id?: string;
-  code: string;
-  severity: FindingSeverity;
-  title: string;
-  evidence: string;
-  proposed_fix: string;
-  status: FindingStatus;
-  linked_task_id: string;
-  linked_pr: number | null;
-  linked_question_ref: string;
-  created_at?: number;
-  updated_at?: number;
-};
+export type StudyFinding = StudyFindingDto;
 
-export type StudyVisual = {
-  schema: typeof STUDY_VISUAL_SCHEMA;
-  summary?: string;
-  blocks: Array<Record<string, unknown>>;
-};
-
-export type StudySummary = {
-  id: string;
-  project: string;
-  kind: StudyKind;
-  domain: StudyDomain;
-  status: StudyStatus;
-  title: string;
-  executive_summary: string;
-  recommendation: string;
-  owner_request: string;
-  assigned_worker: string;
-  reviewer: string;
-  owner_coordinator?: string | null;
-  owner_coordinator_session?: string | null;
-  artifact_path: string;
-  artifact_file_id: string;
-  html_digest: string;
-  superseded_by: string | null;
-  linked_tasks: string[];
-  linked_prs: number[];
-  linked_issues: string[];
-  linked_adrs: string[];
-  linked_questions: string[];
-  findings_summary: FindingsSummary;
-  visual_block_count: number;
-  created_at: number;
-  updated_at: number;
-  reviewed_at: number | null;
-};
-
-export type StudyDetail = StudySummary & {
-  visual: StudyVisual | null;
-  findings: StudyFinding[];
-};
-
-export type StudiesCounts = {
-  total: number;
-  ready_for_review: number;
-  in_progress: number;
-  open_critical_high: number;
-  accepted_in_flight: number;
-  by_kind: { audit: number; plan: number; research: number };
-  by_domain: Record<string, number>;
-};
-
-export type StudiesListResponse = {
-  items: StudySummary[];
-  counts: StudiesCounts;
-};
-
-export type CreateStudyInput = {
-  kind: StudyKind;
-  domain: StudyDomain;
-  title: string;
-  owner_request: string;
-};
-
-export type CreateStudyResponse = {
-  ok: true;
-  study: StudyDetail;
-};
-
-export type DecideStudyInput = {
-  decision: StudyDecision;
-  note?: string;
-  superseded_by?: string;
-};
-
-export type StudyDecisionDelivery = {
-  coordinator: string;
-  delivered: boolean;
-  method: string;
-  error?: string | null;
-};
-
-export type DecideStudyResponse = {
-  ok: true;
-  study: StudyDetail;
-  delivery?: StudyDecisionDelivery;
-};
+export type StudySummary = StudySummaryDto;
+export type StudyDetail = StudyDetailDto;
+export type StudiesCounts = StudiesCountsDto;
+export type CreateStudyInput = CreateStudyRequest;
+export type DecideStudyInput = DecideStudyRequest;
+export type StudyDecisionDelivery = RoutedDeliveryOutcome;
 
 export function formatCoordinatorLabel(raw?: string | null): string {
   const cleaned = (raw ?? "").trim().toLowerCase();
@@ -285,17 +201,8 @@ export function formatStudyDeliveryPill(delivery: StudyDecisionDelivery): string
   return delivery.delivered ? `Sent to ${label}` : `Saved · ${label} offline`;
 }
 
-export type FindingActionInput = {
-  action: FindingAction;
-  note?: string;
-};
-
-export type FindingActionResponse = {
-  ok: true;
-  study: StudyDetail;
-  created_task_id?: string;
-  created_question_ref?: string;
-};
+export type FindingActionInput = StudyFindingActionRequest;
+export type FindingActionResponse = StudyFindingActionResponse;
 
 // ============================================================================
 // Zod Schemas for the 4 New Study/Plan Primitives (+ Section Meta)
@@ -1786,7 +1693,7 @@ export function computeFindingsRollup(
       openCritical,
       openHigh,
       openCriticalHigh: openCritical + openHigh,
-      unstaffedCriticalHigh: fallback.unstaffed_critical_high ?? 0,
+      unstaffedCriticalHigh: fallback.unstaffed_critical_high ?? fallback.unstaffed_accepted_p0_p1 ?? 0,
       pct: Math.round((resolved / fallback.total) * 100),
     };
   }
@@ -1844,38 +1751,10 @@ export function formatRelativeTime(epochSeconds: number | null | undefined, nowS
 }
 
 // ============================================================================
-// REST API Helpers (Matches Locked REST API Contract Byte-for-Byte)
+// REST API Helpers (Backed by Orval Generated Client + Custom Mutator)
 // ============================================================================
 
-const TAILSCALE_PROXY_TOKEN = "__tailscale__";
-
-function buildAuthHeaders(token: string): Record<string, string> {
-  return token && token !== TAILSCALE_PROXY_TOKEN ? { Authorization: "Bearer " + token } : {};
-}
-
 export type ApiCaller = <T>(token: string, path: string, input?: object) => Promise<T>;
-
-export async function defaultStudiesApi<T>(token: string, path: string, input?: object): Promise<T> {
-  const response = await fetch("./api/" + path, {
-    method: input ? "POST" : "GET",
-    headers: { ...buildAuthHeaders(token), "Content-Type": "application/json" },
-    body: input ? JSON.stringify(input) : undefined,
-    cache: "no-store",
-    redirect: "error",
-  });
-  if (!response.ok) {
-    let detail = "";
-    try {
-      const payload = (await response.json()) as { error?: string; message?: string };
-      detail = payload.error || payload.message || "";
-    } catch {
-      // Ignore non-JSON error body
-    }
-    if (response.status === 401) throw new Error("Owner key required");
-    throw new Error(detail || `Request failed (${response.status}).`);
-  }
-  return response.json() as Promise<T>;
-}
 
 export type StudiesListQuery = {
   kind?: StudyKind | "";
@@ -1897,34 +1776,52 @@ export function buildStudiesListPath(query?: StudiesListQuery): string {
 export function listStudies(
   token: string,
   query?: StudiesListQuery,
-  caller: ApiCaller = defaultStudiesApi,
+  caller?: ApiCaller,
 ): Promise<StudiesListResponse> {
-  return caller<StudiesListResponse>(token, buildStudiesListPath(query));
+  if (caller) {
+    return caller<StudiesListResponse>(token, buildStudiesListPath(query));
+  }
+  const params = {
+    ...(query?.kind ? { kind: query.kind } : {}),
+    ...(query?.domain ? { domain: query.domain } : {}),
+    ...(query?.status ? { status: query.status } : {}),
+    ...(query?.q?.trim() ? { q: query.q.trim() } : {}),
+  };
+  return listStudiesApi(Object.keys(params).length > 0 ? params : undefined, { token });
 }
 
 export function getStudy(
   token: string,
   id: string,
-  caller: ApiCaller = defaultStudiesApi,
+  caller?: ApiCaller,
 ): Promise<StudyDetail> {
-  return caller<StudyDetail>(token, `studies/${encodeURIComponent(id)}`);
+  if (caller) {
+    return caller<StudyDetail>(token, `studies/${encodeURIComponent(id)}`);
+  }
+  return getStudyApi(encodeURIComponent(id), { token });
 }
 
 export function createStudy(
   token: string,
   input: CreateStudyInput,
-  caller: ApiCaller = defaultStudiesApi,
+  caller?: ApiCaller,
 ): Promise<CreateStudyResponse> {
-  return caller<CreateStudyResponse>(token, "studies", input);
+  if (caller) {
+    return caller<CreateStudyResponse>(token, "studies", input);
+  }
+  return createStudyApi(input, { token });
 }
 
 export function decideStudy(
   token: string,
   id: string,
   input: DecideStudyInput,
-  caller: ApiCaller = defaultStudiesApi,
+  caller?: ApiCaller,
 ): Promise<DecideStudyResponse> {
-  return caller<DecideStudyResponse>(token, `studies/${encodeURIComponent(id)}/decision`, input);
+  if (caller) {
+    return caller<DecideStudyResponse>(token, `studies/${encodeURIComponent(id)}/decision`, input);
+  }
+  return decideStudyApi(encodeURIComponent(id), input, { token });
 }
 
 export function actOnFinding(
@@ -1932,13 +1829,16 @@ export function actOnFinding(
   id: string,
   code: string,
   input: FindingActionInput,
-  caller: ApiCaller = defaultStudiesApi,
+  caller?: ApiCaller,
 ): Promise<FindingActionResponse> {
-  return caller<FindingActionResponse>(
-    token,
-    `studies/${encodeURIComponent(id)}/findings/${encodeURIComponent(code)}`,
-    input,
-  );
+  if (caller) {
+    return caller<FindingActionResponse>(
+      token,
+      `studies/${encodeURIComponent(id)}/findings/${encodeURIComponent(code)}`,
+      input,
+    );
+  }
+  return actOnStudyFindingApi(encodeURIComponent(id), encodeURIComponent(code), input, { token });
 }
 
 export type StudyDocumentTheme = "studio" | "midnight";

@@ -1,8 +1,10 @@
 import type { Briefings } from "@/components/Briefing";
+import { BRIEFING_SLOTS, BRIEFING_TZ_OFFSET_SECS } from "../generated/domain-constants.ts";
+import type { BriefingReadResponse } from "../generated/api/coord-api.ts";
 import { isActionableQuestion, isManualChoiceKey, questionOptions } from "./domain-constants.ts";
 import { compareSemver, liveProductionInfo, parseVersion } from "./release-cockpit.ts";
 
-export const BRIEFING_SLOTS = ["06:00", "12:00", "21:00"] as const;
+export { BRIEFING_SLOTS, type BriefingReadResponse };
 export type BriefingSlot = (typeof BRIEFING_SLOTS)[number];
 export type EditionKind = "morning" | "midday" | "evening";
 export type SlotStatus = "published" | "missed" | "pending" | "none";
@@ -235,12 +237,6 @@ export interface BriefingsSearchResponse {
   query: string;
   total: number;
   matches: BriefingSearchMatch[];
-}
-
-export interface BriefingReadResponse {
-  edition_id: string;
-  read: boolean;
-  read_at: number | null;
 }
 
 const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"] as const;
@@ -684,7 +680,7 @@ export function reconcileBriefingDecisions(
 }
 
 export function nextScheduledBangkokSlot(nowMs = Date.now()): { slot: BriefingSlot; label: string } {
-  const bkk = new Date(nowMs + 7 * 3600 * 1000);
+  const bkk = new Date(nowMs + BRIEFING_TZ_OFFSET_SECS * 1000);
   const hour = bkk.getUTCHours();
   if (hour < 6) return { slot: "06:00", label: "Today 06:00 BKK (Morning Briefing)" };
   if (hour < 12) return { slot: "12:00", label: "Today 12:00 BKK (Midday Pulse)" };

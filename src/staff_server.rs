@@ -26,9 +26,11 @@ use tokio_stream::wrappers::errors::BroadcastStreamRecvError;
 use tokio_stream::wrappers::{BroadcastStream, WatchStream};
 use tower_http::compression::CompressionLayer;
 
+use crate::api_dto::{ApiErrorResponse, StaffHealthResponse};
 use crate::host_allowlist::{
     build_allowed_hosts_for_addr, collect_env_allowed_hosts, is_allowed_host,
 };
+use coord_domain::StaffStatusSnapshot;
 
 const DEFAULT_BIND_ADDR: &str = "127.0.0.1:7841";
 const MAX_BODY_BYTES: usize = 4 * 1024;
@@ -271,7 +273,7 @@ impl Stream for SseStatusStream {
     }
 }
 
-struct StaffState {
+pub(crate) struct StaffState {
     db_path: String,
     allowed_hosts: Vec<String>,
     sse: Option<SseHub>,
@@ -416,9 +418,9 @@ fn check_request_security(state: &StaffState, req: &Request) -> Option<Response>
         .is_some_and(|host| is_allowed_host(&state.allowed_hosts, host))
         && hosts.next().is_none();
     if !host_ok {
-        return Some(json_response(
+        return Some(typed_json_response(
             StatusCode::FORBIDDEN,
-            json!({"error": "forbidden"}),
+            ApiErrorResponse::code("forbidden"),
         ));
     }
 
@@ -466,23 +468,23 @@ fn staff_page(request_headers: &HeaderMap) -> Response {
 }
 
 fn health() -> Response {
-    json_response(
+    typed_json_response(
         StatusCode::OK,
-        json!({
-            "ok": true,
-            "service": "coord-staff"
-        }),
+        StaffHealthResponse {
+            ok: true,
+            service: "coord-staff".to_owned(),
+        },
     )
 }
 
 fn not_found() -> Response {
-    json_response(StatusCode::NOT_FOUND, json!({"error": "not found"}))
+    typed_json_response(StatusCode::NOT_FOUND, ApiErrorResponse::code("not found"))
 }
 
 fn method_not_allowed() -> Response {
-    let mut res = json_response(
+    let mut res = typed_json_response(
         StatusCode::METHOD_NOT_ALLOWED,
-        json!({"error": "method not allowed"}),
+        ApiErrorResponse::code("method not allowed"),
     );
     res.headers_mut()
         .insert(header::ALLOW, HeaderValue::from_static("GET, HEAD"));
@@ -528,9 +530,9 @@ fn status_event(payload: &str) -> Event {
 }
 
 fn too_many_streams() -> Response {
-    let mut res = json_response(
+    let mut res = typed_json_response(
         StatusCode::SERVICE_UNAVAILABLE,
-        json!({"error": "too_many_streams"}),
+        ApiErrorResponse::code("too_many_streams"),
     );
     res.headers_mut()
         .insert(header::RETRY_AFTER, HeaderValue::from_static("30"));
@@ -650,7 +652,17 @@ async fn read_compact_snapshot(path: &str) -> Option<Arc<str>> {
     Some(Arc::from(compact))
 }
 
-async fn handle_staff_status(State(state): State<Arc<StaffState>>) -> Response {
+#[utoipa::path(
+    get,
+    path = "/api/staff-status",
+    operation_id = "getStaffStatus",
+    tag = "staff",
+    responses(
+        (status = 200, description = "Read-only sanitized staff status snapshot", body = StaffStatusSnapshot),
+        (status = 503, description = "Staff status snapshot unavailable", body = ApiErrorResponse),
+    )
+)]
+pub(crate) async fn handle_staff_status(State(state): State<Arc<StaffState>>) -> Response {
     if let Some(hub) = state.sse.as_ref() {
         return match hub.current_snapshot().await {
             Some(payload) => raw_json_response(StatusCode::OK, &payload),
@@ -710,10 +722,14 @@ async fn read_snapshot_file(path: &str) -> Option<Value> {
 }
 
 fn staff_status_unavailable() -> Response {
-    json_response(
+    typed_json_response(
         StatusCode::SERVICE_UNAVAILABLE,
-        json!({"error": "staff status unavailable"}),
+        ApiErrorResponse::code("staff status unavailable"),
     )
+}
+
+fn typed_json_response<T: serde::Serialize>(status: StatusCode, value: T) -> Response {
+    (status, Json(value)).into_response()
 }
 
 fn json_response(status: StatusCode, value: Value) -> Response {

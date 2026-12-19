@@ -8,6 +8,7 @@
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
 use uuid::Uuid;
 
 use crate::execution::coordinator_registry::{
@@ -117,7 +118,7 @@ impl<'a> RoutedMessageRequest<'a> {
 }
 
 /// Structured outcome of a routed message delivery attempt.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct RoutedDeliveryOutcome {
     /// Normalized coordinator or target name.
     pub coordinator: String,

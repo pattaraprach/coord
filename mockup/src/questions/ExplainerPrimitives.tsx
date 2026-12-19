@@ -6,7 +6,8 @@ import { DetailDialog } from "@/components/DetailDialog";
 import { Cover, Preview } from "@/components/FeatureFiles";
 import { authHeaders } from "@/components/Owner";
 import type { Item } from "@/lib/inventory";
-import { isManualChoice, MANUAL_CHOICE_KEY, type Catalog } from "./state";
+import { MANUAL_CHOICE_KEY } from "@/lib/domain-constants";
+import { isManualChoice, type Catalog } from "./state";
 import {
   FILE_ID_RE,
   layoutFlowDiagram,

@@ -5,6 +5,7 @@ use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use utoipa::ToSchema;
 
 use crate::constants::{
     STUDY_FINDING_EVIDENCE_MAX_CHARS, STUDY_FINDING_FIX_MAX_CHARS, STUDY_FINDING_TITLE_MAX_CHARS,
@@ -24,7 +25,7 @@ const OPEN_NARRATIVE_KEYS: &[&str] = &["text", "body", "summary", "detail", "des
 const STUDY_VISUAL_RAW_DOS_LIMIT: usize = STUDY_VISUAL_MAX_BYTES * 4;
 
 /// High-level category of a curated Coord study.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum StudyKind {
@@ -91,7 +92,7 @@ impl FromStr for StudyKind {
 }
 
 /// Technical or product domain covered by a study.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum StudyDomain {
@@ -182,7 +183,7 @@ impl FromStr for StudyDomain {
 }
 
 /// Lifecycle state of a study.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum StudyStatus {
@@ -278,7 +279,7 @@ impl FromStr for StudyStatus {
 }
 
 /// Severity rank of an individual study finding.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum StudyFindingSeverity {
@@ -362,7 +363,7 @@ impl FromStr for StudyFindingSeverity {
 }
 
 /// Resolution lifecycle status of an individual study finding.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum StudyFindingStatus {
@@ -507,7 +508,7 @@ impl FromStr for StudyFindingStatus {
 }
 
 /// Visual theme for standalone HTML study exports.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum StudyHtmlTheme {

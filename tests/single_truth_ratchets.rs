@@ -10,16 +10,12 @@ mod common;
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use common::{collect_files, strip_rust_cfg_test, strip_rust_comments_and_literals};
 use coord_domain::{
-    BRIEFING_SLOTS, EXPLAINER_BLOCK_TYPES, EXPLAINER_MAX_BLOCKS, EXPLAINER_MAX_BYTES,
-    EXPLAINER_MAX_DEPTH, EXPLAINER_MAX_NODES, EXPLAINER_SCHEMA_VERSION, FAILED_CI_CONCLUSIONS,
-    REQUIRED_CI_COMPLETED_CONCLUSIONS, STUDY_NARRATIVE_MAX_CHARS, STUDY_RECOMMENDATION_MAX_CHARS,
-    STUDY_SUMMARY_MAX_CHARS, STUDY_VISUAL_BLOCK_TYPES, STUDY_VISUAL_MAX_BLOCKS,
-    STUDY_VISUAL_MAX_BYTES, STUDY_VISUAL_MAX_DEPTH, STUDY_VISUAL_MAX_NODES,
-    STUDY_VISUAL_MIN_BLOCKS, STUDY_VISUAL_SCHEMA_VERSION, StudyDomain, StudyFindingSeverity,
-    StudyFindingStatus, StudyKind, StudyStatus, TERMINAL_TASK_STATES,
+    BRIEFING_SLOTS, EXPLAINER_BLOCK_TYPES, FAILED_CI_CONCLUSIONS,
+    REQUIRED_CI_COMPLETED_CONCLUSIONS, render_domain_constants_ts,
 };
 
 fn repo_root() -> PathBuf {
@@ -268,39 +264,54 @@ fn ratchet_hooks_align_with_domain_ci_and_owner_attention_rules() {
 }
 
 #[test]
-fn ratchet_rust_ts_domain_constants_parity() {
+fn ratchet_generated_contracts_are_fresh_and_consumed() {
     let root = repo_root();
-    let domain_ts = fs::read_to_string(root.join("mockup/src/lib/domain-constants.ts"))
-        .expect("read domain-constants.ts");
-    let summary_ts =
-        fs::read_to_string(root.join("mockup/src/lib/summary.ts")).expect("read summary.ts");
+    let generated_dir = root.join("mockup/src/generated");
+    let generated_constants_path = generated_dir.join("domain-constants.ts");
+    let openapi_path = root.join("mockup/openapi.json");
 
-    let rust_terminal: BTreeSet<String> = TERMINAL_TASK_STATES
-        .iter()
-        .map(|s| (*s).to_owned())
-        .collect();
-    let ts_terminal = extract_ts_string_array(&domain_ts, "TERMINAL_TASK_STATES");
+    let expected_constants = render_domain_constants_ts();
+    let actual_constants = fs::read_to_string(&generated_constants_path).unwrap_or_else(|err| {
+        panic!(
+            "missing generated `{}` ({err}); run `coord export-contracts` and `npm run codegen:api --prefix mockup`",
+            generated_constants_path.display()
+        )
+    });
     assert_eq!(
-        ts_terminal, rust_terminal,
-        "mockup/src/lib/domain-constants.ts TERMINAL_TASK_STATES drifted from coord_domain"
+        actual_constants, expected_constants,
+        "mockup/src/generated/domain-constants.ts is stale; run `coord export-contracts` and `npm run codegen:api --prefix mockup`"
     );
 
-    let rust_failed_ci: BTreeSet<String> = FAILED_CI_CONCLUSIONS
-        .iter()
-        .map(|s| (*s).to_owned())
-        .collect();
-    let ts_failed_ci = extract_ts_string_array(&domain_ts, "FAILED_CI_CONCLUSIONS");
-    assert_eq!(
-        ts_failed_ci, rust_failed_ci,
-        "mockup/src/lib/domain-constants.ts FAILED_CI_CONCLUSIONS drifted from coord_domain"
+    let check = Command::new(env!("CARGO_BIN_EXE_coord"))
+        .args([
+            "export-contracts",
+            "--check",
+            "--out-dir",
+            generated_dir.to_str().expect("utf-8 generated dir"),
+            "--openapi",
+            openapi_path.to_str().expect("utf-8 openapi path"),
+        ])
+        .output()
+        .expect("run coord export-contracts --check");
+    assert!(
+        check.status.success(),
+        "generated contracts are stale (`coord export-contracts --check` failed):\nstdout: {}\nstderr: {}\nRun `coord export-contracts` and `npm run codegen:api --prefix mockup`.",
+        String::from_utf8_lossy(&check.stdout),
+        String::from_utf8_lossy(&check.stderr)
     );
 
-    let rust_slots: Vec<String> = BRIEFING_SLOTS.iter().map(|s| s.label.to_owned()).collect();
-    let ts_slots = extract_ts_string_array_vec(&summary_ts, "BRIEFING_SLOTS");
-    assert_eq!(
-        ts_slots, rust_slots,
-        "mockup/src/lib/summary.ts BRIEFING_SLOTS drifted from coord_domain (order or entries)"
-    );
+    for consumer in [
+        "mockup/src/lib/domain-constants.ts",
+        "mockup/src/lib/studies.ts",
+        "mockup/src/lib/summary.ts",
+        "mockup/src/questions/explainer.ts",
+    ] {
+        let src = fs::read_to_string(root.join(consumer)).expect("read TS consumer");
+        assert!(
+            src.contains("../generated/domain-constants"),
+            "{consumer} must import canonical domain constants from `../generated/domain-constants`"
+        );
+    }
 
     for failed in FAILED_CI_CONCLUSIONS {
         assert!(
@@ -318,32 +329,11 @@ fn ratchet_rust_ts_domain_constants_parity() {
 }
 
 #[test]
-fn ratchet_rust_ts_explainer_parity() {
+fn ratchet_rust_ts_explainer_block_schemas_parity() {
     let root = repo_root();
     let explainer_ts = fs::read_to_string(root.join("mockup/src/questions/explainer.ts"))
         .expect("read explainer.ts");
 
-    assert_eq!(
-        extract_ts_const_str(&explainer_ts, "EXPLAINER_SCHEMA_VERSION"),
-        EXPLAINER_SCHEMA_VERSION,
-        "explainer.ts EXPLAINER_SCHEMA_VERSION drifted from coord_domain"
-    );
-    assert_eq!(
-        extract_ts_const_usize(&explainer_ts, "MAX_EXPLAINER_BYTES"),
-        EXPLAINER_MAX_BYTES
-    );
-    assert_eq!(
-        extract_ts_const_usize(&explainer_ts, "MAX_EXPLAINER_BLOCKS"),
-        EXPLAINER_MAX_BLOCKS
-    );
-    assert_eq!(
-        extract_ts_const_usize(&explainer_ts, "MAX_EXPLAINER_NODES"),
-        EXPLAINER_MAX_NODES
-    );
-    assert_eq!(
-        extract_ts_const_usize(&explainer_ts, "MAX_EXPLAINER_RAW_DEPTH"),
-        EXPLAINER_MAX_DEPTH
-    );
     let rust_explainer_blocks: BTreeSet<String> = EXPLAINER_BLOCK_TYPES
         .iter()
         .map(|s| (*s).to_owned())
@@ -353,137 +343,6 @@ fn ratchet_rust_ts_explainer_parity() {
         ts_explainer_blocks, rust_explainer_blocks,
         "explainer.ts BLOCK_SCHEMAS drifted from coord_domain::EXPLAINER_BLOCK_TYPES"
     );
-}
-
-#[test]
-fn ratchet_rust_ts_study_visual_constants_parity() {
-    let root = repo_root();
-    let studies_ts =
-        fs::read_to_string(root.join("mockup/src/lib/studies.ts")).expect("read studies.ts");
-
-    assert_eq!(
-        extract_ts_const_str(&studies_ts, "STUDY_VISUAL_SCHEMA"),
-        STUDY_VISUAL_SCHEMA_VERSION
-    );
-    for (ts_name, rust_val) in [
-        ("STUDY_VISUAL_MAX_BYTES", STUDY_VISUAL_MAX_BYTES),
-        ("STUDY_VISUAL_MIN_BLOCKS", STUDY_VISUAL_MIN_BLOCKS),
-        ("STUDY_VISUAL_MAX_BLOCKS", STUDY_VISUAL_MAX_BLOCKS),
-        ("STUDY_VISUAL_MAX_DEPTH", STUDY_VISUAL_MAX_DEPTH),
-        ("STUDY_VISUAL_MAX_NODES", STUDY_VISUAL_MAX_NODES),
-        ("STUDY_SUMMARY_MAX_CHARS", STUDY_SUMMARY_MAX_CHARS),
-        (
-            "STUDY_RECOMMENDATION_MAX_CHARS",
-            STUDY_RECOMMENDATION_MAX_CHARS,
-        ),
-        ("STUDY_NARRATIVE_MAX_CHARS", STUDY_NARRATIVE_MAX_CHARS),
-    ] {
-        assert_eq!(
-            extract_ts_const_usize(&studies_ts, ts_name),
-            rust_val,
-            "studies.ts {ts_name} drifted from coord_domain"
-        );
-    }
-
-    let rust_study_blocks: BTreeSet<String> = STUDY_VISUAL_BLOCK_TYPES
-        .iter()
-        .map(|s| (*s).to_owned())
-        .collect();
-    assert_eq!(
-        extract_ts_string_array(&studies_ts, "STUDY_VISUAL_BLOCK_TYPES"),
-        rust_study_blocks
-    );
-}
-
-#[test]
-fn ratchet_rust_ts_study_enums_parity() {
-    let root = repo_root();
-    let studies_ts =
-        fs::read_to_string(root.join("mockup/src/lib/studies.ts")).expect("read studies.ts");
-
-    let rust_study_kinds: BTreeSet<String> = StudyKind::ALL
-        .iter()
-        .map(|k| k.as_str().to_owned())
-        .collect();
-    assert_eq!(
-        extract_ts_string_array(&studies_ts, "STUDY_KINDS"),
-        rust_study_kinds
-    );
-
-    let rust_study_domains: BTreeSet<String> = StudyDomain::ALL
-        .iter()
-        .map(|d| d.as_str().to_owned())
-        .collect();
-    assert_eq!(
-        extract_ts_string_array(&studies_ts, "STUDY_DOMAINS"),
-        rust_study_domains
-    );
-
-    let rust_study_statuses: BTreeSet<String> = StudyStatus::ALL
-        .iter()
-        .map(|s| s.as_str().to_owned())
-        .collect();
-    assert_eq!(
-        extract_ts_string_array(&studies_ts, "STUDY_STATUSES"),
-        rust_study_statuses
-    );
-
-    let rust_severities: BTreeSet<String> = StudyFindingSeverity::ALL
-        .iter()
-        .map(|s| s.as_str().to_owned())
-        .collect();
-    assert_eq!(
-        extract_ts_string_array(&studies_ts, "FINDING_SEVERITIES"),
-        rust_severities
-    );
-
-    let rust_finding_statuses: BTreeSet<String> = StudyFindingStatus::ALL
-        .iter()
-        .map(|s| s.as_str().to_owned())
-        .collect();
-    assert_eq!(
-        extract_ts_string_array(&studies_ts, "FINDING_STATUSES"),
-        rust_finding_statuses
-    );
-}
-
-fn extract_ts_const_str(src: &str, name: &str) -> String {
-    let needle = format!("export const {name} = \"");
-    let start = src
-        .find(&needle)
-        .unwrap_or_else(|| panic!("missing `{needle}` in TS source"))
-        + needle.len();
-    let rest = &src[start..];
-    let end = rest
-        .find('"')
-        .unwrap_or_else(|| panic!("unterminated string `{name}` in TS source"));
-    rest[..end].to_owned()
-}
-
-fn extract_ts_const_usize(src: &str, name: &str) -> usize {
-    let needle = format!("export const {name} = ");
-    let start = src
-        .find(&needle)
-        .unwrap_or_else(|| panic!("missing `{needle}` in TS source"))
-        + needle.len();
-    let line = src[start..]
-        .lines()
-        .next()
-        .unwrap_or("")
-        .split(';')
-        .next()
-        .unwrap_or("")
-        .trim();
-    let mut product: usize = 1;
-    for factor in line.split('*') {
-        let parsed: usize = factor
-            .trim()
-            .replace('_', "")
-            .parse()
-            .unwrap_or_else(|e| panic!("cannot parse TS constant `{name}` (`{line}`): {e}"));
-        product = product.checked_mul(parsed).expect("constant overflow");
-    }
-    product
 }
 
 fn extract_ts_object_keys(src: &str, prefix: &str) -> BTreeSet<String> {
@@ -508,23 +367,6 @@ fn extract_ts_object_keys(src: &str, prefix: &str) -> BTreeSet<String> {
             (!key.is_empty()).then(|| key.to_owned())
         })
         .collect()
-}
-
-fn extract_ts_string_array_vec(src: &str, name: &str) -> Vec<String> {
-    let needle = format!("export const {name} = [");
-    let start = src
-        .find(&needle)
-        .unwrap_or_else(|| panic!("missing `{needle}` in TS source"))
-        + needle.len();
-    let rest = &src[start..];
-    let end = rest
-        .find(']')
-        .unwrap_or_else(|| panic!("unterminated array `{name}` in TS source"));
-    extract_double_quoted_strings(&rest[..end])
-}
-
-fn extract_ts_string_array(src: &str, name: &str) -> BTreeSet<String> {
-    extract_ts_string_array_vec(src, name).into_iter().collect()
 }
 
 fn extract_jq_equality_values(src: &str, field: &str) -> BTreeSet<String> {

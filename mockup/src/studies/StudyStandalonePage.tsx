@@ -24,7 +24,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { api } from "@/components/Owner";
 import { RichText } from "@/questions/ExplainerPrimitives";
 import type { Catalog } from "@/questions/state";
 import {
@@ -227,7 +226,7 @@ export function StudyStandalonePage({
       setBusyFindingCode(code);
       setActionError("");
       try {
-        const res = await actOnFinding(token, study.id, code, { action, note }, api);
+        const res = await actOnFinding(token, study.id, code, { action, note });
         onStudyUpdated(res.study);
         if (action === "accept_create_task") {
           showToast(
@@ -267,7 +266,7 @@ export function StudyStandalonePage({
         ...(note?.trim() ? { note: note.trim() } : {}),
         ...(superseded?.trim() ? { superseded_by: superseded.trim().toUpperCase() } : {}),
       };
-      const res = await decideStudy(token, study.id, payload, api);
+      const res = await decideStudy(token, study.id, payload);
       onStudyUpdated(res.study);
       setPendingDecisionMode(null);
       setDecisionNote("");
@@ -283,6 +282,7 @@ export function StudyStandalonePage({
         request_revision: `Revision requested on ${study.id}${deliverySuffix}`,
         archive: `${study.id} archived${deliverySuffix}`,
         supersede: `${study.id} marked superseded${deliverySuffix}`,
+        complete: `${study.id} marked completed${deliverySuffix}`,
       };
       showToast(labelMap[decision]);
     } catch (e) {

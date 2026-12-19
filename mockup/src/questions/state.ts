@@ -1,10 +1,16 @@
 import { createContext, useContext, useEffect, useRef, useState } from "react";
 import { api, authHeaders } from "@/components/Owner";
 import type { Navigate } from "@/components/Briefing";
-import { MANUAL_CHOICE_KEY, isManualChoiceKey } from "@/lib/domain-constants";
+import type {
+  AnswerHistoryEventDto,
+  AnswerNoticeDto,
+  QuestionApprovalDto,
+  QuestionComparisonCardDto,
+} from "@/generated/api/coord-api";
+import { isManualChoiceKey } from "@/lib/domain-constants";
 import type { Item } from "@/lib/inventory";
 
-export type Card = { key: string; benefit: string; cost: string };
+export type Card = QuestionComparisonCardDto;
 export type Question = {
   ref: string;
   revision: string;
@@ -34,15 +40,15 @@ export type Tracked = {
   choice: string;
   note: string;
   flag: string | null;
-  history: { at: number; stage: string; detail: string }[];
-  notices: { token: string; state: string; at: number }[];
+  history: AnswerHistoryEventDto[];
+  notices: AnswerNoticeDto[];
 };
 type Data = {
   target: string;
   checked: number;
   error: string;
   warning?: string;
-  approvals?: { ref: string; pr: string; head: string; url: string }[];
+  approvals?: QuestionApprovalDto[];
   questions: Question[];
   history: Tracked[];
 };
@@ -55,7 +61,6 @@ export type Draft = {
   target: string;
 };
 export type Catalog = { items: Item[]; references: Record<string, string[]> };
-export { MANUAL_CHOICE_KEY };
 export const isManualChoice = isManualChoiceKey;
 export const options = (q: Question): [string, string][] =>
   q.kind === "look"

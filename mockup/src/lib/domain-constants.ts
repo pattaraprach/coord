@@ -1,4 +1,11 @@
-export const TERMINAL_TASK_STATES = ["live", "done", "merged", "dropped", "parked"] as const;
+import {
+  FAILED_CI_CONCLUSIONS,
+  MANUAL_CHOICE_KEY,
+  TERMINAL_TASK_STATES,
+} from "../generated/domain-constants.ts";
+
+export { FAILED_CI_CONCLUSIONS, MANUAL_CHOICE_KEY, TERMINAL_TASK_STATES };
+
 export type TerminalTaskState = (typeof TERMINAL_TASK_STATES)[number];
 
 const TERMINAL_TASK_STATE_SET: ReadonlySet<string> = new Set(TERMINAL_TASK_STATES);
@@ -12,13 +19,6 @@ export function isTerminalTaskState(state: string | null | undefined): boolean {
   return TERMINAL_TASK_STATE_SET.has(normalizeTaskState(state).toLowerCase());
 }
 
-export const FAILED_CI_CONCLUSIONS = [
-  "failure",
-  "timed_out",
-  "cancelled",
-  "action_required",
-  "startup_failure",
-] as const;
 export type FailedCiConclusion = (typeof FAILED_CI_CONCLUSIONS)[number];
 
 const FAILED_CI_CONCLUSION_SET: ReadonlySet<string> = new Set(FAILED_CI_CONCLUSIONS);
@@ -37,8 +37,6 @@ export const LOOK_QUESTION_OPTIONS: readonly (readonly [string, string])[] = [
   ["ok", "Looks good"],
   ["change", "Request changes"],
 ] as const;
-
-export const MANUAL_CHOICE_KEY = "manual" as const;
 
 export function isManualChoiceKey(key: string | null | undefined): boolean {
   const k = (key ?? "").trim().toLowerCase();

@@ -117,8 +117,8 @@ export function Timeline({ row }: { row: Tracked }) {
             detail: "Coord matched this review to the approved revision on GitHub."
           }] : []),
           ...row.notices.map((n) => ({
-            at: toMs(n.at),
-            stage: n.token.startsWith("handoff") ? "Handoff" : "Reminder",
+            at: toMs(n.at ?? 0),
+            stage: (n.token ?? "").startsWith("handoff") ? "Handoff" : "Reminder",
             detail:
               n.state === "sent" ? "Paseo accepted the follow-up." : "Receipt uncertain. Check before retrying.",
           })),

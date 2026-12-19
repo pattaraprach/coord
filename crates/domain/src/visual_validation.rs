@@ -5,7 +5,7 @@ use serde_json::{Map, Value};
 
 use crate::constants::{
     EXPLAINER_BLOCK_TYPES, EXPLAINER_MAX_BLOCKS, EXPLAINER_MAX_BYTES, EXPLAINER_MAX_DEPTH,
-    EXPLAINER_MAX_NODES, EXPLAINER_MIN_BLOCKS, EXPLAINER_SCHEMA_VERSION,
+    EXPLAINER_MAX_NODES, EXPLAINER_MIN_BLOCKS, EXPLAINER_SCHEMA_VERSION, MANUAL_CHOICE_KEY,
 };
 
 /// Maximum byte length of a safe Coord catalog `fileId` inside visual blocks.
@@ -13,9 +13,6 @@ pub(crate) const MAX_CATALOG_FILE_ID_CHARS: usize = 64;
 
 /// Maximum length of an explicit choice key (`[a-z0-9][a-z0-9_-]{0,31}`).
 pub const MAX_CHOICE_KEY_CHARS: usize = 32;
-
-/// Canonical choice key reserved for an owner-written manual reply.
-const MANUAL_CHOICE_KEY: &str = "manual";
 
 /// Measured JSON container nesting depths for a visual payload.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

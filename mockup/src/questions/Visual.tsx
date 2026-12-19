@@ -4,7 +4,8 @@ import { schema } from "@json-render/react/schema";
 import { JSONUIProvider, Renderer, defineRegistry } from "@json-render/react";
 import { z } from "zod";
 import { Plus, Minus, ArrowRight } from "lucide-react";
-import { MANUAL_CHOICE_KEY, options, type Catalog, type Question } from "./state";
+import { MANUAL_CHOICE_KEY } from "@/lib/domain-constants";
+import { options, type Catalog, type Question } from "./state";
 import {
   BeforeAfterPropsSchema,
   ChoiceKeySchema,

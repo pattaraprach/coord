@@ -14,11 +14,12 @@ use std::sync::RwLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use serde::Serialize;
-use serde_json::{Value, json};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use tokio::io::AsyncReadExt as _;
 use tokio::process::Command;
 use tokio::sync::Mutex;
+use utoipa::ToSchema;
 
 static SERVER_DB_PATH: RwLock<Option<String>> = RwLock::new(None);
 
@@ -66,32 +67,44 @@ impl TrainConfig {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-struct QueueEntry {
-    n: u64,
-    head: String,
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub(crate) struct QueueEntry {
+    pub(crate) n: u64,
+    pub(crate) head: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-struct MigrationEntry {
-    n: u64,
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub(crate) struct MigrationEntry {
+    pub(crate) n: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
-    after: Option<u64>,
+    pub(crate) after: Option<u64>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-struct TrainSnapshot {
-    at: u64,
-    queue: Vec<QueueEntry>,
-    held: Vec<QueueEntry>,
-    migrations: Vec<MigrationEntry>,
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub(crate) struct TrainSnapshot {
+    pub(crate) at: u64,
+    pub(crate) queue: Vec<QueueEntry>,
+    pub(crate) held: Vec<QueueEntry>,
+    pub(crate) migrations: Vec<MigrationEntry>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub(crate) struct TrainUnavailable {
+    pub(crate) unavailable: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(untagged)]
+pub(crate) enum TrainResponse {
+    Snapshot(TrainSnapshot),
+    Unavailable(TrainUnavailable),
 }
 
 #[derive(Debug, Clone)]
 struct CacheEntry {
     generation: u64,
     fetched_at: Instant,
-    payload: Value,
+    payload: TrainResponse,
 }
 
 #[derive(Debug, Clone)]
@@ -137,9 +150,9 @@ impl TrainReader {
         }
     }
 
-    pub(crate) async fn read(&self) -> Value {
+    pub(crate) async fn read_typed(&self) -> Option<TrainResponse> {
         if self.config.db_path.is_none() && self.config.is_file_unconfigured() {
-            return Value::Null;
+            return None;
         }
         let mut guard = self.cache.lock().await;
         let generation = self.generation.load(Ordering::Acquire);
@@ -147,16 +160,16 @@ impl TrainReader {
             && cached.generation == generation
             && cached.fetched_at.elapsed() < self.ttl
         {
-            return cached.payload.clone();
+            return Some(cached.payload.clone());
         }
         let payload = if let Some(db_path) = self.config.db_path.as_deref() {
             match self.read_sqlite_snapshot(db_path).await {
-                Some(snapshot) => serde_json::to_value(snapshot).unwrap_or_else(|_| unavailable()),
+                Some(snapshot) => TrainResponse::Snapshot(snapshot),
                 None => unavailable(),
             }
         } else {
             match fetch_snapshot(&self.config).await {
-                Ok(snapshot) => serde_json::to_value(snapshot).unwrap_or_else(|_| unavailable()),
+                Ok(snapshot) => TrainResponse::Snapshot(snapshot),
                 Err(()) => unavailable(),
             }
         };
@@ -165,7 +178,15 @@ impl TrainReader {
             fetched_at: Instant::now(),
             payload: payload.clone(),
         });
-        payload
+        Some(payload)
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn read(&self) -> Value {
+        match self.read_typed().await {
+            Some(response) => serde_json::to_value(response).unwrap_or(Value::Null),
+            None => Value::Null,
+        }
     }
 
     async fn read_sqlite_snapshot(&self, db_path: &str) -> Option<TrainSnapshot> {
@@ -247,8 +268,8 @@ impl TrainReader {
     }
 }
 
-fn unavailable() -> Value {
-    json!({ "unavailable": true })
+fn unavailable() -> TrainResponse {
+    TrainResponse::Unavailable(TrainUnavailable { unavailable: true })
 }
 
 fn non_empty_env(name: &str) -> Option<String> {
@@ -438,6 +459,7 @@ fn now_unix_millis() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
     use std::fs;
     use tempfile::tempdir;
 

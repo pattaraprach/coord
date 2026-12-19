@@ -1,0 +1,3156 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Coord Owner & Staff API",
+    "description": "Typed HTTP contracts exported directly from Rust DTOs for Orval codegen.",
+    "license": {
+      "name": ""
+    },
+    "version": "0.1.0"
+  },
+  "paths": {
+    "/api/briefings": {
+      "get": {
+        "tags": [
+          "briefings"
+        ],
+        "summary": "Serve `GET /api/briefings?date=YYYY-MM-DD`.",
+        "operationId": "getBriefings",
+        "parameters": [
+          {
+            "name": "date",
+            "in": "query",
+            "description": "Optional `YYYY-MM-DD` Bangkok calendar date (defaults to today).",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "description": "Optional repository slug override (`owner/repo`).",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Day summary slots, editions, and archive navigation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BriefingsDayResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid date parameter",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/briefings/calendar": {
+      "get": {
+        "tags": [
+          "briefings"
+        ],
+        "summary": "Serve `GET /api/briefings/calendar?month=YYYY-MM`.",
+        "operationId": "getBriefingsCalendar",
+        "parameters": [
+          {
+            "name": "month",
+            "in": "query",
+            "description": "Optional `YYYY-MM` Bangkok calendar month (defaults to current month).",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "description": "Optional repository slug override (`owner/repo`).",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Monthly briefing slot calendar matrix",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BriefingsCalendarResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid month parameter",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/briefings/read": {
+      "post": {
+        "tags": [
+          "briefings"
+        ],
+        "summary": "Serve `POST /api/briefings/read` with `{ \"edition_id\": \"...\", \"read\": true|false }`.",
+        "operationId": "markBriefingRead",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BriefingMarkReadRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Updated briefing read state",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BriefingReadResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request body",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Briefing edition not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/briefings/search": {
+      "get": {
+        "tags": [
+          "briefings"
+        ],
+        "summary": "Serve `GET /api/briefings/search?q=...&limit=20`.",
+        "operationId": "searchBriefings",
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "description": "Search query across published summary editions.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Optional positive integer cap on returned matches.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "description": "Optional repository slug override (`owner/repo`).",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Matching published briefing editions",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BriefingsSearchResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid search limit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/files": {
+      "get": {
+        "tags": [
+          "files"
+        ],
+        "operationId": "listFiles",
+        "parameters": [
+          {
+            "name": "refresh",
+            "in": "query",
+            "description": "Set to `\"1\"` or `\"true\"` to bypass the 30-second artifact catalog cache.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Indexed artifact catalog (or null when no artifact roots are configured)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ArtifactCatalogView"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Artifact catalog unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/health": {
+      "get": {
+        "tags": [
+          "health"
+        ],
+        "operationId": "getHealth",
+        "responses": {
+          "200": {
+            "description": "Owner server health status",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HealthResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/questions": {
+      "get": {
+        "tags": [
+          "questions"
+        ],
+        "summary": "Serve `GET /api/questions` returning `{ target, checked, error, questions, approvals, history }`.",
+        "operationId": "getQuestions",
+        "responses": {
+          "200": {
+            "description": "Current open owner questions, target, and tracked answer history",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QuestionsViewResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Questions store unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "questions"
+        ],
+        "summary": "Serve `POST /api/questions` supporting `op: \"refresh\" | \"verify\" | \"send\"`.",
+        "operationId": "postQuestions",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/QuestionsPostRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Updated owner questions snapshot",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QuestionsViewResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid questions operation or payload",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Revision or answer conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/rotate": {
+      "post": {
+        "tags": [
+          "rotation"
+        ],
+        "operationId": "postRotate",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RotateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Updated coordinator continuity view",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RotateResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid rotation request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Generation or policy conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/staff-status": {
+      "get": {
+        "tags": [
+          "staff"
+        ],
+        "operationId": "getStaffStatus",
+        "responses": {
+          "200": {
+            "description": "Read-only sanitized staff status snapshot",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StaffStatusSnapshot"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Staff status snapshot unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/studies": {
+      "get": {
+        "tags": [
+          "studies"
+        ],
+        "summary": "Serve `GET /api/studies?kind=&domain=&status=&q=`.",
+        "operationId": "listStudies",
+        "parameters": [
+          {
+            "name": "kind",
+            "in": "query",
+            "description": "Filter by study kind (`audit`, `plan`, `research`).",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "domain",
+            "in": "query",
+            "description": "Filter by technical domain.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "description": "Filter by study status.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "description": "Case-insensitive substring query across metadata and findings.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "description": "Optional repository slug override (`owner/repo`).",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Optional positive integer cap on returned items.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "open_only",
+            "in": "query",
+            "description": "Set to `\"1\"` or `\"true\"` to exclude terminal statuses.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Filtered studies and project counts",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StudiesListResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid filter parameter",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "studies"
+        ],
+        "summary": "Serve `POST /api/studies` (`{ kind, domain, title, owner_request }`).",
+        "operationId": "createStudy",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateStudyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Created study detail",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreateStudyResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid study payload",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/studies/{id}": {
+      "get": {
+        "tags": [
+          "studies"
+        ],
+        "summary": "Serve `GET /api/studies/{id}`.",
+        "operationId": "getStudy",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Study identifier (AUD-###, PLN-###, or RES-###)",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Full study detail with findings and visual payload",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StudyDetailDto"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Study not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/studies/{id}/decision": {
+      "post": {
+        "tags": [
+          "studies"
+        ],
+        "summary": "Serve `POST /api/studies/{id}/decision`.",
+        "description": "Records the decision in `SQLite`, appends a concise `DECISION` audit row to `ledger_entries`,\nand immediately pushes to the study's `owner_coordinator` via `paseo::routing` (`queue` mode).\nTransport failure never fails the persisted `SQLite` decision; it is reported under `delivery`.",
+        "operationId": "decideStudy",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Study identifier",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DecideStudyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Updated study and coordinator delivery outcome",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DecideStudyResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid decision payload",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Study not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/studies/{id}/findings/{code}": {
+      "post": {
+        "tags": [
+          "studies"
+        ],
+        "summary": "Serve `POST /api/studies/{id}/findings/{code}`.",
+        "operationId": "actOnStudyFinding",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Study identifier",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "code",
+            "in": "path",
+            "description": "Finding code within the study",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StudyFindingActionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Updated study and any created task or question reference",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StudyFindingActionResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid finding action",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Study or finding not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/train": {
+      "get": {
+        "tags": [
+          "operations"
+        ],
+        "operationId": "getTrain",
+        "responses": {
+          "200": {
+            "description": "Merge-train queue, held PRs, and migration line (or null when unconfigured)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "$ref": "#/components/schemas/TrainResponse"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "AnswerHistoryEventDto": {
+        "type": "object",
+        "description": "Single stage-transition event recorded on a tracked answer.",
+        "required": [
+          "at",
+          "stage",
+          "detail"
+        ],
+        "properties": {
+          "at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "detail": {
+            "type": "string"
+          },
+          "stage": {
+            "type": "string"
+          }
+        }
+      },
+      "AnswerNoticeDto": {
+        "type": "object",
+        "description": "Delivery notice attached to an answer batch.",
+        "properties": {
+          "at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "state": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "token": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "ApiErrorResponse": {
+        "type": "object",
+        "description": "Standard JSON error body returned by Coord HTTP endpoints.",
+        "required": [
+          "error"
+        ],
+        "properties": {
+          "error": {
+            "type": "string",
+            "description": "Machine-readable error code or short message."
+          },
+          "message": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional human-readable detail message."
+          }
+        }
+      },
+      "ArtifactCatalogView": {
+        "type": "object",
+        "required": [
+          "items",
+          "warnings",
+          "roots",
+          "references"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ArtifactItem"
+            }
+          },
+          "references": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "roots": {
+            "$ref": "#/components/schemas/ArtifactRoots"
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "ArtifactItem": {
+        "type": "object",
+        "required": [
+          "id",
+          "path",
+          "kind",
+          "title",
+          "group",
+          "refs",
+          "approved",
+          "updated"
+        ],
+        "properties": {
+          "answer": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "approved": {
+            "type": "boolean"
+          },
+          "caption": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "group": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "missing": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "path": {
+            "type": "string"
+          },
+          "refs": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "title": {
+            "type": "string"
+          },
+          "updated": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "ArtifactRoots": {
+        "type": "object",
+        "properties": {
+          "handoff": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reports": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "studies": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "BriefingMarkReadRequest": {
+        "type": "object",
+        "description": "`POST /api/briefings/read` request payload.",
+        "required": [
+          "edition_id"
+        ],
+        "properties": {
+          "edition_id": {
+            "type": "string"
+          },
+          "read": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        }
+      },
+      "BriefingReadResponse": {
+        "type": "object",
+        "description": "`POST /api/briefings/read` response envelope.",
+        "required": [
+          "ok",
+          "edition_id",
+          "read"
+        ],
+        "properties": {
+          "edition_id": {
+            "type": "string"
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "read": {
+            "type": "boolean"
+          },
+          "read_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          }
+        }
+      },
+      "BriefingSearchMatchDto": {
+        "type": "object",
+        "description": "Compact search hit returned inside `GET /api/briefings/search`.",
+        "required": [
+          "edition_id",
+          "date",
+          "date_short",
+          "slot",
+          "edition_kind",
+          "title",
+          "takeaway",
+          "live_prod",
+          "merged_count",
+          "decisions_count",
+          "risks_count",
+          "read"
+        ],
+        "properties": {
+          "date": {
+            "type": "string"
+          },
+          "date_short": {
+            "type": "string"
+          },
+          "decisions_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "edition_id": {
+            "type": "string"
+          },
+          "edition_kind": {
+            "type": "string"
+          },
+          "live_prod": {
+            "type": "string"
+          },
+          "merged_count": {
+            "type": "string"
+          },
+          "read": {
+            "type": "boolean"
+          },
+          "risks_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "shipped_version": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "slot": {
+            "type": "string"
+          },
+          "takeaway": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        }
+      },
+      "BriefingSlotStateDto": {
+        "type": "object",
+        "description": "Status metadata for one scheduled briefing slot (`06:00`, `12:00`, `21:00`).",
+        "required": [
+          "status"
+        ],
+        "properties": {
+          "edition_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "read": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "shipped": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "status": {
+            "type": "string"
+          }
+        }
+      },
+      "BriefingsCalendarResponse": {
+        "type": "object",
+        "description": "`GET /api/briefings/calendar` response envelope.",
+        "required": [
+          "project",
+          "month",
+          "days"
+        ],
+        "properties": {
+          "days": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "object",
+              "additionalProperties": {
+                "$ref": "#/components/schemas/BriefingSlotStateDto"
+              },
+              "propertyNames": {
+                "type": "string"
+              }
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "month": {
+            "type": "string"
+          },
+          "project": {
+            "type": "string"
+          }
+        }
+      },
+      "BriefingsDayResponse": {
+        "type": "object",
+        "description": "`GET /api/briefings` response envelope.",
+        "required": [
+          "schema_version",
+          "project",
+          "today_date",
+          "date",
+          "unread_today",
+          "slots",
+          "editions"
+        ],
+        "properties": {
+          "date": {
+            "type": "string"
+          },
+          "editions": {
+            "type": "array",
+            "items": {}
+          },
+          "latest_date": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "next_date": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "prev_date": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "project": {
+            "type": "string"
+          },
+          "schema_version": {
+            "type": "string"
+          },
+          "slots": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/BriefingSlotStateDto"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "today_date": {
+            "type": "string"
+          },
+          "unread_today": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "BriefingsSearchResponse": {
+        "type": "object",
+        "description": "`GET /api/briefings/search` response envelope.",
+        "required": [
+          "query",
+          "total",
+          "matches"
+        ],
+        "properties": {
+          "matches": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BriefingSearchMatchDto"
+            }
+          },
+          "query": {
+            "type": "string"
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "ContinuityView": {
+        "type": "object",
+        "description": "Continuity snapshot emitted to `operations.continuity` for `Rotation.tsx`.",
+        "required": [
+          "phase",
+          "policy",
+          "label",
+          "minutes",
+          "automatic",
+          "hygieneIntervalSecs",
+          "generation",
+          "trigger",
+          "attempt",
+          "updatedAt",
+          "profiles"
+        ],
+        "properties": {
+          "activeProfile": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Active profile identifier, if known."
+          },
+          "attempt": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Current attempt counter."
+          },
+          "automatic": {
+            "type": "boolean",
+            "description": "Whether automatic failover and age-hygiene rotation are enabled."
+          },
+          "generation": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Current coordinator generation."
+          },
+          "hygieneIntervalSecs": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Age-hygiene interval in seconds."
+          },
+          "label": {
+            "type": "string",
+            "description": "Active (or primary ready) profile display label."
+          },
+          "minutes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Age-hygiene interval expressed in whole minutes."
+          },
+          "next": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Next scheduled age-hygiene timestamp in Unix milliseconds, if automatic is enabled."
+          },
+          "pass": {
+            "description": "Reserved legacy pass field (always `None` in zero-prose handoff)."
+          },
+          "phase": {
+            "$ref": "#/components/schemas/HandoffPhase",
+            "description": "Current state machine phase."
+          },
+          "policy": {
+            "type": "string",
+            "description": "Deterministic policy fingerprint over the enabled ring and hygiene interval."
+          },
+          "problem": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Non-empty status note or halt reason, or `None`."
+          },
+          "profiles": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProfileView"
+            },
+            "description": "Ordered failover ring profiles with live status."
+          },
+          "targetProfile": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Target profile identifier while a handoff is in flight."
+          },
+          "trigger": {
+            "$ref": "#/components/schemas/HandoffTrigger",
+            "description": "Trigger of the latest or active handoff."
+          },
+          "updatedAt": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Unix seconds of the latest handoff row update."
+          }
+        }
+      },
+      "CreateStudyRequest": {
+        "type": "object",
+        "description": "`POST /api/studies` request payload.",
+        "required": [
+          "kind",
+          "domain",
+          "title"
+        ],
+        "properties": {
+          "domain": {
+            "$ref": "#/components/schemas/StudyDomain"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/StudyKind"
+          },
+          "owner_coordinator": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "owner_coordinator_session": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "owner_request": {
+            "type": "string"
+          },
+          "project": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "type": "string"
+          }
+        }
+      },
+      "CreateStudyResponse": {
+        "type": "object",
+        "description": "`POST /api/studies` response envelope.",
+        "required": [
+          "ok",
+          "study"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "study": {
+            "$ref": "#/components/schemas/StudyDetailDto"
+          }
+        }
+      },
+      "DecideStudyRequest": {
+        "type": "object",
+        "description": "`POST /api/studies/{id}/decision` request payload.",
+        "required": [
+          "decision"
+        ],
+        "properties": {
+          "decision": {
+            "$ref": "#/components/schemas/StudyDecisionVerb"
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "superseded_by": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "DecideStudyResponse": {
+        "type": "object",
+        "description": "`POST /api/studies/{id}/decision` response envelope.",
+        "required": [
+          "ok",
+          "study"
+        ],
+        "properties": {
+          "delivery": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/RoutedDeliveryOutcome"
+              }
+            ]
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "study": {
+            "$ref": "#/components/schemas/StudyDetailDto"
+          }
+        }
+      },
+      "FindingsSummaryDto": {
+        "type": "object",
+        "description": "Compact finding count rollup embedded on study summaries and details.",
+        "required": [
+          "total",
+          "resolved",
+          "open_critical",
+          "open_high",
+          "unstaffed_accepted_p0_p1"
+        ],
+        "properties": {
+          "open_critical": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "open_high": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "resolved": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "unstaffed_accepted_p0_p1": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "HandoffPhase": {
+        "type": "string",
+        "description": "Phase of the single-writer coordinator handoff state machine.",
+        "enum": [
+          "queued",
+          "spawning",
+          "booting",
+          "awaiting_accept",
+          "flipping",
+          "active",
+          "failed"
+        ]
+      },
+      "HandoffTrigger": {
+        "type": "string",
+        "description": "Cause that initiated a coordinator handoff.",
+        "enum": [
+          "owner",
+          "quota_limit",
+          "error",
+          "age_hygiene"
+        ]
+      },
+      "HealthResponse": {
+        "type": "object",
+        "description": "`GET /api/health` response from the Owner Board HTTP server.",
+        "required": [
+          "status",
+          "timestamp"
+        ],
+        "properties": {
+          "status": {
+            "type": "string",
+            "description": "Service status string (`\"ok\"`)."
+          },
+          "timestamp": {
+            "type": "string",
+            "description": "Current UTC ISO-8601 timestamp."
+          }
+        }
+      },
+      "LiveWorkerPhase": {
+        "type": "string",
+        "description": "Allowlisted live activity phase observed from Paseo real-time events.",
+        "enum": [
+          "writing",
+          "inspecting",
+          "testing",
+          "thinking",
+          "waiting",
+          "completed"
+        ]
+      },
+      "MigrationEntry": {
+        "type": "object",
+        "required": [
+          "n"
+        ],
+        "properties": {
+          "after": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "n": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "OwnerQuestionDto": {
+        "type": "object",
+        "description": "Open owner question formatted for the Owner Board.",
+        "required": [
+          "ref",
+          "revision",
+          "updated",
+          "title",
+          "body",
+          "kind",
+          "choices",
+          "rec",
+          "why",
+          "refs",
+          "prs",
+          "owner_coordinator",
+          "images"
+        ],
+        "properties": {
+          "body": {
+            "type": "string"
+          },
+          "choices": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "comparison": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/QuestionComparisonDto"
+              }
+            ]
+          },
+          "explainer": {},
+          "images": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/QuestionImageDto"
+            }
+          },
+          "kind": {
+            "type": "string"
+          },
+          "owner_coordinator": {
+            "type": "string"
+          },
+          "owner_coordinator_session": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "prs": {
+            "type": "string"
+          },
+          "rec": {
+            "type": "string"
+          },
+          "ref": {
+            "type": "string"
+          },
+          "refs": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "revision": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "updated": {
+            "type": "string"
+          },
+          "why": {
+            "type": "string"
+          }
+        }
+      },
+      "ProfileStatus": {
+        "type": "string",
+        "description": "Availability state of a profile in the coordinator failover ring.",
+        "enum": [
+          "active",
+          "ready",
+          "cooldown",
+          "disabled"
+        ]
+      },
+      "ProfileView": {
+        "type": "object",
+        "description": "Serialized profile entry emitted inside [`read_continuity_view`].",
+        "required": [
+          "id",
+          "label",
+          "provider",
+          "priority",
+          "status",
+          "cooldownUntil",
+          "lastError"
+        ],
+        "properties": {
+          "cooldownUntil": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Unix seconds until cooldown ends (`0` if not in cooldown)."
+          },
+          "id": {
+            "type": "string",
+            "description": "Profile identifier."
+          },
+          "label": {
+            "type": "string",
+            "description": "Display label."
+          },
+          "lastError": {
+            "type": "string",
+            "description": "Truncated last error recorded for this profile."
+          },
+          "priority": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Ring priority (`1` is highest)."
+          },
+          "provider": {
+            "type": "string",
+            "description": "Provider name."
+          },
+          "status": {
+            "$ref": "#/components/schemas/ProfileStatus",
+            "description": "Effective status (`active`, `ready`, `cooldown`, `disabled`)."
+          }
+        }
+      },
+      "QuestionAnswerSubmitDto": {
+        "type": "object",
+        "description": "Single answer item submitted inside `POST /api/questions` with `op: \"send\"`.",
+        "required": [
+          "ref",
+          "revision"
+        ],
+        "properties": {
+          "choice": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "key": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "question": {},
+          "ref": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "string"
+          },
+          "updated": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "QuestionApprovalDto": {
+        "type": "object",
+        "description": "Pending approval reference entry on the questions snapshot.",
+        "required": [
+          "ref",
+          "pr",
+          "head",
+          "url"
+        ],
+        "properties": {
+          "head": {
+            "type": "string"
+          },
+          "pr": {
+            "type": "string"
+          },
+          "ref": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          }
+        }
+      },
+      "QuestionComparisonCardDto": {
+        "type": "object",
+        "description": "One benefit/cost card for an owner question choice comparison.",
+        "required": [
+          "key",
+          "benefit",
+          "cost"
+        ],
+        "properties": {
+          "benefit": {
+            "type": "string"
+          },
+          "cost": {
+            "type": "string"
+          },
+          "key": {
+            "type": "string"
+          }
+        }
+      },
+      "QuestionComparisonDto": {
+        "type": "object",
+        "description": "Asker-supplied trade-off comparison attached to an owner question.",
+        "required": [
+          "cards",
+          "source"
+        ],
+        "properties": {
+          "cards": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/QuestionComparisonCardDto"
+            }
+          },
+          "source": {
+            "type": "string"
+          }
+        }
+      },
+      "QuestionImageDto": {
+        "type": "object",
+        "description": "Image attachment metadata on an owner question.",
+        "required": [
+          "caption"
+        ],
+        "properties": {
+          "caption": {
+            "type": "string"
+          },
+          "id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "remote": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        }
+      },
+      "QuestionsPostRequest": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "op"
+            ],
+            "properties": {
+              "op": {
+                "type": "string",
+                "enum": [
+                  "refresh"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "ref",
+              "op"
+            ],
+            "properties": {
+              "batch": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "op": {
+                "type": "string",
+                "enum": [
+                  "verify"
+                ]
+              },
+              "ref": {
+                "type": "string"
+              },
+              "text": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "id",
+              "answers",
+              "op"
+            ],
+            "properties": {
+              "answers": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/QuestionAnswerSubmitDto"
+                }
+              },
+              "id": {
+                "type": "string"
+              },
+              "op": {
+                "type": "string",
+                "enum": [
+                  "send"
+                ]
+              },
+              "target": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "`POST /api/questions` request body (`op: \"refresh\" | \"verify\" | \"send\"`)."
+      },
+      "QuestionsViewResponse": {
+        "type": "object",
+        "description": "`GET /api/questions` and `POST /api/questions` response payload.",
+        "required": [
+          "target",
+          "checked",
+          "error",
+          "questions",
+          "approvals",
+          "history"
+        ],
+        "properties": {
+          "approvals": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/QuestionApprovalDto"
+            }
+          },
+          "checked": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "error": {
+            "type": "string"
+          },
+          "history": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TrackedAnswerDto"
+            }
+          },
+          "questions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OwnerQuestionDto"
+            }
+          },
+          "target": {
+            "type": "string"
+          },
+          "warning": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "QueueEntry": {
+        "type": "object",
+        "required": [
+          "n",
+          "head"
+        ],
+        "properties": {
+          "head": {
+            "type": "string"
+          },
+          "n": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "RotateRequest": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "generation",
+              "action"
+            ],
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": [
+                  "rotate"
+                ]
+              },
+              "force": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "generation": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "policy": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "profile": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "generation",
+              "automatic",
+              "action"
+            ],
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": [
+                  "set_auto"
+                ]
+              },
+              "automatic": {
+                "type": "boolean"
+              },
+              "generation": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "hygieneIntervalSecs": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int64"
+              },
+              "policy": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "profile",
+              "action"
+            ],
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": [
+                  "clear_cooldown"
+                ]
+              },
+              "profile": {
+                "type": "string"
+              }
+            }
+          }
+        ],
+        "description": "`POST /api/rotate` request body (`action: \"rotate\" | \"set_auto\" | \"clear_cooldown\"`)."
+      },
+      "RotateResponse": {
+        "type": "object",
+        "description": "`POST /api/rotate` response envelope.",
+        "required": [
+          "ok"
+        ],
+        "properties": {
+          "continuity": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ContinuityView"
+              }
+            ]
+          },
+          "ok": {
+            "type": "boolean"
+          }
+        }
+      },
+      "RoutedDeliveryOutcome": {
+        "type": "object",
+        "description": "Structured outcome of a routed message delivery attempt.",
+        "required": [
+          "coordinator",
+          "delivered",
+          "method"
+        ],
+        "properties": {
+          "coordinator": {
+            "type": "string",
+            "description": "Normalized coordinator or target name."
+          },
+          "delivered": {
+            "type": "boolean",
+            "description": "Whether the Paseo daemon accepted the message."
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Failure description when `delivered` is `false`."
+          },
+          "method": {
+            "type": "string",
+            "description": "Transport method used (`\"paseo-local\"`, `\"paseo-remote\"`, or `\"none\"`)."
+          }
+        }
+      },
+      "StaffCoordinatorStatus": {
+        "type": "object",
+        "description": "Sanitized live activity status for the main coordinator shown on the staff status page.",
+        "required": [
+          "state"
+        ],
+        "properties": {
+          "live_action": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Allowlisted plain-English live action derived strictly from [`LiveWorkerPhase::plain_english_action`]."
+          },
+          "live_phase": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/LiveWorkerPhase",
+                "description": "Allowlisted live phase when backed by real-time presence."
+              }
+            ]
+          },
+          "state": {
+            "type": "string",
+            "description": "Friendly coordinator state (`\"working\"`, `\"blocked\"`, or `\"idle\"`)."
+          }
+        }
+      },
+      "StaffHealthResponse": {
+        "type": "object",
+        "description": "`GET /api/health` response from the read-only Staff Status HTTP server.",
+        "required": [
+          "ok",
+          "service"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "description": "Readiness flag (`true`)."
+          },
+          "service": {
+            "type": "string",
+            "description": "Service identifier (`\"coord-staff\"`)."
+          }
+        }
+      },
+      "StaffItem": {
+        "type": "object",
+        "description": "One staff-safe, jargon-free item displayed on the staff status page.",
+        "required": [
+          "id",
+          "title",
+          "kind",
+          "area",
+          "stage",
+          "stage_key",
+          "progress",
+          "latest_update",
+          "received_label",
+          "updated_label",
+          "timeline"
+        ],
+        "properties": {
+          "area": {
+            "type": "string",
+            "description": "Friendly application area (for example `\"Transfers\"` or `\"Bookings\"`)."
+          },
+          "id": {
+            "type": "string",
+            "description": "Opaque deterministic short identifier derived from sanitized area and title."
+          },
+          "kind": {
+            "type": "string",
+            "description": "Friendly category (`\"Bug fix\"` or `\"Improvement\"`)."
+          },
+          "latest_update": {
+            "type": "string",
+            "description": "Warm, plain-English 1-2 sentence status update with zero engineering jargon."
+          },
+          "progress": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Progress bar value (`20`, `50`, `80`, `92`, or `100`).",
+            "minimum": 0
+          },
+          "received_label": {
+            "type": "string",
+            "description": "Bangkok-time received date label (`\"Today\"`, `\"Yesterday\"`, or `\"16 Dec\"`)."
+          },
+          "stage": {
+            "type": "string",
+            "description": "Friendly progress label (for example `\"Being worked on\"` or `\"Ready to use\"`)."
+          },
+          "stage_key": {
+            "type": "string",
+            "description": "Stable stage key (`\"received\"`, `\"working\"`, `\"checking\"`, `\"almost_ready\"`, `\"live\"`)."
+          },
+          "timeline": {
+            "$ref": "#/components/schemas/StaffTimeline",
+            "description": "Milestone dates for reached stages (`None` for future stages)."
+          },
+          "title": {
+            "type": "string",
+            "description": "Short, plain-English title with zero internal IDs or engineering jargon."
+          },
+          "updated_label": {
+            "type": "string",
+            "description": "Crisp relative update time label (`\"Just now\"`, `\"1h ago\"`, `\"Yesterday\"`, `\"2d ago\"`)."
+          }
+        }
+      },
+      "StaffStatusSnapshot": {
+        "type": "object",
+        "description": "Complete read-only staff status page snapshot.",
+        "required": [
+          "generated_at",
+          "summary",
+          "workers_active",
+          "workers",
+          "items"
+        ],
+        "properties": {
+          "coordinator": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/StaffCoordinatorStatus",
+                "description": "Sanitized live activity status for the main coordinator (omitted when unavailable)."
+              }
+            ]
+          },
+          "generated_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Unix epoch seconds when this snapshot was built."
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StaffItem"
+            },
+            "description": "Prioritized, sanitized staff-facing items (at most [`MAX_STAFF_ITEMS`])."
+          },
+          "summary": {
+            "$ref": "#/components/schemas/StaffSummary",
+            "description": "Summary counts across the displayed items."
+          },
+          "swallow_seq": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Monotonic completion celebration sequence incremented on live turn completions (omitted when 0).",
+            "minimum": 0
+          },
+          "workers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StaffWorkerBadge"
+            },
+            "description": "Sanitized live worker activity badges (zero hostnames, UUIDs, or worker codes)."
+          },
+          "workers_active": {
+            "type": "integer",
+            "description": "Count of live workers currently in the `\"working\"` state.",
+            "minimum": 0
+          }
+        }
+      },
+      "StaffSummary": {
+        "type": "object",
+        "description": "Aggregate counts displayed at the top of the staff status page.",
+        "required": [
+          "all",
+          "received",
+          "working",
+          "checking",
+          "almost_ready",
+          "ready",
+          "live_recently"
+        ],
+        "properties": {
+          "all": {
+            "type": "integer",
+            "description": "Total number of displayed items (`all == items.len()`).",
+            "minimum": 0
+          },
+          "almost_ready": {
+            "type": "integer",
+            "description": "Items currently in the `\"almost_ready\"` stage (`\"On staging\"` or `\"Final sign-off\"`).",
+            "minimum": 0
+          },
+          "checking": {
+            "type": "integer",
+            "description": "Items currently in the `\"Being checked\"` stage.",
+            "minimum": 0
+          },
+          "live_recently": {
+            "type": "integer",
+            "description": "Items shipped live within the recent window.",
+            "minimum": 0
+          },
+          "ready": {
+            "type": "integer",
+            "description": "Items currently in the `\"Ready to use\"` stage (`ready == live_recently`).",
+            "minimum": 0
+          },
+          "received": {
+            "type": "integer",
+            "description": "Items currently in the `\"Received\"` stage.",
+            "minimum": 0
+          },
+          "working": {
+            "type": "integer",
+            "description": "Items currently in the `\"Being worked on\"` stage.",
+            "minimum": 0
+          }
+        }
+      },
+      "StaffTimeline": {
+        "type": "object",
+        "description": "Stage date milestones shown on a staff item detail timeline.",
+        "properties": {
+          "checking": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Formatted Bangkok date label when checks were reached."
+          },
+          "ready": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Formatted Bangkok date label when the item went live and became ready to use."
+          },
+          "received": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Formatted Bangkok date label when the item was received."
+          },
+          "working": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Formatted Bangkok date label when active work began or progressed."
+          }
+        }
+      },
+      "StaffWorkerBadge": {
+        "type": "object",
+        "description": "One sanitized live team activity badge shown on the staff status page.",
+        "required": [
+          "role",
+          "activity",
+          "state"
+        ],
+        "properties": {
+          "activity": {
+            "type": "string",
+            "description": "Ultra-short sanitized plain-English topic with zero hostnames, UUIDs, or worker codes."
+          },
+          "key": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Stable public key for matching a worker across snapshots, never a private session ID."
+          },
+          "live_action": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Allowlisted plain-English live action label derived strictly from [`LiveWorkerPhase`]."
+          },
+          "live_phase": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Allowlisted live phase key when backed by real-time presence."
+          },
+          "role": {
+            "type": "string",
+            "description": "Friendly role (`\"fixer\"`, `\"builder\"`, or `\"checker\"`)."
+          },
+          "state": {
+            "type": "string",
+            "description": "Friendly state (`\"working\"`, `\"idle\"`, `\"blocked\"` or `\"completed\"`)."
+          }
+        }
+      },
+      "StudiesCountsDto": {
+        "type": "object",
+        "description": "Aggregate KPI counts returned alongside study list items.",
+        "required": [
+          "total",
+          "ready_for_review",
+          "in_progress",
+          "open_critical_high",
+          "accepted_in_flight",
+          "by_kind",
+          "by_domain"
+        ],
+        "properties": {
+          "accepted_in_flight": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "by_domain": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "by_kind": {
+            "$ref": "#/components/schemas/StudiesKindCountsDto"
+          },
+          "in_progress": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "open_critical_high": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "ready_for_review": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "StudiesKindCountsDto": {
+        "type": "object",
+        "description": "Per-kind study count breakdown inside [`StudiesCountsDto`].",
+        "required": [
+          "audit",
+          "plan",
+          "research"
+        ],
+        "properties": {
+          "audit": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "plan": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "research": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "StudiesListResponse": {
+        "type": "object",
+        "description": "`GET /api/studies` response envelope.",
+        "required": [
+          "items",
+          "counts"
+        ],
+        "properties": {
+          "counts": {
+            "$ref": "#/components/schemas/StudiesCountsDto"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StudySummaryDto"
+            }
+          }
+        }
+      },
+      "StudyDecisionVerb": {
+        "type": "string",
+        "description": "Owner decision verb accepted by `POST /api/studies/{id}/decision`.",
+        "enum": [
+          "accept",
+          "request_revision",
+          "archive",
+          "supersede",
+          "complete"
+        ]
+      },
+      "StudyDetailDto": {
+        "type": "object",
+        "description": "Full study detail payload returned by `GET /api/studies/{id}` and study mutations.",
+        "required": [
+          "id",
+          "project",
+          "kind",
+          "domain",
+          "status",
+          "title",
+          "executive_summary",
+          "recommendation",
+          "owner_request",
+          "assigned_worker",
+          "reviewer",
+          "owner_coordinator",
+          "artifact_path",
+          "artifact_file_id",
+          "html_digest",
+          "superseded_by",
+          "linked_tasks",
+          "linked_prs",
+          "linked_issues",
+          "linked_adrs",
+          "linked_questions",
+          "findings_summary",
+          "visual_block_count",
+          "created_at",
+          "updated_at",
+          "findings"
+        ],
+        "properties": {
+          "artifact_file_id": {
+            "type": "string"
+          },
+          "artifact_path": {
+            "type": "string"
+          },
+          "assigned_worker": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "domain": {
+            "$ref": "#/components/schemas/StudyDomain"
+          },
+          "executive_summary": {
+            "type": "string"
+          },
+          "findings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StudyFindingDto"
+            }
+          },
+          "findings_summary": {
+            "$ref": "#/components/schemas/FindingsSummaryDto"
+          },
+          "html_digest": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/StudyKind"
+          },
+          "linked_adrs": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "linked_issues": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "linked_prs": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          "linked_questions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "linked_tasks": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "owner_coordinator": {
+            "type": "string"
+          },
+          "owner_coordinator_session": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "owner_request": {
+            "type": "string"
+          },
+          "project": {
+            "type": "string"
+          },
+          "recommendation": {
+            "type": "string"
+          },
+          "reviewed_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "reviewer": {
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/StudyStatus"
+          },
+          "superseded_by": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "updated_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "visual": {},
+          "visual_block_count": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "StudyDomain": {
+        "type": "string",
+        "description": "Technical or product domain covered by a study.",
+        "enum": [
+          "ci",
+          "architecture",
+          "tooling",
+          "database",
+          "security",
+          "performance",
+          "product",
+          "ux"
+        ]
+      },
+      "StudyFindingActionRequest": {
+        "type": "object",
+        "description": "`POST /api/studies/{id}/findings/{code}` request payload.",
+        "required": [
+          "action"
+        ],
+        "properties": {
+          "action": {
+            "$ref": "#/components/schemas/StudyFindingActionVerb"
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "StudyFindingActionResponse": {
+        "type": "object",
+        "description": "`POST /api/studies/{id}/findings/{code}` response envelope.",
+        "required": [
+          "ok",
+          "study"
+        ],
+        "properties": {
+          "created_question_ref": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "created_task_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "study": {
+            "$ref": "#/components/schemas/StudyDetailDto"
+          }
+        }
+      },
+      "StudyFindingActionVerb": {
+        "type": "string",
+        "description": "Finding action verb accepted by `POST /api/studies/{id}/findings/{code}`.",
+        "enum": [
+          "accept_create_task",
+          "ask_question",
+          "wontfix",
+          "fixed",
+          "reopen"
+        ]
+      },
+      "StudyFindingDto": {
+        "type": "object",
+        "description": "Individual finding attached to a study.",
+        "required": [
+          "id",
+          "study_id",
+          "code",
+          "severity",
+          "title",
+          "evidence",
+          "proposed_fix",
+          "status",
+          "linked_task_id",
+          "linked_question_ref",
+          "updated_at"
+        ],
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "evidence": {
+            "type": "string"
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "linked_pr": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "linked_question_ref": {
+            "type": "string"
+          },
+          "linked_task_id": {
+            "type": "string"
+          },
+          "proposed_fix": {
+            "type": "string"
+          },
+          "severity": {
+            "$ref": "#/components/schemas/StudyFindingSeverity"
+          },
+          "status": {
+            "$ref": "#/components/schemas/StudyFindingStatus"
+          },
+          "study_id": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "updated_at": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "StudyFindingSeverity": {
+        "type": "string",
+        "description": "Severity rank of an individual study finding.",
+        "enum": [
+          "critical",
+          "high",
+          "medium",
+          "low",
+          "info"
+        ]
+      },
+      "StudyFindingStatus": {
+        "type": "string",
+        "description": "Resolution lifecycle status of an individual study finding.",
+        "enum": [
+          "open",
+          "accepted",
+          "tasked",
+          "fixed",
+          "wontfix"
+        ]
+      },
+      "StudyHtmlTheme": {
+        "type": "string",
+        "description": "Visual theme for standalone HTML study exports.",
+        "enum": [
+          "studio",
+          "midnight"
+        ]
+      },
+      "StudyKind": {
+        "type": "string",
+        "description": "High-level category of a curated Coord study.",
+        "enum": [
+          "audit",
+          "plan",
+          "research"
+        ]
+      },
+      "StudyStatus": {
+        "type": "string",
+        "description": "Lifecycle state of a study.",
+        "enum": [
+          "queued",
+          "in_progress",
+          "ready_for_review",
+          "accepted",
+          "in_execution",
+          "completed",
+          "superseded",
+          "archived"
+        ]
+      },
+      "StudySummaryDto": {
+        "type": "object",
+        "description": "Summary row returned inside `GET /api/studies`.",
+        "required": [
+          "id",
+          "project",
+          "kind",
+          "domain",
+          "status",
+          "title",
+          "executive_summary",
+          "recommendation",
+          "assigned_worker",
+          "reviewer",
+          "owner_coordinator",
+          "html_digest",
+          "linked_tasks",
+          "linked_prs",
+          "linked_issues",
+          "linked_adrs",
+          "linked_questions",
+          "findings_summary",
+          "visual_block_count",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "assigned_worker": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "domain": {
+            "$ref": "#/components/schemas/StudyDomain"
+          },
+          "executive_summary": {
+            "type": "string"
+          },
+          "findings_summary": {
+            "$ref": "#/components/schemas/FindingsSummaryDto"
+          },
+          "html_digest": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/StudyKind"
+          },
+          "linked_adrs": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "linked_issues": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "linked_prs": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          "linked_questions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "linked_tasks": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "owner_coordinator": {
+            "type": "string"
+          },
+          "owner_coordinator_session": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "project": {
+            "type": "string"
+          },
+          "recommendation": {
+            "type": "string"
+          },
+          "reviewed_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "reviewer": {
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/StudyStatus"
+          },
+          "title": {
+            "type": "string"
+          },
+          "updated_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "visual_block_count": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "TrackedAnswerDto": {
+        "type": "object",
+        "description": "Answer lifecycle record displayed in the Owner Board question history.",
+        "required": [
+          "batch",
+          "ref",
+          "revision",
+          "question",
+          "choice",
+          "note",
+          "stage",
+          "at",
+          "receiptOnly",
+          "history",
+          "notices"
+        ],
+        "properties": {
+          "at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "batch": {
+            "type": "string"
+          },
+          "choice": {
+            "type": "string"
+          },
+          "flag": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "history": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AnswerHistoryEventDto"
+            }
+          },
+          "note": {
+            "type": "string"
+          },
+          "notices": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AnswerNoticeDto"
+            }
+          },
+          "question": {},
+          "receiptOnly": {
+            "type": "boolean"
+          },
+          "ref": {
+            "type": "string"
+          },
+          "reviewOutcome": {},
+          "revision": {
+            "type": "string"
+          },
+          "stage": {
+            "type": "string"
+          }
+        }
+      },
+      "TrainResponse": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/TrainSnapshot"
+          },
+          {
+            "$ref": "#/components/schemas/TrainUnavailable"
+          }
+        ]
+      },
+      "TrainSnapshot": {
+        "type": "object",
+        "required": [
+          "at",
+          "queue",
+          "held",
+          "migrations"
+        ],
+        "properties": {
+          "at": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "held": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/QueueEntry"
+            }
+          },
+          "migrations": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MigrationEntry"
+            }
+          },
+          "queue": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/QueueEntry"
+            }
+          }
+        }
+      },
+      "TrainUnavailable": {
+        "type": "object",
+        "required": [
+          "unavailable"
+        ],
+        "properties": {
+          "unavailable": {
+            "type": "boolean"
+          }
+        }
+      }
+    }
+  },
+  "tags": [
+    {
+      "name": "health",
+      "description": "Service health endpoints"
+    },
+    {
+      "name": "staff",
+      "description": "Read-only sanitized staff status projection"
+    },
+    {
+      "name": "studies",
+      "description": "Curated audits, architecture plans, and research studies"
+    },
+    {
+      "name": "questions",
+      "description": "Owner questions and tracked answer lifecycle"
+    },
+    {
+      "name": "rotation",
+      "description": "Coordinator continuity and failover rotation"
+    },
+    {
+      "name": "briefings",
+      "description": "Scheduled daily owner summary editions"
+    },
+    {
+      "name": "operations",
+      "description": "Merge-train and operations status"
+    },
+    {
+      "name": "files",
+      "description": "Indexed artifact catalog"
+    }
+  ]
+}

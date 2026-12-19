@@ -30,6 +30,44 @@ exports = ["*"]
 file = "src/assets/workers/orc-hover-player.mjs"
 exports = ["*"]
 
+# Auto-generated contracts and Orval API client (exports cover all backend endpoints & domain constants)
+[[ignoreExports]]
+file = "src/generated/domain-constants.ts"
+exports = ["*"]
+
+[[ignoreExports]]
+file = "src/generated/api/coord-api.ts"
+exports = ["*"]
+
+# Re-exported generated domain constants consumed by unit tests alongside in-module logic
+[[ignoreExports]]
+file = "src/lib/domain-constants.ts"
+exports = ["TERMINAL_TASK_STATES", "FAILED_CI_CONCLUSIONS"]
+
+[[ignoreExports]]
+file = "src/questions/explainer.ts"
+exports = [
+  "EXPLAINER_SCHEMA_VERSION",
+  "MAX_EXPLAINER_BYTES",
+  "MAX_EXPLAINER_BLOCKS",
+  "MAX_EXPLAINER_NODES",
+  "MAX_EXPLAINER_RAW_DEPTH",
+]
+
+[[ignoreExports]]
+file = "src/lib/studies.ts"
+exports = [
+  "STUDY_VISUAL_MAX_BYTES",
+  "STUDY_VISUAL_MIN_BLOCKS",
+  "STUDY_VISUAL_MAX_BLOCKS",
+  "STUDY_VISUAL_MAX_DEPTH",
+  "STUDY_VISUAL_MAX_NODES",
+  "STUDY_NARRATIVE_MAX_CHARS",
+  "STUDY_VISUAL_BLOCK_TYPES",
+  "STUDY_KINDS",
+  "FINDING_STATUSES",
+]
+
 [rules]
 unused-files = "error"
 unused-exports = "warn"
@@ -73,11 +111,15 @@ dupesBaseline = ".fallow-baselines/dupes.json"
 [boundaries]
 [boundaries.coverage]
 requireAllFiles = true
-allowUnmatched = ["vite.config.ts", "staff-world.config.ts", "src/index.css"]
+allowUnmatched = ["vite.config.ts", "staff-world.config.ts", "orval.config.ts", "src/index.css"]
 
 [[boundaries.zones]]
 name = "entrypoints"
 patterns = ["src/main.tsx", "src/App.tsx", "src/board.tsx"]
+
+[[boundaries.zones]]
+name = "generated"
+patterns = ["src/generated/**"]
 
 [[boundaries.zones]]
 name = "lib"
@@ -125,7 +167,11 @@ patterns = ["src/assets/**"]
 
 [[boundaries.rules]]
 from = "entrypoints"
-allow = ["lib", "ui", "reui", "components", "overview", "questions", "studies", "appearance", "data"]
+allow = ["generated", "lib", "ui", "reui", "components", "overview", "questions", "studies", "appearance", "data"]
+
+[[boundaries.rules]]
+from = "generated"
+allow = ["lib"]
 
 [[boundaries.rules]]
 from = "ui"
@@ -137,16 +183,16 @@ allow = ["ui", "lib"]
 
 [[boundaries.rules]]
 from = "lib"
-allow = ["data", "questions"]
+allow = ["generated", "data", "questions"]
 allowTypeOnly = ["components", "reui"]
 
 [[boundaries.rules]]
 from = "questions"
-allow = ["lib", "ui", "reui", "components"]
+allow = ["generated", "lib", "ui", "reui", "components"]
 
 [[boundaries.rules]]
 from = "studies"
-allow = ["lib", "ui", "components", "questions"]
+allow = ["generated", "lib", "ui", "components", "questions"]
 
 [[boundaries.rules]]
 from = "overview"
@@ -154,7 +200,7 @@ allow = ["lib", "ui", "reui", "components"]
 
 [[boundaries.rules]]
 from = "components"
-allow = ["lib", "ui", "reui", "overview", "questions", "data", "assets"]
+allow = ["generated", "lib", "ui", "reui", "overview", "questions", "data", "assets"]
 
 [[boundaries.rules]]
 from = "appearance"

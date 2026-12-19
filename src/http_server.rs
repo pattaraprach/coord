@@ -23,15 +23,18 @@ use tokio::net::TcpListener;
 use tower_http::compression::CompressionLayer;
 use tower_http::compression::predicate::{NotForContentType, Predicate as _, SizeAbove};
 
+use crate::api_dto::{
+    ApiErrorResponse, FilesListQuery, HealthResponse, RotateRequest, RotateResponse,
+};
 use crate::host_allowlist::{
     build_allowed_hosts_for_addr, build_remote_allowed_hosts, is_allowed_host,
 };
-use crate::owner::artifacts::{ARTIFACT_CSP, ArtifactStore, CacheMode};
+use crate::owner::artifacts::{ARTIFACT_CSP, ArtifactCatalogView, ArtifactStore, CacheMode};
 use crate::owner::questions;
 use crate::owner::sse::QuestionEventBus;
 use crate::owner::studies;
 use crate::owner::summaries;
-use crate::owner::train::TrainReader;
+use crate::owner::train::{TrainReader, TrainResponse};
 use crate::owner::view;
 
 pub(crate) const DEFAULT_PORT: u16 = 7840;
@@ -61,7 +64,7 @@ pub(crate) struct ServeConfig {
     pub(crate) allowed_tailscale_users: Vec<String>,
 }
 
-struct AppState {
+pub(crate) struct AppState {
     db_path: String,
     monitor_json_path: Option<String>,
     owner_key: String,
@@ -637,13 +640,22 @@ fn with_security_headers(mut res: Response) -> Response {
     res
 }
 
-fn health() -> Response {
-    json_response(
+#[utoipa::path(
+    get,
+    path = "/api/health",
+    operation_id = "getHealth",
+    tag = "health",
+    responses(
+        (status = 200, description = "Owner server health status", body = HealthResponse),
+    )
+)]
+pub(crate) fn health() -> Response {
+    typed_json_response(
         StatusCode::OK,
-        json!({
-            "status": "ok",
-            "timestamp": coord_intake::format_utc_iso(now_unix_secs())
-        }),
+        HealthResponse {
+            status: "ok".to_owned(),
+            timestamp: coord_intake::format_utc_iso(now_unix_secs()),
+        },
     )
 }
 
@@ -748,8 +760,17 @@ async fn handle_questions_post(
     res
 }
 
-async fn handle_train(State(state): State<Arc<AppState>>) -> Response {
-    json_response(StatusCode::OK, state.train.read().await)
+#[utoipa::path(
+    get,
+    path = "/api/train",
+    operation_id = "getTrain",
+    tag = "operations",
+    responses(
+        (status = 200, description = "Merge-train queue, held PRs, and migration line (or null when unconfigured)", body = Option<TrainResponse>),
+    )
+)]
+pub(crate) async fn handle_train(State(state): State<Arc<AppState>>) -> Response {
+    typed_json_response(StatusCode::OK, state.train.read_typed().await)
 }
 
 async fn handle_briefings_day(
@@ -848,13 +869,18 @@ async fn handle_studies_document(
     studies::handle_document(&state.db_path, &id, query, &headers).await
 }
 
-#[derive(Debug, Default, serde::Deserialize)]
-struct FilesListQuery {
-    #[serde(default)]
-    refresh: Option<String>,
-}
-
-async fn handle_files_list(
+#[utoipa::path(
+    get,
+    path = "/api/files",
+    operation_id = "listFiles",
+    tag = "files",
+    params(FilesListQuery),
+    responses(
+        (status = 200, description = "Indexed artifact catalog (or null when no artifact roots are configured)", body = Option<ArtifactCatalogView>),
+        (status = 503, description = "Artifact catalog unavailable", body = ApiErrorResponse),
+    )
+)]
+pub(crate) async fn handle_files_list(
     State(state): State<Arc<AppState>>,
     Query(query): Query<FilesListQuery>,
 ) -> Response {
@@ -862,16 +888,8 @@ async fn handle_files_list(
         Some("1" | "true") => CacheMode::Refresh,
         _ => CacheMode::Cached,
     };
-    match state.artifacts.list_with_mode(mode).await {
-        Some(view) => match serde_json::to_value(view) {
-            Ok(body) => json_response(StatusCode::OK, body),
-            Err(_) => json_response(
-                StatusCode::SERVICE_UNAVAILABLE,
-                json!({"error": "Feature files unavailable."}),
-            ),
-        },
-        None => json_response(StatusCode::OK, Value::Null),
-    }
+    let view: Option<ArtifactCatalogView> = state.artifacts.list_with_mode(mode).await;
+    typed_json_response(StatusCode::OK, view)
 }
 
 async fn handle_file_read(
@@ -964,24 +982,42 @@ async fn handle_post(
     res
 }
 
-async fn handle_rotate(state: &AppState, data: &Value, now_secs: i64) -> Response {
+#[utoipa::path(
+    post,
+    path = "/api/rotate",
+    operation_id = "postRotate",
+    tag = "rotation",
+    request_body = RotateRequest,
+    responses(
+        (status = 200, description = "Updated coordinator continuity view", body = RotateResponse),
+        (status = 400, description = "Invalid rotation request", body = ApiErrorResponse),
+        (status = 409, description = "Generation or policy conflict", body = ApiErrorResponse),
+    )
+)]
+pub(crate) async fn handle_rotate(state: &AppState, data: &Value, now_secs: i64) -> Response {
     let Some(obj) = data.as_object() else {
-        return json_response(StatusCode::BAD_REQUEST, json!({"error": "invalid body"}));
+        return typed_json_response(
+            StatusCode::BAD_REQUEST,
+            ApiErrorResponse::code("invalid body"),
+        );
     };
     let action = match obj.get("action") {
         None | Some(Value::Null) => "rotate",
         Some(Value::String(raw)) => raw.trim(),
         Some(_) => {
-            return json_response(StatusCode::BAD_REQUEST, json!({"error": "invalid action"}));
+            return typed_json_response(
+                StatusCode::BAD_REQUEST,
+                ApiErrorResponse::code("invalid action"),
+            );
         }
     };
     match action {
         "" | "rotate" => handle_rotate_enqueue(state, obj, now_secs).await,
         "set_auto" => handle_rotate_set_auto(state, obj, now_secs).await,
         "clear_cooldown" => handle_rotate_clear_cooldown(state, obj, now_secs).await,
-        _ => json_response(
+        _ => typed_json_response(
             StatusCode::BAD_REQUEST,
-            json!({"error": "unsupported rotate action"}),
+            ApiErrorResponse::code("unsupported rotate action"),
         ),
     }
 }
@@ -1099,10 +1135,13 @@ async fn handle_rotate_set_auto(
         return handoff_error_to_http(&reply);
     }
     wake_handoff_supervisor(state);
-    let continuity: Value = serde_json::from_str(reply.json()).unwrap_or(Value::Null);
-    json_response(
+    let continuity = serde_json::from_str::<coord_intake::ContinuityView>(reply.json()).ok();
+    typed_json_response(
         StatusCode::OK,
-        json!({ "ok": true, "continuity": continuity }),
+        RotateResponse {
+            ok: true,
+            continuity,
+        },
     )
 }
 
@@ -1180,12 +1219,14 @@ async fn continuity_ok_response(state: &AppState, now_secs: i64) -> Response {
     let view_reply = coord_intake::read_continuity_view(&state.db_path, None, now_secs).await;
     let continuity = view_reply
         .succeeded()
-        .then(|| serde_json::from_str::<Value>(view_reply.json()).ok())
-        .flatten()
-        .unwrap_or(Value::Null);
-    json_response(
+        .then(|| serde_json::from_str::<coord_intake::ContinuityView>(view_reply.json()).ok())
+        .flatten();
+    typed_json_response(
         StatusCode::OK,
-        json!({ "ok": true, "continuity": continuity }),
+        RotateResponse {
+            ok: true,
+            continuity,
+        },
     )
 }
 
@@ -1450,6 +1491,10 @@ fn is_valid_uuid(raw: &str) -> bool {
             b.is_ascii_hexdigit()
         }
     })
+}
+
+fn typed_json_response<T: serde::Serialize>(status: StatusCode, value: T) -> Response {
+    (status, Json(value)).into_response()
 }
 
 fn json_response(status: StatusCode, value: Value) -> Response {

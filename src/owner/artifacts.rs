@@ -17,6 +17,7 @@ use coord_intake::ReferenceRows;
 use serde::Serialize;
 use sha2::{Digest as _, Sha256};
 use tokio::sync::Mutex;
+use utoipa::ToSchema;
 
 pub(crate) const ARTIFACT_CSP: &str = "default-src 'none'; sandbox; frame-ancestors 'none'";
 
@@ -172,7 +173,7 @@ pub(crate) struct ArtifactFile {
     pub(crate) content_type: &'static str,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, ToSchema)]
 pub(crate) struct ArtifactRoots {
     #[serde(skip_serializing_if = "Option::is_none")]
     reports: Option<String>,
@@ -182,7 +183,7 @@ pub(crate) struct ArtifactRoots {
     studies: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, ToSchema)]
 pub(crate) struct ArtifactCatalogView {
     pub(crate) items: Vec<ArtifactItem>,
     pub(crate) warnings: Vec<String>,
@@ -190,7 +191,7 @@ pub(crate) struct ArtifactCatalogView {
     pub(crate) references: BTreeMap<String, Vec<String>>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, ToSchema)]
 pub(crate) struct ArtifactItem {
     pub(crate) id: String,
     pub(crate) path: String,
